@@ -8668,7 +8668,7 @@ SPAWN_ACCOUNT=
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 if [ "$LEDGER_ON" -eq 1 ] && [ "$RELAUNCH" -eq 0 ]; then
-  # The resolution snapshot read at the dispatch gate is copied; a missing or unreadable record is null.
+  # Reuse the earlier read so a resolver rerun cannot change what this launch records.
   LEDGER_RESOLUTION=$(jq -c --arg id "$ID" 'select(.task == $id) | {status, confidence: (.confidence // null), profile: (.profile // .suggested // null)}' <<<"$DISPATCH_SNAPSHOT" 2>/dev/null) || LEDGER_RESOLUTION=
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" "${EFFORT:-}" "${LEDGER_RESOLUTION:-null}" "$LEDGER_OVERRIDE" || true
 fi

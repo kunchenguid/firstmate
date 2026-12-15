@@ -1781,9 +1781,10 @@ An explicit harness also bypasses reading the pin file during spawn or control-p
 
 Remote secondmate routes accept verified harness adapters only and reject raw launch commands.
 When `config/crew-dispatch.json` exists, crewmate and scout spawns require an explicit resolved harness instead of automatically falling back to `config/crew-harness`.
-Such a spawn also refuses until `bin/fm-dispatch-resolve.sh data/<id>/brief.md` has written that task's record, `data/<id>/dispatch-resolution.json`.
+Such a spawn also requires a readable, valid record for that task at `data/<id>/dispatch-resolution.json`, written by `bin/fm-dispatch-resolve.sh data/<id>/brief.md`.
 Both paths are under `FM_DATA_OVERRIDE` instead of `data/` when it is set.
 When the record is `clear`, the spawn must match its harness, and its model and effort where the record sets them, with no raw launch command, unless `--dispatch-override <reason>` records a task override in `state/<id>.meta` as `dispatch_override=<reason>`.
+Supply a printable override reason and use a value other than `default`, which is reserved by the [fleet ledger](fleet-ledger.md#events).
 A model or effort the record leaves empty is not bound, so the documented effort fallback still applies.
 When the record is `ambiguous`, `escalate`, `error`, or `off`, the explicit flags from the manual intake are enough.
 An `fm-spawn.sh --relaunch` skips this check.
@@ -2578,12 +2579,13 @@ Firstmate passes its profile line unless it states a reason to override, such as
 **Task record (data/<id>/dispatch-resolution.json)**
 
 For a brief at `data/<id>/brief.md`, or `<FM_DATA_OVERRIDE>/<id>/brief.md` when that override is set, each run first removes that task's `dispatch-resolution.json`, so a decision never outlives a later run.
-Every outcome that exits 0, including off, then writes one JSON object there: `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), `profile`, `confidence`, and `suggested`.
+Every outcome that exits 0, including off, then attempts to write one JSON object there with `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), `profile`, `confidence`, and `suggested`.
 On `clear`, `profile` holds `harness`, `model`, and `effort`, each `null` when the chosen profile leaves it unset; otherwise `profile` is `null`.
 A chosen declared account appears on the `profile:` line only, never in this record.
 `confidence` is the resolver's answer confidence, kept when a later step fails, and `null` when no valid answer arrived.
-`suggested` has the same shape as `profile` but survives an abstention: it is the one profile the picked rule or default offered, and `null` on `clear` (where `profile` holds it) and when it offered none or several.
-The [fleet ledger](fleet-ledger.md) copies `status`, `confidence`, and `profile` or else `suggested` into `task.dispatched`.
+`suggested` has the same shape as `profile` and holds the sole candidate when the resolver returns `ambiguous` or `escalate` with exactly one candidate.
+It is `null` for other outcomes and whenever the resolver returns zero or multiple candidates.
+See the [fleet ledger event contract](fleet-ledger.md#events) for how the record appears in `task.dispatched`.
 A usage or configuration error (exit 2) writes no record.
 `fm-spawn.sh` reads this record as the task's decision, as "Per-launch overrides and inherited defaults" describes.
 

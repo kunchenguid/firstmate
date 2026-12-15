@@ -36,12 +36,15 @@ Readers must ignore members and events they do not recognize, so later versions 
 | `task.cleaned_up`  | none                                           | The task's worker and local copy were removed. |
 
 `task.dispatched` members: `kind` is `ship`, `scout`, or `secondmate`; `project` is the project directory name, or `null` for a remote second mate; `harness` names the agent tool; `model` is the requested model, or `null` for the tool's default.
-`effort` is the requested effort level, or `null` when none was passed.
-`resolution` is the task's saved [typed dispatch resolution](configuration.md#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) as `{"status", "confidence", "profile"}`, or `null` when the task has none.
-Its `profile` is the profile the resolver chose or, when it abstained, suggested, with `harness`, `model`, and `effort`; it is `null` when it offered none or several.
-`override` is the `--dispatch-override` reason, `"default"` when a clear resolved profile governed the launch (so `default` is not accepted as an override reason), or `null` otherwise.
-Together they let a reader tell whether the routing policy or an override decided a launch.
+`effort` is the effort level selected at launch, including a configured pin for a local second mate, or `null` when unset.
+`resolution` contains `status`, `confidence`, and `profile` from the task's saved [typed dispatch resolution](configuration.md#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) as read at launch.
+When dispatch policy is enforced, the ledger uses the same snapshot as the launch check.
+The ledger uses the saved `suggested` profile when the saved `profile` is `null`, and writes `null` for `resolution` when no readable, parseable record matches the task.
+In older saved resolutions, a missing `confidence` or `suggested` field is treated as `null`.
+`override` is the reason passed to `--dispatch-override`.
+Without a reason, it is `"default"` when `config/crew-dispatch.json` is active and the new worker launch follows an enforced `clear` resolution, or `null` otherwise.
 A remote second mate launch carries `null` for `effort`, `resolution`, and `override`.
+Older ledger entries can omit these three fields.
 
 `task.pr_ready` members: `pr` is the PR's full URL.
 It is written each time firstmate records a PR for the task, so registering a replacement PR, or the same PR again, writes another record; recording the PR again as part of merging it writes none.
@@ -78,7 +81,7 @@ Example:
 - Writes are plain appends with no forced flush to disk, so a machine crash can lose the newest records.
 - The file is never rotated and grows until truncated.
   To truncate it, stop reading, then empty it with `: > state/fleet-ledger.jsonl`; later records append to the empty file.
-- The ledger copies status text verbatim from the home's `state/` directory and adds no scrubbing, so give its readers exactly the trust you give `state/`.
+- The ledger publishes status text and dispatch override reasons without scrubbing, so give its readers exactly the trust you give `state/`.
 
 ## Not included
 
@@ -89,7 +92,6 @@ These are possible follow-ups, deliberately left out of this version:
 - whether a worker is currently working or idle, and when a turn ends; see the [runtime backend event sources](architecture.md#runtime-session-backends) for native activity observations;
 - sequence numbers and gap detection;
 - rotation and continuity across rotated files;
-- backfill or replay of events from before the ledger was turned on;
-- secret scrubbing beyond what status lines already contain, and privacy guarantees stronger than those of `state/`.
+- backfill or replay of events from before the ledger was turned on.
 
 `bin/fm-fleet-ledger.sh`'s header owns the writer mechanics and lists every producer.

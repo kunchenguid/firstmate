@@ -111,15 +111,7 @@
 #        (with the shared-quota opt-out: <harness>:<model> provider=.. -> eligible (quota ranking off: home declares a single shared quota))
 #     profile: --harness <h> [--model <m>] [--effort <e>] [--account <entry>]     (status clear only)
 #        (--account only when the chosen runner declares an account list; pass it to fm-spawn.sh)
-#   Task record: for <data>/<id>/brief.md, where <data> is FM_DATA_OVERRIDE,
-#   else $FM_HOME/data, every run first removes
-#   <data>/<id>/dispatch-resolution.json, then every outcome except exit 2 writes
-#   {"task", "status" (clear, ambiguous, escalate, error, or off), "profile",
-#   "confidence", "suggested"} there; profile holds harness, model, and effort
-#   on clear and is null otherwise. confidence is the resolver's answer
-#   confidence, kept on a failure after the answer arrived, and suggested the
-#   one profile it offered when it abstained (null on clear, and when it offered
-#   none or several); confidence is null when no answer was made. fm-spawn.sh reads it as the task's dispatch decision.
+#   Task record: see docs/configuration.md, "Typed dispatch resolution".
 #   clear     -> pass the profile line to fm-spawn.sh unless you state a reason to override
 #   ambiguous -> confidence below the floor; decide as today from the probabilities
 #   escalate  -> the rule requires captain approval, no candidate is rankable, or a genuine tie
@@ -916,8 +908,7 @@ STATUS=$(jq -r '.status' <<<"$RESULT") || emit_error "status rendering failed"
 PROFILE_JQ='def proj: if . then {harness, model: (.model // null), effort: (.effort // null)} else null end;'
 PROFILE=$(jq -c "$PROFILE_JQ"'(.chosen.profile // null) | proj' <<<"$RESULT") \
   || emit_error "profile rendering failed"
-# The suggestion survives an abstention: the one profile the picked rule or
-# default offered, else null when it offered several; a clear run keeps it in profile.
+# Preserve a sole candidate on abstention so readers can compare it with the launch.
 SUGGESTED=$(jq -c "$PROFILE_JQ"'(if .chosen then null elif (.candidates // [] | length) == 1 then .candidates[0].profile else null end) | proj' <<<"$RESULT") \
   || emit_error "suggestion rendering failed"
 record_task "$STATUS" "$PROFILE" "$ANSWER_CONFIDENCE" "$SUGGESTED" || emit_error "could not record the dispatch resolution"
