@@ -2923,6 +2923,7 @@ In the T3 Code source, `v0.1.2` offers `t3_thread_configuration` and `t3_pending
 `bin/fm-t3-mcp.mjs` was verified live on 2026-12-14 against `t3 v0.1.16-nightly.20261211.6081`, run as a loopback lab server with its own `--base-dir` and `T3CODE_TELEMETRY_ENABLED=false`, with Claude Code 2.1.346 and node v26.12.1 on Linux x86_64.
 No T3 0.1.3 build itself was run.
 The run drove the helper's verbs directly, without `fm-spawn.sh` or Treehouse, on one `claudeAgent` `claude-haiku-5-5` thread in a scratch project.
+The second `watch` used the signature from the first `blocked` event. The second `send` used a fresh client request ID and a message asking Claude to run `timeout 200 tail -f /dev/null` in the foreground.
 
 ```sh
 export FM_T3CODE_TOKEN_FILE="<scratch>/t3code-token"
@@ -2935,6 +2936,9 @@ bin/fm-t3-mcp.mjs send --thread <id> --message-file <file> --client-request-id <
 bin/fm-t3-mcp.mjs watch --thread <id> --timeout-ms 80000
 bin/fm-t3-mcp.mjs requests --thread <id>
 bin/fm-t3-mcp.mjs respond --thread <id> --request <request-id> --answers-file <file>
+bin/fm-t3-mcp.mjs watch --thread <id> --timeout-ms 80000 --escalated "<id>=<signature>"
+bin/fm-t3-mcp.mjs send --thread <id> --message-file <foreground-message-file> --client-request-id <new-id>
+bin/fm-t3-mcp.mjs wait --thread <id> --timeout-ms 45000
 bin/fm-t3-mcp.mjs interrupt --thread <id> --timeout-ms 60000
 bin/fm-t3-mcp.mjs archive --thread <id>
 ```
@@ -2945,7 +2949,8 @@ bin/fm-t3-mcp.mjs archive --thread <id>
 | Catalog resolution | model options are `{id, values}`, boolean `ultracode` as `values: [false, true]`; an unlisted effort was refused |
 | Idle launch and `t3_thread_configure` read-back | accepted, `status: idle` |
 | The thread's question through Claude's question tool | the event wait reported `blocked`; `t3_pending_request` `list` returned `{requestIds}` and `read` returned flat `{requestId, questions}`, with no `request` wrapper |
-| `respond` | the run completed with `Report label chosen: beta.` and the next wait listed the thread as cleared |
+| `respond` followed by `watch --escalated` | the run completed with `Report label chosen: beta.` and the watch reported `run-ended` with the thread in `cleared` |
+| Second `send` followed by `wait` | the wait timed out after 45 seconds with the new run still running |
 | `interrupt` during a foreground command | `cancel: confirmed` |
 | `archive` | `archived: true`, `activeRunId: null` |
 
