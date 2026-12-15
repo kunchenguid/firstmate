@@ -39,7 +39,8 @@ Readers must ignore members and events they do not recognize, so later versions 
 `effort` is the effort level selected at launch, including a configured pin for a local second mate, or `null` when unset.
 `resolution` contains `status`, `confidence`, and `profile` from the task's saved [typed dispatch resolution](configuration.md#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) as read at launch.
 When dispatch policy is enforced, the ledger uses the same snapshot as the launch check.
-The ledger uses the saved `suggested` profile when the saved `profile` is `null`, and writes `null` for `resolution` when no readable, parseable record matches the task.
+The ledger uses the saved `suggested` profile when the saved `profile` is `null`.
+For a launch that proceeds without an enforced dispatch decision, the ledger writes `null` for `resolution` if the saved file is unreadable or fails to contain exactly one JSON object matching the task.
 In older saved resolutions, a missing `confidence` or `suggested` field is treated as `null`.
 `override` is the reason passed to `--dispatch-override`.
 Without a reason, it is `"default"` when `config/crew-dispatch.json` is active and the new worker launch follows an enforced `clear` resolution, or `null` otherwise.

@@ -3363,8 +3363,9 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
     echo "error: config/crew-dispatch.json is active and task $ID has no recorded dispatch resolution; run bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name> first" >&2
     exit 1
   fi
-  dispatch_fields=$(jq -r --arg id "$ID" '
-    select(.task == $id and (.status | IN("clear", "ambiguous", "escalate", "error", "off"))
+  dispatch_fields=$(jq -sr --arg id "$ID" '
+    select(length == 1) | .[0]
+    | select(.task == $id and (.status | IN("clear", "ambiguous", "escalate", "error", "off"))
       and (if .status == "clear" then (.profile.harness | type) == "string" and .profile.harness != "" else true end))
     | .status, (.profile.harness // ""), (.profile.model // ""), (.profile.effort // "")' <<<"$DISPATCH_SNAPSHOT" 2>/dev/null) || dispatch_fields=
   { read -r dispatch_status; read -r selected_harness; read -r selected_model; read -r selected_effort; } <<<"$dispatch_fields" || true
@@ -8669,7 +8670,9 @@ SPAWN_ACCOUNT=
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 if [ "$LEDGER_ON" -eq 1 ] && [ "$RELAUNCH" -eq 0 ]; then
   # Reuse the earlier read so a resolver rerun cannot change what this launch records.
-  LEDGER_RESOLUTION=$(jq -c --arg id "$ID" 'select(.task == $id) | {status, confidence: (.confidence // null), profile: (.profile // .suggested // null)}' <<<"$DISPATCH_SNAPSHOT" 2>/dev/null) || LEDGER_RESOLUTION=
+  LEDGER_RESOLUTION=$(jq -cs --arg id "$ID" '
+    select(length == 1) | .[0] | select(.task == $id)
+    | {status, confidence: (.confidence // null), profile: (.profile // .suggested // null)}' <<<"$DISPATCH_SNAPSHOT" 2>/dev/null) || LEDGER_RESOLUTION=
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" "${EFFORT:-}" "${LEDGER_RESOLUTION:-null}" "$LEDGER_OVERRIDE" || true
 fi
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the

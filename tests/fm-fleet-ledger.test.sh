@@ -156,6 +156,32 @@ test_dispatch_record_marks_a_default_launch() {
   pass "flag on: a launch that used the clear resolved profile records override default"
 }
 
+test_conflicting_dispatch_records_do_not_drop_a_ledger_event() {
+  local out record
+  make_case on-dispatch-conflict on
+  record="$HOME_DIR/data/$TASK/dispatch-resolution.json"
+  printf '%s\n' '{"rules":[]}' > "$HOME_DIR/config/crew-dispatch.json"
+  jq -cn --arg task "$TASK" '
+    ["medium", "high"][] | {task: $task, status: "clear",
+      profile: {harness: "claude", model: null, effort: .}}' > "$record"
+
+  if out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off \
+    --harness claude --effort medium 2>&1); then
+    fail "spawn accepted two conflicting decisions: $out"
+  fi
+  assert_contains "$out" "malformed dispatch resolution" "dispatch policy requires a single saved decision"
+  [ ! -e "$HOME_DIR/state/$TASK.meta" ] || fail "the rejected spawn wrote a task record"
+  [ ! -e "$HOME_DIR/state/fleet-ledger.jsonl" ] || fail "the rejected spawn wrote a ledger entry"
+
+  rm "$HOME_DIR/config/crew-dispatch.json"
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off --harness claude 2>&1) \
+    || fail "manual spawn failed: $out"
+  assert_equals '["task.dispatched",null,null]' \
+    "$(jq -c '[.event, .resolution, .override]' "$HOME_DIR/state/fleet-ledger.jsonl")" \
+    "manual launch with a malformed saved decision still writes one ledger entry"
+  pass "conflicting saved decisions are refused under dispatch policy and recorded as null on manual launches"
+}
+
 test_flag_on_records_a_pr_merge_once() {
   local pr_url=https://github.com/acme/sample/pull/7 rows
   make_case on-pr on
@@ -318,6 +344,7 @@ test_flag_off_writes_nothing() {
 test_flag_on_records_the_task_lifecycle
 test_dispatch_record_carries_effort_resolution_and_override
 test_dispatch_record_marks_a_default_launch
+test_conflicting_dispatch_records_do_not_drop_a_ledger_event
 test_flag_on_records_a_pr_merge_once
 test_flag_on_records_a_pr_registration
 test_worker_status_line_is_recorded_when_written
