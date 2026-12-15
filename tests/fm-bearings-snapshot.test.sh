@@ -2749,6 +2749,44 @@ EOF
   pass "--fields row-text carries whole landed, decision, and underway text while the digest stays bounded"
 }
 
+test_row_text_keeps_exact_blocker_ids_only_for_blocked_holds() {
+  local home mate fakebin summary json blocked_id legacy_id
+  home=$(make_home blocker-bucket)
+  : > "$home/data/secondmates.md"
+  mate="$TMP_ROOT/blocker-bucket-mate"
+  make_valid_secondmate_home blocker-mate "$mate"
+  append_secondmate_registry "$home" blocker-mate "$mate"
+  blocked_id="blocker-$(printf 'a%.0s' $(seq 1 130))"
+  legacy_id="legacy-$(printf 'b%.0s' $(seq 1 130))"
+  cat > "$mate/data/backlog.md" <<EOF
+## In flight
+
+## Queued
+- [ ] q-blocked - Blocked call blocked-by: $blocked_id (repo: sample) (kind: captain) (hold: choose blocked route) (hold-kind: captain)
+  Captain hold set: 2026-07-10T00:00:00Z
+- [ ] q-legacy - Legacy call blocked-by: $legacy_id (repo: sample) (kind: captain) (hold-kind: captain)
+
+## Done
+EOF
+  fakebin=$(make_fakebin "$home")
+
+  summary=$(PATH="$fakebin:$PATH" FM_HOME="$mate" FM_SNAPSHOT_NOW=2026-07-11T18:00:00Z \
+    FM_SNAPSHOT_SECONDMATE_DECISIONS=1 \
+    "$ROOT/bin/fm-fleet-snapshot.sh" --secondmate-home-summary)
+  printf '%s' "$summary" | jq -e --arg blocked "$blocked_id" --arg legacy "$legacy_id" '
+    (.queued | any(.id == "q-blocked" and .hold_bucket == "blocked" and .unresolved_blocker_ids == [$blocked]))
+      and (.queued | any(.id == "q-legacy" and .hold_bucket == null
+        and .unresolved_blocker_ids == [($legacy | .[:120] + "…")]))
+  ' >/dev/null || fail "the home summary did not keep exact blocker ids only for the blocked hold: $summary"
+
+  json=$(FM_SNAPSHOT_SECONDMATE_DECISIONS=1 run "$home" "$fakebin" --json --all-decisions --all-queued --fields gate-text,row-text)
+  printf '%s' "$json" | jq -e --arg blocked "$blocked_id" '
+    (.decisions_open | any(.id == "blocker-mate/q-blocked" and (.summary_full | contains($blocked))))
+      and (.decisions_open | any(.id == "blocker-mate/q-blocked" and (.summary | contains($blocked) | not)))
+  ' >/dev/null || fail "the blocked hold lost its exact blocker id in whole text: $json"
+  pass "exact blocker ids survive only for blocked holds; other queued rows stay capped"
+}
+
 test_mixed_secondmate_roles_partial_state_and_captain_readiness() {
   local home fakebin hibit wheel sshhip ha canonical json
   home=$(make_home mixed-domain-regressions)
@@ -3652,6 +3690,7 @@ fm_test_run \
   test_underway_and_gate_rows_carry_the_durable_name_and_filed_date \
   test_gate_text_carries_the_full_gate_title_and_reason \
   test_row_text_carries_whole_landed_decision_and_underway_text \
+  test_row_text_keeps_exact_blocker_ids_only_for_blocked_holds \
   test_mixed_secondmate_roles_partial_state_and_captain_readiness \
   test_main_captain_readiness_matches_secondmate_projection \
   test_completed_scout_report_not_pending \
