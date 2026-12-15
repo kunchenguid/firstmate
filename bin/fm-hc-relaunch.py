@@ -4,6 +4,7 @@ Use the recorded core's socket without starting a server. The attach stream
 sends literal bytes to an idle shell even if hc retained the exited TUI's
 bracketed-paste or keyboard modes. See herdr-core's schema/README.md for wire
 generation 1. The stream is used only for the relaunch command.
+`submitted` means hc accepted the line. bin/fm-spawn.sh proves the shell ran it.
 """
 
 import json
@@ -17,7 +18,8 @@ import sys
 import time
 from pathlib import Path
 
-SHELLS = {b"ash", b"bash", b"csh", b"dash", b"fish", b"ksh", b"mksh", b"sh", b"tcsh", b"zsh"}
+# The launch line and its staged file are POSIX shell, so only POSIX shells qualify.
+SHELLS = {b"ash", b"bash", b"dash", b"ksh", b"mksh", b"sh", b"zsh"}
 FRAME = struct.Struct("<IBI")
 DATA, CLOSE = 0, 2
 
@@ -300,9 +302,16 @@ def run(sock, socket_path, address, home, task, inbox, line, worktree, keep):
         attached = attachment["channel"]
         if not isinstance(attached, int) or attached <= 0:
             return "unreadable"
+        # Leave time to read the confirmation. A line sent after the deadline
+        # could start a worker that this helper then reports as unreadable.
+        if deadline - time.monotonic() < 3:
+            return "unreadable"
         # Clear any partial input before submitting, including bytes from a
-        # previously failed TUI-mode paste into the shell.
-        send(attached, DATA, b"\x15" + line + b"\r")
+        # previously failed TUI-mode paste into the shell. Ctrl+E first moves
+        # to the end of the line, because Bash's emacs-mode Ctrl+U deletes only
+        # the text before the cursor. In a shell without line editing, the tty's
+        # kill character discards the stray Ctrl+E with the rest of the line.
+        send(attached, DATA, b"\x05\x15" + line + b"\r")
         send(attached, CLOSE, b"")
         while time.monotonic() < deadline:
             channel, kind, payload = frame(stream)

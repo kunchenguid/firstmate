@@ -1830,12 +1830,12 @@ parse_orca_worktree_result() {
   fi
 }
 
-# Non-forced unlink arbitration for a delivered Orca source-mode launch file:
+# Non-forced unlink arbitration for a delivered self-removing launch file:
 # the pane unlinks it before launching the worker and refuses when that unlink
 # fails, so exactly one side's unlink succeeds. Returns 0 when this spawn removed
 # it (the worker is refused), 1 when the pane already had, and 2 when the file
 # could not be removed.
-spawn_orca_reclaim_launch_file() {
+spawn_reclaim_launch_file() {
   rm -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null && return 0
   if [ -e "$SPAWN_STAGED_LAUNCH_FILE" ] || [ -L "$SPAWN_STAGED_LAUNCH_FILE" ]; then
     return 2
@@ -2128,7 +2128,7 @@ spawn_abort_cleanup() {
       # owner is left to remove it once this spawn exits, so arbitrate exactly
       # as the consume deadline does.
       local reclaim_status=0
-      spawn_orca_reclaim_launch_file || reclaim_status=$?
+      spawn_reclaim_launch_file || reclaim_status=$?
       case "$reclaim_status" in
         0) kimi_spawn_fail "spawn ended before Orca terminal $T ran the launch command; removed the launch file and refused the worker launch" || true ;;
         2) echo "warning: could not remove Orca launch file $SPAWN_STAGED_LAUNCH_FILE; remove it by hand" >&2 ;;
@@ -5203,7 +5203,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
   if [ "$BACKEND" = hc ] && [ "$RELAUNCH_REBIND" -eq 1 ] && fm_treehouse_pool_slot "$PROJ_ABS" "$WT"; then
     # A finished terminal can outlive its interactive Treehouse lease. Hold
     # the allocator lock and confirm the slot is still this task's before
-    # rebinding the terminal.
+    # rebinding the terminal. That lock covers only homes under this root
+    # home, so the slot is then leased durably in Treehouse's own state, which
+    # every home sharing the pool honors.
     SPAWN_TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$PROJ_ABS") || exit 1
     if ! fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
       echo "error: another Treehouse slot allocation or return is in progress for $PROJ_ABS; refusing to race it" >&2
@@ -5215,6 +5217,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
     SLOT_THIS_HOME=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || SLOT_THIS_HOME=
     if [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ] || [ -z "$SLOT_CLAIM_HOME" ] || [ "$SLOT_CLAIM_HOME" != "$SLOT_THIS_HOME" ]; then
       echo "error: task $ID's recorded Treehouse slot no longer has a verifiable claim for this task and home (owner: $FM_TREEHOUSE_SLOT_OWNER${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch" >&2
+      exit 1
+    fi
+    if ! fm_treehouse_slot_lease "$PROJ_ABS" "$WT" "$ID" echo 60; then
+      echo "error: task $ID's recorded Treehouse slot $WT could not be leased durably to it; another holder may have taken it; refusing to relaunch" >&2
       exit 1
     fi
   fi
@@ -8433,9 +8439,17 @@ else
   fi
   LAUNCH_FILE="$LAUNCH_DIR/launch.$SPAWN_GEN.sh"
   LAUNCH_STAGE="$LAUNCH_DIR/.launch.$SPAWN_GEN.tmp"
-  if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
-    # The sourcing shell already holds the open file; unlink the credentials
-    # before launching the worker, including on a later command failure.
+  # Orca source mode and hc relaunch stage a file the shell unlinks as it
+  # starts sourcing it. Orca's file carries credentials. For hc, the unlink is
+  # the proof that the shell ran the line: an idle-looking shell blocked in
+  # read would take the submitted line as data.
+  LAUNCH_SELF_REMOVES=$ORCA_LAUNCH_ENV_ENABLED
+  if [ "$BACKEND" = hc ] && [ "$RELAUNCH" -eq 1 ]; then
+    LAUNCH_SELF_REMOVES=1
+  fi
+  if [ "$LAUNCH_SELF_REMOVES" = 1 ]; then
+    # The sourcing shell already holds the open file; unlink it before
+    # launching the worker, including on a later command failure.
     LAUNCH="command rm -- $(shell_quote "$LAUNCH_FILE") || { echo 'error: cannot remove private launch file; refusing worker launch' >&2; return 1 2>/dev/null || exit 1; }; $LAUNCH"
   fi
   if [ -e "$LAUNCH_FILE" ] || [ -L "$LAUNCH_FILE" ]; then
@@ -8464,20 +8478,19 @@ else
     rovo_endpoint_cleanup
     exit 1
   }
-  # Orca source mode: the pane unlinks the credential-bearing file as it starts
-  # sourcing it. A pane that accepted the text but never ran it, or ran it and
-  # could not unlink it, would otherwise leave the file until teardown, so wait a
-  # bounded time and reclaim it. The worker never started, but the interactive
-  # pane stays open.
-  spawn_orca_wait_launch_consumed() {
-    local i=0 max=${FM_ORCA_LAUNCH_CONSUME_POLLS:-150} reclaim_status=0
+  # A self-removing launch file: a pane that accepted the text but never ran
+  # it, or ran it and could not unlink it, would otherwise leave the file until
+  # teardown, so wait up to <polls> 0.2s polls and reclaim it. Fails when the
+  # file was reclaimed, so the worker never started, or could not be removed;
+  # the interactive pane stays open either way.
+  spawn_wait_launch_consumed() {  # <polls>
+    local i=0 reclaim_status=0
     while [ -e "$LAUNCH_FILE" ]; do
       i=$((i + 1))
-      if [ "$i" -gt "$max" ]; then
-        spawn_orca_reclaim_launch_file || reclaim_status=$?
+      if [ "$i" -gt "$1" ]; then
+        spawn_reclaim_launch_file || reclaim_status=$?
         [ "$reclaim_status" != 1 ] || return 0
-        kimi_spawn_fail "Orca terminal $T did not run the launch command or could not remove the launch file; refused the worker launch"
-        exit 1
+        return 1
       fi
       sleep 0.2
     done
@@ -8486,7 +8499,7 @@ else
   # errexit is on here: a failed send still exits, and Orca source mode first
   # removes the credential-bearing file the pane never received.
   LAUNCH_SOURCE_TEXT=". $(shell_quote "$LAUNCH_FILE")"
-  if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
+  if [ "$LAUNCH_SELF_REMOVES" = 1 ]; then
     # A refused source-mode launch fails the source command, and some shells exit
     # under errexit on sourcing a file spawn already reclaimed even inside ||, so
     # keep an errexit pane shell open in both cases.
@@ -8500,6 +8513,10 @@ else
       exit 1
     fi
     SPAWN_HC_LINE_SUBMITTED=1
+    if ! spawn_wait_launch_consumed "${FM_HC_LAUNCH_CONSUME_POLLS:-150}"; then
+      echo "error: the shell in hc terminal $T accepted the launch line for $ID but did not run it, so no worker was started; a command waiting for input, such as read, can take the line as data; inspect $T before retrying" >&2
+      exit 1
+    fi
   elif ! spawn_send_literal "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_SOURCE_TEXT"; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
@@ -8513,7 +8530,10 @@ else
     exit 1
   fi
   if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
-    spawn_orca_wait_launch_consumed
+    spawn_wait_launch_consumed "${FM_ORCA_LAUNCH_CONSUME_POLLS:-150}" || {
+      kimi_spawn_fail "Orca terminal $T did not run the launch command or could not remove the launch file; refused the worker launch"
+      exit 1
+    }
     trap - HUP INT TERM
   fi
 fi

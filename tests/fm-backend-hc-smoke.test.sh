@@ -79,6 +79,18 @@ printf '%s\n' "\$FM_TASK_ID" "\$HC_TERMINAL_ID" "\$PWD" > "\$PWD/launch-proof"
 exec '$TMP_ROOT/agent/codex' 60
 EOF
   chmod +x "$TMP_ROOT/fakebin/codex"
+  # Treehouse stand-in for a pooled slot: status reports no lease, and lease
+  # prints the slot path unless another holder already took it.
+  cat > "$TMP_ROOT/fakebin/treehouse" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> '$TMP_ROOT/treehouse.log'
+case "\$1" in
+  status) echo '[]' ;;
+  lease) [ ! -e '$TMP_ROOT/treehouse.leased-elsewhere' ] || exit 1; cat '$TMP_ROOT/treehouse.slot' ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$TMP_ROOT/fakebin/treehouse"
   export PATH="$TMP_ROOT/fakebin:$PATH"
 fi
 
@@ -213,9 +225,19 @@ relaunch_fixture() {  # <id> <program...>
   META="$FM_HOME_DIR/state/$ID.meta"
   mkdir -p "${BRIEF%/*}" "${META%/*}" "$FM_HOME_DIR/projects" "$TMP_ROOT/user-home"
   fm_git_init_commit "$PROJECT"
-  git clone --quiet "$PROJECT" "$WT" || fail "could not create fixture checkout"
-  WT=$(cd "$WT" && pwd -P)
-  git -C "$WT" checkout -qb "task-$ID" || fail "could not create fixture branch"
+  if [ -n "${FIXTURE_POOL:-}" ]; then
+    # A Treehouse pool slot claimed by this task and home.
+    WT="$TMP_ROOT/pool-$ID/1/repo"
+    mkdir -p "${WT%/repo}"
+    git -C "$PROJECT" worktree add -q -b "task-$ID" "$WT" || fail "could not create fixture slot"
+    printf '{}\n' > "$TMP_ROOT/pool-$ID/treehouse-state.json"
+    printf 'task=%s\nhome=%s\n' "$ID" "$FM_HOME_DIR" > "$TMP_ROOT/pool-$ID/1/.fm-slot-owner"
+    WT=$(cd "$WT" && pwd -P)
+  else
+    git clone --quiet "$PROJECT" "$WT" || fail "could not create fixture checkout"
+    WT=$(cd "$WT" && pwd -P)
+    git -C "$WT" checkout -qb "task-$ID" || fail "could not create fixture branch"
+  fi
   fm_git_identity
   git -C "$WT" commit --allow-empty -qm 'Local unpublished work' || fail "could not create fixture commit"
   HEAD_BEFORE=$(git -C "$WT" rev-parse HEAD)
@@ -297,6 +319,24 @@ if "$relaunch_supported"; then
   prove_replacement
   pass "hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place"
 
+  relaunch_fixture "hcread-$$" /bin/sh
+  wait_for 10 idle_shell || fail "plain sh never became an idle relaunch target"
+  # The shell waits in read, which still looks like an idle shell.
+  fm_backend_hc_send_text_line "$T" "read swallowed" "fm-$ID" || fail "could not start read in the shell"
+  sleep 0.5
+  idle_shell || fail "a shell blocked in read should still read as an idle shell"
+  if out=$(FM_HC_LAUNCH_CONSUME_POLLS=10 run_relaunch fm-spawn.sh --relaunch 2>&1); then
+    fail "relaunch reported success for a launch line the shell never ran"
+  fi
+  assert_contains "$out" "did not run it" "relaunch names the unexecuted launch line"
+  [ ! -e "$WT/launch-proof" ] || fail "the swallowed launch line started a worker"
+  for launch_file in "/tmp/fm-$ID+"*/launch.*.sh; do
+    [ ! -e "$launch_file" ] || fail "the unexecuted launch file $launch_file was left behind"
+  done
+  out=$(run_relaunch fm-control.sh relaunch --note 'Continue after the refused launch' 2>&1) || fail "$out"
+  prove_replacement
+  pass "hc smoke: relaunch refuses a launch line a shell in read took as data, and a retry then launches"
+
   relaunch_fixture "hcfinished-$$" /bin/sh -c 'exit 0'
   terminal_finished() { [ "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" = finished ]; }
   wait_for 10 terminal_finished || fail "the terminal did not prove it was finished"
@@ -307,6 +347,24 @@ if "$relaunch_supported"; then
   assert_equals "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" occupied \
     "finished terminal proof still sees surviving worker identity after rebinding"
   pass "hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout"
+
+  FIXTURE_POOL=1 relaunch_fixture "hcpool-$$" /bin/sh -c 'exit 0'
+  printf '%s\n' "$WT" > "$TMP_ROOT/treehouse.slot"
+  wait_for 10 terminal_finished || fail "the pooled terminal did not prove it was finished"
+  : > "$TMP_ROOT/treehouse.leased-elsewhere"
+  before=$(cat "$META")
+  if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
+    fail "relaunch rebound a pool slot leased to another holder"
+  fi
+  assert_contains "$out" "could not be leased durably" "relaunch names the lost slot lease"
+  assert_equals "$(cat "$META")" "$before" "a lost slot lease preserves the task record"
+  [ ! -e "$WT/launch-proof" ] || fail "a lost slot lease launched a new worker"
+  rm -f "$TMP_ROOT/treehouse.leased-elsewhere" "$TMP_ROOT/treehouse.log"
+  out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
+  grep -qx "lease 1 --lease-holder $ID" "$TMP_ROOT/treehouse.log" \
+    || fail "relaunch did not lease the slot durably: $(cat "$TMP_ROOT/treehouse.log" 2>/dev/null)"
+  prove_replacement "$(fm_meta_get "$META" hc_terminal)"
+  pass "hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took"
 
   keep_of() { fm_backend_hc_cli "$SES" get --json "$1" | jq -r '.keep // false'; }
   relaunch_fixture "hcplain-$$" /bin/sh -c 'exit 0'

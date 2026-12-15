@@ -574,6 +574,199 @@ PY
 
 }
 
+test_relaunch_accepts_only_posix_shells_and_keeps_reply_time() {
+  [ "$(uname -s)" = Linux ] || return 0
+  python3 - "$FM_TEST_ROOT/bin/fm-hc-relaunch.py" <<'PY' || fail "hc relaunch accepted a non-POSIX shell or sent input it could not confirm"
+import contextlib
+import io
+import json
+import os
+import runpy
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+probe = sys.argv[1]
+uid = os.geteuid()
+terminal, channel = 200, 5
+socket_path = "/fixture/core.sock"
+markers = b"HC_TERMINAL_ID=t1\0HC_TERMINAL_SOCKET=/fixture/core.sock\0"
+record = dict(address="t1", state="live", pid=terminal, foreground={"pid": terminal}, keep=False,
+              cols=80, rows=24, labels={"firstmate.task": "fm-test", "firstmate.home": "fixture"})
+frame = struct.Struct("<IBI")
+line = b"echo launched"
+
+
+def framed(number, result):
+    payload = json.dumps({"id": number, "result": result}).encode()
+    return frame.pack(0, 0, len(payload)) + payload
+
+
+def run(shell, *, submit=False, scan_seconds=0):
+    clock = [0.0]
+
+    def ps(cmd, **_):
+        # Each process scan costs scan_seconds of the helper's 15-second budget.
+        clock[0] += scan_seconds
+        return f"{uid} {os.getpid()} 1 S\n{uid} {terminal} 1 S\n".encode()
+
+    def read_proc(path):
+        if path == Path(f"/proc/{terminal}/environ"):
+            return markers
+        if path == Path(f"/proc/{terminal}/cmdline"):
+            return os.path.basename(shell).encode() + b"\0"
+        return b""
+
+    replies = json.dumps({"id": 1, "result": {"generation": 1}}).encode() + b"\n"
+    if submit:
+        replies += framed(2, record) + framed(3, {"terminal": record, "channel": channel})
+        replies += frame.pack(channel, 2, 0)
+    else:
+        replies += json.dumps({"id": 2, "result": record}).encode() + b"\n"
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.makefile.return_value = io.BytesIO(replies)
+    args = [probe, socket_path, "t1", "fixture", "test", "/fixture/test.inbox",
+            "submit" if submit else "probe", "", "0"]
+    stdout = io.StringIO()
+    with patch.object(sys, "argv", args), patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(line))), \
+         patch.object(subprocess, "check_output", side_effect=ps), patch.object(time, "monotonic", lambda: clock[0]), \
+         patch("socket.socket", return_value=client), patch.object(Path, "read_bytes", read_proc), \
+         patch.object(os, "getsid", side_effect=lambda pid: pid), patch.object(os, "getpgid", side_effect=lambda pid: pid), \
+         patch.object(os, "readlink", return_value=shell.encode()), \
+         contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+        runpy.run_path(probe, run_name="__main__")
+    sent = b"".join(call.args[0] for call in client.sendall.call_args_list)
+    return stdout.getvalue().strip(), frame.pack(channel, 0, 0)[:5] in sent and line in sent
+
+
+for shell in ("/bin/sh", "/usr/bin/bash", "/usr/bin/zsh"):
+    verdict = run(shell)[0]
+    if verdict != "idle":
+        raise SystemExit(f"POSIX shell {shell}: expected idle, got {verdict}")
+for shell in ("/bin/csh", "/usr/bin/tcsh", "/usr/bin/fish"):
+    verdict = run(shell)[0]
+    if verdict != "occupied":
+        raise SystemExit(f"non-POSIX shell {shell}: expected occupied, got {verdict}")
+
+verdict, sent = run("/bin/sh", submit=True)
+if (verdict, sent) != ("submitted", True):
+    raise SystemExit(f"timely submit: expected the line to be submitted, got {verdict} (sent={sent})")
+# Two scans of eight seconds leave less than the reply reserve of the budget.
+verdict, sent = run("/bin/sh", submit=True, scan_seconds=8)
+if (verdict, sent) != ("unreadable", False):
+    raise SystemExit(f"late submit: expected unreadable with no launch input, got {verdict} (sent={sent})")
+PY
+  pass "hc: relaunch accepts only POSIX shells and sends no launch line it lacks time to confirm"
+}
+
+test_relaunch_input_replaces_a_shell_draft() {
+  [ "$(uname -s)" = Linux ] || return 0
+  command -v bash >/dev/null 2>&1 || { echo "skip: bash not found"; return 0; }
+  local dir
+  dir=$(mktemp -d "$TMP_ROOT/draft.XXXXXX")
+  python3 - "$FM_TEST_ROOT/bin/fm-hc-relaunch.py" "$dir" "$(command -v bash)" <<'PY' || fail "hc relaunch input ran with a shell draft"
+# A fake core relays the attach channel into a real interactive Bash, so the
+# helper's own process checks and input bytes meet a real line editor.
+import json
+import os
+import pty
+import select
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+probe, scratch, bash = sys.argv[1:]
+sock_path = os.path.join(scratch, "core.sock")
+log = os.path.join(scratch, "ran")
+frame = struct.Struct("<IBI")
+pid, master = pty.fork()
+if pid == 0:
+    os.chdir(scratch)
+    os.execve(bash, ["bash", "-i"], {"PATH": os.environ["PATH"], "HOME": scratch, "INPUTRC": "/dev/null",
+                                     "TERM": "xterm", "PS1": "$ ", "HC_TERMINAL_ID": "t1",
+                                     "HC_TERMINAL_SOCKET": sock_path})
+
+
+def drain(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if select.select([master], [], [], 0.05)[0]:
+            try:
+                os.read(master, 65536)
+            except OSError:
+                return
+
+
+def wait_for(condition, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not condition():
+        drain(0.1)
+    return condition()
+
+
+record = dict(address="t1", state="live", pid=pid, foreground={"pid": pid}, keep=False, cols=80, rows=24,
+              labels={"firstmate.task": "fm-test", "firstmate.home": "fixture"})
+
+
+def serve(server):
+    conn, _ = server.accept()
+    stream = conn.makefile("rb")
+    stream.readline()
+    conn.sendall(json.dumps({"id": 1, "result": {"generation": 1}}).encode() + b"\n")
+    while True:
+        header = stream.read(frame.size)
+        if len(header) < frame.size:
+            return
+        channel, kind, size = frame.unpack(header)
+        payload = stream.read(size)
+        if channel == 7:
+            if kind == 2:
+                conn.sendall(frame.pack(7, 2, 0))
+                return
+            os.write(master, payload)
+            continue
+        request = json.loads(payload)
+        result = record if request["method"] == "terminal.get" else {"terminal": record, "channel": 7}
+        reply = json.dumps({"id": request["id"], "result": result}).encode()
+        conn.sendall(frame.pack(0, 0, len(reply)) + reply)
+
+
+try:
+    drain(1)
+    # The operator typed a draft and moved the cursor back to the line start.
+    os.write(master, b" ; echo draft >> ran\x01")
+    drain(0.5)
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(sock_path)
+    server.listen(1)
+    threading.Thread(target=serve, args=(server,), daemon=True).start()
+    result = subprocess.run(
+        [sys.executable, probe, sock_path, "t1", "fixture", "test", os.path.join(scratch, "test.inbox"),
+         "submit", "", "0"], input=b"echo launched >> ran", capture_output=True, timeout=30)
+    verdict = result.stdout.decode().strip()
+    if verdict != "submitted":
+        raise SystemExit(f"expected submitted, got {verdict}: {result.stderr.decode()}")
+    if not wait_for(lambda: os.path.exists(log)):
+        raise SystemExit("the submitted line never ran")
+    drain(0.5)
+    with open(log) as ran:
+        executed = ran.read()
+    if executed != "launched\n":
+        raise SystemExit(f"the shell ran {executed!r}, not only the launch line")
+finally:
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)
+PY
+  pass "hc: relaunch input replaces a Bash draft even with the cursor at the line start"
+}
+
 fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
@@ -594,4 +787,6 @@ fm_test_run \
   test_container_ensure_gates_binary_version_and_generation \
   test_send_text_submit_confirms_through_send_wait \
   test_send_delimiters_and_binary_socket_pins \
-  test_relaunch_scopes_unreadable_processes
+  test_relaunch_scopes_unreadable_processes \
+  test_relaunch_accepts_only_posix_shells_and_keeps_reply_time \
+  test_relaunch_input_replaces_a_shell_draft

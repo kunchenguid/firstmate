@@ -2186,6 +2186,35 @@ fm_treehouse_slot_owner_release() {  # <worktree> <task-id>
   rm -f "$marker" 2>/dev/null || true
 }
 
+# Durably lease a pool slot to <holder> in Treehouse's own state, which every
+# home sharing the pool reads, so a later `treehouse get` never hands the copy
+# out and prune never removes it, even after the endpoint shell dies.
+# bin/fm-teardown.sh's treehouse return releases it. A slot already leased to
+# <holder> counts, because treehouse lease refuses to take a lease again.
+# treehouse lease names a slot, resolved against the pool of the repository it
+# runs in, so a pool under a non-default root (<root>/.treehouse/<pool>) is
+# addressed through that root; the printed path is verified either way.
+# <budget...> is a command run before each treehouse call; it prints that
+# call's timeout in seconds or fails to stop. Fails unless <holder> holds it.
+fm_treehouse_slot_lease() {  # <project-dir> <worktree> <holder> <budget...>
+  local project=$1 worktree=$2 holder=$3 slot_path slot_dir pool slot owner leased secs
+  local -a root=()
+  shift 3
+  slot_path=$(CDPATH='' cd -- "$worktree" 2>/dev/null && pwd -P) || return 1
+  slot_dir=$(dirname "$slot_path")
+  slot=$(basename "$slot_dir")
+  pool=$(dirname "$slot_dir")
+  [ "$(basename "$(dirname "$pool")")" != .treehouse ] || root=(--root "$(dirname "$(dirname "$pool")")")
+  secs=$("$@") || return 1
+  owner=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json "${root[@]}") 2>/dev/null \
+    | jq -r --arg p "$slot_path" \
+      '[.[] | select(.status == "leased" and .path == $p) | .lease_holder] | first // empty' 2>/dev/null) || owner=
+  [ "$owner" != "$holder" ] || return 0
+  secs=$("$@") || return 1
+  leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$holder" "${root[@]}") 2>/dev/null) || return 1
+  [ "$(CDPATH='' cd -- "$leased" 2>/dev/null && pwd -P)" = "$slot_path" ]
+}
+
 fm_failure_episode_reset() {
   local state=$1 mode=${2:-acquire} lock current pid acquired=0 path
   lock="$state/.turnend-claude-blocks.lock"

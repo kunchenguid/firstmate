@@ -149,8 +149,10 @@ The check connects to the recorded core without starting it.
 The separate `exit` verb requires a recovery-grade classifier, so it refuses on hc.
 
 A live terminal can be reused only when it holds a proven idle shell already in the recorded worktree.
+Only a POSIX shell (`ash`, `bash`, `dash`, `ksh`, `mksh`, `sh`, or `zsh`) counts as idle, because the launch line is POSIX shell.
 If the recorded terminal is finished, the task gets a replacement terminal in the same core and worktree.
 For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
+It then leases the slot durably in Treehouse's own state, which every home sharing the pool honors, and a slot that another holder has leased blocks replacement.
 A retry can reuse an idle replacement terminal left by an earlier attempt.
 The terminal's retention mode must match the task record's `hc_keep`, and a replacement keeps the recorded mode regardless of `FM_HC_KEEP_TASKS`.
 Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
@@ -167,7 +169,10 @@ For a process under another user, relaunch blocks only if readable mount records
 On macOS, relaunch can proceed past unreadable environments outside the terminal's tree and session.
 An unavailable core, a missing terminal record, or mismatched labels still block relaunch.
 
-Relaunch clears the shell's input line and submits one raw launch line to bypass leftover terminal keyboard modes.
+Relaunch moves to the end of the shell's input line, clears it, and submits one raw launch line to bypass leftover terminal keyboard modes.
+Those keys clear the line in emacs editing mode and in a shell without line editing, but not in vi editing mode.
+Relaunch succeeds only once the shell runs that line, which removes the staged launch file as it is sourced.
+A line the shell does not run, such as one taken as data by a command waiting in `read`, fails relaunch with no worker started, and relaunch removes the staged file so a late run starts nothing.
 If submission cannot be confirmed, inspect the terminal named in the error before retrying.
 See the [relaunch verification record](verification/runtime-backends.md#relaunch) for real-core smoke and task-boundary regression results.
 
