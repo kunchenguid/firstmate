@@ -445,9 +445,7 @@ autoarm_commit_attended_alarm() {
     sleep 0.02
     i=$((i + 1))
   done
-  if fm_autoarm_ledger_read "$STATE" \
-    && [ "$FM_AUTOARM_GEN" = "$MY_GEN" ] \
-    && [ "$FM_AUTOARM_OWNER" = "${BASHPID:-$$}" ] \
+  if fm_autoarm_still_owner "$STATE" "$MY_GEN" \
     && [ -e "$FAILURE_NOTICE" ] \
     && [ ! -e "$FAILURE_ALARM" ] \
     && [ ! -e "$STATE/.afk" ]; then
@@ -603,10 +601,12 @@ trap 'handle_autoarm_signal INT' INT
 ARM_PID=
 CLOSED_ARM_PID=
 run_arm() {  # <output file, or empty for none>
+  local -a args=()
+  [ "$SESSION_START" -ne 1 ] || args=(--restart)
   if [ -n "$1" ]; then
-    FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" >"$1" 2>&1 &
+    FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" ${args[@]+"${args[@]}"} >"$1" 2>&1 &
   else
-    FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" >/dev/null 2>&1 &
+    FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" ${args[@]+"${args[@]}"} >/dev/null 2>&1 &
   fi
   ARM_PID=$!
   wait "$ARM_PID" || true

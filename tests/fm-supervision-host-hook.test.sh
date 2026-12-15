@@ -742,7 +742,7 @@ test_acknowledgement_between_arms_leaves_a_verified_replacement() {
   owner=$(cut -f1 "$home/state/.supervision-handoff-owner")
   arm=$(cut -f1 "$home/state/.supervision-host-left")
   watcher=$(cat "$home/state/.watch.lock/pid")
-  printf '%s\n' "$owner" >> "$home/orphan-pid"
+  record_orphan_pid "$home" "$owner"
   kill -STOP "$owner"
   printf 'working [at=%s]: another event\n' "$(date +%s)" >> "$home/state/other.status"
   wait_until 250 bash -c '! kill -0 "$1" 2>/dev/null' _ "$watcher" || { kill -CONT "$owner"; fail "ack between arms: the arm's watcher did not close"; }
@@ -885,7 +885,7 @@ test_restart_takeover_keeps_a_queued_wake_on_the_default_host() {
   wait_until 150 watcher_live "$home" || fail "restart default: the original host never armed"
   old_host=$(awk -F '\t' '$1 == "host" {print $2; exit}' "$home/state/.supervision-host")
   old_watcher=$(cat "$home/state/.watch.lock/pid")
-  printf '%s\n' "$old_host" >> "$home/orphan-pid"
+  record_orphan_pid "$home" "$old_host"
   kill -STOP "$old_host" || fail "restart default: could not pause the old host"
   FM_HOME="$home" bash -c '. "$1"; fm_wake_append check restart-default "check: restart-default queued before replacement"' _ "$ROOT/bin/fm-wake-lib.sh" \
     || fail "restart default: could not queue the wake"
@@ -907,7 +907,7 @@ test_cleanup_reaps_a_paused_predecessor() {
   home=$(make_primary_home restart-cleanup)
   bash -c 'trap "exit 0" TERM; printf ready > "$1/paused-ready"; while :; do sleep 0.1; done' _ "$home" &
   pid=$!
-  printf '%s\n' "$pid" >> "$home/orphan-pid"
+  record_orphan_pid "$home" "$pid"
   wait_until 100 test -s "$home/paused-ready" || fail "cleanup: predecessor did not start"
   kill -STOP "$pid" || fail "cleanup: predecessor could not be paused"
   wait_until 100 bash -c 'case "$(ps -o stat= -p "$1")" in *T*) exit 0 ;; *) exit 1 ;; esac' _ "$pid" \
@@ -918,7 +918,53 @@ test_cleanup_reaps_a_paused_predecessor() {
   pass "host+hook: teardown resumes and reaps a paused predecessor"
 }
 
+test_resume_plain_arm_resurfaces_an_undelivered_close() {
+  local home
+  home=$(make_primary_home restart-plain-closed)
+  : > "$home/config/supervision-host-off"
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+    PATH="$home/fakebin:$PATH" "$FAKE_CLAUDE" -c '
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+      printf "%s\n" "$$" >> "$FM_HOME/claude-pids"
+      printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/old.out" 2> "$FM_HOME/old.err"
+      printf "%s\n" "$?" > "$FM_HOME/old.rc"
+      while [ ! -e "$FM_HOME/restart.go" ]; do sleep 0.1; done
+      printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start > "$FM_HOME/hook.out" 2> "$FM_HOME/hook.err"
+      printf "%s\n" "$?" > "$FM_HOME/hook.rc"
+    ' 2>> "$home/claude.err" &
+  wait_until 150 watcher_live "$home" || fail "plain resume: original watcher never armed"
+  append_status "$home" 'unhandled before resume' needs-decision
+  wait_until_deadline 60 test -s "$home/old.rc" || fail "plain resume: original hook never closed"
+  expect_code 2 "$(cat "$home/old.rc")" "plain resume: original hook must have an undelivered rewake"
+  wait_until 150 watcher_live "$home" || fail "plain resume: original hook left no handling successor"
+  assert_grep 'demo.status' "$home/state/.wake-queue" "plain resume: original close was not durable"
+  : > "$home/restart.go"
+  wait_until_deadline 60 hook_exited "$home" || fail "plain resume: replacement attached past the unhandled close"
+  assert_rewoke_main "$home" "plain resume"
+  assert_grep 'check: rearm-resurface' "$home/hook.err" "plain resume: replacement did not resurface the unacknowledged close"
+  assert_grep 'demo.status' "$home/state/.wake-queue" "plain resume: takeover discarded the original wake"
+  stop_home_processes "$home"
+  pass "host+hook: plain-arm resume resurfaces a close left behind by the old image"
+}
+
+test_cleanup_rejects_a_reused_or_identityless_pid() {
+  local home pid
+  home=$(make_primary_home restart-cleanup-reused)
+  bash -c 'trap "exit 0" TERM; while :; do sleep 0.1; done' &
+  pid=$!
+  printf '%s\twrong-process-identity\n%s\n' "$pid" "$pid" > "$home/orphan-pid"
+  stop_home_processes "$home"
+  kill -0 "$pid" 2>/dev/null || fail "cleanup: signaled a process without a matching identity"
+  [ ! -s "$home/orphan-pid" ] || fail "cleanup: did not retire stale records"
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null || true
+  stop_home_processes "$home"
+  pass "host+hook: cleanup rejects reused and identityless pids and retires their records"
+}
+
 fm_test_run \
+  test_resume_plain_arm_resurfaces_an_undelivered_close \
+  test_cleanup_rejects_a_reused_or_identityless_pid \
   test_cleanup_reaps_a_paused_predecessor \
   test_restart_takeover_keeps_a_queued_wake_on_the_default_host \
   test_main_only_close_after_handled_turn_restores_inherited_handling \

@@ -2489,6 +2489,7 @@ fm_autoarm_midturn_healthy() {  # <state-dir> [grace]
   [ -e "$state/.claude-autoarm-failure-alarmed" ] && return 1
   fm_autoarm_ledger_read "$state" || return 1
   [ "$FM_AUTOARM_OUTCOME" = rewake ] || return 1
+  [ "$FM_AUTOARM_SESSION_OPEN" = "$(fm_autoarm_session_open_mark "$state")" ] || return 1
   lock_pid=$(sed -n '1p' "$state/.lock" 2>/dev/null || true)
   [ -n "$FM_AUTOARM_SESSION" ] && [ "$FM_AUTOARM_SESSION" = "$lock_pid" ] || return 1
   _fm_wake_require_session_lock
@@ -2515,14 +2516,18 @@ fm_autoarm_session_open_mark() {  # <state-dir>
 }
 
 fm_autoarm_mark_session_open() {  # <state-dir>
-  local state=$1 pid tmp
+  local state=$1 pid tmp lock
+  lock="$state/.claude-autoarm.lock"
+  fm_lock_acquire_wait_max "$lock" 5 || return 1
   pid=${BASHPID:-$$}
   tmp="$state/.claude-autoarm-session-open.tmp.$pid"
   if ! printf '%s-%s\n' "$(date +%s)" "$pid" > "$tmp" 2>/dev/null \
     || ! mv -f "$tmp" "$state/.claude-autoarm-session-open" 2>/dev/null; then
     rm -f "$tmp" 2>/dev/null || true
+    fm_lock_release "$lock"
     return 1
   fi
+  fm_lock_release "$lock"
 }
 
 # Match an interrupted episode to the current lock's process identity AND
@@ -2570,7 +2575,7 @@ fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
   lock_pid=$(sed -n '1p' "$state/.lock" 2>/dev/null || true)
   lock_identity=$(fm_session_pid_identity "$lock_pid" 2>/dev/null || true)
   [ -n "$lock_identity" ] || session_id=
-  fm_lock_try_acquire "$lock" || return 1
+  fm_lock_acquire_wait_max "$lock" 5 || return 1
   if [ "$session_open" != "$(fm_autoarm_session_open_mark "$state")" ]; then
     fm_lock_release "$lock"
     return 1
@@ -2652,7 +2657,8 @@ _fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] 
   epoch="$state/.claude-autoarm-epoch"
   pid=${BASHPID:-$$}
   if ! fm_autoarm_ledger_read "$state" \
-    || [ "$FM_AUTOARM_GEN" != "$gen" ] || [ "$FM_AUTOARM_OWNER" != "$pid" ]; then
+    || [ "$FM_AUTOARM_GEN" != "$gen" ] || [ "$FM_AUTOARM_OWNER" != "$pid" ] \
+    || [ "$FM_AUTOARM_SESSION_OPEN" != "$(fm_autoarm_session_open_mark "$state")" ]; then
     return 2
   fi
   identity=$FM_AUTOARM_IDENTITY
@@ -2666,6 +2672,7 @@ _fm_autoarm_write_owned_locked() {  # <state-dir> <gen> <outcome> [marker-file] 
       [ -z "$session" ] || printf ' session_pid=%s' "$session"
       [ -z "$recovery" ] || printf ' recovery_generation=%s' "$recovery"
       [ -z "$FM_AUTOARM_CLAUDE_SESSION" ] || printf ' claude_session=%s' "$FM_AUTOARM_CLAUDE_SESSION"
+      [ -z "$FM_AUTOARM_SESSION_OPEN" ] || printf ' session_open=%s' "$FM_AUTOARM_SESSION_OPEN"
       printf '\n'
       [ -z "$identity" ] || printf '%s\n' "$identity"
     } > "$tmp" 2>/dev/null || ! mv -f "$tmp" "$epoch" 2>/dev/null; then
@@ -2685,7 +2692,8 @@ fm_autoarm_still_owner() {  # <state-dir> <gen>
   local state=$1 gen=$2 pid
   pid=${BASHPID:-$$}
   fm_autoarm_ledger_read "$state" || return 1
-  [ "$FM_AUTOARM_GEN" = "$gen" ] && [ "$FM_AUTOARM_OWNER" = "$pid" ]
+  [ "$FM_AUTOARM_GEN" = "$gen" ] && [ "$FM_AUTOARM_OWNER" = "$pid" ] \
+    && [ "$FM_AUTOARM_SESSION_OPEN" = "$(fm_autoarm_session_open_mark "$state")" ]
 }
 
 fm_autoarm_reset_owned() {  # <state-dir> <gen>
@@ -2694,7 +2702,8 @@ fm_autoarm_reset_owned() {  # <state-dir> <gen>
   pid=${BASHPID:-$$}
   fm_lock_try_acquire "$lock" || return 2
   if ! fm_autoarm_ledger_read "$state" \
-    || [ "$FM_AUTOARM_GEN" != "$gen" ] || [ "$FM_AUTOARM_OWNER" != "$pid" ]; then
+    || [ "$FM_AUTOARM_GEN" != "$gen" ] || [ "$FM_AUTOARM_OWNER" != "$pid" ] \
+    || [ "$FM_AUTOARM_SESSION_OPEN" != "$(fm_autoarm_session_open_mark "$state")" ]; then
     fm_lock_release "$lock"
     return 2
   fi
