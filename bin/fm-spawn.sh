@@ -5220,10 +5220,14 @@ if [ "$RELAUNCH" -eq 1 ]; then
       exit 1
     fi
     SPAWN_TREEHOUSE_PROJECT_LOCK_HELD=1
-    fm_treehouse_slot_owner_state "$WT" "$ID"
-    SLOT_CLAIM_HOME=$(CDPATH='' cd -P -- "$FM_TREEHOUSE_SLOT_OWNER_HOME" 2>/dev/null && pwd -P) || SLOT_CLAIM_HOME=
-    SLOT_THIS_HOME=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || SLOT_THIS_HOME=
-    if [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ] || [ -z "$SLOT_CLAIM_HOME" ] || [ "$SLOT_CLAIM_HOME" != "$SLOT_THIS_HOME" ]; then
+    relaunch_slot_claim_is_mine() {
+      local claim_home this_home
+      fm_treehouse_slot_owner_state "$WT" "$ID"
+      claim_home=$(CDPATH='' cd -P -- "$FM_TREEHOUSE_SLOT_OWNER_HOME" 2>/dev/null && pwd -P) || claim_home=
+      this_home=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || this_home=
+      [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ] && [ -n "$claim_home" ] && [ "$claim_home" = "$this_home" ]
+    }
+    if ! relaunch_slot_claim_is_mine; then
       echo "error: task $ID's recorded Treehouse slot no longer has a verifiable claim for this task and home (owner: $FM_TREEHOUSE_SLOT_OWNER${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch" >&2
       exit 1
     fi
@@ -5238,9 +5242,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
       echo "error: task $ID's recorded Treehouse slot $WT could not be leased durably to it; another holder may have taken it; refusing to relaunch" >&2
       exit 1
     fi
-    fm_treehouse_slot_owner_state "$WT" "$ID"
-    if [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ]; then
-      echo "error: task $ID's recorded Treehouse slot $WT was claimed by another task while it was being leased (owner: $FM_TREEHOUSE_SLOT_OWNER); refusing to relaunch. The lease stays held; check the slot's claim and contents before anyone releases it" >&2
+    if ! relaunch_slot_claim_is_mine; then
+      echo "error: task $ID's recorded Treehouse slot $WT was claimed by another task or home while it was being leased (owner: $FM_TREEHOUSE_SLOT_OWNER${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch. The lease stays held; check the slot's claim and contents before anyone releases it" >&2
       exit 1
     fi
   fi

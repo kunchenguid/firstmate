@@ -108,6 +108,9 @@ case "\$1" in
       rm -f '$TMP_ROOT/treehouse.race'
       : > '$TMP_ROOT/treehouse.procs'
     fi
+    if [ -e '$TMP_ROOT/treehouse.rehome' ]; then
+      printf 'task=%s\nhome=%s\n' "\$4" '$TMP_ROOT/other-home' > "\$(dirname "\$slot")/.fm-slot-owner"
+    fi
     printf 'leased:%s\n' "\$4" > '$TMP_ROOT/treehouse.state'
     echo "\$slot" ;;
   *) exit 1 ;;
@@ -436,6 +439,17 @@ if "$relaunch_supported"; then
   assert_equals "$(cat "$META")" "$before" "an unverified process scan preserves the task record"
   [ ! -e "$WT/launch-proof" ] || fail "an unverified process scan launched a new worker"
   rm -f "$TMP_ROOT/treehouse.scanwarn" "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
+  claim_file="$(dirname "$WT")/.fm-slot-owner"
+  claim_before=$(cat "$claim_file")
+  : > "$TMP_ROOT/treehouse.rehome"
+  if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
+    fail "relaunch rebound a slot claimed for the same task by another home during the lease"
+  fi
+  assert_contains "$out" "claimed by another task or home" "a claim moved to another home during the lease is refused"
+  assert_equals "$(cat "$META")" "$before" "a claim moved to another home preserves the task record"
+  [ ! -e "$WT/launch-proof" ] || fail "a claim moved to another home launched a new worker"
+  rm -f "$TMP_ROOT/treehouse.rehome" "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
+  printf '%s\n' "$claim_before" > "$claim_file"
   out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
   assert_equals "$(cat "$TMP_ROOT/treehouse.state")" "leased:$ID" "relaunch left the slot leased to the task in Treehouse state"
   prove_replacement "$(fm_meta_get "$META" hc_terminal)"
