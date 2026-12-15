@@ -186,7 +186,32 @@ test_own_recorded_worktree_is_accepted() {
   pass "the task's own recorded worktree is accepted"
 }
 
+# A T3 sibling keeps its thread id in t3_thread_id= (window= holds the
+# supervisor window), so liveness must be probed on the thread id.
+test_sibling_owner_probes_the_backend_endpoint() {
+  local dir fn calls
+  dir="$TMP_ROOT/endpoint-probe"
+  mkdir -p "$dir/state" "$dir/wt"
+  fm_write_meta "$dir/state/t3-sibling.meta" \
+    "backend=t3code" "window=firstmate:supervisor" "t3_thread_id=thread-abc" \
+    "worktree=$dir/wt" "kind=ship"
+  fn=$(sed -n '/^spawn_worktree_sibling_owner() {/,/^}/p' "$SPAWN")
+  calls=$(
+    # shellcheck source=bin/fm-backend.sh
+    . "$ROOT/bin/fm-backend.sh"
+    real_path_or_raw() { printf '%s' "$1"; }
+    fm_backend_agent_alive() { printf '%s %s\n' "$1" "$2" >> "$dir/probes"; printf alive; }
+    eval "$fn"
+    STATE="$dir/state" ID=new-task
+    spawn_worktree_sibling_owner "$dir/wt"
+  ) || fail "a live T3 sibling did not read as owning its worktree"
+  assert_contains "$calls" "task t3-sibling" "the T3 sibling was not named as owner"
+  assert_grep "t3code thread-abc" "$dir/probes" "liveness was not probed on the T3 thread id"
+  pass "sibling ownership probes the backend's real endpoint, not window="
+}
+
 test_sibling_task_worktree_is_refused
+test_sibling_owner_probes_the_backend_endpoint
 test_stale_task_record_does_not_veto
 test_fresh_worktree_is_accepted
 test_own_recorded_worktree_is_accepted

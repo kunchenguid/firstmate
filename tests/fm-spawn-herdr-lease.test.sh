@@ -295,6 +295,35 @@ test_abort_keeps_the_lease_while_the_pane_is_present() {
   pass "an abort whose pane is still present keeps the lease and names it"
 }
 
+# A live sibling task holding the leased copy refuses the spawn, and the abort
+# must leave that copy leased: the sibling owns it, so the lease is never
+# returned from under it even when the new pane closes and the copy is clean.
+test_live_sibling_copy_is_never_returned() {
+  local id=lease-live-sibling dir out status
+  dir=$(make_lease_case "$id" polytoken)
+  : > "$dir/fake/session-lockable"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"#{pane_current_command}"*) printf 'claude\n' ;;
+  *"#{pane_current_path}"*) printf '%s\n' "${FM_FAKE_SLOT:-}" ;;
+  *) case "${1:-}" in list-windows) printf 'fm-other-sibling\n' ;; esac ;;
+esac
+exit 0
+SH
+  chmod +x "$dir/fakebin/tmux"
+  fm_write_meta "$dir/home/state/other-sibling.meta" \
+    "window=firstmate:fm-other-sibling" \
+    "worktree=$dir/slot" \
+    "kind=ship" "harness=codex" "mode=no-mistakes" "yolo=off"
+  out=$(TMUX="fake,1,0" run_lease_spawn "$dir" "$id" --model zai/glm-5.3-flash --effort low)
+  status=$?
+  [ "$status" -ne 0 ] || fail "spawn launched into a copy held by a live sibling"$'\n'"$out"
+  assert_contains "$out" "held by a live sibling task" "the refusal did not name the live sibling"$'\n'"$out"
+  [ ! -e "$dir/fake/returned" ] || fail "the refusal returned a lease the live sibling holds"$'\n'"$out"
+  pass "a refusal for a live sibling's copy never returns that lease"
+}
+
 test_delayed_worktree_entry() {
   local id=lease-delayed-cd dir out status
   dir=$(make_lease_case "$id")
@@ -522,6 +551,7 @@ test_exact_recovery_during_sibling_allocation
 test_default_exact_recovery_refuses_contention
 test_opt_in_exact_recoveries_wait_and_replace_own_husks
 
+test_live_sibling_copy_is_never_returned
 test_delayed_worktree_entry
 test_dropped_worktree_entry
 test_never_moving_worktree_entry

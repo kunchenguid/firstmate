@@ -4913,10 +4913,12 @@ spawn_worktree_sibling_owner() { # <wt-real>
     while IFS= read -r raw || [ -n "$raw" ]; do
       owner=$(real_path_or_raw "${raw#*=}")
       [ "$wt" = "$owner" ] || continue
-      target=$(grep '^window=' "$meta" 2>/dev/null | cut -d= -f2- | head -n 1)
+      # The backend's real endpoint, not window=: a T3 record keeps its thread id
+      # in t3_thread_id= and an Orca record its terminal handle in terminal=.
+      target=$(fm_backend_target_of_meta "$meta")
       [ -n "$target" ] || continue
-      backend=$(grep '^backend=' "$meta" 2>/dev/null | cut -d= -f2- | head -n 1)
-      state=$(fm_backend_agent_alive "${backend:-tmux}" "$target" 2>/dev/null || true)
+      backend=$(fm_backend_of_meta "$meta")
+      state=$(fm_backend_agent_alive "$backend" "$target" 2>/dev/null || true)
       if [ "$state" = alive ]; then
         printf 'task %s (recorded in state/%s.meta)' "$base" "$base"
         return 0
@@ -4931,8 +4933,10 @@ validate_spawn_worktree() { # <source> <inspect-target>
   wt_real=$(cd "$WT" 2>/dev/null && pwd -P) || wt_real=
   if [ -n "$wt_real" ] && owner=$(spawn_worktree_sibling_owner "$wt_real"); then
     # The live sibling owns this worktree and its terminal, so the abort trap
-    # must not close or remove either (Orca removes with --force).
+    # must not close or remove either (Orca removes with --force), and a Herdr
+    # lease on that copy must not be returned from under it.
     ORCA_ABORT_CLEANUP=0
+    HERDR_LEASED=0
     echo "error: $source yielded $owner (resolved '$WT'); refusing to launch into a worktree held by a live sibling task; it belongs to that task, so do not return or remove it" >&2
     exit 1
   fi
