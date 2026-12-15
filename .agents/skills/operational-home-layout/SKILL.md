@@ -99,6 +99,7 @@ data/                personal fleet records; LOCAL, gitignored as a whole
   pipeline-spend.jsonl  optional per-task no-mistakes pipeline spend, written only when config/pipeline-spend is present; bin/fm-pipeline-spend.sh owns the schema
   orders/            durable captain orders and holds, their event log, and the sweep lock; bin/fm-order.sh owns the lifecycle
   handoff-ack-<nonce>.json  a handoff successor's acknowledgement written by bin/fm-handoff-ack.sh; bin/fm-handoff-lib.sh owns the schema
+  handoff-late/<nonce>.txt  the saved last screen lines of a late handoff successor, read before bin/fm-handoff-reconcile.sh ended its terminal; owner-only evidence, beside the successor's recorded pid, that the terminal belonged to that refused attempt
   ledger-intake.tsv  append-only record of where each mission-ledger item came from, never task state; bin/fm-ledger.sh owns the row format
   failure-classes/<key>.jsonl  append-only failure-class records from refuted claims, one file per class, shared by every task; docs/claim-ledger.md owns the schema
 projects/            cloned repos; gitignored; read-only except under hard rule 1's concrete captain-approved project operation exception
@@ -168,6 +169,8 @@ state/               runtime records and signals; gitignored
   pr-health.json     the health monitor's fm-pr-health.v1 record: per-PR fingerprints of the conditions already reported and the task branch-to-PR lookup cache, replaced by rename under .pr-health.lock; bin/fm-pr-health.sh owns the format
   ready-depth.check.sh  generated mission-ledger ready-depth poll shim and its .check-trust binding; present only after bin/fm-ledger.sh arm; its records .ready-depth-slot (the last evaluated check time) and .ready-depth-error (the last reported failure) keep one check time or one failure from being reported on every poll (docs/configuration.md "Mission ledger")
   ledger-claims/     opt-in dispatch claim receipts (<id>.json), including saved launch endpoint identity; released/ retains retired tokens after guarded supervisor release; never a second backlog and not cleared at teardown, serialized under .ledger-claim.lock (bin/fm-ledger.sh)
+  reset-audit.tsv reset-audit-staged.json reset-audit-pending/ reset-audit.check.sh  the reset audit's bounded PASS or FAIL rows, the snapshot staged for the next handoff, the resets waiting for their settle time (unreadable ones kept under unreadable/), and the generated sweep poll shim with its .check-trust binding; bin/fm-reset-audit.sh owns them
+  handoff-reconcile.tsv  one row per late handoff successor that bin/fm-handoff-reconcile.sh ended, found already gone, or left open; that script owns the format and the .handoff-reconcile.lock that serializes it
   pending-replies/   parent-owned secondmate pending-reply records (correlation id, delivery vs reply, recovery, escalation); fm-pending-reply-lib.sh
   t3code-sends/      T3 send request-id retention and accepted delivery outcomes; docs/t3code-backend.md "Current lifecycle and safety" owns the window and files
   procevent/         registered process-to-event sources, one private record per canonical source id; written only by bin/fm-procevent.sh, and their presence alone keeps supervision required (`process-event-sources` skill)

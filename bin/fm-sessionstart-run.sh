@@ -167,18 +167,29 @@ record_context_epoch() {
   return 0
 }
 
-# True when the registered automatic away check is the only thing that makes
-# fm_supervision_status report supervision as needed.
-supervision_needed_only_for_auto_away() {
-  [ "$FM_SUP_CHECKS" -eq 1 ] && [ -e "$STATE/auto-away.check.sh" ] && [ -e "$STATE/auto-away.check-trust" ] \
-    && [ "$FM_SUP_IN_FLIGHT" -eq 0 ] && [ "$FM_SUP_SOURCES" -eq 0 ] && [ ! -f "$STATE/x-watch.check.sh" ] \
-    && ! fm_sup_open_goal "$STATE"
+# True when only self-waking checks (the automatic away check and the reset
+# audit sweep check) make fm_supervision_status report supervision as needed.
+# Neither is open work to resume: their own wakes start turns when needed.
+supervision_needed_only_for_self_waking_checks() {
+  local self_waking=0
+  [ "$FM_SUP_IN_FLIGHT" -eq 0 ] && [ "$FM_SUP_SOURCES" -eq 0 ] && [ ! -f "$STATE/x-watch.check.sh" ] \
+    && ! fm_sup_open_goal "$STATE" || return 1
+  if [ -e "$STATE/auto-away.check.sh" ] && [ -e "$STATE/auto-away.check-trust" ]; then
+    self_waking=$((self_waking + 1))
+  fi
+  if [ -f "$STATE/reset-audit.check.sh" ] && [ ! -L "$STATE/reset-audit.check.sh" ] \
+    && [ -e "$STATE/reset-audit.check-trust" ] \
+    && sed -n 2p "$STATE/reset-audit.check.sh" 2>/dev/null | grep -qxF -- '# fm-reset-audit: reset audit sweep check'; then
+    self_waking=$((self_waking + 1))
+  fi
+  [ "$self_waking" -gt 0 ] && [ "$FM_SUP_CHECKS" -eq "$self_waking" ]
 }
 
 # Open supervision work the resumed session must pick up: needed supervision,
-# a pending wake row, or an open captain order. The automatic away check
-# (bin/fm-auto-away.sh) is armed at every session start and keeps supervision
-# needed, but on its own it is no work to resume: its own wakes start turns.
+# a pending wake row, or an open captain order. Self-waking checks
+# (bin/fm-auto-away.sh, armed at every session start, and bin/fm-reset-audit.sh,
+# armed for a pending reset or late handoff successor) keep supervision needed,
+# but on their own they are no work to resume: their own wakes start turns.
 resume_work_open() {
   local data order
   # shellcheck source=bin/fm-supervision-lib.sh
@@ -186,7 +197,7 @@ resume_work_open() {
   fm_supervision_status "$STATE"
   [ "$FM_SUP_QUEUE_PENDING" = true ] && return 0
   if [ "$FM_SUP_NEEDED" = true ]; then
-    supervision_needed_only_for_auto_away || return 0
+    supervision_needed_only_for_self_waking_checks || return 0
   fi
   data=${FM_DATA_OVERRIDE:-$FM_HOME/data}
   for order in "$data"/orders/pending/*.order "$data"/orders/acked/*.order; do
@@ -252,6 +263,13 @@ case "$SOURCE" in
     exec "$SCRIPT_DIR/fm-sessionstart-nudge.sh"
     ;;
   clear|compact)
+    # A compaction of the session that holds the helm is a reset: record it
+    # for the reset audit before this session acts (bin/fm-reset-audit.sh).
+    # It never fails the session open, and its snapshot is time-bounded.
+    if [ "$SOURCE" = compact ] && fm_session_lock_owned_by_self "$STATE"; then
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-reset-audit.sh" \
+        begin --kind compaction >/dev/null 2>&1 || true
+    fi
     if session_start_completed; then
       record_context_epoch
       RECORDED_EPOCH_SUM=$(cksum < "$STATE/.context-epoch" 2>/dev/null || true)
