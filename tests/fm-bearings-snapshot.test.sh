@@ -2784,6 +2784,11 @@ EOF
     (.decisions_open | any(.id == "blocker-mate/q-blocked" and (.summary_full | contains($blocked))))
       and (.decisions_open | any(.id == "blocker-mate/q-blocked" and (.summary | contains($blocked) | not)))
   ' >/dev/null || fail "the blocked hold lost its exact blocker id in whole text: $json"
+  json=$(FM_SNAPSHOT_SECONDMATE_DECISIONS=1 run "$home" "$fakebin" --json --fields gate-text)
+  printf '%s' "$json" | jq -e --arg blocked "$blocked_id" '
+    (.gates | any(.id == "q-blocked" and .owner == "blocker-mate"
+      and (.reason_full | contains($blocked)) and (.reason_full | contains("choose blocked route"))))
+  ' >/dev/null || fail "the blocked gate lost its exact blocker id or hold reason in reason_full: $json"
   pass "exact blocker ids survive only for blocked holds; other queued rows stay capped"
 }
 

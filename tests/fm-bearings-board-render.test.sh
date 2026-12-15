@@ -298,7 +298,8 @@ EOF
 
 test_full_snapshot_question_reaches_the_rendered_decision
 LONG_TITLE="Make the 'Already packed with serial' pack-screen warning readable on the smallest handheld scanner we support"
-LONG_REASON="Queued, nothing blocking, waiting on the scanner vendor to confirm which firmware ships next quarter"
+LONG_REASON="Queued, nothing blocking, waiting on the scanner vendor to confirm which firmware ships next quarter and whether the pack-screen warning fits the smallest handheld, then waiting on the regional rollout review and the warehouse floor trial before anyone schedules the release"
+LONG_OWNER="regional rollout review board with the warehouse floor trial group and the vendor liaison and the handheld scanner support rotation and the release schedule committee"
 long_charted() {
   jq -cn --arg title "$LONG_TITLE" --arg reason "$LONG_REASON" '[
     {id:"long-gate",repo:"packsmith-app",title:$title,reason:$reason,dispatchable:true},
@@ -307,14 +308,14 @@ long_charted() {
 }
 
 long_underway() {
-  jq -cn --arg name "$LONG_TITLE" '[
+  jq -cn --arg name "$LONG_TITLE" --arg doing "$LONG_REASON" '[
     {id:"long-ship",repo:"packsmith-app",name:$name,kind:"ship",state:"working",
-     doing:"Queued, nothing blocking, waiting on the scanner vendor review round two"}
+     doing:$doing}
   ]'
 }
 long_landed() {
-  jq -cn --arg what "Landed: $LONG_TITLE" '[
-    {id:"long-landed",repo:"packsmith-app",what:$what,owner:"(main)",
+  jq -cn --arg what "Landed: $LONG_TITLE" --arg owner "$LONG_OWNER" '[
+    {id:"long-landed",repo:"packsmith-app",what:$what,owner:$owner,
      pr_url:"https://github.com/example/packsmith-app/pull/12"}
   ]'
 }
@@ -383,8 +384,8 @@ test_a_long_rows_wrap_instead_of_clipping_in_a_browser() {
     printf '%s' "$measured" | jq -e '
       (.rows | length) == 4
         and all(.rows[]; (.title.clipped | not))
-        and all(.rows[] | select(.section == "bb-charted"); (.sub.clipped | not))
-        and (if $vw > 640 then all(.rows[] | select(.section != "bb-charted"); .sub.height < (.sub.lineHeight * 1.5)) else true end)
+        and all(.rows[] | select(.section == "bb-charted"); (.sub.clipped | not) and .sub.height > (.sub.lineHeight * 1.5))
+        and (if $vw > 640 then all(.rows[] | select(.section != "bb-charted"); .sub.clipped and .sub.height < (.sub.lineHeight * 1.5)) else true end)
         and all(.rows[]; .title.height > (.title.lineHeight * 1.5))
         and all(.rows[]; .right <= $vw) and .pageWidth <= .viewport
     ' --argjson vw "$width" >/dev/null \
