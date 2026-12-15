@@ -1793,7 +1793,7 @@ fi
 . "$FM_HOME/bin/fm-wake-lib.sh"
 fm_pid_identity "$$" > "$FM_HOME/state/identity-after"
 printf '%s\n' '{"session_id":"sess-restart","hook_event_name":"SessionStart","source":"resume"}' \
-  | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/sessionstart-out" 2>&1
+  | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start > "$FM_HOME/state/sessionstart-out" 2>&1
 printf '%s\n' "$?" > "$FM_HOME/state/sessionstart-rc"
 printf '%s\n' '{"session_id":"sess-restart","hook_event_name":"Stop","stop_hook_active":false}' \
   | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/replacement-out" 2>&1 &
@@ -1832,6 +1832,58 @@ SH
   [ "$(epoch_field "$dir" owner_pid)" != "$orphan_pid" ] || fail "the pre-restart hook still owns the ledger"
   ! grep -q 'firstmate watcher wake' "$dir/state/orphan-out" || fail "the superseded pre-restart hook still delivered a banner: $(cat "$dir/state/orphan-out")"
   pass "auto-arm: after an in-place /restart the first Stop supersedes the pre-restart claim and delivers the wake"
+}
+
+test_resume_registration_marks_only_eligible_claude() {
+  local dir cmd mode out status
+  dir=$(make_primary_dir "$TMP_ROOT/resume-registration")
+  cmd=$(jq -r '.hooks.SessionStart[] | select(.matcher == "resume") | .hooks[].command' "$ROOT/.claude/settings.json")
+  [ -n "$cmd" ] || fail "resume must have a SessionStart registration"
+  mkdir -p "$dir/no-jq"
+  printf '#!/usr/bin/env bash\nexit 127\n' > "$dir/no-jq/jq"
+  chmod +x "$dir/no-jq/jq"
+  for mode in native no-jq; do
+    rm -f "$dir/state/.claude-autoarm-session-open"
+    out=$(FM_HOME="$dir" CLAUDE_PROJECT_DIR="$dir" "$FAKE_CLAUDE" -c '
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+      if [ "$2" = no-jq ]; then export PATH="$FM_HOME/no-jq:$PATH"; fi
+      printf "%s\n" "{}" | GROK_HOOK_EVENT=session_start bash -c "$1"
+      [ ! -e "$FM_HOME/state/.claude-autoarm-session-open" ] || exit 90
+      printf "%s\n" "{}" | bash -c "$1"
+    ' _ "$cmd" "$mode" 2>&1); status=$?
+    expect_code 0 "$status" "the resume registration must remain bounded and exclude Grok ($mode): $out"
+    [ -s "$dir/state/.claude-autoarm-session-open" ] || fail "Claude resume did not write the mark ($mode)"
+    [ -z "$out" ] || fail "the resume registration must stay silent: $out"
+    [ ! -e "$dir/state/.claude-autoarm-epoch" ] || fail "resume claimed a Stop generation"
+  done
+  pass "auto-arm: resume registration marks Claude with or without jq and excludes Grok"
+}
+
+test_delayed_pre_restart_claim_cannot_adopt_new_mark() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/delayed-restart-claim")
+  out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    . "$FM_HOME/bin/fm-wake-lib.sh"
+    fm_autoarm_mark_session_open "$FM_HOME/state" || exit 90
+    old_mark=$(fm_autoarm_session_open_mark "$FM_HOME/state")
+    ( fm_autoarm_mark_session_open "$FM_HOME/state" ) || exit 91
+    new_mark=$(fm_autoarm_session_open_mark "$FM_HOME/state")
+    [ "$old_mark" != "$new_mark" ] || exit 92
+    fm_autoarm_claim_next "$FM_HOME/state" 300 sess-restart "$old_mark"
+    [ "$?" -eq 1 ] || exit 93
+    [ ! -e "$FM_HOME/state/.claude-autoarm-epoch" ] || exit 94
+    fm_autoarm_claim_next "$FM_HOME/state" 300 sess-restart "$new_mark" || exit 95
+    fm_autoarm_claim_open "$FM_HOME/state" 300 sess-restart "$new_mark" || exit 96
+    fm_autoarm_claim_open "$FM_HOME/state" 300 sess-restart "$old_mark"
+    [ "$?" -eq 1 ] || exit 97
+    fm_autoarm_claim_next "$FM_HOME/state" 300 sess-restart "$old_mark"
+    [ "$?" -eq 1 ] || exit 98
+    fm_autoarm_ledger_read "$FM_HOME/state" || exit 99
+    [ "$FM_AUTOARM_GEN" = 1 ] && [ "$FM_AUTOARM_SESSION_OPEN" = "$new_mark" ]
+  ' 2>&1); status=$?
+  expect_code 0 "$status" "a delayed pre-restart claimant must neither adopt nor replace the new image claim: $out"
+  pass "auto-arm: delayed pre-restart claim cannot adopt the replacement mark"
 }
 
 # A background session whose bridge is recycled mid-cycle loses the contiguous
@@ -2556,6 +2608,8 @@ test_stuck_generation_claim_is_superseded_and_rearms
 test_orphaned_claim_from_dead_session_is_superseded_by_replacement
 test_resumed_same_id_session_supersedes_the_orphan
 test_restart_in_place_supersedes_the_pre_restart_claim
+test_resume_registration_marks_only_eligible_claude
+test_delayed_pre_restart_claim_cannot_adopt_new_mark
 test_claim_without_numeric_session_lock_is_not_open
 test_recycled_bridge_claim_stays_open_on_session_id_match
 test_identityless_ledger_never_defers

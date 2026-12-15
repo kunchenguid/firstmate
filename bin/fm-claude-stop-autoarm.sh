@@ -159,7 +159,7 @@ set -u
 
 usage() {
   cat <<'EOF'
-Usage: fm-claude-stop-autoarm.sh
+Usage: fm-claude-stop-autoarm.sh [--session-start]
 
 Claude Stop, StopFailure, and SessionStart hook registered in
 .claude/settings.json; not for manual use. It reads the hook payload on
@@ -170,8 +170,10 @@ rewake banner on stderr.
 EOF
 }
 
+SESSION_START=0
 if [ "$#" -gt 0 ]; then
   case "$1" in
+    --session-start) [ "$#" -eq 1 ] || exit 2; SESSION_START=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -232,6 +234,7 @@ GRACE=${FM_GUARD_GRACE:-$(fm_poll_derived_grace)}
 # is inspected before anything else runs. The hook event name distinguishes a
 # StopFailure firing (the API-error turn end) from an ordinary Stop; an absent
 # or unreadable name behaves as Stop everywhere below.
+HOOK_SESSION_OPEN=$(fm_autoarm_session_open_mark "$STATE")
 PAYLOAD=$(cat 2>/dev/null || true)
 HOOK_EVENT_NAME=$(printf '%s' "$PAYLOAD" | jq -r '.hook_event_name // empty' 2>/dev/null || true)
 
@@ -261,7 +264,7 @@ fi
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
 # --- session open: mark a possibly replaced process image (header) ------------
-if [ "$HOOK_EVENT_NAME" = SessionStart ]; then
+if [ "${SESSION_START:-0}" = 1 ]; then
   fm_session_lock_owned_by_self "$STATE" && fm_autoarm_mark_session_open "$STATE"
   exit 0
 fi
@@ -336,15 +339,15 @@ fi
 case "$HOOK_SESSION" in
   *[!A-Za-z0-9._-]*) HOOK_SESSION= ;;
 esac
-fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" && exit 0
-fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION"
+fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN" && exit 0
+fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN"
 CLAIM_RC=$?
 if [ "$CLAIM_RC" -ne 0 ]; then
   [ "$CLAIM_RC" -eq 2 ] && exit 0
   ROLE=$(fm_lock_role "$OWNER_LOCK" 2>/dev/null || true)
   [ -n "$ROLE" ] || exit 0
   fm_autoarm_release_abandoned "$STATE" "$GRACE" || exit 0
-  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" || exit 0
+  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN" || exit 0
 fi
 MY_GEN=$FM_AUTOARM_MY_GEN
 [ -n "$MY_GEN" ] || exit 0

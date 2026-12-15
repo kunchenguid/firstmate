@@ -90,8 +90,10 @@ Claude's `.claude/settings.json` Stop/StopFailure `asyncRewake` hook (`bin/fm-cl
 Do not run the hook as a manual arm from a tool turn: a short-lived tool process cannot own its park; its header and help own the invocation contract.
 The hook fires on every Stop and StopFailure, covering API-error turn ends that skip Stop entirely, except when `FM_TASK_ID` marks the pane a task worker.
 On either event, an eligible primary with supervision need admits one home-scoped owner, which foregrounds `bin/fm-watch-arm.sh` inside the hook-owned process tree.
-If a session exits mid-cycle, or `/restart` re-execs it in place, and leaves an orphaned auto-arm hook, the replacement session's first eligible Stop or StopFailure supersedes its claim, attaches to the running watcher through `bin/fm-watch-arm.sh`, and delivers the cycle's close.
-The hook's `SessionStart` registration records the session-open mark that lets an in-place restart be told apart.
+If a session exits mid-cycle, or `/restart` re-execs it in place, and leaves an orphaned auto-arm hook, the replacement session's first eligible Stop or StopFailure supersedes its claim and delivers an actionable close.
+The default supervision host replaces the previous host and starts a fresh cycle against the durable wake queue; the plain-arm path attaches to the running watcher through `bin/fm-watch-arm.sh`.
+The hook's `resume` SessionStart registration records the session-open mark that lets an in-place restart be told apart.
+The mark alone cannot wake an idle replacement image; takeover still requires a subsequent Stop or StopFailure.
 [`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition.
 While supervision is still needed, or the [supervision host](supervision-host.md#captain-outcomes) hands back captain outcomes, and away mode remains inactive, an actionable close wakes the idle session through exit 2.
 StopFailure-driven continuations are paced rather than dropped during persistent API errors; after waiting, the hook stands down silently if away mode appeared or neither supervision nor such a hand-back still needs main.

@@ -378,10 +378,9 @@ Claude delivers a hook's exit-2 rewake to the session that launched the hook, so
 A claim or a payload with no session id is judged as before, and so is every check the guard itself makes, because it names no session.
 
 The auto-arm also records the current session-open mark on line 1 as `session_open`, and a claim taken under an earlier mark is not open.
-The mark is `state/.claude-autoarm-session-open`, which the auto-arm's `SessionStart` firing rewrites whenever this session holds the lock.
+The mark is `state/.claude-autoarm-session-open`, which the auto-arm's `SessionStart` firing rewrites on `resume` whenever this session holds the lock.
 Claude Code's `/restart` re-execs the session in place: same pid, start time, and conversation id, and on a repeat restart the same command line, so neither descent nor any pid-identity tells the two images apart.
 The pre-restart image's hook survives as that pid's child, but the new image never delivers its exit 2 ([verification](verification/supervision.md#claude-restart-in-place)), so the new image's first Stop must take over instead of deferring.
-A same-image `SessionStart`, such as compaction, costs at most one superseding arm that attaches to the live cycle.
 An entry or a home with no mark compares as empty and is judged as before.
 
 Anything else lets the next Stop-owned firing take the next generation and arm.

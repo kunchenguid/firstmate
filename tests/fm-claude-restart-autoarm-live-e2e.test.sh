@@ -20,7 +20,7 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-fm_live_gate opt-in FM_CLAUDE_RESTART_LIVE_E2E,FM_CLAUDE_LIVE_E2E claude tmux jq
+fm_live_gate opt-in FM_CLAUDE_RESTART_LIVE_E2E claude tmux jq
 
 CLAUDE_VERSION=$(claude --version 2>/dev/null || true)
 [ -n "$CLAUDE_VERSION" ] || fail "claude is installed but reports no version"
@@ -110,7 +110,7 @@ unset_inherited() {
 }
 
 tmux -L "$SOCKET" new-session -d -s "$SESSION" -x 160 -y 44 -c "$PROJECT" \
-  "env $(unset_inherited) FM_HOME='$HOME_DIR' DISABLE_AUTOUPDATER=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --model haiku; printf '\nCLAUDE_EXIT=%s\n' \"\$?\"; sleep 30"
+  "env $(unset_inherited) FM_HOME='$HOME_DIR' FM_GATE_REFUSE_BYPASS=1 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --model haiku; printf '\nCLAUDE_EXIT=%s\n' \"\$?\"; sleep 30"
 
 screen() { tmux -L "$SOCKET" capture-pane -p -t "$SESSION" 2>/dev/null || true; }
 send_line() {

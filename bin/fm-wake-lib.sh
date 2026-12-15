@@ -2296,9 +2296,8 @@ fm_failure_episode_reset() {
 #     test_restart_in_place_supersedes_the_pre_restart_claim). The new image's
 #     SessionStart is the one signal it emits, so the auto-arm's SessionStart
 #     firing writes a new mark and the image's first Stop takes over. A
-#     same-image SessionStart (compact, clear) costs at most one superseding
-#     arm that attaches to the live cycle. A pre-change entry and a home with
-#     no mark compare as empty and are judged as before.
+#     pre-change entry and a home with no mark compare as empty and are judged
+#     as before.
 #   - Every firing DEFERS (exits 0) to an open claim; anything else - a
 #     terminal outcome, a dead or identity-mismatched owner, a stuck owner, an
 #     identityless entry, an earlier session's claim, or no claim at all - lets
@@ -2430,8 +2429,10 @@ fm_pid_descends_from() {  # <pid> <ancestor>
 # under another session not open, and every caller finds a claim taken under an
 # earlier session-open mark not open.
 fm_autoarm_claim_open() {  # <state-dir> [grace] [claude-session]
-  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} session=${3:-} epoch current lock_pid lock_identity recorded
+  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} session=${3:-} epoch current lock_pid lock_identity recorded session_open
   epoch="$state/.claude-autoarm-epoch"
+  session_open=${4-$(fm_autoarm_session_open_mark "$state")}
+  [ "$session_open" = "$(fm_autoarm_session_open_mark "$state")" ] || return 1
   case "$grace" in
     ''|*[!0-9]*|0) grace=300 ;;
   esac
@@ -2548,6 +2549,7 @@ fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
 # is contended, the mandatory identity cannot be computed, or the write failed.
 fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
   local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} claude_session=${3:-} lock epoch pid gen identity session_id lock_pid lock_identity tmp interrupted_identity interrupted_session session_open
+  session_open=${4-$(fm_autoarm_session_open_mark "$state")}
   lock="$state/.claude-autoarm.lock"
   epoch="$state/.claude-autoarm-epoch"
   FM_AUTOARM_MY_GEN=
@@ -2569,7 +2571,11 @@ fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
   lock_identity=$(fm_session_pid_identity "$lock_pid" 2>/dev/null || true)
   [ -n "$lock_identity" ] || session_id=
   fm_lock_try_acquire "$lock" || return 1
-  if fm_autoarm_claim_open "$state" "$grace" "$claude_session"; then
+  if [ "$session_open" != "$(fm_autoarm_session_open_mark "$state")" ]; then
+    fm_lock_release "$lock"
+    return 1
+  fi
+  if fm_autoarm_claim_open "$state" "$grace" "$claude_session" "$session_open"; then
     fm_lock_release "$lock"
     return 2
   fi
@@ -2590,7 +2596,6 @@ fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
     ''|*[!0-9]*) gen=0 ;;
   esac
   gen=$((gen + 1))
-  session_open=$(fm_autoarm_session_open_mark "$state")
   tmp="$epoch.tmp.$pid"
   if ! {
       printf 'epoch=%s owner_pid=%s outcome=arming updated_at=%s' \
