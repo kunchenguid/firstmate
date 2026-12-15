@@ -72,30 +72,43 @@ fm_harness_path_name() {  # <path>
 #     otherwise elect it as the session, where the watch-arm plugin, walking up
 #     from the server it runs in, never finds it. The walk climbs past it to
 #     the server that spawned it.
-#   - The shared background service: an opencode process whose argv has `serve`
-#     and then `--service`. It hosts every session the default launch attaches
-#     and outlives each of them, and the client that started it stays its
-#     parent until that client exits, so the walk stops there instead of
-#     climbing into another session. A session under it never owns the lock.
+#   - The shared background service: an opencode process run as the `serve`
+#     subcommand with the `--service` flag, `opencode serve --service ...`. It
+#     hosts every session the default launch attaches and outlives each of
+#     them, and the client that started it stays its parent until that client
+#     exits, so the walk stops there instead of climbing into another session.
+#     A session under it never owns the lock. Only that argv shape counts: the
+#     subcommand position may be preceded only by OpenCode's global logging
+#     flags, and `--service` must be a flag of `serve`, never a flag's value,
+#     so a session whose prompt merely mentions `serve` or `--service` stays a
+#     session.
 fm_opencode_pty_helper() {  # <comm> <args>
   local argv0=${2%% *}
   [ "${1##*/}" = opencode-pty ] || [ "${argv0##*/}" = opencode-pty ]
 }
 
 fm_opencode_shared_service() {  # <comm> <args>
-  local argv0=${2%% *} word serve=0
+  local argv0=${2%% *} word in_serve=0 skip=0
   local -a words=()
   case "${1##*/}/${argv0##*/}" in
     *opencode*) ;;
     *) return 1 ;;
   esac
   read -r -a words <<< "$2"
-  for word in ${words[@]+"${words[@]}"}; do
-    if [ "$serve" -eq 0 ]; then
-      [ "$word" != serve ] || serve=1
-    elif [ "$word" = --service ]; then
-      return 0
+  [ "${#words[@]}" -gt 1 ] || return 1
+  for word in "${words[@]:1}"; do
+    if [ "$skip" -eq 1 ]; then
+      skip=0
+      continue
     fi
+    case "$in_serve/$word" in
+      0/serve) in_serve=1 ;;
+      */--print-logs|*/--log-level=*) ;;
+      */--log-level|1/--hostname|1/--port|1/--cors) skip=1 ;;
+      1/--service) return 0 ;;
+      1/--*) ;;
+      *) return 1 ;;
+    esac
   done
   return 1
 }

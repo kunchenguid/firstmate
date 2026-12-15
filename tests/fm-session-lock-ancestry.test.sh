@@ -294,7 +294,8 @@ SH
 # the helper on the shared background service (860) instead, whose own parent is
 # the TUI that first started it (870). The helper is installed under an
 # opencode/bin tree, and FM_TEST_OC_SHAPE picks how each platform reports it:
-# Linux the kernel exec name in comm, macOS the install path.
+# Linux the kernel exec name in comm, macOS the install path. Pid 880 is an
+# ordinary OpenCode session whose argv is FM_TEST_OC_PROMPT_ARGS.
 OC2_PTY_PATH=/home/u/.cache/opencode/bin/opencode-pty/0.5.2-bc9cb0fa0ebb4e56/opencode-pty
 write_opencode2_ps() {  # <fakebin>
   cat > "$1/ps" <<'SH'
@@ -329,6 +330,9 @@ case "$pid:$field" in
   860:args=) printf '%s\n' "$home/.opencode/bin/opencode serve --service" ;;
   860:ppid=) printf '%s\n' 870 ;;
   870:args=) printf '%s\n' opencode ;;
+  880:comm=) printf '%s\n' "$oc_comm" ;;
+  880:args=) printf '%s\n' "$FM_TEST_OC_PROMPT_ARGS" ;;
+  880:ppid=) printf '%s\n' 1 ;;
   1:comm=) printf '%s\n' systemd ;;
   1:args=) printf '%s\n' /sbin/init ;;
   1:ppid=) printf '%s\n' 0 ;;
@@ -411,7 +415,38 @@ test_opencode2_shared_service_is_never_a_session() {
   if lib_eval "$fakebin" "fm_harness_process_matches opencode 'opencode --print-logs serve --port 4096 --service'"; then
     fail "the shared service was accepted as a session when other flags surround --service"
   fi
+  if lib_eval "$fakebin" "fm_harness_process_matches opencode 'opencode --log-level debug serve --cors http://x --service'"; then
+    fail "the shared service was accepted as a session behind a valued global flag"
+  fi
   pass "session-lock: OpenCode 2's shared background service is never a session and ends the ancestry walk"
+}
+
+# The shared service is an argv shape, `opencode serve --service`, not words:
+# ps joins argv with spaces, so a session whose prompt mentions `serve` and
+# `--service` must keep its live lock rather than read as the service.
+test_opencode_prompt_naming_the_shared_service_keeps_its_lock() {
+  local dir fakebin shape args
+  dir="$TMP_ROOT/opencode-prompt-shared-service"
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/state"
+  write_opencode2_ps "$fakebin"
+  for args in \
+    "opencode --prompt Explain serve and --service flags" \
+    "opencode --prompt serve --service" \
+    "opencode -p serve --service" \
+    "opencode run serve --service" \
+    "opencode --standalone --prompt opencode serve --service"; do
+    for shape in linux macos; do
+      FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_PROMPT_ARGS="$args" lib_eval "$fakebin" 'fm_harness_pid_alive 880' \
+        || fail "$shape: the session '$args' was read as the shared service, not a live session"
+      FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_PROMPT_ARGS="$args" lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 880' \
+        || fail "$shape: the live lock of the session '$args' became reclaimable"
+      printf '880\n' > "$dir/state/.lock"
+      FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_PROMPT_ARGS="$args" lib_eval "$fakebin" "fm_session_lock_foreign_owner_live '$dir/state'" \
+        || fail "$shape: the lock of the live session '$args' did not read as another live session's"
+    done
+  done
+  pass "session-lock: a session whose prompt names the shared service keeps its live lock"
 }
 
 # A background Claude session's process table. The hook fires inside
@@ -1159,7 +1194,7 @@ OC2_FIXTURE_PIDS=()
 make_opencode2_fixture() {  # <dir>
   local dir=$1 pty_dir
   pty_dir="$dir/cache/opencode/bin/opencode-pty/0.5.2-fixture"
-  mkdir -p "$dir/repo/bin" "$dir/home/state" "$dir/tui-bin" "$dir/server-bin" "$pty_dir"
+  mkdir -p "$dir/repo/bin" "$dir/home/state" "$dir/tui-bin" "$dir/server-bin" "$dir/service" "$pty_dir"
   ln -s "$(command -v bash)" "$dir/tui-bin/opencode"
   ln -s "$(command -v bash)" "$pty_dir/opencode-pty"
   # The plugin's primary root, whose arm only records that it ran.
@@ -1179,14 +1214,19 @@ SH
 #!/usr/bin/env bash
 printf '%s\n' "$$" > "$OC2_DIR/tui-pid"
 case "$OC2_HOST" in
-  service) "$OC2_DIR/tui-bin/opencode" "$OC2_DIR/service.sh" serve --service ;;
+  # bash runs ./serve from its own directory, so the service's argv is the
+  # real `opencode serve --service`, with no script path ahead of the subcommand.
+  service) ( cd "$OC2_DIR/service" && exec "$OC2_DIR/tui-bin/opencode" serve --service ) ;;
   *) "$OC2_DIR/server-bin/opencode" "$OC2_DIR/server.mjs" serve --stdio --port 0 ;;
 esac
 printf '%s\n' "$?" > "$OC2_DIR/host.rc"
-while [ ! -e "$OC2_DIR/stop" ]; do sleep 0.05; done
+while [ ! -e "$OC2_DIR/stop" ] && [ "$SECONDS" -lt "${FM_TEST_STUB_MAX_BLOCK_SECONDS:-120}" ] \
+  && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null; do
+  sleep 0.05
+done
 exit 0
 SH
-  cat > "$dir/service.sh" <<'SH'
+  cat > "$dir/service/serve" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$$" > "$OC2_DIR/server-pid"
 "$OC2_PTY" "$OC2_DIR/pty.sh" daemon --runtime-dir "$OC2_DIR/pty" --name fixture
@@ -1222,10 +1262,13 @@ exit 0
 SH
   cat > "$dir/leftover.sh" <<'SH'
 #!/usr/bin/env bash
-while [ ! -e "$OC2_DIR/stop" ]; do sleep 0.05; done
+while [ ! -e "$OC2_DIR/stop" ] && [ "$SECONDS" -lt "${FM_TEST_STUB_MAX_BLOCK_SECONDS:-120}" ] \
+  && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null; do
+  sleep 0.05
+done
 exit 0
 SH
-  chmod +x "$dir/tui.sh" "$dir/service.sh" "$dir/pty.sh" "$dir/tool.sh" "$dir/leftover.sh"
+  chmod +x "$dir/tui.sh" "$dir/service/serve" "$dir/pty.sh" "$dir/tool.sh" "$dir/leftover.sh"
 }
 
 oc2_env() {  # <dir> <command...>
@@ -1963,6 +2006,7 @@ test_harness_beyond_a_gap_never_owns_the_lock
 test_competing_version_named_session_is_seen_as_live
 test_opencode2_pty_helper_is_never_the_session
 test_opencode2_shared_service_is_never_a_session
+test_opencode_prompt_naming_the_shared_service_keeps_its_lock
 test_same_session_id_owns_a_recycled_background_chain
 test_anchor_pid_is_the_model_loop_process_only_for_a_trusted_id
 test_windows_session_is_identified_from_its_published_pid
