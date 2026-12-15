@@ -273,6 +273,19 @@ test_exhausted_capacity_defers_without_leaving_anything_behind() {
   pass "a spawn beyond capacity is deferred before any record, brief, endpoint, worktree, or backlog move exists"
 }
 
+test_finished_occupants_release_their_place() {
+  local case_dir home out rc=0
+  case_dir=$(make_case finished task-c)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1"
+  write_live "$home" finished-a "$case_dir/project"
+  printf 'done [at=1]: PR https://github.com/o/r/pull/1 checks green\n' > "$home/state/finished-a.status"
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "a finished occupant must not defer a spawn: $out"
+  assert_contains "$out" "spawned task-c" "a spawn behind only a finished occupant did not launch"
+  pass "a finished occupant releases its project-capacity place"
+}
+
 test_prioritized_spawn_preempts_capacity_without_stopping_other_lanes() {
   local case_dir home pane out rc=0
   case_dir=$(make_case priority-preemption task-p0)
@@ -982,6 +995,7 @@ test_lane_capacity_defers_spawn_past_home_cap
 test_lane_load_ceiling_defers_spawn_with_stubbed_load
 test_max_load1_raises_spawn_ceiling_over_cores
 test_exhausted_capacity_defers_without_leaving_anything_behind
+test_finished_occupants_release_their_place
 test_prioritized_spawn_preempts_capacity_without_stopping_other_lanes
 test_prioritized_spawn_passes_lane_and_load_deferral
 test_prioritized_spawn_still_refuses_unreadable_lane_config

@@ -28,6 +28,10 @@
 # lanes counts task metadata records whose kind is not secondmate (ship and
 # scout work, including records not yet reconciled after an endpoint died).
 # secondmates counts persistent secondmates separately; they hold no lane.
+# A finished lane (fm_task_record_is_finished in bin/fm-classify-lib.sh: a
+# done or failed status outcome, a recorded PR handoff, or a written scout
+# report) is still counted in lanes but holds no place, exactly as a
+# PR-ready lane does.
 #
 # target is the cap from config/lane-capacity. Absent means no target, so
 # free_lanes=unknown reason=no-target and the counts are still printed. A
@@ -147,6 +151,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 LANE_CONFIG="$CONFIG/lane-capacity"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
 PUBLISHED="$STATE/lane-capacity.json"
 
 MEM_FREE_MIN_PCT=10
@@ -212,6 +218,7 @@ fi
 lanes=0
 secondmates=0
 pr_ready=0
+finished=0
 lane_ids=
 for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
@@ -224,7 +231,11 @@ for meta in "$STATE"/*.meta; do
     lanes=$((lanes + 1))
     lane_ids="$lane_ids$(basename "$meta" .meta)
 "
-    grep -q '^pr=..*' "$meta" 2>/dev/null && pr_ready=$((pr_ready + 1))
+    if grep -q '^pr=..*' "$meta" 2>/dev/null; then
+      pr_ready=$((pr_ready + 1))
+    elif fm_task_record_is_finished "$meta"; then
+      finished=$((finished + 1))
+    fi
   fi
 done
 
@@ -341,7 +352,7 @@ is_uint "$cores" && [ "$cores" -gt 0 ] || cores=unknown
 if [ "$mode" = spawn-gate ]; then
   [ "$target" != invalid ] || { echo "fm-capacity: $target_error" >&2; exit 1; }
   gate_reasons=
-  holding=$((lanes - pr_ready))
+  holding=$((lanes - pr_ready - finished))
   [ "$holding" -lt "$target" ] || gate_reasons="full: $holding of $target lanes hold a place"
   levels=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-load-relief.sh" levels) || { echo "fm-capacity: the load-relief levels are unreadable; refusing to guess the load ceiling" >&2; exit 1; }
   gate_ceiling=$(printf '%s\n' "$levels" | sed -n 's/^ceiling=//p')
@@ -583,7 +594,7 @@ case "$target" in
   none) reason=no-target ;;
   invalid) reason=invalid-target ;;
   *)
-    free_lanes=$((target - lanes + pr_ready))
+    free_lanes=$((target - lanes + pr_ready + finished))
     [ "$free_lanes" -ge 0 ] || free_lanes=0
     if [ -n "$constraints" ]; then
       free_lanes=0
@@ -593,7 +604,7 @@ case "$target" in
       admit=true
     else
       reason=full
-      reasons="full: $((lanes - pr_ready)) of $target lanes
+      reasons="full: $((lanes - pr_ready - finished)) of $target lanes
 "
       pub_reasons=$reasons
     fi

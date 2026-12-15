@@ -67,6 +67,8 @@
 # any unreadable or incomplete Orca page (no item is printed); 2 on usage.
 # Environment: FM_ORCA_BOARD_ORCA_BIN overrides the orca CLI (tests).
 set -u
+# shellcheck source=bin/fm-bash-compat-lib.sh
+. "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; CDPATH='' cd -- "${d:-/}" && pwd)/fm-bash-compat-lib.sh"
 
 # shellcheck source=bin/fm-bash-compat-lib.sh
 . "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; CDPATH='' cd -- "${d:-/}" && pwd)/fm-bash-compat-lib.sh"

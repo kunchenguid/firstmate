@@ -420,6 +420,23 @@ test_pr_ready_lanes_free_their_place() {
   pass "a lane that recorded its ready PR frees its place in the admission verdict"
 }
 
+test_finished_lanes_release_their_place() {
+  local home fakebin out rc
+  home=$(make_home finished 2 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-finished" 0.50 60 8 20971520)
+  printf '1\n' > "$home/config/lane-capacity"
+  printf 'done [at=1]: PR https://github.com/o/r/pull/1 checks green\n' > "$home/state/ship-0.status"
+  printf 'working [at=1]: implementing\n' > "$home/state/ship-1.status"
+  out=$(run_capacity_jq "$home" "$fakebin" --admit); rc=$?
+  expect_code 75 "$rc" "one live lane at a cap of 1 must defer: $out"
+  printf 'failed [at=1]: checks failed\n' > "$home/state/ship-1.status"
+  out=$(run_capacity_jq "$home" "$fakebin" --admit); rc=$?
+  expect_code 0 "$rc" "finished lanes at a cap of 1 must admit: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" 'capacity: free_lanes=1 reason=ok lanes=2 target=1 ' "finished lanes must hold no place"
+  pass "finished lanes release their place while a live lane still holds one"
+}
+
 test_spawn_gate_uses_one_load_ceiling() {
   local home fakebin out rc
   home=$(make_home spawngate 1 0)
@@ -633,6 +650,7 @@ test_beat_with_missing_fields
 test_cap_only_memory_rule_unchanged
 test_limits_and_admit
 test_pr_ready_lanes_free_their_place
+test_finished_lanes_release_their_place
 test_spawn_gate_uses_one_load_ceiling
 test_spawn_gate_follows_load_relief_levels
 test_publish_document

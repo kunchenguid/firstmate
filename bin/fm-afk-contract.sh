@@ -155,7 +155,10 @@
 # bin/fm-spawn.sh owns admission against this cap, including its priority
 # exception; the cap is not an absolute bound on concurrent workers.
 # An ordinary worker record for this counting rule is
-# every state/*.meta whose kind is not secondmate, counted by
+# every state/*.meta whose kind is not secondmate and that is not finished
+# (fm_task_record_is_finished in bin/fm-classify-lib.sh owns that predicate:
+# a done or failed status outcome, a recorded PR handoff, or a written scout
+# report releases the slot), counted by
 # fm_afk_contract_live_ordinary_workers and exposed as `live-workers`, which is
 # the one implementation both the entry default and that refusal read, so the
 # two can never count differently.
@@ -217,13 +220,16 @@ fm_afk_contract_entry_allowed() {
 
 # The ordinary worker records this home holds right now (the header's SPEND
 # CAP): every state/*.meta whose kind is not secondmate, because a secondmate is
-# a persistent home rather than spend. This is the one implementation of that
-# count, read by the entry default here and by bin/fm-spawn.sh's refusal.
+# a persistent home rather than spend, and that is not finished
+# (fm_task_record_is_finished), because a finished record holds no slot. This
+# is the one implementation of that count, read by the entry default here and
+# by bin/fm-spawn.sh's refusal.
 fm_afk_contract_live_ordinary_workers() {  # [state-dir]
   local state=${1:-$FM_AFK_CONTRACT_STATE} meta live=0
   for meta in "$state"/*.meta; do
     [ -f "$meta" ] || continue
     [ "$(grep '^kind=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2-)" != secondmate ] || continue
+    fm_task_record_is_finished "$meta" && continue
     live=$((live + 1))
   done
   printf '%s\n' "$live"
