@@ -98,10 +98,9 @@ cfg_dir=
   IFS= read -r cfg_dir || true
 } < "$auth_dir/$token" 2>/dev/null || exit 0
 case "$target" in /*.turn-ended) : ;; *) exit 0 ;; esac
-touch -- "$target" 2>/dev/null || true
+touch -- "$target" 2>/dev/null || exit 0
 state_dir=${target%/*}
-[ -n "$cfg_dir" ] || cfg_dir="${state_dir%/*}/config"
-[ -n "$doorbell" ] || doorbell="${state_dir%/*}/bin/fm-watch-doorbell.sh"
+[ -n "$cfg_dir" ] || exit 0
 case "$doorbell" in
   /*/fm-watch-doorbell.sh)
     if [ -r "$doorbell" ]; then

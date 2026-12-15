@@ -27,7 +27,7 @@
 # Also sourceable by bin/ scripts for in-process calls and command generation:
 #   fm_watcher_fast_wake_enabled [config-dir]
 #   fm_watcher_ring_doorbell <state-dir> [config-dir]
-#   fm_watcher_doorbell_shell_cmd <doorbell-script> <state-dir> <config-dir>
+#   fm_watcher_doorbell_shell_cmd <doorbell-script> <state-dir> <config-dir> [marker]
 
 if [ "${BASH_SOURCE[0]}" != "$0" ] && [ "${_FM_WATCH_DOORBELL_LOADED:-0}" = 1 ]; then
   return 0
@@ -62,16 +62,22 @@ _fm_doorbell_shell_quote() {  # <value>
 
 # Emit a self-contained one-line shell command that rings the doorbell only
 # when fast-wake is enabled (matching fm_watcher_fast_wake_enabled), paying
-# zero forks on the default disabled path and always exiting zero.
-fm_watcher_doorbell_shell_cmd() {  # <doorbell-script> <state-dir> <config-dir>
-  local q_doorbell q_state q_cfg q_flag
+# zero doorbell forks on the default disabled path.
+fm_watcher_doorbell_shell_cmd() {  # <doorbell-script> <state-dir> <config-dir> [marker]
+  local q_doorbell q_state q_cfg q_flag gate ring marker
   q_doorbell=$(_fm_doorbell_shell_quote "$1")
   q_state=$(_fm_doorbell_shell_quote "$2")
   q_cfg=$(_fm_doorbell_shell_quote "$3")
   q_flag=$(_fm_doorbell_shell_quote "$3/watch-fast-wake")
   # shellcheck disable=SC2016 # ${FM_WATCH_FAST_WAKE:-} expands when the emitted snippet runs.
-  printf '{ { [ "${FM_WATCH_FAST_WAKE:-}" = 1 ] || { [ -z "${FM_WATCH_FAST_WAKE:-}" ] && [ -e %s ]; }; } && %s %s %s >/dev/null 2>&1 || true; }' \
-    "$q_flag" "$q_doorbell" "$q_state" "$q_cfg"
+  printf -v gate '[ "${FM_WATCH_FAST_WAKE:-}" = 1 ] || { [ -z "${FM_WATCH_FAST_WAKE:-}" ] && [ -e %s ]; }' "$q_flag"
+  ring="$q_doorbell $q_state $q_cfg >/dev/null 2>&1"
+  if [ "$#" -eq 4 ]; then
+    marker=$(_fm_doorbell_shell_quote "$4")
+    printf 'if %s; then touch %s && { %s || true; }; else exec touch %s; fi' "$gate" "$marker" "$ring" "$marker"
+  else
+    printf '{ { %s; } && %s || true; }' "$gate" "$ring"
+  fi
 }
 
 _fm_doorbell_proc_starttime_to() {  # <output-var> <proc-root> <pid>
@@ -115,7 +121,8 @@ fm_watcher_ring_doorbell() {  # <state-dir> [config-dir]
   [ -n "$state" ] || return 0
   [ -n "$cfg" ] || cfg=${CONFIG:-${FM_CONFIG_OVERRIDE:-${state%/*}/config}}
   fm_watcher_fast_wake_enabled "$cfg" || return 0
-  [ -d "$state" ] && [ ! -L "$state" ] || return 0
+  case "$state" in /*) ;; *) state="./$state" ;; esac
+  state=$(CDPATH='' cd -P -- "$state" 2>/dev/null && pwd -P) || return 0
 
   tmp=$(umask 077 && mktemp "$state/.watch-doorbell.tmp.XXXXXX" 2>/dev/null) || return 0
   token="${BASHPID:-$$}.${RANDOM:-0}.$(date +%s)"

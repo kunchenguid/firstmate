@@ -6783,6 +6783,12 @@ if [ "$KIND" = secondmate ]; then
     esac
   fi
 fi
+case "$WIRING_HARNESS" in
+  pi|pi-signed|omp|opencode)
+    turnend_hook_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG" "$TURNEND")
+    turnend_hook_js="\"$(json_escape "$turnend_hook_cmd")\""
+    ;;
+esac
 BUSY_GEN=
   case "$WIRING_HARNESS" in
   codex*)
@@ -7048,7 +7054,7 @@ const busyEvent = (state, event) =>
   });
 const touchTurnEnded = () =>
   new Promise((resolve) => {
-    execFile("touch", ["$TURNEND"], () => resolve());
+    execFile("/bin/sh", ["-c", $turnend_hook_js], () => resolve());
   });
 const eventType = (event) => event && (event.type || event.name) || "";
 const eventProperties = (event) => event && (event.properties || event.data) || {};
@@ -7178,7 +7184,7 @@ export const FmBusyState = async () => {
       }
       if (notifyTurnEnd) {
         await new Promise((resolve) => {
-          execFile("touch", ["$TURNEND"], () => resolve());
+          execFile("/bin/sh", ["-c", $turnend_hook_js], () => resolve());
         });
       }
     }
@@ -7312,7 +7318,7 @@ export default function (pi: any) {
     await closeStream();
     return busyEvent("idle", "agent-settled");
   });
-  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("touch", ["$TURNEND"]); });
+  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("/bin/sh", ["-c", $turnend_hook_js]); });
   // A native harness can make progress inside one Pi turn. This separate
   // marker prevents false wedge alarms without fabricating a completed turn.
   let lastProgress = 0;
@@ -7361,7 +7367,7 @@ export default function (pi: any) {
     if (event && event.willContinue === true) return;
     return busyEvent("idle", "agent-end");
   });
-  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("touch", ["$TURNEND"]); });
+  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("/bin/sh", ["-c", $turnend_hook_js]); });
 }
 EOF
     ;;
@@ -7425,10 +7431,9 @@ cfg_dir=
   IFS= read -r cfg_dir || true
 } < "\$auth_dir/\$token" 2>/dev/null || exit 0
 case "\$t" in /*.turn-ended) : ;; *) exit 0 ;; esac
-touch "\$t" 2>/dev/null || true
+touch "\$t" 2>/dev/null || exit 0
 state_dir=\${t%/*}
-[ -n "\$cfg_dir" ] || cfg_dir="\${state_dir%/*}/config"
-[ -n "\$doorbell" ] || doorbell="\${state_dir%/*}/bin/fm-watch-doorbell.sh"
+[ -n "\$cfg_dir" ] || exit 0
 case "\$doorbell" in
   /*/fm-watch-doorbell.sh)
     if [ -r "\$doorbell" ]; then
@@ -7914,8 +7919,8 @@ if [ "$HARNESS" = rovo ]; then
 fi
 case "$LAUNCH" in
 *__CODEXNOTIFY__*)
-  codex_doorbell_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG")
-  codex_notify_toml="notify=[\"bash\",\"-c\",\"$(json_escape "touch $sq_turnend && $codex_doorbell_cmd")\"]"
+  codex_doorbell_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG" "$TURNEND")
+  codex_notify_toml="notify=[\"bash\",\"-c\",\"$(json_escape "$codex_doorbell_cmd")\"]"
   sq_codexnotify=$(shell_quote "$codex_notify_toml")
   LAUNCH=${LAUNCH//__CODEXNOTIFY__/$sq_codexnotify}
   ;;

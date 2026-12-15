@@ -4240,6 +4240,7 @@ EOF
 
 pending_signals_settled() {  # <pending-rows>
   local tab=$'\t' sf sig f base task meta harness status_files="" status_tasks="" turnend_tasks=""
+  local blocked="" ready="" actionable=0
   while IFS="$tab" read -r sf sig f; do
     [ -n "$sf" ] && [ -n "$f" ] || continue
     base=${f##*/}
@@ -4262,23 +4263,48 @@ EOF
     [ "$(fm_meta_get "$meta" kind)" != secondmate ] || continue
     harness=$(fm_meta_get "$meta" harness)
     case "$harness" in
-      codex*|grok*|kimi*) return 1 ;;
+      codex*|grok*|kimi*) blocked="$blocked $task" ;;
     esac
   done
   for task in $turnend_tasks; do
     if pending_task_is_busy "$task"; then
-      return 1
+      blocked="$blocked $task"
     fi
   done
   for f in $status_files; do
     task=${f##*/}
     task=${task%.status}
     case " $turnend_tasks " in *" $task "*) continue ;; esac
+    case " $blocked " in *" $task "*) continue ;; esac
     if signal_files_actionable "$f" && pending_task_is_busy "$task"; then
-      return 1
+      blocked="$blocked $task"
     fi
   done
-  return 0
+  if [ -z "$blocked" ]; then
+    printf '%s' "$1"
+    return 0
+  fi
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    base=${f##*/}
+    case "$base" in
+      *.turn-ended) task=${base%.turn-ended} ;;
+      *.status) task=${base%.status} ;;
+      *) continue ;;
+    esac
+    case " $blocked " in *" $task "*) continue ;; esac
+    ready="$ready$sf$tab$sig$tab$f"$'\n'
+    if [ "$actionable" -eq 0 ]; then
+      case "$base" in
+        *.turn-ended) actionable=1 ;;
+        *.status) if signal_files_actionable "$f"; then actionable=1; fi ;;
+      esac
+    fi
+  done <<EOF
+$1
+EOF
+  [ "$actionable" -eq 1 ] || return 1
+  printf '%s' "$ready"
 }
 
 settled_signal_rows() {  # <pending-rows>
@@ -4679,6 +4705,7 @@ signal_settle_wait() {  # <seconds>
   fi
   reconcile_overdue_pauses
   pending=$(merge_pending_signals "$pending" "$(scan_signals)")
+  ready_pending=$(pending_signals_settled "$pending") || ready_pending=
 }
 
 LAST_INACTIVE_RECONCILE_AT=
@@ -5122,28 +5149,31 @@ EOF
   pending=$(scan_signals)
   if [ -n "$pending" ]; then
     if [ "$FAST_WAKE_ENABLED" -eq 1 ]; then
-      if pending_any_task_busy "$pending"; then
+      ready_pending=$(pending_signals_settled "$pending") || ready_pending=
+      if [ -z "$ready_pending" ] && pending_any_task_busy "$pending"; then
         signal_settle_wait "$SIGNAL_SETTLE_SECS"
       fi
       grace_int=${SIGNAL_GRACE%%.*}
       case "$grace_int" in ''|*[!0-9]*) grace_int=0 ;; esac
-      if [ "$grace_int" -eq 0 ] && [ "$SIGNAL_GRACE" != 0 ] && ! pending_signals_settled "$pending"; then
-        signal_settle_wait "$SIGNAL_GRACE"
+      if [ "$grace_int" -eq 0 ] && [ "$SIGNAL_GRACE" != 0 ]; then
+        if [ -z "$ready_pending" ]; then
+          signal_settle_wait "$SIGNAL_GRACE"
+        fi
       else
         grace_started=$SECONDS
-        while [ $((SECONDS - grace_started)) -lt "$grace_int" ] && ! pending_signals_settled "$pending"; do
+        while [ -z "$ready_pending" ] && [ $((SECONDS - grace_started)) -lt "$grace_int" ]; do
           FM_DOORBELL_RUNG=0
           signal_settle_wait 1
-          if [ "$FM_DOORBELL_RUNG" -eq 1 ] && ! pending_signals_settled "$pending"; then
+          if [ "$FM_DOORBELL_RUNG" -eq 1 ] && [ -z "$ready_pending" ]; then
             signal_settle_wait 0.05
           fi
         done
       fi
-      if ! pending_any_task_busy "$pending" && pending_awaits_turnend_pair "$pending"; then
+      if pending_awaits_turnend_pair "$ready_pending" && ! pending_any_task_busy "$ready_pending"; then
         signal_settle_wait "$SIGNAL_SETTLE_SECS"
       fi
       reconcile_overdue_pauses
-      pending=$(settled_signal_rows "$pending")
+      pending=$(settled_signal_rows "${ready_pending:-$pending}")
     else
       sleep "$SIGNAL_GRACE"
       reconcile_overdue_pauses

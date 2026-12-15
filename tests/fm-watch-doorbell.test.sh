@@ -11,7 +11,6 @@ set -u
 DOORBELL="$ROOT/bin/fm-watch-doorbell.sh"
 WATCH="$ROOT/bin/fm-watch.sh"
 TMP_ROOT=$(fm_test_tmproot fm-watch-doorbell)
-trap 'fm_test_remove_tree "$TMP_ROOT"' EXIT
 
 now_ms() {
   python3 -c 'import time; print(int(time.time() * 1000))'
@@ -402,7 +401,7 @@ test_pre_wait_usr1_between_second_token_check_and_wait() {
 
 test_env_override_without_flag_file_across_generated_commands() {
   local dir="$TMP_ROOT/env-override" home proj proj_grok wt_codex wt_grok fakebin launch_log grok_home
-  local brief_cmd launch codex_notify_cmd grok_hook
+  local brief_cmd launch codex_notify_cmd grok_hook token
   home="$dir/home"
   proj="$dir/project"
   proj_grok="$dir/project-grok"
@@ -490,6 +489,67 @@ PY
   assert_absent "$home/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=0 must suppress Grok hook doorbell even with config/watch-fast-wake"
   rm -f "$home/config/watch-fast-wake"
   pass "FM_WATCH_FAST_WAKE=1/0 overrides config/watch-fast-wake across fm-brief.sh, Codex notify, and Grok turn-end hook"
+
+  token=$(sed -n 's/^token=//p' "$wt_grok/.fm-grok-turnend")
+  printf '%s\n' "$home/state/legacy.turn-ended" > "$grok_home/hooks/fm-turn-end.d/$token"
+  mkdir -p "$home/bin"
+  printf 'touch "%s"\n' "$home/sourced" > "$home/bin/fm-watch-doorbell.sh"
+  FM_WATCH_FAST_WAKE=0 GROK_WORKSPACE_ROOT="$wt_grok" "$BASH" "$grok_hook"
+  assert_present "$home/state/legacy.turn-ended" "Grok hook did not touch its legacy marker"
+  assert_absent "$home/sourced" "Grok hook sourced a script inferred from a legacy marker"
+  pass "Grok legacy registration authorizes only a marker"
+}
+
+test_kimi_legacy_registration_only_touches_marker() {
+  local dir="$TMP_ROOT/kimi-legacy" token=fm.123456789012
+  mkdir -p "$dir/.kimi-code" "$dir/workspace" "$dir/mate/state" "$dir/mate/bin"
+  printf 'model = "test"\n' > "$dir/.kimi-code/config.toml"
+  HOME="$dir" "$ROOT/bin/fm-kimi-turnend-hook.sh" install || fail "Kimi hook install failed"
+  printf 'token=%s\n' "$token" > "$dir/workspace/.fm-kimi-turnend"
+  printf '%s\n' "$dir/mate/state/legacy.turn-ended" > "$dir/.kimi-code/fm-turn-end.d/$token"
+  printf 'touch "%s"\n' "$dir/sourced" > "$dir/mate/bin/fm-watch-doorbell.sh"
+  printf '{"hook_event_name":"Stop","cwd":"%s"}\n' "$dir/workspace" \
+    | HOME="$dir" FM_WATCH_FAST_WAKE=0 "$BASH" "$dir/.kimi-code/fm-turn-end.sh"
+  assert_present "$dir/mate/state/legacy.turn-ended" "Kimi hook did not touch its legacy marker"
+  assert_absent "$dir/sourced" "Kimi hook sourced a script inferred from a legacy marker"
+  pass "Kimi legacy registration authorizes only a marker"
+}
+
+test_pi_and_omp_marker_rings_after_idle() {
+  local dir="$TMP_ROOT/marker-after-idle" harness home proj wt fakebin id out
+  fakebin=$(make_spawn_fakebin "$dir/fake" gh-axi gh pi omp)
+  for harness in pi omp; do
+    home="$dir/$harness/home"
+    proj="$dir/$harness/project"
+    wt="$dir/$harness/wt"
+    id="$harness-fast"
+    fm_test_spawn_home "$home"
+    fm_test_spawn_brief "$home" "$id" brief
+    fm_git_worktree "$proj" "$wt" "fm/$id"
+    out=$(fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" "$harness" --mode direct-PR --yolo off) \
+      || fail "$harness spawn failed: $out"
+    FM_WATCH_FAST_WAKE=1 node --input-type=module - "$home/state" "$id" "$harness" <<'JS' || fail "$harness marker hook failed"
+import assert from "node:assert/strict";
+import { existsSync, rmSync } from "node:fs";
+import { setTimeout } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+
+const [state, id, harness] = process.argv.slice(2);
+const extension = await import(pathToFileURL(state + "/" + id + "." + harness + "-ext.ts"));
+const hooks = {};
+extension.default({ on: (event, handler) => { hooks[event] = handler; } });
+const doorbell = state + "/.watch-doorbell";
+const marker = state + "/" + id + ".turn-ended";
+await hooks[harness === "pi" ? "agent_settled" : "agent_end"]({});
+assert.ok(existsSync(doorbell), "idle event must ring");
+rmSync(doorbell);
+hooks.turn_end();
+for (let i = 0; i < 60 && !existsSync(doorbell); i++) await setTimeout(50);
+assert.ok(existsSync(marker), "turn_end must write its marker");
+assert.ok(existsSync(doorbell), "late marker must ring independently of the idle event");
+JS
+  done
+  pass "Pi and omp markers ring independently after idle"
 }
 
 test_help_and_usage
@@ -502,3 +562,5 @@ test_push_event_wait_interrupts_without_cap_failure
 test_herdr_live_stream_breaks_out_only_on_dirty_signals
 test_pre_wait_usr1_between_second_token_check_and_wait
 test_env_override_without_flag_file_across_generated_commands
+test_kimi_legacy_registration_only_touches_marker
+test_pi_and_omp_marker_rings_after_idle

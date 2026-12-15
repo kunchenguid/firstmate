@@ -62,6 +62,8 @@ test_inbox_note_wakes_fast_under_15s_poll() {
   out="$dir/watch.out"
   mkdir -p "$cfg" "$dir/data"
   : > "$cfg/watch-fast-wake"
+  mv "$state" "$dir/physical"
+  ln -s "$dir/physical" "$state"
 
   start_fast_watcher "$dir" "$out"
   t0=$(now_ms)
@@ -76,7 +78,8 @@ test_inbox_note_wakes_fast_under_15s_poll() {
     || fail "fm-inbox.sh note took ${elapsed}ms despite config/watch-fast-wake (FM_POLL=15)"
   assert_contains "$(cat "$out")" "check: rearm-resurface" \
     "inbox fast wake did not emit expected rearm-resurface wake"
-  pass "config/watch-fast-wake: fm-inbox.sh note wakes a 15s-poll watcher immediately (${elapsed}ms)"
+  assert_present "$dir/physical/.watch-doorbell" "inbox did not publish a token through the state symlink"
+  pass "config/watch-fast-wake: inbox wakes a 15s-poll watcher through a state symlink (${elapsed}ms)"
 }
 
 test_inbox_note_interrupts_signal_grace() {
@@ -293,8 +296,8 @@ test_codex_unarmed_done_coalesces_with_notify_turnend() {
 }
 
 test_pi_bare_turnend_survives_delayed_agent_settled_idle() {
-  local dir state cfg out window gen t0 t1 elapsed
-  dir=$(make_case pi-bare-delayed-idle)
+  local grace=$1 dir state cfg out window gen t0 t1 elapsed i
+  dir=$(make_case "pi-bare-delayed-idle-$grace")
   state="$dir/state"
   cfg="$dir/config"
   out="$dir/watch.out"
@@ -311,17 +314,25 @@ test_pi_bare_turnend_survives_delayed_agent_settled_idle() {
   gen=$("$BUSY_EVENT" arm "$state" pibare1)
   "$BUSY_EVENT" apply "$state" pibare1 busy --gen "$gen" --source pi-ext --event agent-start
 
-  start_fast_watcher "$dir" "$out" FM_SIGNAL_GRACE=1 \
+  start_fast_watcher "$dir" "$out" FM_SIGNAL_GRACE="$grace" \
     FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt"
   touch "$state/pibare1.turn-ended"
   "$DOORBELL" "$state" "$cfg"
-  sleep 1.6
+  if [ "$grace" -eq 1 ]; then sleep 1.6; else sleep 0.5; fi
   kill -0 "$FAST_WATCH_PID" 2>/dev/null || fail "watcher woke for a still-busy Pi task"
   assert_absent "$state/.seen-pibare1_turn-ended" "grace expiry consumed the pending Pi marker"
 
   printf 'done [at=1700000000]: unrelated task completed\n' > "$state/other.status"
+  t0=$(now_ms)
   "$DOORBELL" "$state" "$cfg"
-  wait_for_exit "$FAST_WATCH_PID" 30 || fail "unrelated completion did not wake the watcher"
+  i=0
+  while [ ! -s "$out" ] && [ "$i" -lt 50 ]; do
+    sleep 0.02
+    i=$((i + 1))
+  done
+  elapsed=$(($(now_ms) - t0))
+  wait_for_exit "$FAST_WATCH_PID" 13 || fail "unrelated completion did not wake the watcher"
+  [ "$elapsed" -lt 1000 ] || fail "unrelated completion took ${elapsed}ms (FM_SIGNAL_GRACE=$grace)"
   assert_contains "$(cat "$out")" "other.status" "wake omitted unrelated completion"
   assert_absent "$state/.seen-pibare1_turn-ended" "unrelated wake consumed the pending Pi marker"
   case "$(cat "$state/.wake-queue")" in *pibare1.turn-ended*) fail "unrelated wake queued the pending Pi marker" ;; esac
@@ -413,5 +424,6 @@ test_crew_completion_wakes_fast_under_30s_signal_grace
 test_midturn_working_and_inner_turnend_produce_zero_false_wakes
 test_midturn_done_coalesces_with_trailing_turnend_once
 test_codex_unarmed_done_coalesces_with_notify_turnend
-test_pi_bare_turnend_survives_delayed_agent_settled_idle
+test_pi_bare_turnend_survives_delayed_agent_settled_idle 30
+test_pi_bare_turnend_survives_delayed_agent_settled_idle 1
 test_frequent_progress_doorbells_cannot_starve_inactive_reconcile
