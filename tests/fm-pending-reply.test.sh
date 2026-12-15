@@ -38,6 +38,15 @@
 #      the decision; a retry while that decision is still open appends nothing
 #  19. A request summary keeps accented letters, drops control characters, and
 #      caps at 120 characters without splitting one under any caller locale
+#  20. One tick is bounded: it returns within its budget with 2145 records
+#      needing work, rotates so every record is serviced over successive passes,
+#      scans only the status lines naming a correlation, retries a failed
+#      escalation scan, bounds a hung remote observation, and replaces an
+#      unusable observation budget; slow record selection does not spend the
+#      record budget
+#  21. The one-key open-decision lookup answers as the whole-log fold does, stays
+#      cheap beside hundreds of other open keys, and a log it cannot read
+#      neither records a close nor raises a duplicate escalation
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1657,6 +1666,464 @@ test_tick_leaves_settled_records_alone() {
   pass "the tick leaves settled records alone and still does the selected records' work"
 }
 
+# --- bounded tick -----------------------------------------------------------
+
+# Write <count> delivered awaiting_report records for task <task> in one process.
+# Correlation ids ascend from 0, so they also give the tick's scan order.
+seed_open_records() {  # <state> <count> <task>
+  mkdir -p "$1/pending-replies"
+  : >> "$1/$3.status"
+  awk -v dir="$1/pending-replies" -v n="$2" -v task="$3" -v state="$1" 'BEGIN {
+    for (i = 0; i < n; i++) {
+      corr = sprintf("%016x", i); file = dir "/" corr
+      printf "schema=fm-pending-reply.v1\ncorr_id=%s\ntask_id=%s\n", corr, task > file
+      printf "parent_status=%s/%s.status\nphase=awaiting_report\n", state, task > file
+      printf "created_epoch=1000\ndelivered_epoch=1001\nturn_seen_busy=0\ngrace_secs=120\n" > file
+      close(file)
+    }
+  }'
+}
+
+# Run one tick in the background and fail if it has not returned within <secs>.
+tick_must_return_within() {  # <secs> <state> <label>
+  local secs=$1 state=$2 label=$3 pid deadline
+  deadline=$((SECONDS + $1))
+  fm_pending_reply_tick "$state" &
+  pid=$!
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    case "$(ps -p "$pid" -o stat= 2>/dev/null)" in
+      ''|Z*) wait "$pid" 2>/dev/null || true; return 0 ;;
+    esac
+    sleep 0.1
+  done
+  kill -TERM "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null || true
+  fail "$label: the tick had not returned after ${secs}s"
+}
+
+serviced_count() {  # <state>
+  { grep -l '^turn_seen_busy=1$' "$1"/pending-replies/* 2>/dev/null || true; } | wc -l | tr -d ' '
+}
+
+test_tick_returns_within_its_budget_with_a_large_open_store() {
+  (
+    local home state first second
+    home=$(setup_parent large-store)
+    state="$home/state"
+    seed_open_records "$state" 2145 hibit
+    fm_write_secondmate_meta "$state/hibit.meta" "$home/hibit" "sess:fm-hibit"
+    # shellcheck disable=SC2329
+    fm_pending_reply_backend_observation() { printf 'busy'; }
+    # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+    export FM_PENDING_REPLY_TICK_BUDGET=3
+    tick_must_return_within 90 "$state" "2145 records needing work"
+    first=$(serviced_count "$state")
+    [ "$first" -gt 0 ] || fail "a bounded pass must still service records"
+    [ "$first" -lt 2145 ] || fail "the pass serviced the whole store despite its budget"
+    tick_must_return_within 90 "$state" "second pass over 2145 records"
+    second=$(serviced_count "$state")
+    [ "$second" -gt "$first" ] \
+      || fail "the next pass must continue past the first one's records ($first then $second)"
+  ) || fail "large-store tick bound regression failed"
+  pass "one tick returns within its budget with 2145 records needing work"
+}
+
+test_tick_services_every_record_over_successive_passes() {
+  (
+    local home state log i got want
+    home=$(setup_parent rotation)
+    state="$home/state"
+    log="$home/serviced.log"
+    : > "$log"
+    seed_open_records "$state" 5 hibit
+    # shellcheck disable=SC2329
+    fm_pending_reply_tick_one() { printf '%s\n' "$2" >> "$log"; }
+    # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+    export FM_PENDING_REPLY_TICK_BUDGET=0
+    i=0
+    while [ "$i" -lt 7 ]; do
+      # A fresh process each pass: the position must survive a watcher restart.
+      (fm_pending_reply_tick "$state")
+      i=$((i + 1))
+    done
+    got=$(tr '\n' ' ' < "$log")
+    want='0000000000000000 0000000000000001 0000000000000002 0000000000000003 0000000000000004 0000000000000000 0000000000000001 '
+    [ "$got" = "$want" ] || fail "one record per pass must rotate through the store, got: $got"
+
+    # A record removed between passes does not reset the position.
+    : > "$log"
+    rm -f "$state/pending-replies/0000000000000001"
+    (fm_pending_reply_tick "$state")
+    got=$(tr '\n' ' ' < "$log")
+    [ "$got" = '0000000000000002 ' ] || fail "the pass after a removed record must continue, got: $got"
+
+    # A record whose work takes the watcher down does not block the ones after it.
+    : > "$log"
+    # shellcheck disable=SC2329
+    fm_pending_reply_tick_one() {
+      printf '%s\n' "$2" >> "$log"
+      [ "$2" != 0000000000000003 ] || exit 1
+    }
+    (fm_pending_reply_tick "$state") || true
+    (fm_pending_reply_tick "$state")
+    got=$(tr '\n' ' ' < "$log")
+    [ "$got" = '0000000000000003 0000000000000004 ' ] \
+      || fail "a pass that died mid-record must not repeat it first, got: $got"
+
+    # A pass that fits everything starts the next one from the beginning.
+    : > "$log"
+    # shellcheck disable=SC2329
+    fm_pending_reply_tick_one() { printf '%s\n' "$2" >> "$log"; }
+    # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+    export FM_PENDING_REPLY_TICK_BUDGET=600
+    fm_pending_reply_tick "$state"
+    : > "$log"
+    fm_pending_reply_tick "$state"
+    got=$(tr '\n' ' ' < "$log")
+    [ "$got" = '0000000000000000 0000000000000002 0000000000000003 0000000000000004 ' ] \
+      || fail "a complete pass must leave the next one at the start, got: $got"
+
+    # A symlinked cursor must never be read, overwritten, or removed.
+    printf '0000000000000002\n' > "$home/cursor-target"
+    ln -s "$home/cursor-target" "$state/.pending-reply-tick-cursor"
+    : > "$log"
+    FM_PENDING_REPLY_TICK_BUDGET=0 fm_pending_reply_tick "$state"
+    got=$(tr '\n' ' ' < "$log")
+    [ "$got" = '0000000000000000 ' ] \
+      || fail "a symlinked cursor must not steer rotation, got: $got"
+    [ "$(cat "$home/cursor-target")" = '0000000000000002' ] \
+      || fail "a symlinked cursor target must not be overwritten"
+    [ -L "$state/.pending-reply-tick-cursor" ] \
+      || fail "a symlinked cursor must not be replaced by a cut-short pass"
+    FM_PENDING_REPLY_TICK_BUDGET=600 fm_pending_reply_tick "$state"
+    [ -L "$state/.pending-reply-tick-cursor" ] \
+      || fail "a symlinked cursor must not be removed by a complete pass"
+    [ "$(cat "$home/cursor-target")" = '0000000000000002' ] \
+      || fail "a symlinked cursor target must stay untouched after a complete pass"
+    rm -f "$state/.pending-reply-tick-cursor"
+  ) || fail "tick rotation regression failed"
+  pass "successive bounded ticks service every record, across restarts and removals"
+}
+
+# A tick budget is only checked between records, so one record must not cost a
+# shell iteration per status-log line.
+test_status_scans_evaluate_only_lines_naming_the_correlation() {
+  (
+    local home state corr calls count line found hits rec
+    home=$(setup_parent long-status)
+    state="$home/state"
+    calls="$home/calls.log"
+    corr=$(fm_pending_reply_create "$home" "$state" hibit "long status")
+    fm_pending_reply_mark_delivered "$state" "$corr"
+    awk 'BEGIN { for (i = 0; i < 400; i++) print "working: unrelated line " i }' > "$state/hibit.status"
+    {
+      printf 'working: pending-reply-missed corr=%s echoed\n' "$corr"
+      printf 'done [corr=%sff]: a longer token\n' "$corr"
+      printf 'done [corr=%s]: the report' "$corr"
+    } >> "$state/hibit.status"
+    mkdir -p "$home/mate/state"
+    cp "$state/hibit.status" "$home/mate/state/child.status"
+    eval "original_$(declare -f fm_pending_reply_line_resolves)"
+    # shellcheck disable=SC2329
+    fm_pending_reply_line_resolves() {
+      printf 'x\n' >> "$calls"
+      original_fm_pending_reply_line_resolves "$@"
+    }
+    : > "$calls"
+    found=$(fm_pending_reply_find_resolve_line "$state/hibit.status" "$corr")
+    [ "$found" = "done [corr=$corr]: the report" ] || fail "wrong resolving line: $found"
+    count=$(wc -l < "$calls" | tr -d ' ')
+    [ "$count" -le 3 ] || fail "the parent status scan evaluated $count lines, not only its 3 candidates"
+    : > "$calls"
+    fm_pending_reply_detect_wrong_home "$state" "$corr" "$home/mate"
+    count=$(wc -l < "$calls" | tr -d ' ')
+    [ "$count" -le 3 ] || fail "the wrong-home scan evaluated $count lines, not only its 3 candidates"
+    hits=$(fm_pending_reply_get "$(fm_pending_reply_path "$state" "$corr")" wrong_home_hits)
+    [ "$hits" = 1 ] || fail "the wrong-home scan must still count the one sighting, got $hits"
+    line=$(fm_pending_reply_get "$(fm_pending_reply_path "$state" "$corr")" wrong_home_first_sighting)
+    [ "${line##*:}" = 403 ] || fail "the sighting must keep its line number, got $line"
+
+    # A scan that cannot run is not "no reply": nothing is cached, so it retries.
+    # shellcheck disable=SC2329
+    grep() {
+      case " $* " in *" -F "*) return 2 ;; esac
+      command grep "$@"
+    }
+    rec=$(fm_pending_reply_path "$state" "$corr")
+    fm_pending_reply_set "$rec" wrong_home_scan_signature ""
+    fm_pending_reply_detect_wrong_home "$state" "$corr" "$home/mate" || true
+    [ -z "$(fm_pending_reply_get "$rec" wrong_home_scan_signature)" ] \
+      || fail "a failed wrong-home scan must not be cached"
+    fm_pending_reply_try_resolve "$state" "$corr" && fail "a failed scan must not resolve"
+    [ -z "$(fm_pending_reply_get "$rec" parent_status_scan_signature)" ] \
+      || fail "a failed parent status scan must not be cached"
+    unset -f grep
+    fm_pending_reply_try_resolve "$state" "$corr" || fail "the retried scan must resolve the request"
+  ) || fail "status scan cost regression failed"
+  pass "status scans evaluate only the lines that name the correlation"
+}
+
+test_escalation_scan_evaluates_only_lines_naming_the_correlation() {
+  (
+    local home state corr rec calls count kind payload prefix found busy
+    home=$(setup_parent long-escalation)
+    state="$home/state"
+    calls="$home/calls.log"
+    corr=$(fm_pending_reply_create "$home" "$state" hibit "long escalation")
+    rec=$(fm_pending_reply_path "$state" "$corr")
+    busy="pending-reply-recovery-busy: task=hibit pending-reply-id=$corr request=long escalation busy since 1, holder"
+    fm_pending_reply_set "$rec" recovery_busy_escalation_payload "$busy"
+    fm_pending_reply_set "$rec" recovery_delivery_outcome failed
+    eval "original_$(declare -f status_line_verb)"
+    # shellcheck disable=SC2329
+    status_line_verb() {
+      printf 'x\n' >> "$calls"
+      original_status_line_verb "$@"
+    }
+    for kind in missed delivery-unknown recovery-delivery recovery-busy; do
+      payload=$(fm_pending_reply_escalation_payload "$rec" "$kind")
+      for prefix in "blocked [key=pending-reply-$corr]:" 'blocked:'; do
+        awk 'BEGIN { for (i = 0; i < 400; i++) print "blocked [key=pending-reply-other]: pending-reply-missed: pending-reply-id=other " i }' \
+          > "$state/hibit.status"
+        printf '%s %s\n' "$prefix" "$payload" >> "$state/hibit.status"
+        : > "$calls"
+        found=$(fm_pending_reply_escalation_line "$state/hibit.status" "$rec" "$corr")
+        [ "$found" = "$prefix $payload" ] || fail "$kind escalation under '$prefix' not found: $found"
+        count=$(wc -l < "$calls" | tr -d ' ')
+        [ "$count" -le 1 ] || fail "the escalation scan evaluated $count lines, not only its 1 candidate"
+      done
+    done
+
+    fm_pending_reply_set "$rec" phase resolved
+    fm_pending_reply_set "$rec" escalated_epoch 4700
+    # shellcheck disable=SC2329
+    grep() {
+      case " $* " in *" -F "*) return 2 ;; esac
+      command grep "$@"
+    }
+    fm_pending_reply_close_escalation "$state" "$corr" && fail "a failed escalation scan must report failure"
+    [ -z "$(fm_pending_reply_get "$rec" escalation_closed_epoch)" ] \
+      || fail "a failed escalation scan must not record the close"
+    unset -f grep
+    fm_pending_reply_close_escalation "$state" "$corr" || fail "the retried close failed"
+    [ -n "$(fm_pending_reply_get "$rec" escalation_closed_epoch)" ] || fail "the retried close was not recorded"
+    command grep -Fq "pending-reply-resolved: task=hibit pending-reply-id=$corr" "$state/hibit.status" \
+      || fail "the retried close appended no resolution"
+  ) || fail "escalation scan cost regression failed"
+  pass "the escalation scan evaluates only the lines that name the correlation"
+}
+
+test_tick_budget_starts_after_selection() {
+  (
+    local home state log rec got
+    home=$(setup_parent slow-selection)
+    state="$home/state"
+    log="$home/serviced.log"
+    : > "$log"
+    seed_open_records "$state" 3 hibit
+    for rec in "$state"/pending-replies/*; do
+      printf 'phase=resolved\nescalated_epoch=1002\n' >> "$rec"
+    done
+    eval "original_$(declare -f _fm_pending_reply_select_needing_work)"
+    # shellcheck disable=SC2329
+    _fm_pending_reply_select_needing_work() {
+      sleep 9
+      original__fm_pending_reply_select_needing_work "$@"
+    }
+    # shellcheck disable=SC2329
+    fm_pending_reply_close_escalation() { printf '%s\n' "$2" >> "$log"; }
+    # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+    export FM_PENDING_REPLY_TICK_BUDGET=8
+    fm_pending_reply_tick "$state"
+    got=$(tr '\n' ' ' < "$log")
+    [ "$got" = '0000000000000000 0000000000000001 0000000000000002 ' ] \
+      || fail "a selection slower than the budget must leave the budget for records, serviced: $got"
+  ) || fail "selection budget regression failed"
+  pass "record selection does not spend the tick budget"
+}
+
+# The whole-log fold is the oracle: after every appended line, each key's lookup
+# must equal that key's row of status_open_decisions.
+test_one_key_decision_lookup_matches_the_whole_log_fold() {
+  (
+    local home state log own other key kind line got want opened=0
+    home=$(setup_parent decision-lookup)
+    state="$home/state"
+    log="$state/hibit.status"
+    own='pending-reply-00000000000000aa'
+    other='pending-reply-00000000000000bb'
+    for kind in secondmate ship scout; do
+      printf 'kind=%s\n' "$kind" > "$state/hibit.meta"
+      : > "$log"
+      while IFS= read -r line; do
+        printf '%s\n' "$line" >> "$log"
+        for key in "$own" "$other" default scope; do
+          want=$(status_open_decisions "$log" | awk -F '\t' -v k="$key" '$1 == k')
+          got=$(fm_pending_reply_open_decision "$log" "$key") \
+            || fail "lookup of $key failed after: $line"
+          [ "$got" = "$want" ] \
+            || fail "$kind: lookup of $key after '$line' gave '$got', the fold '$want'"
+          [ -z "$got" ] || opened=$((opened + 1))
+        done
+      done <<EOF
+blocked [key=$own] [at=1790000000]: pending-reply-missed: task=hibit pending-reply-id=00000000000000aa request=one
+blocked [key=$other]: pending-reply-delivery-unknown: task=hibit pending-reply-id=00000000000000bb request=two
+blocked [key=$own]: an unrelated takeover of a reserved key
+resolved [key=$own]: a bare resolution of a reserved key
+blocked: a keyless blocker
+needs-decision: [key=scope] narrow or wide
+working [key=scope]: still on it
+continuation prose naming $own
+blocked [key=bad slug]: rejected
+resolved [key=$own]: pending-reply-resolved: task=hibit pending-reply-id=00000000000000aa via=done
+resolved corr=00000000000000cc [key=scope]: answered narrow
+resolved: closes the keyless one
+needs-decision [key=scope]: asked again
+captain-held [key=scope]: moved to the captain
+captain-held [key=$other]: pending-reply-resolved: held
+blocked [key=$own]: pending-reply-missed: reopened
+blocked [key=scope]: stuck
+done: shipped
+blocked [key=$own]: pending-reply-missed: after done
+blocked: keyless again
+failed [at=1790000001]: gave up
+needs-decision corr=00000000000000cc [key=scope]: one more
+EOF
+    done
+    [ "$opened" -gt 0 ] || fail "the comparison never saw an open decision"
+    rm -f "$log"
+    got=$(fm_pending_reply_open_decision "$log" "$own") || fail "an absent log has no open decision"
+    [ -z "$got" ] || fail "an absent log reported a decision: $got"
+  ) || fail "one-key decision lookup equivalence failed"
+  pass "the one-key decision lookup matches the whole-log fold"
+}
+
+# Make <corr> a record that escalated a failed recovery and published it.
+seed_escalated_record() {  # <state> <corr>
+  local rec
+  rec=$(fm_pending_reply_path "$1" "$2")
+  fm_pending_reply_mark_delivered "$1" "$2"
+  fm_pending_reply_set "$rec" recovery_delivery_outcome failed
+  fm_pending_reply_set "$rec" escalated_epoch 4800
+  printf 'blocked [key=pending-reply-%s]: %s\n' "$2" \
+    "$(fm_pending_reply_escalation_payload "$rec" recovery-delivery)" \
+    >> "$(fm_pending_reply_get "$rec" parent_status)"
+}
+
+test_tick_stays_cheap_beside_hundreds_of_open_decisions() {
+  (
+    local home state closing retrying
+    home=$(setup_parent many-open)
+    state="$home/state"
+    awk 'BEGIN { for (i = 1; i <= 700; i++) printf "blocked [key=pending-reply-%016x]: pending-reply-missed: task=hibit pending-reply-id=%016x request=another request still waiting on its report\n", i, i }' \
+      > "$state/hibit.status"
+    closing=$(fm_pending_reply_create "$home" "$state" hibit "resolved, still to close")
+    seed_escalated_record "$state" "$closing"
+    fm_pending_reply_set "$(fm_pending_reply_path "$state" "$closing")" phase resolved
+    retrying=$(fm_pending_reply_create "$home" "$state" hibit "escalating again")
+    seed_escalated_record "$state" "$retrying"
+    fm_pending_reply_set "$(fm_pending_reply_path "$state" "$retrying")" phase recovery_failed
+    # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+    export FM_PENDING_REPLY_TICK_BUDGET=600
+    tick_must_return_within 60 "$state" "two records beside 700 open decisions"
+    [ -n "$(fm_pending_reply_get "$(fm_pending_reply_path "$state" "$closing")" escalation_closed_epoch)" ] \
+      || fail "the resolved record's escalation was not recorded closed"
+    grep -Fq "resolved [key=pending-reply-$closing]" "$state/hibit.status" \
+      || fail "the resolved record's decision was not closed"
+    [ "$(phase_of "$state" "$retrying")" = escalated ] || fail "the failed recovery did not escalate"
+    [ "$(grep -cF "blocked [key=pending-reply-$retrying]" "$state/hibit.status")" = 1 ] \
+      || fail "a still-open escalation was published twice"
+  ) || fail "many-open-decisions tick bound regression failed"
+  pass "one tick stays cheap beside hundreds of other open decisions"
+}
+
+# The fold refuses a symlinked log, so a symlink is a log the lookup cannot read
+# while the escalation-line scan still can.
+test_unreadable_decision_log_records_nothing_and_is_retried() {
+  (
+    local home state closing retrying closing_rec log
+    home=$(setup_parent unreadable-lookup)
+    state="$home/state"
+    log="$state/hibit.status"
+    : > "$home/real.status"
+    ln -s "$home/real.status" "$log"
+    closing=$(fm_pending_reply_create "$home" "$state" hibit "close later")
+    closing_rec=$(fm_pending_reply_path "$state" "$closing")
+    seed_escalated_record "$state" "$closing"
+    fm_pending_reply_set "$closing_rec" phase resolved
+    retrying=$(fm_pending_reply_create "$home" "$state" hibit "escalate later")
+    seed_escalated_record "$state" "$retrying"
+    fm_pending_reply_set "$(fm_pending_reply_path "$state" "$retrying")" phase recovery_failed
+
+    fm_pending_reply_close_escalation "$state" "$closing" \
+      && fail "a lookup that cannot run must report failure"
+    [ -z "$(fm_pending_reply_get "$closing_rec" escalation_closed_epoch)" ] \
+      || fail "a lookup that cannot run must not record the close"
+    fm_pending_reply_maybe_escalate "$state" "$retrying" \
+      && fail "an escalation with an unreadable decision log must report failure"
+    [ "$(grep -cF "blocked [key=pending-reply-$retrying]" "$log")" = 1 ] \
+      || fail "a lookup that cannot run must not publish a duplicate escalation"
+    [ "$(phase_of "$state" "$retrying")" = recovery_failed ] \
+      || fail "the deferred escalation must stay retryable"
+
+    rm -f "$log"
+    mv "$home/real.status" "$log"
+    fm_pending_reply_close_escalation "$state" "$closing" || fail "the retried close failed"
+    [ -n "$(fm_pending_reply_get "$closing_rec" escalation_closed_epoch)" ] \
+      || fail "the retried close was not recorded"
+    grep -Fq "resolved [key=pending-reply-$closing]" "$log" || fail "the retried close appended nothing"
+    fm_pending_reply_maybe_escalate "$state" "$retrying" || fail "the retried escalation failed"
+    [ "$(phase_of "$state" "$retrying")" = escalated ] || fail "the retried escalation was not recorded"
+    [ "$(grep -cF "blocked [key=pending-reply-$retrying]" "$log")" = 1 ] \
+      || fail "the retried escalation duplicated the open one"
+  ) || fail "unreadable decision log regression failed"
+  pass "an unreadable decision log records nothing and is retried"
+}
+
+test_tick_replaces_an_unusable_observation_budget() {
+  (
+    local home state value
+    home=$(setup_parent observe-budget)
+    # shellcheck disable=SC2329
+    fm_pending_reply_backend_observation() { printf 'busy'; }
+    for value in abc 0 00; do
+      state="$home/state-$value"
+      seed_open_records "$state" 1 hibit
+      fm_write_secondmate_meta "$state/hibit.meta" "$home/hibit" "sess:fm-hibit"
+      # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+      export FM_PENDING_REPLY_OBSERVE_BUDGET=$value
+      fm_pending_reply_tick "$state"
+      [ "$(serviced_count "$state")" = 1 ] || fail "observe budget '$value' lost a finished observation"
+    done
+  ) || fail "observation budget validation regression failed"
+  pass "an unusable observation budget falls back to the default"
+}
+
+test_tick_bounds_a_hung_remote_observation() {
+  (
+    local home state
+    home=$(setup_parent hung-remote)
+    state="$home/state"
+    mkdir -p "$home/data" "$home/fakebin"
+    seed_open_records "$state" 1 rsm1
+    fm_write_meta "$state/rsm1.meta" "window=remote:rsm1" "endpoint_task_id=rsm1" \
+      "worktree=/remote/rsm1" "harness=claude" "kind=secondmate" "mode=secondmate" \
+      "remote_host=hung" "remote_root=/remote/root" "remote_backend=herdr" \
+      "remote_herdr_session=fm-remote" "remote_target=fm-remote:w1:p1" "home=/remote/rsm1-home"
+    printf -- '- rsm1 - remote probe (host: hung; root: /remote/root; home: /remote/rsm1-home; scope: remote probes; projects: alpha; added 2026-11-12)\n' \
+      > "$home/data/secondmates.md"
+    printf '#!/usr/bin/env bash\nexec sleep 120\n' > "$home/fakebin/ssh"
+    chmod +x "$home/fakebin/ssh"
+    export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data"
+    # shellcheck disable=SC2030,SC2031 # the budget is set only for this subshell.
+    export FM_SSH_BIN="$home/fakebin/ssh" FM_PENDING_REPLY_OBSERVE_BUDGET=2
+    tick_must_return_within 60 "$state" "hung remote observation"
+    export FM_PENDING_REPLY_OBSERVE_BUDGET=0
+    tick_must_return_within 60 "$state" "hung remote observation with a zero budget"
+  ) || fail "remote observation bound regression failed"
+  pass "a hung remote observation cannot hold the tick"
+}
+
 test_correlations_reuse_only_for_matching_open_task() {
   local dir fb log home state got corr1 corr2 corr3 rec
   dir="$TMP_ROOT/corr-reuse"; mkdir -p "$dir"
@@ -2305,6 +2772,16 @@ test_unknown_backend_state_uses_capture_fallback
 test_kimi_capture_fallback_uses_recorded_harness
 test_tick_skips_terminal_and_reuses_target_observation
 test_tick_leaves_settled_records_alone
+test_tick_returns_within_its_budget_with_a_large_open_store
+test_tick_services_every_record_over_successive_passes
+test_tick_budget_starts_after_selection
+test_one_key_decision_lookup_matches_the_whole_log_fold
+test_tick_stays_cheap_beside_hundreds_of_open_decisions
+test_unreadable_decision_log_records_nothing_and_is_retried
+test_status_scans_evaluate_only_lines_naming_the_correlation
+test_escalation_scan_evaluates_only_lines_naming_the_correlation
+test_tick_replaces_an_unusable_observation_budget
+test_tick_bounds_a_hung_remote_observation
 test_correlations_reuse_only_for_matching_open_task
 test_tick_end_to_end_missed_then_escalate
 test_failed_send_discards_undelivered_expectation

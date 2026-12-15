@@ -118,6 +118,28 @@
 # (bin/fm-backlog-handoff.sh's receiver wake) stayed refused forever once the
 # watcher escalated between the lost transport and the next resume.
 #
+# Bounded tick: the watcher runs fm_pending_reply_tick inside one poll, so a
+# pass over a large store must not outlast the liveness beacon's bound. A pass
+# starts no further record once it has spent FM_PENDING_REPLY_TICK_BUDGET
+# seconds on records, and always services at least one. Listing and selecting
+# records happens before that budget starts, so one pass is selection plus the
+# budget plus the one record in flight. That record's lock waits, backend
+# observation and recovery send are each bounded; its report and escalation-line
+# scans hand the shell only lines naming its correlation; and its open-decision
+# lookup (fm_pending_reply_open_decision) folds only its own key's lines. Its
+# other file reads are not timed and grow with those files, including that
+# lookup's pass over the parent status log, the exact-line retry check
+# (status_event_recorded) over the same log, and, under config/wait-no-turns,
+# the mate's own-decision check (status_own_open_decisions), which is still a
+# whole-log fold.
+# state/.pending-reply-tick-cursor holds the name of the last record
+# a cut-short pass started, written before the work so a record that takes the
+# watcher down is not first again. The next pass starts after that name and
+# wraps, so a record needing work waits at most for the records between the
+# cursor and itself, including any created there meanwhile; a pass that reaches
+# every record needing work clears the cursor.
+# Records are never removed to meet the bound.
+#
 # Sourced by bin/fm-send.sh, bin/fm-watch.sh, bin/fm-secondmate-report.sh, and
 # tests. No side effects on source. set -u / set -e safe.
 #
@@ -130,6 +152,12 @@
 #   FM_PENDING_REPLY_SEND_HOOK    optional command template for recovery delivery
 #                                 (tests); receives task_id and full message as args
 #   FM_PENDING_REPLY_NOW          optional fixed epoch for deterministic tests
+#   FM_PENDING_REPLY_TICK_BUDGET  default 30; seconds of record servicing after
+#                                 which one tick starts no further record; 0
+#                                 means one record per tick
+#   FM_PENDING_REPLY_OBSERVE_BUDGET  default 20; bound on one backend
+#                                 observation, local or remote; zero or invalid
+#                                 values use 20
 
 # This directive does double duty: it also binds _FM_PENDING_REPLY_LIB_DIR as
 # the bin/ source prefix so the deliberately undirected lazy sources below
@@ -621,17 +649,29 @@ fm_pending_reply_line_resolves() {  # <line> <corr_id>
   fm_pending_reply_text_has_corr "$line" "$corr"
 }
 
+# Print the lines of <file> containing <text>; extra grep flags precede.
+# Narrows a long log before the predicate decides, and returns 0 for no match
+# but nonzero when the file could not be scanned.
+fm_pending_reply_matching_lines() {  # <file> <text> [grep-flag]...
+  local file=$1 text=$2 rc=0
+  shift 2
+  LC_ALL=C grep -a -F "$@" -e "$text" -- "$file" 2>/dev/null || rc=$?
+  [ "$rc" -le 1 ]
+}
+
 # Scan a status file for a correlated resolve. Prints the matching line or empty.
+# Nonzero means the scan failed, which is not the same as no matching line.
 fm_pending_reply_find_resolve_line() {  # <status-file> <corr_id>
-  local status_file=$1 corr=$2 line
+  local status_file=$1 corr=$2 line matches
   [ -f "$status_file" ] || return 0
+  matches=$(fm_pending_reply_matching_lines "$status_file" "$(fm_pending_reply_corr_token "$corr")") || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
     if fm_pending_reply_line_resolves "$line" "$corr"; then
       printf '%s' "$line"
       return 0
     fi
-  done < "$status_file"
+  done < <(printf '%s\n' "$matches")
   return 0
 }
 
@@ -726,7 +766,8 @@ _fm_pending_reply_try_resolve_locked() {  # <state-dir> <corr_id> [status-file-o
     previous=$(fm_pending_reply_get "$rec" parent_status_scan_signature)
     [ "$signature" != "$previous" ] || return 1
   fi
-  line=$(fm_pending_reply_find_resolve_line "$status_file" "$corr")
+  # A failed scan returns before the signature is cached, so it is retried.
+  line=$(fm_pending_reply_find_resolve_line "$status_file" "$corr") || return 1
   if [ -z "$line" ]; then
     if [ -z "$status_override" ] && [ "$unconfirmed" = 0 ]; then
       fm_pending_reply_set "$rec" parent_status_scan_signature "$signature" || return 1
@@ -1047,7 +1088,7 @@ fm_pending_reply_send_recovery() {  # <state-dir> <corr_id>
   # have enqueued, so its outcome is unknown and reconciled as such, never
   # recorded as failed (which would invite a duplicate repost).
   budget=${FM_PENDING_REPLY_SEND_BUDGET:-120}
-  case "$budget" in '' | *[!0-9]* | 0) budget=120 ;; esac
+  case "$budget" in '' | *[!0-9]* | 0*) budget=120 ;; esac
   command -v fm_run_timed >/dev/null 2>&1 || . "$_FM_PENDING_REPLY_LIB_DIR/fm-timeout-lib.sh"
   # The send's stderr is kept: a lease refusal names the lock holder there.
   send_err=$(mktemp "${TMPDIR:-/tmp}/fm-pending-reply-send.XXXXXX") || send_err=/dev/null
@@ -1313,13 +1354,16 @@ fm_pending_reply_escalation_payload() {  # <record-path> <kind>
 # unkeyed escalation is matched and closed under the shared default key while
 # that exact escalation remains open. If an unrelated decision has since taken
 # over that key, the close is withheld so the unrelated decision is not cleared.
+# Nonzero means the scan failed, which is not the same as no escalation line.
 fm_pending_reply_escalation_line() {  # <status-file> <record-path> <corr_id>
-  local status_file=$1 rec=$2 corr=$3 line found='' kind payload own_key untimed
+  local status_file=$1 rec=$2 corr=$3 line found='' kind payload own_key untimed verb matches
   [ -f "$status_file" ] || return 0
   [ "$(fm_pending_reply_get "$rec" corr_id)" = "$corr" ] || return 0
   own_key=$(fm_pending_reply_escalation_key "$corr")
+  matches=$(fm_pending_reply_matching_lines "$status_file" "pending-reply-id=$corr") || return 1
   while IFS= read -r line || [ -n "$line" ]; do
-    [ "$(status_line_verb "$line")" = blocked ] || continue
+    status_line_verb "$line" verb
+    [ "$verb" = blocked ] || continue
     _fm_status_untimed "$line" untimed
     for kind in missed delivery-unknown recovery-delivery recovery-busy; do
       payload=$(fm_pending_reply_escalation_payload "$rec" "$kind") || continue
@@ -1328,8 +1372,35 @@ fm_pending_reply_escalation_line() {  # <status-file> <record-path> <corr_id>
         "blocked [key=$own_key]: $payload "*|"blocked: $payload "*) found=$line; break ;;
       esac
     done
-  done < "$status_file"
+  done < <(printf '%s\n' "$matches")
   printf '%s' "$found"
+}
+
+# The <key> row of status_open_decisions over <status-file>, or nothing when that
+# key is not open. The whole fold re-walks its open set on every opening line, so
+# it slows sharply as a parent log holds more keys open. This feeds the same
+# per-line rule only the lines that can move <key> - those stating it, and the
+# done/failed lines that may clear every key - so the row is the same. Nonzero
+# means the log could not be read, which is not the same as no open decision.
+fm_pending_reply_open_decision() {  # <status-file> <key>
+  local f=$1 key=$2 line verb line_key open='' kind resolve held
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
+  kind=$(_fm_status_kind "$f")
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
+  while IFS= read -r line || [ -n "$line" ]; do
+    status_line_verb "$line" verb
+    case "$verb" in
+      'done'|failed) ;;
+      needs-decision|blocked|"$resolve"|"$held")
+        _fm_decision_key_into line_key "$line" && [ "$line_key" = "$key" ] || continue
+        ;;
+      *) continue ;;
+    esac
+    _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind"
+  done < "$f" || return 1
+  printf '%s' "$open"
 }
 
 # Close the durable status decision a previous escalation opened for <corr_id>.
@@ -1360,7 +1431,7 @@ fm_pending_reply_close_escalation() {  # <state-dir> <corr_id>
 
 _fm_pending_reply_close_escalation_locked() {  # <state-dir> <corr_id>
   local state=$1 corr=$2 rec escalated closed parent_status escalation key note
-  local open_line open_key open_note now close_line close_rc _task _via
+  local open_line open_note now close_line close_rc _task _via
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
   [ "$(fm_pending_reply_get "$rec" phase)" = resolved ] || return 0
@@ -1370,17 +1441,15 @@ _fm_pending_reply_close_escalation_locked() {  # <state-dir> <corr_id>
   [ -z "$closed" ] || return 0
   parent_status=$(fm_pending_reply_get "$rec" parent_status)
   [ -n "$parent_status" ] || return 1
-  escalation=$(fm_pending_reply_escalation_line "$parent_status" "$rec" "$corr")
+  escalation=$(fm_pending_reply_escalation_line "$parent_status" "$rec" "$corr") || return 1
   if [ -n "$escalation" ]; then
     key=$(_fm_decision_key "$escalation") || key=''
     note=$(status_line_note "$escalation")
-    while IFS= read -r open_line; do
-      [ -n "$open_line" ] || continue
-      open_key=${open_line%%$'\t'*}
-      [ "$open_key" = "$key" ] || continue
-      open_note=${open_line#*$'\t'}
-      open_note=${open_note#*$'\t'}
-      [ "$open_note" = "$note" ] || continue
+    # A lookup that cannot run returns before the close is recorded.
+    open_line=$(fm_pending_reply_open_decision "$parent_status" "$key") || return 1
+    open_note=${open_line#*$'\t'}
+    open_note=${open_note#*$'\t'}
+    if [ -n "$open_line" ] && [ "$open_note" = "$note" ]; then
       # This close is the home's own bookkeeping, written by the same resolve
       # or tick that already consumed the reply, so it uses the guarded
       # self-announced append (bin/fm-wake-lib.sh, sourced by this function's
@@ -1393,10 +1462,7 @@ _fm_pending_reply_close_escalation_locked() {  # <state-dir> <corr_id>
       fm_wake_status_append_self_announced "${parent_status%/*}" "$parent_status" "$close_line" \
         2>/dev/null || close_rc=$?
       [ "$close_rc" -ne 2 ] || return 1
-      break
-    done <<EOF
-$(status_open_decisions "$parent_status")
-EOF
+    fi
   fi
   now=$(fm_pending_reply_now)
   fm_pending_reply_set "$rec" escalation_closed_epoch "$now"
@@ -1429,7 +1495,7 @@ fm_pending_reply_maybe_escalate() {  # <state-dir> <corr_id>
 _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   local state=$1 corr=$2
   local rec phase completed now payload parent_status line kind first display
-  local delivered task_id meta sm_home remote_host grace age key new_episode
+  local delivered task_id meta sm_home remote_host grace age key new_episode open
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
   phase=$(fm_pending_reply_get "$rec" phase)
@@ -1497,10 +1563,9 @@ _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   # loss is a new one. While the decision is open the identical line is a retry.
   new_episode=1
   if [ -n "$(fm_pending_reply_get "$rec" escalated_epoch)" ]; then
-    case $'\n'"$(status_open_decisions "$parent_status")" in
-      *$'\n'"$key"$'\t'*) ;;
-      *) new_episode=0 ;;
-    esac
+    # A lookup that cannot run publishes nothing; a later pass retries it.
+    open=$(fm_pending_reply_open_decision "$parent_status" "$key") || return 1
+    [ -n "$open" ] || new_episode=0
   fi
   if [ "$new_episode" -eq 0 ] || ! status_event_recorded "$parent_status" "$line"; then
     printf '%s\n' "$(status_stamp_line "$line")" >> "$parent_status" 2>/dev/null || return 1
@@ -1517,7 +1582,7 @@ _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
 fm_pending_reply_detect_wrong_home() {  # <state-dir> <corr_id> <secondmate-home>
   local state=$1 corr=$2 sm_home=$3
   local rec delivered hits first sightings snapshot previous status_file line line_no sighting_base sighting_id phase changed=0
-  local remote_parent_channel=0
+  local remote_parent_channel=0 matches scan_failed=0
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
   [ -n "$sm_home" ] && [ -d "$sm_home" ] || return 0
@@ -1541,16 +1606,19 @@ fm_pending_reply_detect_wrong_home() {  # <state-dir> <corr_id> <secondmate-home
     remote_parent_channel=1
   fi
   for status_file in "$sm_home"/state/*.status; do
-    [ -e "$status_file" ] || continue
+    [ -f "$status_file" ] && [ ! -L "$status_file" ] || continue
     if [ "$remote_parent_channel" = 1 ] \
       && [ "$(basename "$status_file")" = parent-replies.status ]; then
       continue
     fi
     sighting_base=$(fm_pending_reply_sighting_encode "$status_file" 0) || continue
     sighting_base=${sighting_base%:0}
-    line_no=0
+    matches=$(fm_pending_reply_matching_lines "$status_file" "$(fm_pending_reply_corr_token "$corr")" -n) \
+      || { scan_failed=1; continue; }
     while IFS= read -r line || [ -n "$line" ]; do
-      line_no=$((line_no + 1))
+      [ -n "$line" ] || continue
+      line_no=${line%%:*}
+      line=${line#*:}
       fm_pending_reply_line_resolves "$line" "$corr" || continue
       sighting_id="$sighting_base:$line_no"
       [ -n "$first" ] || first=$sighting_id
@@ -1564,7 +1632,7 @@ fm_pending_reply_detect_wrong_home() {  # <state-dir> <corr_id> <secondmate-home
       fi
       hits=$((hits + 1))
       changed=1
-    done < "$status_file"
+    done < <(printf '%s\n' "$matches")
   done
   if [ -n "$first" ] && [ -z "$(fm_pending_reply_get "$rec" wrong_home_first_sighting)" ]; then
     fm_pending_reply_set "$rec" wrong_home_first_sighting "$first" || return 1
@@ -1573,6 +1641,7 @@ fm_pending_reply_detect_wrong_home() {  # <state-dir> <corr_id> <secondmate-home
     fm_pending_reply_set "$rec" wrong_home_sightings "$sightings" || return 1
     fm_pending_reply_set "$rec" wrong_home_hits "$hits" || return 1
   fi
+  [ "$scan_failed" = 0 ] || return 1
   fm_pending_reply_set "$rec" wrong_home_scan_signature "$snapshot" || return 1
   return 0
 }
@@ -1592,7 +1661,7 @@ fm_pending_reply_restatement_copy_same_basename() {  # <state-dir> <corr_id> <se
   stranded="$sm_home/state/${task_id}.status"
   [ -f "$stranded" ] && [ ! -L "$stranded" ] || return 1
   [ "$stranded" != "$parent_status" ] || return 1
-  line=$(fm_pending_reply_find_resolve_line "$stranded" "$corr")
+  line=$(fm_pending_reply_find_resolve_line "$stranded" "$corr") || return 1
   [ -n "$line" ] || return 1
   # Deliberately undirected: bin/fm-parent-channel-lib.sh is expanded once at
   # the fm_pending_reply_detect_wrong_home site; each directed site would
@@ -1706,11 +1775,16 @@ _fm_pending_reply_select_needing_work() {  # <record-path>...
 # state, and optional secondmate-home wrong-home path checks. Records are
 # selected in one pass first (_fm_pending_reply_select_needing_work), so a
 # settled record costs no lock and no fork, and the per-record path below runs,
-# unchanged, only for the records that selection returns.
+# unchanged, only for the records that selection returns, as many as the bounded
+# tick note above allows.
 fm_pending_reply_tick() {  # <state-dir>
   local state=$1 dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
-  local observation observation_task found i
-  local -a observation_tasks=() observation_values=() records=() selected=()
+  local observation observation_task found i budget observe_budget started cursor_file cursor_tmp cursor='' serviced=0 cut_short=0
+  local -a observation_tasks=() observation_values=() records=() selected=() later=() earlier=()
+  budget=${FM_PENDING_REPLY_TICK_BUDGET:-30}
+  case "$budget" in '' | *[!0-9]*) budget=30 ;; esac
+  observe_budget=${FM_PENDING_REPLY_OBSERVE_BUDGET:-20}
+  case "$observe_budget" in '' | *[!0-9]* | 0*) observe_budget=20 ;; esac
   FM_PENDING_REPLY_TICK_LEASE_BUSY=0
   dir=$(fm_pending_reply_dir "$state")
   [ -d "$dir" ] || return 0
@@ -1729,7 +1803,38 @@ fm_pending_reply_tick() {  # <state-dir>
   while IFS= read -r rec; do
     selected+=("$rec")
   done < <(_fm_pending_reply_select_needing_work ${records[@]+"${records[@]}"})
+  cursor_file="$state/.pending-reply-tick-cursor"
+  if [ -f "$cursor_file" ] && [ ! -L "$cursor_file" ]; then
+    IFS= read -r cursor < "$cursor_file" || true
+  fi
+  if [ -n "$cursor" ]; then
+    for rec in ${selected[@]+"${selected[@]}"}; do
+      if [[ ${rec##*/} > $cursor ]]; then
+        later+=("$rec")
+      else
+        earlier+=("$rec")
+      fi
+    done
+    selected=(${later[@]+"${later[@]}"} ${earlier[@]+"${earlier[@]}"})
+  fi
+  # The budget covers record servicing only, so a slow selection does not spend it.
+  started=$SECONDS
   for rec in ${selected[@]+"${selected[@]}"}; do
+    if [ "$serviced" -gt 0 ] && [ $((SECONDS - started)) -ge "$budget" ]; then
+      cut_short=1
+      break
+    fi
+    serviced=$((serviced + 1))
+    if [ ! -L "$cursor_file" ]; then
+      cursor_tmp="$state/.pending-reply-tick-cursor.tmp.$$"
+      rm -f -- "$cursor_tmp" 2>/dev/null || true
+      if [ ! -L "$cursor_tmp" ] && printf '%s\n' "${rec##*/}" > "$cursor_tmp" 2>/dev/null; then
+        chmod 600 "$cursor_tmp" 2>/dev/null || true
+        mv -f -- "$cursor_tmp" "$cursor_file" 2>/dev/null || rm -f -- "$cursor_tmp" 2>/dev/null || true
+      else
+        rm -f -- "$cursor_tmp" 2>/dev/null || true
+      fi
+    fi
     corr=$(fm_pending_reply_get "$rec" corr_id)
     [ -n "$corr" ] || corr=$(basename "$rec")
     task_id=$(fm_pending_reply_get "$rec" task_id)
@@ -1814,15 +1919,17 @@ fm_pending_reply_tick() {  # <state-dir>
           break
         done
         if [ "$found" = 0 ]; then
+          # Bounded: a pane server or remote host that stopped answering reads as
+          # unknown for this cycle instead of holding the watcher here.
+          command -v fm_run_timed_fn >/dev/null 2>&1 || . "$_FM_PENDING_REPLY_LIB_DIR/fm-timeout-lib.sh"
           if [ -n "$remote_host" ]; then
-            observation=$(FM_BLIP_READ=1 "$_FM_PENDING_REPLY_LIB_DIR/fm-on.sh" "$task_id" \
-              fm-remote-secondmate-control.sh observe "$task_id" < /dev/null 2>/dev/null || printf 'unknown')
+            observation=$(fm_run_timed "$observe_budget" env FM_BLIP_READ=1 \
+              "$_FM_PENDING_REPLY_LIB_DIR/fm-on.sh" "$task_id" \
+              fm-remote-secondmate-control.sh observe "$task_id" < /dev/null 2>/dev/null) \
+              || observation=unknown
             case "$observation" in busy|idle|fallback-idle|unknown) ;; *) observation=unknown ;; esac
           else
-            # Bounded: a pane server that stopped answering reads as unknown
-            # for this cycle instead of holding the watcher here.
-            command -v fm_run_timed_fn >/dev/null 2>&1 || . "$_FM_PENDING_REPLY_LIB_DIR/fm-timeout-lib.sh"
-            observation=$(fm_run_timed_fn "${FM_PENDING_REPLY_OBSERVE_BUDGET:-20}" \
+            observation=$(fm_run_timed_fn "$observe_budget" \
               fm_pending_reply_backend_observation "$backend" "$target" "$label" "$harness") \
               || observation=unknown
             case "$observation" in busy|idle|fallback-idle|unknown) ;; *) observation=unknown ;; esac
@@ -1835,6 +1942,9 @@ fm_pending_reply_tick() {  # <state-dir>
     fi
     fm_pending_reply_tick_one "$state" "$corr" "$busy" "$sm_home" || true
   done
+  if [ "$cut_short" = 0 ] && [ -f "$cursor_file" ] && [ ! -L "$cursor_file" ]; then
+    rm -f -- "$cursor_file" || true
+  fi
   return 0
 }
 

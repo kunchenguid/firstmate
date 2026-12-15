@@ -133,7 +133,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Copies of cleaned-up tasks' metadata, status, and steering records under `state/task-records/`, read only by the RSI instrument and never by supervision (`bin/fm-task-records.sh`).
 - The home's write-once producer identity, `state/producer-identity.json` (`bin/fm-producer-identity-lib.sh`), and the fleet ledger's record counters, `state/.fleet-ledger.seq` and `state/.<id>.fleet-ledger-rev` (`bin/fm-fleet-ledger.sh`).
 - The dry-run unblocker's stall claims under `state/unblock/` and its candidate log, `state/unblock.jsonl` (`bin/fm-unblock.sh`).
-- Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
+- Parent-owned secondmate pending-reply records under `state/pending-replies/`, and the resume cursor of a cut-short pass over them, `state/.pending-reply-tick-cursor` (`bin/fm-pending-reply-lib.sh`).
 - Per-session Herdr client memos, `state/.herdr-client.<session>`, that carry a client selection past the command substitution that made it (`bin/backends/herdr.sh`; [`herdr-backend.md`](herdr-backend.md) "Client selection").
 - Per-task claim ledgers, `state/<id>.claims.jsonl` ([`claim-ledger.md`](claim-ledger.md)).
 - Opt-in dispatch claim receipts under `state/ledger-claims/` (`bin/fm-ledger.sh`).
@@ -4451,7 +4451,8 @@ FM_HUNG_LADDER_BUDGET=30   # seconds one hung-worker ladder observation may run 
 FM_DISPATCH_RECORD_CHECK_BUDGET=15   # seconds the watcher's hourly dispatch-record check may run before it is treated as a failed check; zero or invalid values use 15
 FM_WORKTREE_CLEANUP=1   # set to 0 to skip the watcher's linked-worktree cleanup pass; bin/fm-worktree-cleanup.sh owns the pass
 FM_PENDING_REPLY_SEND_BUDGET=120   # seconds the watcher's pending-reply recovery send may run; a send stopped at the bound is reconciled as delivery unknown, never failed; zero or invalid values use 120
-FM_PENDING_REPLY_OBSERVE_BUDGET=20   # seconds the watcher's busy-or-idle read of a pending-reply target pane may run; a read that does not finish counts as unknown for that cycle
+FM_PENDING_REPLY_OBSERVE_BUDGET=20   # seconds the watcher's busy-or-idle read of a pending-reply target, local pane or remote host, may run; a read that does not finish counts as unknown for that cycle; zero or invalid values use 20
+FM_PENDING_REPLY_TICK_BUDGET=30   # seconds of record servicing after which one pending-reply pass starts no further record; selection time is outside it, so a pass is selection plus budget plus the record in flight; the rest wait for later passes (bin/fm-pending-reply-lib.sh header); 0 means one record per pass, invalid values use 30
 FM_DAEMON_PROBE_BUDGET=20   # seconds one away-daemon supervisor-pane probe may run (bin/fm-supervise-daemon.sh header); zero or invalid values use 20
 FM_CONTROL_CWD_SCAN_BUDGET=20   # seconds the tmux absence proof's scan for processes working inside the task's copy may run; a scan that does not finish leaves absence unproven; zero or invalid values use 20
 FM_WATCH_LOCK_WAIT=10   # seconds the watcher waits for a PR-poll control or publish lock before deferring that work to its next sweep; zero or invalid values use 10
