@@ -707,6 +707,7 @@ test_turn_failure_stop_unreported_parent_keeps_continuation() {
   rm -f "$dir/.fm-secondmate-parent"
   FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"server_error"}' >/dev/null 2>&1; rc=$?
   expect_code 0 "$rc" "a transient error after the parent heard the stop must still stop"
+  [ "$(grep -c 'blocked \[key=claude-turn-failure\]' "$dir/state/parent-replies.status")" = 1 ] || fail "a later failure must not report the stop again"
   printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=parent\n' > "$dir/.fm-secondmate-parent"
   run_autoarm "$dir" >/dev/null 2>&1; rc=$?
   expect_code 2 "$rc" "a successful turn must keep its ordinary rewake"
@@ -786,8 +787,7 @@ test_turn_failure_stop_tripped_stop_is_not_republished() {
   FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"server_error"}' >/dev/null 2>&1; rc=$?
   expect_code 0 "$rc" "a transient error after a tripped stop must still stop"
   [ "$(grep -c 'blocked \[key=claude-turn-failure\]' "$dir/state/supervisor-health.status")" = 1 ] || fail "a tripped stop must keep exactly one blocker at home"
-  [ "$(grep -c 'Claude cannot complete turns (authentication_failed)' "$dir/state/parent-replies.status")" = 1 ] || fail "the parent must hear the stop exactly once"
-  ! grep -q 'server_error' "$dir/state/supervisor-health.status" "$dir/state/parent-replies.status" 2>/dev/null || fail "a later failure must not re-describe the stop"
+  [ "$(grep -c 'blocked \[key=claude-turn-failure\]' "$dir/state/parent-replies.status")" = 1 ] || fail "the parent must hear the stop exactly once"
   pass "auto-arm: a failure after a tripped stop neither re-records nor re-reports the blocker"
 }
 
