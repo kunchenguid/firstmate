@@ -1077,6 +1077,26 @@ test_already_stopped_exit_is_idempotent() {
   pass "fm-control exit: an already-stopped agent is idempotent success with no bytes sent"
 }
 
+# A stop the control plane made is a park the watcher must not re-alarm, so both
+# a real stop and an idempotent one leave the park record behind.
+test_exit_records_a_park_for_the_watcher() {
+  local dir out rc park
+  dir=$(new_case park)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  park="$dir/home/state/t1.control-parked"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "exiting a live agent should succeed"$'\n'"$out"
+  grep -Eq '^parked_at=[0-9]+ outcome=stopped$' "$park" 2>/dev/null \
+    || fail "a stop should leave a park record naming it"
+  rm -f "$park"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "exiting an already-stopped agent should succeed"$'\n'"$out"
+  grep -Eq '^parked_at=[0-9]+ outcome=already-stopped$' "$park" 2>/dev/null \
+    || fail "an idempotent stop should still park the worker"
+  pass "fm-control exit: a stop leaves the park record the watcher reads as deliberate"
+}
+
 test_missing_tmux_endpoint_refuses_rather_than_claiming_a_stop() {
   local dir out rc
   dir=$(new_case gone)
@@ -1539,6 +1559,7 @@ test_verb_allowlist_is_closed
 test_resume_is_refused_with_its_reason
 test_relaunch_only_flags_are_rejected_on_other_verbs
 test_already_stopped_exit_is_idempotent
+test_exit_records_a_park_for_the_watcher
 test_missing_tmux_endpoint_refuses_rather_than_claiming_a_stop
 test_interrupt_refuses_when_no_agent_runs
 test_ambiguous_endpoint_refuses
