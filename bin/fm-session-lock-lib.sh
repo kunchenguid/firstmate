@@ -42,10 +42,12 @@ FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^ant
 # True when full argument string $1 is one of omp's daemon worker processes
 # (`omp __omp_worker_daemon_broker`, `omp __omp_worker_mnemopi_embed`, ...):
 # its first argument after the executable is an `__omp_worker_*` subcommand.
+# The bun package install runs them as `bun <dist>/cli.js __omp_worker_*`, so
+# under bun the argument after the script counts instead.
 # Only that position counts, so a session whose prompt merely mentions the
 # token is still a session.
 #
-# They run the same `omp` executable as a session, so the name match above would
+# They run the same omp program as a session, so the identity checks would
 # claim them, but none of them is a session. The daemon broker in particular
 # hosts the bash tool's `name`d services and is shared by every omp process in
 # the same project directory - every firstmate primary, since they all start in
@@ -55,9 +57,14 @@ FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^ant
 # `name`d bash call running bin/fm-session-start.sh recorded the broker in
 # state/.lock, where it outlived every session and pinned the lock.
 fm_omp_daemon_worker() {  # <args>
-  local rest
+  local rest argv0 script
   case "$1" in *" "*) ;; *) return 1 ;; esac
+  argv0=${1%% *}
   rest=${1#* }
+  if [ "${argv0##*/}" = bun ]; then
+    script=$(fm_omp_bun_script "$1") || return 1
+    rest=${rest#"$script "}
+  fi
   case "${rest%% *}" in
     __omp_worker_*) return 0 ;;
   esac
