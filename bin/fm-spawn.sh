@@ -8481,7 +8481,7 @@ else
   fi
   sleep 0.3
   spawn_orca_launch_send_fail() {
-    rm -f -- "$LAUNCH_FILE" 2>/dev/null || true
+    spawn_reclaim_launch_file || true
     kimi_spawn_fail "launch command could not be delivered to Orca terminal $T"
     rovo_endpoint_cleanup
     exit 1

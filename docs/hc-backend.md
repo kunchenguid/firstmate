@@ -172,6 +172,7 @@ On macOS, relaunch can proceed past unreadable environments outside the terminal
 An unavailable core, a missing terminal record, or mismatched labels still block relaunch.
 
 Relaunch moves to the end of the shell's input line, clears it, and submits one raw launch line to bypass leftover terminal keyboard modes.
+Relaunch assumes the shell is at its primary prompt: a command left pending at a continuation prompt is joined with the launch line and runs.
 Those keys clear the line in emacs editing mode and in a shell without line editing, but not in vi editing mode.
 Relaunch succeeds only once the shell runs that line, which removes the staged launch file as it is sourced.
 A line the shell does not run, such as one taken as data by a command waiting in `read`, fails relaunch with no worker started, and relaunch removes the staged file so a late run starts nothing.

@@ -95,6 +95,7 @@ case "\$1" in
       *) printf '[{"path":"%s","status":"%s"}]\n' "\$slot" "\$state" ;;
     esac ;;
   lease)
+    [ "\$2" = 1 ] || exit 1
     case "\$state" in leased:*) exit 1 ;; esac
     printf 'leased:%s\n' "\$4" > '$TMP_ROOT/treehouse.state'
     echo "\$slot" ;;
@@ -131,11 +132,17 @@ cleanup_lab() {
     rc=1
     echo "hc smoke: lab teardown did not confirm the lab stopped; retained task directories:" >&2
     printf '  %s\n' "${FIXTURE_DIRS[@]}" >&2
+    echo "hc smoke: retained fixture root: $TMP_ROOT" >&2
+    exit "$rc"
   fi
   fm_test_cleanup
   exit "$rc"
 }
 trap cleanup_lab EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 131' QUIT
 
 "$ROOT/bin/fm-hc-lab.sh" provision "$HC_TEST_SES" \
   || fail "hc lab could not provision with $HC_BIN"
