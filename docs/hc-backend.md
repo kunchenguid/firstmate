@@ -174,6 +174,7 @@ An unavailable core, a missing terminal record, or mismatched labels still block
 Relaunch moves to the end of the shell's input line, clears it, and submits one raw launch line to bypass leftover terminal keyboard modes.
 Relaunch assumes the shell is at its primary prompt: a command left pending at a continuation prompt is joined with the launch line and runs.
 Those keys clear the line in emacs editing mode and in a shell without line editing, but not in vi editing mode.
+A pending readline command, such as a quoted insert started with Ctrl+V, is also outside what relaunch clears: it can leave draft text on the line.
 Relaunch succeeds only once the shell runs that line, which removes the staged launch file as it is sourced.
 A line the shell does not run, such as one taken as data by a command waiting in `read`, fails relaunch with no worker started, and relaunch removes the staged file so a late run starts nothing.
 Relaunch also removes the staged file when the input cannot be confirmed or the command is interrupted, and it says a worker may still start only when it cannot remove the file or the shell already took it.
