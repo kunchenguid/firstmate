@@ -69,6 +69,7 @@ Direct reports are available on tmux, Herdr, Rex, T3 Code, Tern, and hc when the
 See the backend owners for [tmux session targeting](tmux-backend.md#agent-liveness-probe) and the [Herdr handoff check](herdr-backend.md#agent-liveness-probe).
 The away and quiet daemon routes a direct liveness report to its escalation buffer using the watcher's verdict, even when it cannot read the pane or status file.
 The supervisor reconciles the task record and checks for unlanded work before any cleanup.
+In a home with `config/control-park-stale-bound`, an endpoint that `bin/fm-control.sh exit` stopped on purpose is the exception: its park record replaces that report, and any stale sighting of it, with a recheck once per `FM_PAUSE_RESURFACE_SECS` until a relaunch or teardown drops the record ([`agent-control.md`](agent-control.md)).
 
 Both checks use the same report marker, keyed to the recorded launch (`spawn_gen`) or, for older records, the busy generation.
 Without either generation the wedge check uses the pane hash when available and the direct check uses the task record's modification time.
@@ -190,7 +191,7 @@ For whole-fleet review, `bin/fm-fleet-snapshot.sh --json` emits schema `fm-fleet
 Each home atomically publishes that bounded home summary with freshness epoch metadata at `state/home-summary.json` after a locked session start, a watcher-observed status change, task spawn, task teardown, and on a recurring live-watcher cadence; `bin/fm-home-summary-refresh.sh` owns the publication mechanics.
 The fleet snapshot and Bearings paths use the concurrent remote-ledger collection, cache, unreadable-home disclosure, and remote-liveness boundary owned by `bin/fm-fleet-snapshot.sh`'s header.
 `bin/fm-fleet-view.sh` renders that snapshot as Markdown for humans, while `bin/fm-bearings-snapshot.sh` provides the bounded bearings projection, so both views consume one structured contract instead of reparsing raw fleet files.
-The script header owns the exact JSON schema.
+The [snapshot script header](../bin/fm-fleet-snapshot.sh) owns the JSON contract and the home summary's inventory checks.
 
 On a Pi primary, supervision is default-on: the watcher extension can hand eligible task-local rows from an ordinary actionable wake, plus selected fleet-wide heartbeat reviews, to a persistent in-process supervision conversation while main-only rows remain on the captain-facing path.
 The branch handles those rows, stores the outcome durably, and merges it back into main.

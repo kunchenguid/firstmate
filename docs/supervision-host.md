@@ -354,7 +354,8 @@ Acknowledged hand-back protects the boundary when the continuation is lost.
 
 On the opted-in native Codex Stop-hook path, `FM_CODEX_MODEL_FREE_PARK=1` keeps the same watcher alive across quiet boundaries.
 The host records `quiet-boundary` in its log and resets the boundary clock without creating a downtime generation or waking the model.
-Native thread-queue delivery wakes the model only for an actionable close; user input remains immediately available.
+An actionable close follows the [native Stop park delivery rules](configuration.md#codex-native-stop-park-configcodex-stop-park).
+User input remains immediately available.
 Engine turns retain their own timeout, and the park's next-turn failure guard remains active.
 
 On the foreground checkpoint, the checkpoint's own bound is the park.

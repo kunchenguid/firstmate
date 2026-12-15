@@ -66,6 +66,10 @@ A stopped agent whose pane still shows the dialog text is not refused.
 [`fm_composer_blocking_dialog`](../bin/fm-composer-lib.sh) owns the recognised set; see the evidence for [Claude's exit picker](verification/runtime-backends.md#claude-background-task-exit-picker) and [Codex's hook review and browser](verification/runtime-backends.md#hook-review-and-browser-composer-classification).
 T3 Code has no composer and its `/mcp` tools offer no session stop, so `exit` refuses there before sending anything ([`t3code-backend.md`](t3code-backend.md#current-lifecycle-and-safety)).
 
+A successful `exit` leaves a park record at `state/<id>.control-parked`.
+In a home that opted in with [`config/control-park-stale-bound`](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound), while the record stands and the endpoint holds no agent, the watcher treats that stop as deliberate rather than stale: it raises no alarm for the parked endpoint and rechecks it once per long pause cadence.
+Any relaunch, whether `relaunch` here or a direct `bin/fm-spawn.sh <id> --relaunch`, drops the record before the replacement agent starts, and teardown drops it too.
+
 **Teardown and discard are not verbs and will not become verbs.**
 After confirming that a ship or scout agent is gone, `exit` attempts to record the deliberate stop for the [direct worker-liveness check](architecture.md#event-driven-supervision).
 Removing a worktree, closing an endpoint, or discarding work stays with [`bin/fm-teardown.sh`](../bin/fm-teardown.sh), which owns the landed-work test.

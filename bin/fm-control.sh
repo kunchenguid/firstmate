@@ -824,6 +824,21 @@ record_control_exit() {
   echo "warning: could not record that $ID was stopped on purpose; the watcher may report its endpoint once" >&2
 }
 
+# A stop this verb made is a park: state/<id>.control-parked tells the watcher
+# (bin/fm-watch.sh control_parked_stale_bound) that the stopped endpoint is
+# deliberate rather than stale, so its idle display is not re-alarmed. Only the
+# exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
+# teardown removes it with the task's other records.
+record_control_park() {  # <outcome>
+  local park="$STATE/$ID.control-parked" tmp
+  tmp=$(mktemp "$STATE/.$ID.control-parked.XXXXXX") || return 1
+  if printf 'parked_at=%s outcome=%s\n' "$(date +%s)" "$1" > "$tmp" && mv -f "$tmp" "$park"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 # --discard-composer: delete text the composer read proved pending, one clear
 # key per press until the composer reads empty. The text is captured and named
 # on stderr before any key is sent, so the discard is on record; text that
@@ -1488,6 +1503,8 @@ case "$VERB" in
     case "$KIND" in
       ship|scout) record_control_exit ;;
     esac
+    record_control_park "$result" \
+      || echo "fm-control: warning: $ID stopped, but its park record could not be written; the watcher may still alarm on its idle endpoint" >&2
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"
     ;;
   relaunch)
