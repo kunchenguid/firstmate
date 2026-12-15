@@ -3053,7 +3053,7 @@ launch_template() {
     if [ "$kind" = secondmate ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__ && { [ ! -e __FASTWAKECFG__ ] || __DOORBELL__ __STATEDIR__ __CONFIGDIR__ >/dev/null 2>&1 || true; }\"]" "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
   opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":{"*":"allow"}__EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
@@ -7398,7 +7398,7 @@ EOF
     umask 077
     auth_file=$(mktemp "$GROK_AUTH_DIR/fm.XXXXXXXXXXXX")
     umask "$old_umask"
-    printf '%s\n' "$TURNEND" >"$auth_file"
+    printf '%s\n%s\n%s\n' "$TURNEND" "$FM_ROOT/bin/fm-watch-doorbell.sh" "$CONFIG" >"$auth_file"
     printf '%s\n' "${auth_file##*/}" >"$STATE/$ID.grok-turnend-token"
     sq_grok_auth_dir=$(shell_quote "$GROK_AUTH_DIR")
     cat >"$GROK_HOOKS_DIR/fm-turn-end.sh" <<EOF
@@ -7414,9 +7414,26 @@ IFS= read -r -n 256 first < "\$p" 2>/dev/null || [ -n "\$first" ] || exit 0
 case "\$first" in token=*) token=\${first#token=} ;; *) exit 0 ;; esac
 case "\$token" in fm.????????????) : ;; *) exit 0 ;; esac
 case "\$token" in *[!A-Za-z0-9._-]*) exit 0 ;; esac
-t=\$(cat "\$auth_dir/\$token" 2>/dev/null) || exit 0
+t=
+doorbell=
+cfg_dir=
+{
+  IFS= read -r t || [ -n "\$t" ] || exit 0
+  IFS= read -r doorbell || true
+  IFS= read -r cfg_dir || true
+} < "\$auth_dir/\$token" 2>/dev/null || exit 0
 case "\$t" in /*.turn-ended) : ;; *) exit 0 ;; esac
 touch "\$t" 2>/dev/null || true
+state_dir=\${t%/*}
+[ -n "\$cfg_dir" ] || cfg_dir="\${state_dir%/*}/config"
+[ -n "\$doorbell" ] || doorbell="\${state_dir%/*}/bin/fm-watch-doorbell.sh"
+if [ -e "\$cfg_dir/watch-fast-wake" ]; then
+  case "\$doorbell" in
+    /*/fm-watch-doorbell.sh)
+      [ ! -x "\$doorbell" ] || "\$doorbell" "\$state_dir" "\$cfg_dir" >/dev/null 2>&1 || true
+      ;;
+  esac
+fi
 exit 0
 EOF
     chmod +x "$GROK_HOOKS_DIR/fm-turn-end.sh"
@@ -7490,7 +7507,7 @@ EOF
     umask 077
     auth_file=$(mktemp "$KIMI_AUTH_DIR/fm.XXXXXXXXXXXX")
     umask "$old_umask"
-    printf '%s\n' "$TURNEND" >"$auth_file"
+    printf '%s\n%s\n%s\n' "$TURNEND" "$FM_ROOT/bin/fm-watch-doorbell.sh" "$CONFIG" >"$auth_file"
     printf '%s\n' "${auth_file##*/}" >"$STATE/$ID.kimi-turnend-token"
     printf 'token=%s\n' "${auth_file##*/}" >"$WT/.fm-kimi-turnend"
     exclude_path '.fm-kimi-turnend'
@@ -7840,6 +7857,10 @@ fi
 
 sq_brief=$(shell_quote "$BRIEF")
 sq_turnend=$(shell_quote "$TURNEND")
+sq_fastwakecfg=$(shell_quote "$CONFIG/watch-fast-wake")
+sq_doorbell=$(shell_quote "$FM_ROOT/bin/fm-watch-doorbell.sh")
+sq_statedir=$(shell_quote "$STATE_REAL")
+sq_configdir=$(shell_quote "$CONFIG")
 sq_piext=$(shell_quote "$STATE/$ID.pi-ext.ts")
 sq_piturnend=$(shell_quote "$PROJ_ABS/.pi/extensions/fm-primary-turnend-guard.ts")
 sq_piwatch=$(shell_quote "$PROJ_ABS/.pi/extensions/fm-primary-pi-watch.ts")
@@ -7895,6 +7916,10 @@ if [ "$HARNESS" = rovo ]; then
 fi
 LAUNCH=${LAUNCH//__BRIEF__/$sq_brief}
 LAUNCH=${LAUNCH//__TURNEND__/$sq_turnend}
+LAUNCH=${LAUNCH//__FASTWAKECFG__/$sq_fastwakecfg}
+LAUNCH=${LAUNCH//__DOORBELL__/$sq_doorbell}
+LAUNCH=${LAUNCH//__STATEDIR__/$sq_statedir}
+LAUNCH=${LAUNCH//__CONFIGDIR__/$sq_configdir}
 LAUNCH=${LAUNCH//__PIEXT__/$sq_piext}
 LAUNCH=${LAUNCH//__PITURNEND__/$sq_piturnend}
 LAUNCH=${LAUNCH//__PIWATCH__/$sq_piwatch}

@@ -1432,6 +1432,21 @@ With the flag absent no pause is ever overdue, no such decision opens, and decla
 The flag is a home-local supervision preference and is not inherited by secondmate homes.
 `bin/fm-classify-lib.sh`'s `status_pause_is_overdue` owns the thresholds, and `bin/fm-watch.sh`'s `pause_overdue_reconcile` and `bin/fm-supervise-daemon.sh`'s `reconcile_overdue_pause` own when the decision closes.
 
+## Fast watcher wake (config/watch-fast-wake)
+
+The optional local, gitignored `config/watch-fast-wake` presence flag opts this home into default-off sub-second watcher wakeups without polling or external dependencies.
+Create it with `touch "$FM_HOME/config/watch-fast-wake"`, and remove it to restore the default `FM_POLL` and `FM_SIGNAL_GRACE` sleep behavior.
+
+With the flag present, durable wake writers (`bin/fm-wake-lib.sh`, including `bin/fm-inbox.sh`), non-busy and turn-ended `bin/fm-busy-event.sh` transitions, `bin/fm-fleet-ledger.sh appended`, `bin/fm-secondmate-report.sh`, worker status commands scaffolded by `bin/fm-brief.sh`, and Codex, Grok, and Kimi turn-end hooks publish `state/.watch-doorbell` and send `SIGUSR1` through `bin/fm-watch-doorbell.sh` to the live watcher holding `state/.watch.lock`.
+The doorbell verifies `state/.watch.lock/pid-identity`, the absence of a non-watcher lock role, and the process start time recorded in `state/.watch.lock/pid-start` before signaling, so a recycled PID or non-watcher lock holder is never signaled.
+`bin/fm-watch.sh` keeps `SIGUSR1` ignored outside its blocking `doorbell_sleep` and push-wait `watcher_waited` windows, re-checks `state/.watch-doorbell` after arming the trap so pre-wait rings are never lost, breaks out of Herdr and Rex live transition streams when an `idle` or `done` edge coincides with a changed local signal file, and replaces the unconditional `FM_SIGNAL_GRACE` sleep with a state-converging settle bounded by `FM_SIGNAL_GRACE` and `FM_SIGNAL_SETTLE_SECS`.
+`FM_POLL` and `FM_SIGNAL_GRACE` remain the permanent fail-closed backstops whenever a writer does not ring the doorbell or a worker's turn has not yet settled.
+
+With the flag absent, `bin/fm-watch-doorbell.sh` writes no file and sends no signal, and `bin/fm-watch.sh` keeps its unchanged `sleep "$POLL"` and `sleep "$SIGNAL_GRACE"` cadence.
+`FM_WATCH_FAST_WAKE=1` or `FM_WATCH_FAST_WAKE=0` overrides the file for one process.
+The flag is home-local and is not inherited by secondmate homes.
+[`bin/fm-watch-doorbell.sh`](../bin/fm-watch-doorbell.sh)'s header owns the producer identity proof, and `bin/fm-watch.sh`'s `doorbell_sleep` and `pending_signals_settled` own the wakeup and coalescing rules.
+
 ## Spawn base from the primary checkout (config/spawn-base-primary-checkout)
 
 The optional local, gitignored `config/spawn-base-primary-checkout` presence flag opts this home into a default-off base for fresh task worktrees on projects that land work locally.
@@ -3968,7 +3983,9 @@ FM_WATCH_EXTENSION_LOG_KEEP_LINES=0   # opt-in Pi extension diagnostic log (stat
 FM_WATCHER_STALE_GRACE=300   # defaults to FM_GUARD_GRACE if set, else the poll-derived grace (docs/turnend-guard.md "Guard grace and the poll cadence"); seconds before a fresh arm refuses a live holder's stale beacon (attached arms: FM_WATCHER_STALL_BOUND)
 FM_WATCHER_STALL_BOUND=       # live-holder stall bound; default and arm/re-arm behavior: docs/turnend-guard.md "Guard grace and the poll cadence"
 FM_WATCHER_CHECKPOINT_SECS=30   # minimum seconds between the watcher's mid-cycle beacon touches; a cycle shorter than this touches the beacon once, at its top (docs/turnend-guard.md "Guard grace and the poll cadence")
-FM_SIGNAL_GRACE=30      # seconds to coalesce nearby status and turn-end signals into one wake
+FM_SIGNAL_GRACE=30      # seconds to coalesce nearby status and turn-end signals into one wake; acts as the upper bound when config/watch-fast-wake is enabled
+FM_WATCH_FAST_WAKE=     # optional 1 or 0 override for config/watch-fast-wake; unset defers to the presence flag ("Fast watcher wake")
+FM_SIGNAL_SETTLE_SECS=0.15   # fast-wake micro-settle window in seconds between .turn-ended and .busy-state=idle when config/watch-fast-wake is enabled
 FM_WATCHER_CLEANUP_LOCK_BOUND=   # optional watcher EXIT marker-lock wait; default and validation: docs/watcher-continuity.md
 FM_TURNEND_CHURN_ABSORB_SECS=900   # longest one endpoint's bare turn-ends may be deferred on pane-churn evidence alone; only consulted when config/turnend-churn-absorb is present
 FM_CAPTAIN_RE='done:|needs-decision:|blocked:|failed:|PR ready|checks green|ready in branch|merged'   # captain-relevant status regex; nonterminal progress verbs remain excluded even when their prose matches

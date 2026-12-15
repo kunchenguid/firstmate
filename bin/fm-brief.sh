@@ -493,10 +493,11 @@ shell_quote() {
 
 STATUS_FILE=$(shell_quote "$STATE/$ID.status")
 # The worker's status command: the plain append always carries the line, then
-# the opt-in fleet ledger (docs/fleet-ledger.md) records it at once, costing one
-# file test when the flag is absent. A host without that flag, such as a remote
-# second mate's, runs only the append; the watcher capture is the backstop.
-STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
+# the opt-in fleet ledger (docs/fleet-ledger.md) records it at once and the
+# opt-in fast-wake doorbell (docs/configuration.md) rings the watcher, each
+# costing one file test when its flag is absent. A host without either flag runs
+# only the append; the watcher poll and backstop capture remain authoritative.
+STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; } && { [ ! -e $(shell_quote "$CONFIG/watch-fast-wake") ] || $(shell_quote "$FM_ROOT/bin/fm-watch-doorbell.sh") $(shell_quote "$STATE") $(shell_quote "$CONFIG") >/dev/null 2>&1 || true; }"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
 
 # config/brief-status-first (docs/configuration.md) opts this home into the

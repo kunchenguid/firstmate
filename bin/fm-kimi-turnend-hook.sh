@@ -89,9 +89,26 @@ case "$token" in fm.????????????) : ;; *) exit 0 ;; esac
 case "$token" in *[!A-Za-z0-9._-]*) exit 0 ;; esac
 auth_dir=${HOME:-}/.kimi-code/fm-turn-end.d
 [ -n "${HOME:-}" ] || exit 0
-target=$(cat "$auth_dir/$token" 2>/dev/null) || exit 0
+target=
+doorbell=
+cfg_dir=
+{
+  IFS= read -r target || [ -n "$target" ] || exit 0
+  IFS= read -r doorbell || true
+  IFS= read -r cfg_dir || true
+} < "$auth_dir/$token" 2>/dev/null || exit 0
 case "$target" in /*.turn-ended) : ;; *) exit 0 ;; esac
 touch -- "$target" 2>/dev/null || true
+state_dir=${target%/*}
+[ -n "$cfg_dir" ] || cfg_dir="${state_dir%/*}/config"
+[ -n "$doorbell" ] || doorbell="${state_dir%/*}/bin/fm-watch-doorbell.sh"
+if [ -e "$cfg_dir/watch-fast-wake" ]; then
+  case "$doorbell" in
+    /*/fm-watch-doorbell.sh)
+      [ ! -x "$doorbell" ] || "$doorbell" "$state_dir" "$cfg_dir" >/dev/null 2>&1 || true
+      ;;
+  esac
+fi
 exit 0
 '''
 

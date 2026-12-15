@@ -147,3 +147,8 @@ else
   printf -v line '%s [%s]: %s (via-helper%s)' "$VERB" "$token" "$NOTE" "$CHILD_MARKER"
 fi
 printf '%s\n' "$(status_stamp_line "$line")" >> "$DESTINATION"
+dest_state=${DESTINATION%/*}
+dest_cfg="${dest_state%/*}/config"
+if [ "${FM_WATCH_FAST_WAKE:-}" = 1 ] || { [ -z "${FM_WATCH_FAST_WAKE:-}" ] && [ -e "$dest_cfg/watch-fast-wake" ]; }; then
+  "$SCRIPT_DIR/fm-watch-doorbell.sh" "$dest_state" "$dest_cfg" >/dev/null 2>&1 || true
+fi

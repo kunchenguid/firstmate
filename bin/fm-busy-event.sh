@@ -366,4 +366,10 @@ umask "$old_umask"
 # Best effort: the record already settled, so a failed touch never refuses it.
 [ "$TURN_ENDED" = 0 ] || touch "$STATE/$ID.turn-ended" 2>/dev/null || true
 lock_release
+if [ "$NEW_STATE" != busy ] || [ "$TURN_ENDED" != 0 ]; then
+  _busy_cfg=${FM_CONFIG_OVERRIDE:-${STATE%/*}/config}
+  if [ "${FM_WATCH_FAST_WAKE:-}" = 1 ] || { [ -z "${FM_WATCH_FAST_WAKE:-}" ] && [ -e "$_busy_cfg/watch-fast-wake" ]; }; then
+    "$SCRIPT_DIR/fm-watch-doorbell.sh" "$STATE" "$_busy_cfg" >/dev/null 2>&1 || true
+  fi
+fi
 exit 0
