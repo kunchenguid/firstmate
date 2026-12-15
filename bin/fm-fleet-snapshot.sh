@@ -120,7 +120,7 @@
 #     whole; the summary byte cap alone bounds those fields. A landed title and an
 #     active child's name cross with whitespace collapsed and a generous 500-character
 #     cap (ellipsis on overflow), so bearings --fields row-text can show them nearly
-#     whole while a large ledger cannot push a home over the summary byte limit; a captain hold's whole text crosses as its question.
+#     whole (a longer secondmate title or name still ends in an ellipsis) while a large ledger cannot push a home over the summary byte limit; a captain hold's whole text crosses as its question.
 #     Structured-home input must declare the current home-summary and hold-classifier
 #     schemas; a live ledger or cached copy missing either declaration or declaring
 #     an unsupported version is unavailable even when it contains no captain holds.
@@ -1220,7 +1220,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           question:(if .hold_kind == "captain" then (.title + ": " + .hold_reason) else null end),
           blocked_by:((.blocked_by // null) | if . == null then null else trunc(120) end),
           blocked_by_ids:((.blocked_by_ids // []) | map(trunc(120))),
-          unresolved_blocker_ids:((.unresolved_blocker_ids // []) | map(trunc(120))),
+          unresolved_blocker_ids:((.unresolved_blocker_ids // []) | map(tostring)),
           blocked_reason:((.blocked_reason // null) | if . == null then null else tostring | gsub("\\s+"; " ") end),
           hold_reason:((.hold_reason // null) | if . == null then null else tostring | gsub("\\s+"; " ") end),
           hold_kind:((.hold_kind // null) | if . == null then null else trunc(40) end),

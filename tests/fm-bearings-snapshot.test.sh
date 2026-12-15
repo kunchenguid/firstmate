@@ -2685,6 +2685,7 @@ test_row_text_carries_whole_landed_decision_and_underway_text() {
 
 ## Queued
 - [ ] main-call - $long_call (repo: firstmate) (kind: captain) (hold: $long_reason) (hold-kind: captain)
+- [ ] main-plain - Tidy the scanner changelog wording before the next firmware train (repo: firstmate) (kind: ship)
 
 ## Done
 - [x] main-landed - $long_landed (repo: firstmate) (kind: ship) (merged 2026-07-10)
@@ -2738,7 +2739,9 @@ EOF
         and (.summary | endswith("…"))))
       and (.decisions_open | any(.id == "text-mate/mate-call" and .summary_full == ($mcall + ": " + $reason)))
       and (.omitted | any(.reveal == "--fields row-text") | not)
+      and (.gates | any(.id == "main-plain"))
       and all(.gates[]; has("title_full") | not)
+      and all(.gates[]; has("reason_full") | not)
   ' >/dev/null || fail "--fields row-text did not carry whole landed, decision, and underway text: $full_json"
   toon=$(run "$home" "$fakebin" --fields row-text)
   assert_contains "$toon" "$long_landed" "TOON did not carry the whole landed title"

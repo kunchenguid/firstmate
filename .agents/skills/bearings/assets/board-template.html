@@ -250,7 +250,7 @@ a { color: inherit; text-decoration: none; }
    title line */
 .bb-row--full { align-items: flex-start; }
 .bb-row--full .bb-row__title,
-.bb-row--full .bb-row__sub { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.bb-row--full-sub .bb-row__sub { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 .bb-row--full .bb-pick,
 .bb-row--full .bb-pick-spacer { margin-top: 2px; }
 .bb-row--full .fm-badge { flex: none; }
@@ -701,7 +701,7 @@ __FM_BEARINGS_BOARD_DATA__
     ch.appendChild(el("div", "bb-empty", "Nothing is queued."));
   }
   chartedOrder(data.charted).forEach(function (t) {
-    var row = el("div", "bb-row bb-row--full");
+    var row = el("div", "bb-row bb-row--full bb-row--full-sub");
     if (t.dispatchable && !isWarning(t)) {
       anyPickable = true;
       var pick = document.createElement("input");

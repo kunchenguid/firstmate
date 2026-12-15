@@ -60,6 +60,8 @@
 # way; --fields row-text adds landed{what_full}, decisions_open{summary_full},
 # and in_flight{name_full} beside them, whitespace collapsed only, so a surface
 # that shows those rows in full gets whole text while the default stays compact.
+# A secondmate's landed titles and active child names reach the parent capped near
+# 500 characters, so their what_full and name_full can still end in an ellipsis.
 # summary_full is the decision's whole question, led by its deferral note (the
 # until date, age, or every unresolved blocker) when it has one.
 #
@@ -179,7 +181,9 @@ For every registered secondmate, readable structured facts from its own home are
   distinguish live and cached ledgers; a home without either is explicitly unreadable.
 Opt-in surfaces: --fields bodies|paths|actions|endpoints|gate-text|row-text
   (gate-text adds untruncated gates{title_full,reason_full}; row-text adds
-  untruncated landed{what_full}, decisions_open{summary_full}, in_flight{name_full}),
+  untruncated landed{what_full}, decisions_open{summary_full}, in_flight{name_full};
+  a secondmate's landed titles and child names arrive capped near 500 characters,
+  so those values can end in an ellipsis beyond that),
   --all-in-flight,
   --all-decisions (all open decisions and captain holds in the bounded snapshot),
   --all-secondmates, --all-landed, --all-reports, --all-queued, --all-recorded-prs,

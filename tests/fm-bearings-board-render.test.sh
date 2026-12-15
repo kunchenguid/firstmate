@@ -367,7 +367,7 @@ test_a_long_rows_wrap_instead_of_clipping_in_a_browser() {
   home=$(make_home charted-layout)
   render_board "$home" "$(long_underway)" "$(long_charted)" 0 0 '[]' "$(long_landed)" >/dev/null
   probe="$home/probe.html"
-  awk '{ sub(/<\/body>/, "<script>window.addEventListener(\"load\", function () { var rows = []; document.querySelectorAll(\"#bb-underway .bb-row, #bb-landed .bb-row, #bb-charted .bb-row\").forEach(function (r) { var line = function (c) { var n = r.querySelector(c); return {clipped: n.scrollWidth > n.clientWidth, height: n.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(n).lineHeight)}; }; rows.push({title: line(\".bb-row__title\"), sub: line(\".bb-row__sub\"), right: r.getBoundingClientRect().right}); }); var p = document.createElement(\"pre\"); p.id = \"layout-probe\"; p.textContent = JSON.stringify({rows: rows, viewport: document.documentElement.clientWidth, pageWidth: document.documentElement.scrollWidth}); document.body.appendChild(p); });</script></body>"); print }' \
+  awk '{ sub(/<\/body>/, "<script>window.addEventListener(\"load\", function () { var rows = []; document.querySelectorAll(\"#bb-underway .bb-row, #bb-landed .bb-row, #bb-charted .bb-row\").forEach(function (r) { var line = function (c) { var n = r.querySelector(c); return {clipped: n.scrollWidth > n.clientWidth, height: n.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(n).lineHeight)}; }; rows.push({section: r.closest(\"#bb-underway, #bb-landed, #bb-charted\").id, title: line(\".bb-row__title\"), sub: line(\".bb-row__sub\"), right: r.getBoundingClientRect().right}); }); var p = document.createElement(\"pre\"); p.id = \"layout-probe\"; p.textContent = JSON.stringify({rows: rows, viewport: document.documentElement.clientWidth, pageWidth: document.documentElement.scrollWidth}); document.body.appendChild(p); });</script></body>"); print }' \
     "$home/.lavish/bearings-board.html" > "$probe"
   for width in 500 1280; do
     dom=$("$chrome" --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
@@ -382,7 +382,9 @@ test_a_long_rows_wrap_instead_of_clipping_in_a_browser() {
     [ -n "$measured" ] || fail "the layout probe did not report at width $width"
     printf '%s' "$measured" | jq -e '
       (.rows | length) == 4
-        and all(.rows[]; (.title.clipped | not) and (.sub.clipped | not))
+        and all(.rows[]; (.title.clipped | not))
+        and all(.rows[] | select(.section == "bb-charted"); (.sub.clipped | not))
+        and all(.rows[] | select(.section != "bb-charted"); .sub.height < (.sub.lineHeight * 1.5))
         and all(.rows[]; .title.height > (.title.lineHeight * 1.5))
         and all(.rows[]; .right <= $vw) and .pageWidth <= .viewport
     ' --argjson vw "$width" >/dev/null \
