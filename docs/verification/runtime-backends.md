@@ -3993,9 +3993,10 @@ FM_HC_BIN="$scratch/bin/herdr-core" bin/fm-test-run.sh tests/fm-backend-hc-smoke
 ```text
 ok - hc smoke: relaunch input executes with stale TUI keyboard modes
 ok - hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place
+ok - hc smoke: relaunch with the launch allowlist leaves the pane shell on this home and task
 ok - hc smoke: relaunch refuses a launch line a shell in read took as data, and a retry then launches
 ok - hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout
-ok - hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took
+ok - hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took or entered before the lease
 ok - hc smoke: relaunch of an ordinary task ignores the ambient keep variable
 ```
 
