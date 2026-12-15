@@ -595,7 +595,7 @@ family_for_basename_var() {
     fm-claude-stop-autoarm.test.sh|fm-cursor-harness.test.sh|\
     fm-dispatch-resolve.test.sh|\
     fm-extension-binding.test.sh|fm-gitignore-config.test.sh|fm-health-verdict.test.sh|\
-    fm-host-audit.test.sh|fm-host-cleanup.test.sh|fm-host-ledger.test.sh|\
+    fm-host-audit.test.sh|fm-host-cleanup.test.sh|fm-host-ledger.test.sh|fm-host-reclaim.test.sh|\
     fm-no-mistakes-required.test.sh|fm-peek-remote.test.sh|\
     fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|\
     fm-procevent-extension-errors.test.sh|fm-procevent-factory.test.sh|fm-procevent-no-mistakes.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
@@ -1014,6 +1014,7 @@ tests/fm-home-summary-refresh.test.sh 48737
 tests/fm-host-audit.test.sh 204035
 tests/fm-host-cleanup.test.sh 2500
 tests/fm-host-ledger.test.sh 2500
+tests/fm-host-reclaim.test.sh 20000
 tests/fm-host-mirror-live-e2e.test.sh 70
 tests/fm-host-mirror.test.sh 14895
 tests/fm-hung-ladder.test.sh 45000
@@ -2105,6 +2106,9 @@ families_for_changed_path() {
       ;;
     bin/fm-disk-alarm.sh|bin/fm-disk-retry.sh)
       printf '%s\n' "__script__:fm-disk-alarm.test.sh"
+      ;;
+    bin/fm-host-reclaim.sh)
+      printf '%s\n' "__script__:fm-host-reclaim.test.sh"
       ;;
     bin/fm-memory-guard.sh)
       printf '%s\n' "__script__:fm-memory-guard.test.sh"
