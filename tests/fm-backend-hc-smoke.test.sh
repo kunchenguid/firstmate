@@ -123,10 +123,15 @@ cleanup_lab() {
   trap - EXIT
   # Keep the sweep's scan commands from inheriting the lab's process marker.
   unset HC_SESSION
-  hc_test_safe_teardown "$ROOT" "$HC_TEST_SES" || rc=1
-  for fixture_dir in "${FIXTURE_DIRS[@]}"; do
-    rm -rf -- "$fixture_dir"
-  done
+  if hc_test_safe_teardown "$ROOT" "$HC_TEST_SES"; then
+    for fixture_dir in "${FIXTURE_DIRS[@]}"; do
+      rm -rf -- "$fixture_dir"
+    done
+  else
+    rc=1
+    echo "hc smoke: lab teardown did not confirm the lab stopped; retained task directories:" >&2
+    printf '  %s\n' "${FIXTURE_DIRS[@]}" >&2
+  fi
   fm_test_cleanup
   exit "$rc"
 }
