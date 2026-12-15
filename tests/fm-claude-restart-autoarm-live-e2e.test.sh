@@ -100,7 +100,6 @@ while [ ! -e "$FM_HOME/state/arm-release" ]; do
   touch "$FM_HOME/state/.last-watcher-beat"
   sleep 0.2
 done
-printf 'pending:downtime:fixture-restart\n' > "$FM_HOME/state/.watcher-down"
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 printf 'stale: fixture-restart actionable\n'
 exit 0
@@ -195,6 +194,7 @@ done
 # Close both open cycles with the session idle. Only a delivered rewake starts
 # a turn, and only that turn's Stop runs cycle 3.
 sleep 2
+printf 'pending:downtime:fixture-restart\n' > "$HOME_DIR/state/.watcher-down"
 : > "$HOME_DIR/state/arm-release"
 wait_lines "$HOME_DIR/state/arm-ran" 3 "the idle restarted session to receive the actionable close as a rewake turn" 600
 

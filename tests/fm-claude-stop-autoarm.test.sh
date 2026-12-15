@@ -230,7 +230,6 @@ SH
 #!/usr/bin/env bash
 echo "$$" >> "$FM_HOME/state/arm-ran"
 while [ ! -e "$FM_HOME/state/arm-release" ]; do sleep 0.02; done
-printf 'pending:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
 touch "$FM_HOME/state/.last-watcher-beat"
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 printf 'signal: %s/state/tfmut-116.turn-ended\n' "$FM_HOME"
@@ -1673,6 +1672,7 @@ test_orphaned_claim_from_dead_session_is_superseded_by_replacement() {
     sleep 0.02
   done
   lock_pid=$(sed -n 1p "$dir/state/.lock")
+  printf 'pending:downtime:fixture-generation\n' > "$dir/state/.watcher-down"
   : > "$dir/state/arm-release"
   wait "$RUN_AUTOARM_BG_PID"; status=$?
   out=$(cat "$dir/state/replacement-out")
@@ -1744,6 +1744,7 @@ test_resumed_same_id_session_supersedes_the_orphan() {
     sleep 0.02
   done
   lock_pid=$(sed -n 1p "$dir/state/.lock")
+  printf 'pending:downtime:fixture-generation\n' > "$dir/state/.watcher-down"
   : > "$dir/state/arm-release"
   wait "$RUN_AUTOARM_BG_PID"; status=$?
   out=$(cat "$dir/state/replacement-out")
@@ -1807,6 +1808,7 @@ done
 fm_autoarm_claim_open "$FM_HOME/state" 300 sess-restart || exit 94
 [ "$FM_AUTOARM_OWNER" = "$resume_pid" ] || exit 95
 [ "$FM_AUTOARM_GEN" -gt "$FM_TEST_ORIGINAL_GEN" ] || exit 96
+printf 'pending:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
 : > "$FM_HOME/state/arm-release"
 wait "$resume_pid"
 printf '%s\n' "$?" > "$FM_HOME/state/replacement-rc"
