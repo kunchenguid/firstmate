@@ -367,7 +367,7 @@ umask "$old_umask"
 [ "$TURN_ENDED" = 0 ] || touch "$STATE/$ID.turn-ended" 2>/dev/null || true
 lock_release
 if [ "$NEW_STATE" != busy ] || [ "$TURN_ENDED" != 0 ]; then
-  _busy_cfg=${FM_CONFIG_OVERRIDE:-${STATE%/*}/config}
+  _busy_cfg=${FM_CONFIG_OVERRIDE:-${FM_HOME:-${FM_ROOT_OVERRIDE:-${SCRIPT_DIR%/*}}}/config}
   # shellcheck source=bin/fm-watch-doorbell.sh
   . "$SCRIPT_DIR/fm-watch-doorbell.sh"
   fm_watcher_ring_doorbell "$STATE" "$_busy_cfg" >/dev/null 2>&1 || true

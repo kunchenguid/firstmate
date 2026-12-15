@@ -7231,7 +7231,7 @@ const busyEvent = (state: string, event: string) =>
     execFile("$FM_ROOT/bin/fm-busy-event.sh", [
       "apply", "$STATE_REAL", "$ID", state,
       "--gen", "$BUSY_GEN", "--source", "pi-ext", "--event", event,
-    ], () => resolve());
+    ], { env: { ...process.env, FM_CONFIG_OVERRIDE: "$(json_escape "$CONFIG")" } }, () => resolve());
   });
 export default function (pi: any) {
   let checkedExclusions = false;
@@ -7353,7 +7353,7 @@ const busyEvent = (state: string, event: string) =>
     execFile("$FM_ROOT/bin/fm-busy-event.sh", [
       "apply", "$STATE_REAL", "$ID", state,
       "--gen", "$BUSY_GEN", "--source", "omp-ext", "--event", event,
-    ], () => resolve());
+    ], { env: { ...process.env, FM_CONFIG_OVERRIDE: "$(json_escape "$CONFIG")" } }, () => resolve());
   });
 export default function (pi: any) {
   pi.on("agent_start", () => busyEvent("busy", "agent-start"));

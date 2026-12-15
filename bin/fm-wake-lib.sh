@@ -586,6 +586,7 @@ fm_lock_clean_known_files() {
     "$lockdir/pid".tmp.* \
     "$lockdir/fm-home" \
     "$lockdir/pid-identity" \
+    "$lockdir/doorbell-identity" \
     "$lockdir/pid-start" \
     "$lockdir/role" \
     "$lockdir/watcher-path" \

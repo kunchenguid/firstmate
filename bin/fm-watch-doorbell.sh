@@ -16,14 +16,12 @@
 #      inspecting state/.watch.lock, pairing with the watcher's post-trap token
 #      re-check so a ring arriving just before `wait` is never lost.
 #   2. Strict watcher identity proof: sends SIGUSR1 only when state/.watch.lock
-#      carries a non-empty pid-identity (written exclusively by bin/fm-watch.sh
-#      after installing `trap '' USR1`), no non-watcher lock role, and a live
-#      numeric pid whose OS start time still matches state/.watch.lock/pid-start.
+#      carries matching pid-identity and doorbell-identity records, no non-watcher
+#      lock role, and a live numeric pid matching state/.watch.lock/pid-start.
 #      A recycled PID or non-watcher lock holder is never signaled.
 #
 # Usage:
-#   fm-watch-doorbell.sh [ring] <state-dir> [config-dir]
-#   fm-watch-doorbell.sh shell-cmd <state-dir> [config-dir]
+#   fm-watch-doorbell.sh <state-dir> [config-dir]
 #   fm-watch-doorbell.sh -h | --help
 #
 # Also sourceable by bin/ scripts for in-process calls and command generation:
@@ -113,7 +111,7 @@ _fm_doorbell_pid_start() {  # <pid>
 
 fm_watcher_ring_doorbell() {  # <state-dir> [config-dir]
   local state=${1:-} cfg=${2:-}
-  local tmp token lockdir pid lock_role want_start cur_start recheck_pid
+  local tmp token lockdir pid lock_role want_start cur_start recheck_pid identity ready_identity
   [ -n "$state" ] || return 0
   [ -n "$cfg" ] || cfg=${CONFIG:-${FM_CONFIG_OVERRIDE:-${state%/*}/config}}
   fm_watcher_fast_wake_enabled "$cfg" || return 0
@@ -128,19 +126,22 @@ fm_watcher_ring_doorbell() {  # <state-dir> [config-dir]
   fi
 
   lockdir="$state/.watch.lock"
-  [ -s "$lockdir/pid-identity" ] || return 0
+  { IFS= read -r identity < "$lockdir/pid-identity"; } 2>/dev/null || return 0
+  { IFS= read -r ready_identity < "$lockdir/doorbell-identity"; } 2>/dev/null || return 0
+  [ -n "$identity" ] && [ "$identity" = "$ready_identity" ] || return 0
   { IFS= read -r lock_role < "$lockdir/role"; } 2>/dev/null || lock_role=
   [ -z "$lock_role" ] || return 0
   { IFS= read -r pid < "$lockdir/pid"; } 2>/dev/null || return 0
   case "$pid" in
-    ''|*[!0-9]*) return 0 ;;
+    ''|0*|*[!0-9]*) return 0 ;;
   esac
   [ "$pid" != "${WATCHER_PID:-}" ] || return 0
   { IFS= read -r want_start < "$lockdir/pid-start"; } 2>/dev/null || return 0
   [ -n "$want_start" ] || return 0
   cur_start=$(_fm_doorbell_pid_start "$pid") || return 0
   [ "$cur_start" = "$want_start" ] || return 0
-  [ -s "$lockdir/pid-identity" ] || return 0
+  { IFS= read -r ready_identity < "$lockdir/doorbell-identity"; } 2>/dev/null || return 0
+  [ "$identity" = "$ready_identity" ] || return 0
   { IFS= read -r recheck_pid < "$lockdir/pid"; } 2>/dev/null || return 0
   [ "$recheck_pid" = "$pid" ] || return 0
   kill -USR1 "$pid" 2>/dev/null || true
@@ -151,27 +152,12 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -u
   case "${1:-}" in
     -h|--help)
-      sed -n '2,33{s/^# \{0,1\}//;p;}' "$0"
+      sed -n '2,/^$/{s/^# \{0,1\}//;p;}' "$0"
       exit 0
-      ;;
-    shell-cmd)
-      shift
-      if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "${1:-}" ]; then
-        printf 'usage: %s shell-cmd <state-dir> [config-dir]\n' "${0##*/}" >&2
-        exit 2
-      fi
-      _fm_db_dir=$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)
-      _fm_db_cfg=${2:-${CONFIG:-${FM_CONFIG_OVERRIDE:-${1%/*}/config}}}
-      fm_watcher_doorbell_shell_cmd "$_fm_db_dir/fm-watch-doorbell.sh" "$1" "$_fm_db_cfg"
-      printf '\n'
-      exit 0
-      ;;
-    ring)
-      shift
       ;;
   esac
   if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "${1:-}" ]; then
-    printf 'usage: %s [ring|shell-cmd] <state-dir> [config-dir]\n' "${0##*/}" >&2
+    printf 'usage: %s <state-dir> [config-dir]\n' "${0##*/}" >&2
     exit 2
   fi
   fm_watcher_ring_doorbell "$1" "${2:-}"

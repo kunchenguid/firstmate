@@ -407,12 +407,9 @@ esac
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
-SIGNAL_SETTLE_SECS=${FM_SIGNAL_SETTLE_SECS:-0.15}  # fast-wake micro-settle window
+SIGNAL_SETTLE_SECS=0.15               # fast-wake micro-settle window
                                       # covering hook ordering between .turn-ended
                                       # and .busy-state=idle
-case "$SIGNAL_SETTLE_SECS" in
-  ''|*[!0-9.]*|.*|*.|*.*.*) SIGNAL_SETTLE_SECS=0.15 ;;
-esac
 FAST_WAKE_ENABLED=0
 ! fm_watcher_fast_wake_enabled "$CONFIG" || FAST_WAKE_ENABLED=1
 WATCH_DOORBELL_SEEN=
@@ -4284,6 +4281,33 @@ EOF
   return 0
 }
 
+settled_signal_rows() {  # <pending-rows>
+  local tab=$'\t' sf sig f task status
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    case "$f" in
+      *.turn-ended)
+        task=${f##*/}
+        task=${task%.turn-ended}
+        case "$(fm_meta_get "$STATE/$task.meta" harness)" in
+          pi|pi-signed|omp)
+            if pending_task_is_busy "$task"; then
+              status="$STATE/$task.status"
+              case $'\n'$1$'\n' in
+                *"$tab$status"$'\n'*) signal_files_actionable "$status" || continue ;;
+                *) continue ;;
+              esac
+            fi
+            ;;
+        esac
+        ;;
+    esac
+    printf '%s\t%s\t%s\n' "$sf" "$sig" "$f"
+  done <<EOF
+$1
+EOF
+}
+
 # --- Main entry: the runtime below runs only when this file is executed as a
 # script. When sourced (unit tests loading the functions above), return here
 # before acquiring the singleton lock or entering the blocking loop.
@@ -4502,7 +4526,6 @@ if [ -z "$FM_WATCH_DELIVERY_IDENTITY" ] \
   echo "watcher: FAILED - could not publish watcher identity in $WATCH_LOCK"
   exit 1
 fi
-
 # A bounded startup recovery-lock failure reports the typed line the arm relays; a
 # transient or dead holder keeps the legacy stderr diagnostic.
 startup_lock_failed() {
@@ -4648,6 +4671,16 @@ resurface_after_downtime() {
   wake "check: rearm-resurface"
 }
 
+signal_settle_wait() {  # <seconds>
+  doorbell_sleep "$1"
+  if [ -s "$FM_WAKE_QUEUE" ]; then
+    procevent_surface_queued
+    resurface_after_downtime
+  fi
+  reconcile_overdue_pauses
+  pending=$(merge_pending_signals "$pending" "$(scan_signals)")
+}
+
 LAST_INACTIVE_RECONCILE_AT=
 
 while :; do
@@ -4706,6 +4739,9 @@ while :; do
   # and doubling every wake.
   if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" != "$WATCHER_PID" ]; then
     exit 0
+  fi
+  if [ "$FAST_WAKE_ENABLED" -eq 1 ] && [ ! -s "$WATCH_LOCK/doorbell-identity" ]; then
+    { printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/doorbell-identity"; } 2>/dev/null || true
   fi
 
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
@@ -4818,14 +4854,9 @@ while :; do
   if [ "$FAST_WAKE_ENABLED" -eq 1 ] && [ "$cycle_from_doorbell" -eq 1 ] \
     && [ -n "$LAST_INACTIVE_RECONCILE_AT" ] \
     && [ ! -e "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ]; then
-    inactive_poll_bound=${POLL%%.*}
-    case "$inactive_poll_bound" in
-      ''|*[!0-9]*) inactive_poll_bound=15 ;;
-    esac
-    if [ "$inactive_poll_bound" -eq 0 ] && [ "$POLL" != 0 ]; then
-      inactive_poll_bound=1
-    fi
-    if [ $((SECONDS - LAST_INACTIVE_RECONCILE_AT)) -lt "$inactive_poll_bound" ]; then
+    elapsed_ticks=$((SECONDS - LAST_INACTIVE_RECONCILE_AT))
+    if LC_ALL=C awk -v elapsed="$elapsed_ticks" -v poll="$POLL" \
+      'BEGIN { exit !(elapsed >= 0 && elapsed + 1 <= poll + 0) }'; then
       skip_inactive_reconcile=1
     fi
   fi
@@ -5092,40 +5123,34 @@ EOF
   if [ -n "$pending" ]; then
     if [ "$FAST_WAKE_ENABLED" -eq 1 ]; then
       if pending_any_task_busy "$pending"; then
-        doorbell_sleep "$SIGNAL_SETTLE_SECS"
-        reconcile_overdue_pauses
-        pending=$(merge_pending_signals "$pending" "$(scan_signals)")
+        signal_settle_wait "$SIGNAL_SETTLE_SECS"
       fi
       grace_int=${SIGNAL_GRACE%%.*}
       case "$grace_int" in ''|*[!0-9]*) grace_int=0 ;; esac
       if [ "$grace_int" -eq 0 ] && [ "$SIGNAL_GRACE" != 0 ] && ! pending_signals_settled "$pending"; then
-        doorbell_sleep "$SIGNAL_GRACE"
-        reconcile_overdue_pauses
-        pending=$(merge_pending_signals "$pending" "$(scan_signals)")
+        signal_settle_wait "$SIGNAL_GRACE"
       else
         grace_started=$SECONDS
         while [ $((SECONDS - grace_started)) -lt "$grace_int" ] && ! pending_signals_settled "$pending"; do
           FM_DOORBELL_RUNG=0
-          doorbell_sleep 1
-          reconcile_overdue_pauses
-          pending=$(merge_pending_signals "$pending" "$(scan_signals)")
+          signal_settle_wait 1
           if [ "$FM_DOORBELL_RUNG" -eq 1 ] && ! pending_signals_settled "$pending"; then
-            sleep 0.05
-            pending=$(merge_pending_signals "$pending" "$(scan_signals)")
+            signal_settle_wait 0.05
           fi
         done
       fi
       if ! pending_any_task_busy "$pending" && pending_awaits_turnend_pair "$pending"; then
-        doorbell_sleep "$SIGNAL_SETTLE_SECS"
-        reconcile_overdue_pauses
-        pending=$(merge_pending_signals "$pending" "$(scan_signals)")
+        signal_settle_wait "$SIGNAL_SETTLE_SECS"
       fi
       reconcile_overdue_pauses
+      pending=$(settled_signal_rows "$pending")
     else
       sleep "$SIGNAL_GRACE"
       reconcile_overdue_pauses
       pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
     fi
+  fi
+  if [ -n "$pending" ]; then
     # The final coalesced signal set is the watcher-carried status-change
     # trigger for this home's published summary. Start it before either
     # surfacing or absorbing the signal, but never wait on it: see

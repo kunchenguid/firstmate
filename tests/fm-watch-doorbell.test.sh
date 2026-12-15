@@ -57,7 +57,7 @@ test_opt_in_off_is_complete_noop() {
   pass "fm-watch-doorbell.sh: default-off and FM_WATCH_FAST_WAKE=0 write nothing and signal nothing"
 }
 
-test_missing_identity_or_non_watcher_role_never_signals() {
+test_legacy_or_non_watcher_lock_never_signals() {
   local dir="$TMP_ROOT/non-watcher" state cfg sleeper start_str
   state="$dir/state"
   cfg="$dir/config"
@@ -75,15 +75,22 @@ test_missing_identity_or_non_watcher_role_never_signals() {
   assert_present "$state/.watch-doorbell" "enabled doorbell must publish .watch-doorbell token"
   kill -0 "$sleeper" 2>/dev/null || fail "doorbell sent SIGUSR1 without pid-identity"
 
-  # 2. Non-watcher role recorded alongside pid-identity.
   printf 'watcher-identity\n' > "$state/.watch.lock/pid-identity"
+  "$DOORBELL" "$state" "$cfg" || fail "doorbell failed on legacy watcher lock"
+  kill -0 "$sleeper" 2>/dev/null || fail "doorbell sent SIGUSR1 to a legacy watcher"
+
+  printf 'other-watcher-identity\n' > "$state/.watch.lock/doorbell-identity"
+  "$DOORBELL" "$state" "$cfg" || fail "doorbell failed on mismatched readiness identity"
+  kill -0 "$sleeper" 2>/dev/null || fail "doorbell sent SIGUSR1 with mismatched readiness identity"
+
+  printf 'watcher-identity\n' > "$state/.watch.lock/doorbell-identity"
   printf 'autoarm\n' > "$state/.watch.lock/role"
   "$DOORBELL" "$state" "$cfg" || fail "doorbell failed on non-watcher lock role"
   kill -0 "$sleeper" 2>/dev/null || fail "doorbell sent SIGUSR1 to a non-watcher lock role"
 
   kill "$sleeper" 2>/dev/null || true
   wait "$sleeper" 2>/dev/null || true
-  pass "fm-watch-doorbell.sh: missing pid-identity or non-watcher lock role never sends SIGUSR1"
+  pass "fm-watch-doorbell.sh: only a ready watcher lock holder can receive SIGUSR1"
 }
 
 test_pid_reuse_start_time_mismatch_never_signals() {
@@ -98,6 +105,7 @@ test_pid_reuse_start_time_mismatch_never_signals() {
   printf '%s\n' "$sleeper" > "$state/.watch.lock/pid"
   printf 'stale-start-time-from-dead-watcher\n' > "$state/.watch.lock/pid-start"
   printf 'watcher-identity\n' > "$state/.watch.lock/pid-identity"
+  printf 'watcher-identity\n' > "$state/.watch.lock/doorbell-identity"
 
   "$DOORBELL" "$state" "$cfg" || fail "doorbell failed on pid-start mismatch"
   assert_present "$state/.watch-doorbell" "token must still advance on stale lock"
@@ -106,6 +114,26 @@ test_pid_reuse_start_time_mismatch_never_signals() {
   kill "$sleeper" 2>/dev/null || true
   wait "$sleeper" 2>/dev/null || true
   pass "fm-watch-doorbell.sh: mismatched pid-start prevents signaling a recycled PID"
+}
+
+test_busy_event_honors_config_independent_of_state() {
+  local dir="$TMP_ROOT/split" state gen task
+  state="$dir/standalone/state"
+  mkdir -p "$state" "$dir/home/config" "$dir/override"
+  : > "$dir/home/config/watch-fast-wake"
+  for task in pi omp; do
+    gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$task") || fail "could not arm $task"
+    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" \
+      "$ROOT/bin/fm-busy-event.sh" apply "$state" "$task" idle --gen "$gen" \
+      --source "$task-ext" --event settled || fail "could not settle $task"
+    assert_present "$state/.watch-doorbell" "$task did not ring with config under FM_HOME"
+    rm -f "$state/.watch-doorbell"
+  done
+  FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/override" \
+    "$ROOT/bin/fm-busy-event.sh" apply "$state" omp idle --gen "$gen" \
+    --source omp-ext --event settled || fail "could not settle omp with config override"
+  assert_absent "$state/.watch-doorbell" "FM_CONFIG_OVERRIDE must select the config directory"
+  pass "fm-busy-event.sh: config selection is independent of state"
 }
 
 test_doorbell_sleep_usr1_and_dekker_prewait_wakeup() {
@@ -140,6 +168,7 @@ test_doorbell_sleep_usr1_and_dekker_prewait_wakeup() {
     printf "%s\n" "$mypid" > "$2/.watch.lock/pid"
     fm_pid_start_time "$mypid" > "$2/.watch.lock/pid-start"
     fm_pid_identity "$mypid" > "$2/.watch.lock/pid-identity"
+    cp "$2/.watch.lock/pid-identity" "$2/.watch.lock/doorbell-identity"
     FAST_WAKE_ENABLED=1
     WATCH_DOORBELL_SEEN=
     : > "$3/ready"
@@ -180,6 +209,7 @@ test_push_event_wait_interrupts_without_cap_failure() {
     printf "%s\n" "$mypid" > "$2/.watch.lock/pid"
     fm_pid_start_time "$mypid" > "$2/.watch.lock/pid-start"
     fm_pid_identity "$mypid" > "$2/.watch.lock/pid-identity"
+    cp "$2/.watch.lock/pid-identity" "$2/.watch.lock/doorbell-identity"
     FAST_WAKE_ENABLED=1
     POLL=15
     WATCH_DOORBELL_SEEN=
@@ -464,8 +494,9 @@ PY
 
 test_help_and_usage
 test_opt_in_off_is_complete_noop
-test_missing_identity_or_non_watcher_role_never_signals
+test_legacy_or_non_watcher_lock_never_signals
 test_pid_reuse_start_time_mismatch_never_signals
+test_busy_event_honors_config_independent_of_state
 test_doorbell_sleep_usr1_and_dekker_prewait_wakeup
 test_push_event_wait_interrupts_without_cap_failure
 test_herdr_live_stream_breaks_out_only_on_dirty_signals
