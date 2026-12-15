@@ -5,7 +5,8 @@
 # fm-crew-state.sh (read-only current-state reporting), fm-teardown.sh
 # (pre-teardown run abort, see its "Fix 1" header comment), fm-dod-lib.sh
 # (the custody check a Gerrit no-mistakes ready report must pass), and
-# fm-heartbeat.sh (read-only fleet ledger). Crew-state binds
+# fm-heartbeat.sh (read-only fleet ledger). It also owns the ci-monitor
+# readers fm_nm_ci_step_status and fm_nm_ci_log_state below. Crew-state binds
 # an EXECUTING run (pending, running, fixing or ci) on the task's branch
 # regardless of head (fm_nm_run_is_executing); every other run still needs
 # strict branch-and-head identity. Both callers then recognize a provable
@@ -701,6 +702,99 @@ fm_nm_run_is_executing() {  # <toon-output>
     pending|running|fixing|ci) return 0 ;;
   esac
   return 1
+}
+
+# Status of the ci step for the run in captured `axi status` TOON $1 whose
+# top-level status word is $2: `running`, `fixing`, or nothing when the ci step
+# is not active. Only rows inside the run's `steps[N]{...}:` table (within its
+# declared row count, whether indented under `run:` or top-level as emitted by
+# fm-nm-snapshot.py) are inspected, so rows in unrelated tables never match.
+# A run that is fixing reads `fixing` whatever the steps table says, and a
+# top-level `ci` run with no ci row reads `running`.
+fm_nm_ci_step_status() {  # <toon-output> <run-status>
+  local st
+  if [ "${2:-}" = fixing ]; then
+    printf 'fixing'
+    return 0
+  fi
+  st=$(printf '%s\n' "$1" | awk '
+    /^run:[ \t]*$/ { sec = "run"; in_steps = 0; steps_left = 0; next }
+    /^steps\[[0-9]+\]\{[^}]*\}:[ \t]*$/ {
+      sec = "steps"
+      cnt = $0; sub(/^steps\[/, "", cnt); sub(/\].*$/, "", cnt)
+      steps_left = cnt + 0; in_steps = (steps_left > 0); hdr = 1
+      next
+    }
+    /^[^ \t]/ { sec = ""; in_steps = 0; steps_left = 0; next }
+    sec == "run" && /^  steps\[[0-9]+\]\{[^}]*\}:[ \t]*$/ {
+      cnt = $0; sub(/^  steps\[/, "", cnt); sub(/\].*$/, "", cnt)
+      steps_left = cnt + 0; in_steps = (steps_left > 0); hdr = 3
+      next
+    }
+    in_steps {
+      if ($0 ~ /^[ \t]*$/) { in_steps = 0; steps_left = 0; next }
+      match($0, /[^ \t]/)
+      if (RSTART <= hdr) { in_steps = 0; steps_left = 0; next }
+      steps_left--
+      if (steps_left <= 0) in_steps = 0
+      line = $0; sub(/^[ \t]+/, "", line)
+      if (line ~ /^ci,[ \t]*"?(running|fixing)"?[ \t]*,/) {
+        split(line, col, ",")
+        v = col[2]; sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
+        if (v ~ /^"[^"]*"$/) { sub(/^"/, "", v); sub(/"$/, "", v) }
+        if (v == "running" || v == "fixing") { print v; exit }
+      }
+      next
+    }
+  ')
+  if [ -n "$st" ]; then
+    printf '%s' "$st"
+    return 0
+  fi
+  [ "${2:-}" != ci ] || printf 'running'
+}
+
+# Verdict of ci step log text $1, as `green`, `no-checks`, `not-ready`, or
+# `unknown`.
+# Root cause of the PR #252 incident (2026-07): for a repo where merge is left
+# to the operator, no-mistakes' ci step (and therefore top-level status/outcome)
+# stays "running" for the ENTIRE CI-monitor phase, including long after GitHub
+# reports every check green - it only reaches outcome=passed once the PR is
+# actually merged (or failed/cancelled if closed). `axi status`'s steps[] table
+# never distinguishes "still waiting on checks" from "checks green, waiting on
+# merge": both read as plain `ci,running,...`. The only place that transition is
+# recorded is the ci step's own log text, e.g. "all CI checks passed - still
+# monitoring until merged or closed" or "no CI checks reported - still
+# monitoring until merged or closed" (verified against 360+ real run logs under
+# ~/.no-mistakes/logs/*/ci.log on the installed v1.32.2 binary, including the
+# actual PR #252 run), or, for a repository whose config declares no_ci: true,
+# "repository declares no CI (no_ci: true) - treating as all checks passed -
+# still monitoring until merged or closed" (pinned from no-mistakes v1.84.0).
+# That no_ci sentence reads as no-checks, like the zero-checks marker: no check
+# ever verified the PR, so crew-state keeps it working and never promotes a
+# worker's own "checks green" claim, even though its text says
+# "all checks passed".
+# The MOST RECENT recognized marker decides (the log is
+# append-only/chronological, so the last match is current): green with nothing
+# red after it means CI is green right now, still only waiting on merge/close.
+# "base branch advanced (..), re-arming CI monitor timeout" is deliberately NOT
+# a marker: the monitor logs a checks state only when that state changes, and a
+# base advance re-arms only its idle timeout without clearing readiness, so the
+# green marker before it is still current (no-mistakes' own ci-log parser
+# ignores the line the same way, v1.32.2 through v1.79.0). Reading it as
+# not-ready held a green PR at working for as long as main kept advancing.
+fm_nm_ci_log_state() {  # <ci-log>
+  local marker
+  marker=$(printf '%s\n' "$1" \
+    | grep -E 'CI checks passed|repository declares no CI \(no_ci: true\)|no CI checks reported - still monitoring|no CI checks reported yet|checks failed|issues detected|CI checks running' \
+    | tail -1)
+  case "$marker" in
+    *"repository declares no CI (no_ci: true)"*) printf 'no-checks' ;;
+    *"checks passed"*) printf 'green' ;;
+    *"no CI checks reported - still monitoring"*) printf 'no-checks' ;;
+    *"no CI checks reported yet"*|*"checks failed"*|*"issues detected"*|*"CI checks running"*) printf 'not-ready' ;;
+    *) printf 'unknown' ;;
+  esac
 }
 
 # Structural validation for one ledger row, already split into its columns.

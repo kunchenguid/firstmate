@@ -225,13 +225,10 @@ owner_for() {  # <branch> <pr>
   return 0
 }
 
-# ci log verdict for a run, with the same marker rule as nm_ci_checks_state
-# in bin/fm-crew-state.sh (its owner): the most recent recognized marker wins.
-# green = checks passed and only merge is awaited; no-checks = no check ever
-# verified the PR (no_ci or zero reported checks) and only merge is awaited;
-# not-ready = checks are still running or failed; unknown = no readable marker.
+# ci log verdict for a run (fm_nm_ci_log_state in bin/fm-nm-run-lib.sh owns the
+# marker rule and verdict words): green and no-checks mean only merge is awaited.
 ci_log_state() {  # <clone> <run-id>
-  local log='' marker
+  local log=''
   if [ -n "${RPR_PRELOAD_DIR:-}" ] \
     && [ -f "$RPR_PRELOAD_DIR/run.$2.ci_log.ok" ] \
     && [ -f "$RPR_PRELOAD_DIR/run.$2.meta" ] \
@@ -240,17 +237,7 @@ ci_log_state() {  # <clone> <run-id>
   else
     log=$(fm_nm_run_checked "$1" "$NM_TIMEOUT" axi logs --step ci --run "$2" --full 2>/dev/null) || log=''
   fi
-  [ -n "$log" ] || { printf 'unknown'; return; }
-  marker=$(printf '%s\n' "$log" \
-    | grep -E 'CI checks passed|repository declares no CI \(no_ci: true\)|no CI checks reported - still monitoring|no CI checks reported yet|checks failed|issues detected|CI checks running' \
-    | tail -1)
-  case "$marker" in
-    *'repository declares no CI (no_ci: true)'*) printf 'no-checks' ;;
-    *'checks passed'*) printf 'green' ;;
-    *'no CI checks reported - still monitoring'*) printf 'no-checks' ;;
-    *'no CI checks reported yet'*|*'checks failed'*|*'issues detected'*|*'CI checks running'*) printf 'not-ready' ;;
-    *) printf 'unknown' ;;
-  esac
+  fm_nm_ci_log_state "$log"
 }
 
 # 0 when the optional overall discovery budget (FM_READY_PR_TIMEOUT seconds)

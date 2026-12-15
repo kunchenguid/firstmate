@@ -1062,80 +1062,26 @@ nm_daemon_probe() {
   NM_DAEMON_ANSWER=$(fm_nm_daemon_answer_shared "$WT" "$NM_TIMEOUT" "${FM_CREW_STATE_NM_DAEMON_OVERRIDE:-}")
 }
 
-nm_ci_step_status() {
-  local row rest
-  row=$(printf '%s\n' "$RUN_OUT" | grep -E '^[[:space:]]*ci,[[:space:]]*"?(running|fixing)"?[[:space:]]*,' | head -1)
-  [ -n "$row" ] || return 0
-  row=$(trim "$row")
-  rest=${row#*,}
-  strip_quotes "$(trim "${rest%%,*}")"
-}
-
 nm_effective_ci_step_status() {
-  local step_status
-  if [ "${RUN_STATUS:-}" = fixing ]; then
-    printf 'fixing'
-    return 0
-  fi
-  step_status=$(nm_ci_step_status)
-  if [ -n "$step_status" ]; then
-    printf '%s' "$step_status"
-    return 0
-  fi
-  if [ "${RUN_STATUS:-}" = ci ]; then
-    printf 'running'
-  fi
+  fm_nm_ci_step_status "$RUN_OUT" "${RUN_STATUS:-}"
 }
 
-# Root cause of the PR #252 incident (2026-07): for a repo where merge is left
-# to the captain, no-mistakes' ci step (and therefore top-level status/outcome)
-# stays "running" for the ENTIRE CI-monitor phase, including long after GitHub
-# reports every check green - it only reaches outcome=passed once the PR is
-# actually merged (or failed/cancelled if closed). `axi status`'s steps[] table
-# never distinguishes "still waiting on checks" from "checks green, waiting on
-# merge": both read as plain `ci,running,...`. The only place that transition is
-# recorded is the ci step's own log text, e.g. "all CI checks passed - still
-# monitoring until merged or closed" or "no CI checks reported - still
-# monitoring until merged or closed" (verified against 360+ real run logs under
-# ~/.no-mistakes/logs/*/ci.log on the installed v1.32.2 binary, including the
-# actual PR #252 run), or, for a repository whose config declares no_ci: true,
-# "repository declares no CI (no_ci: true) - treating as all checks passed -
-# still monitoring until merged or closed" (pinned from no-mistakes v1.84.0).
-# That no_ci sentence reads as no-checks, like the zero-checks marker: no check
-# ever verified the PR, so it stays working and never promotes a worker's own
-# "checks green" claim, even though its text says "all checks passed".
+# The ci log verdict for the captured run (fm_nm_ci_log_state in
+# bin/fm-nm-run-lib.sh owns the marker rule).
 # When the status snapshot is active, this run is its selected run, and that
 # snapshot already holds a recognized ci marker, that text is the log.
-# Otherwise this reads the ci step's log via `axi logs --full` and scans it
-# for the MOST RECENT recognized marker (the log is append-only/chronological,
-# so the last match is current): green with nothing red after it means CI is
-# green right now, still only waiting on merge/close.
-# "base branch advanced (..), re-arming CI monitor timeout" is deliberately NOT
-# a marker: the monitor logs a checks state only when that state changes, and a
-# base advance re-arms only its idle timeout without clearing readiness, so the
-# green marker before it is still current (no-mistakes' own ci-log parser
-# ignores the line the same way, v1.32.2 through v1.79.0). Reading it as
-# not-ready held a green PR at working for as long as main kept advancing.
+# Otherwise this reads the ci step's log via `axi logs --full`.
 nm_ci_checks_state() {
-  local run_id ci_log marker
+  local run_id ci_log
   run_id=$(strip_quotes "$(nm_field id)")
   [ -n "$run_id" ] || { printf 'unknown'; return; }
   if [ "${NM_SNAPSHOT_ACTIVE:-0}" = 1 ] && [ "$run_id" = "${NM_SNAPSHOT_SELECTED_ID:-}" ] && [ -n "${NM_SNAPSHOT_CI_LOG:-}" ]; then
-    marker=$NM_SNAPSHOT_CI_LOG
+    ci_log=$NM_SNAPSHOT_CI_LOG
   else
     ci_log=$(nm_run axi logs --step ci --run "$run_id" --full) || true
     [ -n "$ci_log" ] || { printf 'unknown'; return; }
-    marker=$(printf '%s\n' "$ci_log" \
-      | grep -E 'CI checks passed|repository declares no CI \(no_ci: true\)|no CI checks reported - still monitoring|no CI checks reported yet|checks failed|issues detected|CI checks running' \
-      | tail -1)
   fi
-  case "$marker" in
-    *"repository declares no CI (no_ci: true)"*) printf 'no-checks' ;;
-    *"checks passed"*) printf 'green' ;;
-    *"no CI checks reported - still monitoring"*) printf 'no-checks' ;;
-    *"no CI checks reported yet"*|*"checks failed"*|*"issues detected"*|*"CI checks running"*) printf 'not-ready' ;;
-    *) printf 'unknown' ;;
-  esac
+  fm_nm_ci_log_state "$ci_log"
 }
 # Coarse fallback when the bare `axi status` answer is not this branch's own
 # matching run: either it names another branch (routine once several crews

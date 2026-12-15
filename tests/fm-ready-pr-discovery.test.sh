@@ -460,6 +460,23 @@ test_pass_snapshot_fast_path_serves_ready_and_gated_runs() {
   printf '%s' "$json" | jq -e '(.runs | length) == 2 and (.unreadable | length) == 0' >/dev/null \
     || fail "warm pass snapshot JSON did not match expected runs: $json"
   [ ! -s "$FAKE_NM_CALLS" ] || fail "warm pass snapshot invoked no-mistakes CLI: $(cat "$FAKE_NM_CALLS")"
+
+  # Per-run path (no whole-sweep fast path): the batch preload's ci log
+  # verdict is used, with no per-run ci log re-read through the snapshot reader.
+  local pybin=$TMP_ROOT/pass-snap-pybin subcmds=$TMP_ROOT/pass-snap-py-subcmds
+  mkdir -p "$pybin"
+  # shellcheck disable=SC2016 # $2 and $@ expand in the generated wrapper.
+  printf '#!/bin/sh\nprintf "%%s\\n" "$2" >> "%s"\nexec "%s" "$@"\n' "$subcmds" "$(command -v python3)" > "$pybin/python3"
+  chmod +x "$pybin/python3"
+  : > "$subcmds"
+  out=$(PATH="$pybin:$PATH" FM_TIMEOUT_MECHANISM_OVERRIDE=bash NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact)
+  assert_contains "$out" "kind=ci-ready gate=- checks=green run=$ci_id" \
+    "per-run path did not report preloaded green checks"
+  grep -Fqx 'ready-pr-preload' "$subcmds" || fail "per-run path did not batch-preload runs: $(cat "$subcmds")"
+  ! grep -Fqx 'ci-log' "$subcmds" || fail "preloaded ci log was ignored and re-read per run: $(cat "$subcmds")"
+  [ ! -s "$FAKE_NM_CALLS" ] || fail "per-run preload path invoked no-mistakes CLI: $(cat "$FAKE_NM_CALLS")"
   pass "pass-scoped SQLite snapshot serves axi, axi status --run, and ci logs with zero CLI calls"
 }
 

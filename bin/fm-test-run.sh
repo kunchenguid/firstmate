@@ -2250,10 +2250,12 @@ families_for_changed_path() {
       # bin/fm-fleet-snapshot.sh (snapshot-bearings), bin/fm-heartbeat.sh,
       # bin/fm-ready-pr-discovery.sh, bin/fm-teardown.sh's pre-teardown run
       # abort (pr-forge), and bin/fm-rex-marks.sh's validation progress (rex).
+      # Its ci-monitor readers also decide the completion listener's wake.
       printf '%s\n' pure-contract-unit
       printf '%s\n' snapshot-bearings
       printf '%s\n' pr-forge
       printf '%s\n' rex
+      printf '%s\n' __script__:fm-procevent-no-mistakes.test.sh
       printf '%s\n' "__script__:fm-heartbeat.test.sh"
       printf '%s\n' "__script__:fm-ready-pr-discovery.test.sh"
       ;;
