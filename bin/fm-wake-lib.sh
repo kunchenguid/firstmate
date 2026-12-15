@@ -2092,7 +2092,7 @@ fm_treehouse_pool_slot() {  # <project-dir> <worktree>
 # Treehouse can record ownership durably: `treehouse get --lease --lease-holder`
 # reserves a slot under a label until `treehouse return --if-lease-holder`
 # releases it, and Firstmate uses exactly that for secondmate homes
-# (bin/fm-home-seed.sh). Herdr crewmate spawns take that path too; the other
+# (bin/fm-home-seed.sh). Herdr and Rex crewmate spawns take that path too; the other
 # crewmate spawns acquire their slot through the interactive pane-driven
 # `treehouse get`, whose state
 # entry is a live process lease (owner_pid plus owner_started_at, and `treehouse

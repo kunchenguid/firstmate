@@ -98,6 +98,14 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND
 # can find the CLI; a case that verifies detection sets these itself.
 unset REX_SESSION REX_BLOCK
 
+# Disable the host's bounded job launcher and worker-scope launcher
+# (/usr/local/bin/fm-job, fm-agent-scope on a hardened host). Resolved from
+# PATH, they would queue fixture lint roots on the host's real job slots and
+# place fixture pane shells into real capped cgroups. A case that verifies them
+# points FM_JOB or FM_AGENT_SCOPE at its own fake. Suites lint unbounded, as
+# before the Linux default; a bounded case sets FM_LINT_REQUIRE_BOUNDS itself.
+export FM_JOB='' FM_AGENT_SCOPE='' FM_LINT_REQUIRE_BOUNDS=0
+
 # Clear the contributions reply-age override an operator shell exports; a
 # positive value adds a read to the contributions poll and changes the poll
 # cases' results. tests/fm-contributions.test.sh sets it in the cases that need it.

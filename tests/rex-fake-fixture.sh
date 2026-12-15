@@ -22,6 +22,11 @@
 # (a close that leaves the block alive), and `do-fail` (`do` exits 3 before
 # subscribing). Per-block canned reads live in fake/process/<uuid>.json,
 # fake/status/<uuid>.json, fake/capture/<uuid>.txt and fake/capture/<uuid>.vt.
+# fake/resume/<uuid>.json is the block's program_resume_records answer, and
+# without it the call fails as it does on a server older than program resume;
+# fake/started-at (an ISO time) adds started_at to server.status.
+# `window rename` appends "<window-id>\t<label>" to fake/renames; with
+# fake/rename-fail it exits 1.
 # `do` stands in for the bounded event reader: it prints "@subscribed", then
 # replays fake/events (a `sleep N` line pauses), and exits 0.
 #
@@ -136,7 +141,10 @@ case "$cmd:$sub" in
     jq -c '{sessions: [.sessions[] | {session_id, label}]}' "$S" ;;
   api:call)
     case "$p0" in
-      server.status) printf '{"api_revision":%s}\n' "$(cat "$D/server-api" 2>/dev/null || printf '%s' "${FM_REX_FAKE_SERVER_API:-5}")" ;;
+      server.status)
+        printf '{"api_revision":%s' "$(cat "$D/server-api" 2>/dev/null || printf '%s' "${FM_REX_FAKE_SERVER_API:-5}")"
+        [ ! -f "$D/started-at" ] || printf ',"started_at":"%s"' "$(cat "$D/started-at")"
+        printf '}\n' ;;
       session.view)
         case "$sid" in
           block:*)
@@ -177,6 +185,13 @@ case "$cmd:$sub" in
       '(.sessions[] | select(.session_id == $s) | .windows) += [{window_id: $w, label: $l,
         blocks: [{block_id: $b, label: "shell", columns: 80, rows: 24}]}]'
     printf '{"window_id":"%s","block_ids":["%s"]}\n' "$w" "$b" ;;
+  window:rename)
+    jq -e --arg s "$sid" --arg w "$p0" \
+      'any(.sessions[] | select(.session_id == $s) | .windows[]; .window_id == $w)' "$S" >/dev/null || notfound "window"
+    [ ! -f "$D/rename-fail" ] || exit 1
+    printf '%s\t%s\n' "$p0" "$p1" >>"$D/renames"
+    save --arg s "$sid" --arg w "$p0" --arg l "$p1" \
+      '(.sessions[] | select(.session_id == $s) | .windows[] | select(.window_id == $w) | .label) = $l' ;;
   block:rename)
     has_block "$sid" "$p0" || notfound "block"
     save --arg s "$sid" --arg b "$p0" --arg l "$p1" \
@@ -209,6 +224,9 @@ case "$cmd:$sub" in
         fi ;;
       program_status)
         if [ -f "$D/status/$u.json" ]; then cat "$D/status/$u.json"; else printf '{"records":[]}\n'; fi ;;
+      program_resume_records)
+        [ -f "$D/resume/$u.json" ] || exit 2
+        cat "$D/resume/$u.json" ;;
       format)
         # The styled grid without the newline `capture` adds when the grid
         # does not already end in one, then the cursor from fake/cursor/<uuid>

@@ -65,22 +65,32 @@
 # runs workflow lint and backend-purity checks, keeping either invocation
 # independently useful.
 #
-# With FM_LINT_REQUIRE_BOUNDS=1, which CI sets, every per-root ShellCheck
-# process runs under an enforced envelope: a wall deadline
-# (FM_LINT_ROOT_SECONDS, default 1200), a terminate-then-kill cleanup grace
-# (FM_LINT_ROOT_GRACE, default 5), and a per-process address-space limit
-# (FM_LINT_ROOT_MEMORY_KIB, default 12582912 = 12 GiB of virtual address
-# space per analysis process). The sizing rationale and RSS reduction threshold
-# live beside ROOT_MEMORY_KIB below. This is not a resident-memory ceiling;
+# Every per-root ShellCheck process runs under an enforced envelope on Linux
+# by default, and on any host with FM_LINT_REQUIRE_BOUNDS=1, which CI sets;
+# FM_LINT_REQUIRE_BOUNDS=0 opts a local run out. When the host's fm-job
+# launcher resolves (FM_JOB, else fm-job on PATH; an empty FM_JOB disables
+# it), each root instead runs as `fm-job lint -- shellcheck ...`, so the host's
+# shared, bounded lint queue owns its deadline and memory caps whatever the
+# FM_LINT_REQUIRE_BOUNDS value; fm-job exit 75 (refused, nothing ran) reports
+# reason=refused and keeps that root's exit 75, never a finding; its status 137
+# counts as memory only with its "hit its ... memory limit" line and as timeout
+# only with its "passed its ...s deadline" line, else as a signal kill. Run
+# fm-lint itself directly, not inside `fm-job lint`: it queues each root on its
+# own. The fm-lint envelope is a
+# wall deadline (FM_LINT_ROOT_SECONDS, default 1200), a terminate-then-kill
+# cleanup grace (FM_LINT_ROOT_GRACE, default 5), and a per-process
+# address-space limit (FM_LINT_ROOT_MEMORY_KIB, default 12582912 = 12 GiB,
+# under the Linux default as under CI). The sizing rationale and RSS reduction
+# threshold live beside ROOT_MEMORY_KIB below. This is not a resident-memory ceiling;
 # check aggregate runner RSS in CI. The watchdog uses the shared
 # bin/fm-timeout-lib.sh group-kill pattern, so a deadline or an interrupt
 # removes the owned process group. Bounds mode proves the watchdog can
 # actually bound a probe command and that the host accepts the memory limit
 # BEFORE any root starts; when either check fails the run refuses with a
-# named error, so a required-bounds run never lints uncapped. Without
-# FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
-# cannot apply the address-space limit at all) each root still runs in its
-# own ShellCheck process with identical diagnostics, just unbounded.
+# named error, so a required-bounds run never lints uncapped. Without bounds
+# (a non-Linux local developer lint, where hosts like macOS cannot apply the
+# address-space limit at all, or an explicit opt-out) each root still runs in
+# its own ShellCheck process with identical diagnostics, just unbounded.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -100,7 +110,7 @@
 # <telemetry-without-.tsv>.roots.tsv (or <telemetry>.roots.tsv if there is no
 # .tsv suffix); otherwise it lives only in the
 # run's scratch dir. Reason values are ok, findings, memory-fallback,
-# timeout, memory, signal:<sig>, limit-unavailable, or error:<rc>.
+# timeout, memory, refused, signal:<sig>, limit-unavailable, or error:<rc>.
 # Memory requires process-level evidence (a GHC exhaustion status or runtime
 # error on stderr), not an echoed source excerpt or an OOM phrase in a
 # filename. In partition mode begin/end
@@ -218,6 +228,20 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
     97) printf 'limit-unavailable\n'; return 0 ;;
     251) printf 'memory\n'; return 0 ;;
   esac
+  if [ "${FM_LINT_INTERNAL_BOUNDED:-none}" = fm-job ]; then
+    if [ "$rc" = 75 ]; then
+      printf 'refused\n'; return 0
+    fi
+    # A 137 is fm-job's memory or deadline kill only with its own line; a
+    # nested request (run in place inside a caller's job) prints neither, so a
+    # bare 137 stays a signal kill.
+    if [ "$rc" = 137 ] && grep -qE '^fm-job: .* hit its [^ ]+ memory limit and was killed$' "$err" 2>/dev/null; then
+      printf 'memory\n'; return 0
+    fi
+    if [ "$rc" = 137 ] && grep -qE '^fm-job: .* passed its [0-9]+s deadline and was killed$' "$err" 2>/dev/null; then
+      printf 'timeout\n'; return 0
+    fi
+  fi
   if [ "${FM_LINT_INTERNAL_BOUNDED:-none}" != none ] && [ "$rc" = 124 ]; then
     printf 'timeout\n'; return 0
   fi
@@ -227,7 +251,7 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
   if [ "$rc" = 1 ]; then
     printf 'findings\n'; return 0
   fi
-  if [ "${FM_LINT_INTERNAL_BOUNDED:-none}" != none ]; then
+  if [ "${FM_LINT_INTERNAL_BOUNDED:-none}" != none ] && [ "${FM_LINT_INTERNAL_BOUNDED:-}" != fm-job ]; then
     case "$rc" in
       137)
         # The perl watchdog exits 124 on its own bound, so a bare 137 is a real
@@ -257,7 +281,7 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
 fm_lint_exec_root() {  # <path> <stdout-file> <stderr-file> <rss-file> <seconds> <args...>
   local path=$1 root_out=$2 root_err=$3 rss_file=$4 seconds=$5 invocation_rc=0
   shift 5
-  if [ "${FM_LINT_INTERNAL_BOUNDED:-none}" != none ]; then
+  if [ "${FM_LINT_INTERNAL_BOUNDED:-none}" = perl ]; then
     # The watchdog runs in a process group of its own (the same setpgrp hop the
     # workers use), so the owner's TERM-then-KILL group sweep cannot kill it
     # before it has forwarded the signal to the root's own group. If the worker
@@ -270,6 +294,11 @@ fm_lint_exec_root() {  # <path> <stdout-file> <stderr-file> <rss-file> <seconds>
         "$seconds" "$FM_LINT_INTERNAL_GRACE" \
         "${BASH:-bash}" "$SELF" --internal-root "$rss_file" "$FM_LINT_INTERNAL_MEMORY_KIB" \
         "$FM_LINT_SHELLCHECK" "$@" -- "$path" ) > "$root_out" 2> "$root_err" &
+    FM_LINT_WORKER_RUN_PID=$!
+    wait "$FM_LINT_WORKER_RUN_PID" || invocation_rc=$?
+    FM_LINT_WORKER_RUN_PID=
+  elif [ "${FM_LINT_INTERNAL_BOUNDED:-none}" = fm-job ]; then
+    "$FM_LINT_INTERNAL_FM_JOB" lint -- "$FM_LINT_SHELLCHECK" "$@" -- "$path" > "$root_out" 2> "$root_err" &
     FM_LINT_WORKER_RUN_PID=$!
     wait "$FM_LINT_WORKER_RUN_PID" || invocation_rc=$?
     FM_LINT_WORKER_RUN_PID=
@@ -314,11 +343,11 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
   initial_reason=$reason
   # The retry spends what is left of this root's one deadline rather than a
   # fresh one, so both attempts together still fit the budget CI sized its job
-  # timeout around.
+  # timeout around. Under fm-job each attempt gets fm-job's own deadline.
   fallback_secs=$(( (start_ms + FM_LINT_INTERNAL_ROOT_SECS * 1000 - $(fm_lint_now_ms)) / 1000 ))
   if [ "$reason" = memory ] \
     && [ "${FM_LINT_INTERNAL_FOLLOW_SOURCES:-1}" -eq 1 ] \
-    && [ "${FM_LINT_INTERNAL_BOUNDED:-none}" != none ] \
+    && [ "${FM_LINT_INTERNAL_BOUNDED:-none}" = perl ] \
     && [ "$fallback_secs" -lt 1 ]; then
     printf 'fm-lint: %s hit the memory ceiling with --external-sources (reason=%s rc=%s); no time left in its %ss deadline to retry without it\n' \
       "$path" "$initial_reason" "$initial_rc" "$FM_LINT_INTERNAL_ROOT_SECS" >> "$output_dir/shard.$shard_index.out"
@@ -1089,6 +1118,7 @@ if [ "$LIST_FILES" -eq 1 ]; then
   exit 0
 fi
 
+FM_LINT_FM_JOB=${FM_JOB-$(command -v fm-job 2>/dev/null || true)}
 if ! command -v shellcheck >/dev/null 2>&1; then
   printf 'fm-lint.sh: ShellCheck not found; install ShellCheck %s with bin/fm-install-shellcheck.sh <destination-directory> and put that directory on PATH.\n' \
     "$REQUIRED_SHELLCHECK" >&2
@@ -1136,8 +1166,15 @@ fi
 # Per-root bounded-execution envelope. Under FM_LINT_REQUIRE_BOUNDS=1 the
 # watchdog is probed and the host's acceptance of ulimit -v is checked before
 # any root starts; failed checks refuse with a named error. A required-bounds run
-# never lints uncapped. Without it each root still runs alone in its own
-# ShellCheck process, unbounded, for local developer lint.
+# never lints uncapped. On Linux a run that does not set FM_LINT_REQUIRE_BOUNDS
+# requires bounds too, with the same defaults; an explicit
+# FM_LINT_REQUIRE_BOUNDS=0 runs each root alone in its own ShellCheck process,
+# unbounded. A resolved fm-job replaces this envelope with its own (header).
+BOUNDS_DEFAULTED=0
+if [ -z "${FM_LINT_REQUIRE_BOUNDS:-}" ] && [ "$(uname)" = Linux ]; then
+  FM_LINT_REQUIRE_BOUNDS=1
+  BOUNDS_DEFAULTED=1
+fi
 ROOT_SECONDS=${FM_LINT_ROOT_SECONDS:-1200}
 ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # 12 GiB of virtual address space per analysis process. ulimit -v caps
@@ -1170,7 +1207,13 @@ for bound_pair in \
 done
 
 BOUND_MECH=none
-if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
+if [ "$ROOT_COUNT" -gt 0 ] && [ -n "$FM_LINT_FM_JOB" ]; then
+  [ -x "$FM_LINT_FM_JOB" ] || {
+    printf 'fm-lint.sh: the fm-job launcher %s is not executable; fix FM_JOB or set it empty to lint without the host queue.\n' "$FM_LINT_FM_JOB" >&2
+    exit 2
+  }
+  BOUND_MECH=fm-job
+elif [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
   bounds_problems=()
   if declare -F fm_exec_timed >/dev/null 2>&1; then
     # perl is mandatory above, so fm_exec_timed always takes its perl watchdog.
@@ -1203,7 +1246,11 @@ if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
     for problem in "${bounds_problems[@]}"; do
       printf 'fm-lint.sh: bounds required but %s.\n' "$problem" >&2
     done
-    printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
+    if [ "$BOUNDS_DEFAULTED" = 1 ]; then
+      printf 'fm-lint.sh: refusing to lint uncapped; Linux bounds every root by default, and FM_LINT_REQUIRE_BOUNDS=0 lints unbounded.\n' >&2
+    else
+      printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
+    fi
     exit 2
   fi
 fi
@@ -1251,7 +1298,12 @@ else
   ROOTS_LOG=$TMP_ROOT/roots.tsv
 fi
 : > "$ROOTS_LOG"
-if [ "$BOUND_MECH" != none ]; then
+if [ "$BOUND_MECH" = fm-job ]; then
+  bounds_applied=1
+  root_deadline_meta=fm-job
+  root_grace_meta=fm-job
+  root_memory_meta=fm-job
+elif [ "$BOUND_MECH" != none ]; then
   bounds_applied=1
   root_deadline_meta=$ROOT_SECONDS
   root_grace_meta=$ROOT_GRACE
@@ -1393,6 +1445,7 @@ fm_lint_run_worker() {  # <worker-index>
     FM_LINT_INTERNAL_PROGRESS="$PROGRESS"
     FM_LINT_SHELLCHECK="$SHELLCHECK_BIN"
     FM_LINT_PERL_BIN="$PERL_BIN"
+    FM_LINT_INTERNAL_FM_JOB="$FM_LINT_FM_JOB"
   )
   if [ -n "$TELEMETRY" ] && [ -x /usr/bin/time ]; then
     if [ "$(uname)" = Darwin ]; then

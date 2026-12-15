@@ -12,6 +12,9 @@ set -u
 # tests/lib.sh and bin/fm-gate-refuse-lib.sh for why firstmate's own suite,
 # which the no-mistakes gate runs from a gate worktree, must be exempt).
 export FM_GATE_REFUSE_BYPASS=1
+# Likewise disable the host's fm-job and fm-agent-scope launchers that a
+# hardened host has on PATH (tests/lib.sh explains why).
+export FM_JOB='' FM_AGENT_SCOPE=''
 
 HERDR_TEST_SAFETY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null

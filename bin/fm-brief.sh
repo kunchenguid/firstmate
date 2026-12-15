@@ -129,6 +129,10 @@
 # infrastructure every lane shares - the no-mistakes daemon and the worktree pool
 # their own slot came from - so ship and scout cannot drift apart. A secondmate
 # charter omits it: that home allocates and returns slots for its own crewmates.
+# When an executable fm-job host launcher resolves (FM_JOB, else fm-job on
+# PATH; an empty FM_JOB disables it), ship and scout scaffolds add a rule to run
+# test suites, builds, and lint through it (docs/configuration.md "Host job
+# queue and worker caps").
 # --mode, --forge, --shape, and --pr are refused on scout and secondmate scaffolds: a
 # scout's deliverable is a report rather than a merge, and a charter is not a
 # delivery contract.
@@ -747,6 +751,15 @@ IFS= read -r -d '' SHARED_NO_CD_RULE <<'EOF' || true
 EOF
 SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 
+# On a host with the bounded job launcher, workers queue heavy commands through
+# it; bin/fm-spawn.sh exports the same path as FM_JOB. An empty FM_JOB, or one
+# that is not executable, omits it.
+FM_JOB_RULE=
+BRIEF_FM_JOB=${FM_JOB-$(command -v fm-job 2>/dev/null || true)}
+if [ -n "$BRIEF_FM_JOB" ] && [ -x "$BRIEF_FM_JOB" ]; then
+  FM_JOB_RULE=$'\n'"9. Run test suites, builds, and lint through \`$BRIEF_FM_JOB <test|build|lint> -- <command>\` (also exported as \`\$FM_JOB\`), the host's bounded, shared job queue; exit 75 means nothing ran, so wait and retry. Firstmate's \`bin/fm-lint.sh\` already queues each root itself, so run it directly; queue any other ShellCheck run through \`$BRIEF_FM_JOB lint\`."
+fi
+
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
 Base branch: $BASE_BRANCH"
@@ -794,7 +807,7 @@ $CREWMATE_PAUSE_INSTRUCTIONS
    A decision or blocker you opened stays open until a \`resolved\` line carrying its exact key lands; a later \`done:\` or \`working:\` line never closes it, even when the answer is what started that work.
    Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
-$SHARED_NO_CD_RULE
+$SHARED_NO_CD_RULE$FM_JOB_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
@@ -879,7 +892,7 @@ $ASK_USER_BLOCK
    A decision or blocker you opened stays open until a \`resolved\` line carrying its exact key lands; a later \`done:\` or \`working:\` line never closes it, even when the answer is what started that work.
    Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
-$SHARED_NO_CD_RULE
+$SHARED_NO_CD_RULE$FM_JOB_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
