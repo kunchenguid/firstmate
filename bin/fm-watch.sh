@@ -398,15 +398,7 @@ esac
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
-CLEANUP_LOCK_BOUND=${FM_WATCHER_CLEANUP_LOCK_BOUND:-2}  # seconds EXIT cleanup may
-                                      # wait on the downtime-marker lock; a live
-                                      # foreign holder must not strand a TERM'd
-                                      # watcher inside its own trap
-case "$CLEANUP_LOCK_BOUND" in
-  ''|*[!0-9]*) CLEANUP_LOCK_BOUND=2 ;;
-  *) CLEANUP_LOCK_BOUND=$((10#$CLEANUP_LOCK_BOUND)) ;;
-esac
-[ "$CLEANUP_LOCK_BOUND" -gt 0 ] || CLEANUP_LOCK_BOUND=2
+CLEANUP_LOCK_BOUND=$(fm_watcher_cleanup_lock_bound)
 # Bound each startup recovery/queue lock wait, both during singleton steal
 # and after identity publication. This is independent of the arm backstop:
 # expiry of that backstop still waits for cleanup-safe interruption.

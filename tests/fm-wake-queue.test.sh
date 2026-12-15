@@ -2375,8 +2375,8 @@ test_legacy_generationless_wake_is_adopted() {
 
 # Pin the recovery acknowledgement contract from docs/watcher-continuity.md at
 # the queue-library boundary.
-# A handover (bin/fm-watch-arm.sh --take-over) undoes only the downtime its own
-# watcher stop published over an acknowledged episode. A wake appended between
+# A handover (bin/fm-watch-arm.sh --take-over) can undo downtime
+# published over an acknowledged episode. A wake appended between
 # the snapshot and the stop, or an episode that was still open, is left for the
 # next watcher's arm check to surface.
 handover_case() {  # <state> <acked|handling> <append-between 0|1>
@@ -2384,6 +2384,7 @@ handover_case() {  # <state> <acked|handling> <append-between 0|1>
     # shellcheck disable=SC1090,SC1091
     . "$1/bin/fm-wake-lib.sh"
     marker="$STATE/.watcher-down"
+    watch_lock="$STATE/.watch.lock"
     fm_recovery_marker_publish "$marker" downtime || exit 1
     fm_recovery_marker_read "$marker" || exit 1
     case "$2" in
@@ -2395,14 +2396,19 @@ handover_case() {  # <state> <acked|handling> <append-between 0|1>
     fm_recovery_marker_handover_snapshot "$marker" || exit 1
     [ "$3" = 0 ] || fm_wake_append signal handover "signal: appended during the handover" || exit 1
     # The stopped watcher closes and publishes downtime, as its EXIT cleanup does.
-    fm_recovery_marker_publish "$marker" downtime || exit 1
-    fm_recovery_marker_handover_restore "$marker" "$FM_RECOVERY_HANDOVER_TOKEN" "$FM_RECOVERY_HANDOVER_SEQ" || exit 1
+    stopped_pid=$(
+      fm_lock_try_acquire "$watch_lock" && fm_current_pid pid \
+        && fm_recovery_transition "$marker" release-lock "$watch_lock" downtime \
+        && printf "%s\n" "$pid"
+    ) || exit 1
+    fm_recovery_marker_handover_restore "$marker" "$FM_RECOVERY_HANDOVER_TOKEN" \
+      "$FM_RECOVERY_HANDOVER_SEQ" "$watch_lock" "$stopped_pid" || exit 1
     fm_recovery_marker_read "$marker" || exit 1
     printf "after=%s\n" "$FM_RECOVERY_MARKER_TOKEN"
   ' _ "$ROOT" "$2" "$3"
 }
 
-test_handover_restore_undoes_only_its_own_stop() {
+test_handover_restore_respects_queue_and_acknowledgement() {
   local out before after
   out=$(handover_case "$(make_case handover-acked)/state" acked 0) || fail "acked handover case failed: $out"
   before=$(printf '%s\n' "$out" | sed -n 's/^before=//p')
@@ -2423,7 +2429,7 @@ test_handover_restore_undoes_only_its_own_stop() {
   after=$(printf '%s\n' "$out" | sed -n 's/^after=//p')
   case "$before" in pending:handling:*) ;; *) fail "fixture: the episode was not being handled: $out" ;; esac
   [ "$after" = "pending:downtime:${before##*:}" ] || fail "a handover rewrote an episode main had not acknowledged: $out"
-  pass "a handover undoes only the downtime its own stop published over an acknowledged episode"
+  pass "handover restores an acknowledgement and preserves recovery for unhandled work"
 }
 
 test_stale_recovery_generation_cannot_touch_a_newer_episode() {
@@ -4060,7 +4066,7 @@ test_wake_publish_requires_atomic_recovery_evidence
 test_recovery_mint_and_delivery_log_avoid_sibling_subst
 test_large_sequences_stay_exact_decimal_identifiers
 test_legacy_generationless_wake_is_adopted
-test_handover_restore_undoes_only_its_own_stop
+test_handover_restore_respects_queue_and_acknowledgement
 test_stale_recovery_generation_cannot_touch_a_newer_episode
 test_stale_ack_that_consumes_nothing_names_the_current_wake
 test_branch_stale_ack_that_consumes_nothing_names_its_granted_wake
