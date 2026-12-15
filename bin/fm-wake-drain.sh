@@ -944,6 +944,16 @@ if [ -n "$ACK_THROUGH" ]; then
       exit 1
     }
   else
+    ACK_REVIEW_ROWS=$(awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
+      BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
+      $3 == "check" && $2 ~ /^[0-9]+$/ && $2 <= cutoff && ($2 in owned) &&
+        $4 ~ /^commitment-review:[a-f0-9]+$/ &&
+        $5 ~ /^commitment review due: task=[A-Za-z0-9._-]+ priority=/ {
+          id=$5; sub(/^commitment review due: task=/, "", id); sub(/ priority=.*/, "", id)
+          fingerprint=$4; sub(/^commitment-review:/, "", fingerprint)
+          if (length(fingerprint) == 32) print id "\t" fingerprint
+        }
+    ' "$FM_WAKE_QUEUE") || exit 1
     awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
       BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in owned) { print }
@@ -979,6 +989,18 @@ if [ -n "$ACK_THROUGH" ]; then
     if [ "${RECOVERY_MARKER_TOKEN##*:}" != "$ACK_GENERATION" ]; then
       RECOVERY_ACK_MOVED=true
     fi
+  fi
+  # Record the review acknowledgement receipt before the queue row disappears:
+  # the 300-second follow-up interval starts from that receipt, so a row
+  # consumed without it would lose its cadence anchor.
+  if [ "$ACTOR" = main ] && [ -n "$ACK_REVIEW_ROWS" ]; then
+    while IFS=$'\t' read -r id fingerprint; do
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+        bash "$SCRIPT_DIR/fm-commitment-review.sh" record-ack "$id" "$fingerprint" || {
+          echo "wake drain: commitment acknowledgement receipt could not be recorded" >&2
+          exit 1
+        }
+    done <<< "$ACK_REVIEW_ROWS"
   fi
   if ! _fm_atomic_replace "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
     echo "wake drain: acknowledged wakes could not be consumed safely" >&2
@@ -1126,6 +1148,18 @@ if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh 
 fi
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
+
+# A presented commitment-review row is actionable native work, so give the
+# supervisor the current priority order in the same breath as the wake rather
+# than making it ask again. This is a read-only projection of the backlog.
+if [ "$ACTOR" = main ] && printf '%s\n' "$RAW_ROWS" | awk -F '\t' \
+    '$3 == "check" && index($4, "commitment-review:") == 1 { found=1 } END { exit !found }'; then
+  if commitment_ready=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-commitment-review.sh" ready); then
+    [ -z "$commitment_ready" ] || printf '%s\n' "$commitment_ready"
+  else
+    printf 'COMMITMENT NEXT WORK UNAVAILABLE: inspect the native backlog before acting on commitment review rows.\n' >&2
+  fi
+fi
 
 (print_status_presentation "$RAW_ROWS") || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1

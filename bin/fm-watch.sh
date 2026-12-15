@@ -369,6 +369,15 @@ fi
 # never matches there and a missing lock pid alone read as a torn-down state
 # directory.
 [ "$WATCH_STATE_HELD" -ne 1 ] || WATCH_STATE_DEVINO=$(stat_devino "$STATE")
+# Set <path>'s mtime to <epoch>. touch(1) has no portable epoch flag, so
+# format the stamp with date(1) first and use POSIX `touch -t`; TZ is pinned so
+# a repeated DST hour stays unambiguous. Used to back off a failed weekly stamp.
+set_mtime_epoch() {  # <epoch> <path>
+  local stamp
+  stamp=$(TZ=UTC0 date -d "@$1" +%Y%m%d%H%M.%S 2>/dev/null) \
+    || stamp=$(TZ=UTC0 date -r "$1" +%Y%m%d%H%M.%S 2>/dev/null) || return 1
+  TZ=UTC0 touch -t "$stamp" "$2"
+}
 # bin/fm-classify-lib.sh owns status reported-state signatures and presentation
 # markers, while bin/fm-wake-lib.sh owns their wake-facing routing, the legacy
 # turn-ended signature, annotation staleness checks, and guarded bookkeeping writes.
@@ -404,6 +413,7 @@ HEARTBEAT=${FM_HEARTBEAT:-600}        # base seconds between heartbeat scans
 HEARTBEAT_MAX=${FM_HEARTBEAT_MAX:-7200}  # heartbeat backoff cap
 CHECK_INTERVAL=${FM_CHECK_INTERVAL:-300}  # seconds between *.check.sh sweeps
 CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
+COMMITMENT_AUDIT_INTERVAL=${FM_COMMITMENT_AUDIT_INTERVAL:-604800}  # weekly commitment audit
 HOME_SUMMARY_INTERVAL=${FM_HOME_SUMMARY_INTERVAL:-300}
 case "$HOME_SUMMARY_INTERVAL" in
   ''|*[!0-9]*|0) HOME_SUMMARY_INTERVAL=300 ;;
@@ -3700,6 +3710,7 @@ FM_ACTIVE_CHECK_PID=
 FM_ACTIVE_CHECK_PGID=
 FM_CHECK_OUTPUT=
 FM_CHECK_RESULT=
+FM_CHECK_STATUS=
 FM_CHECK_SIGNAL_PENDING=
 
 fm_check_output_cleanup() {
@@ -3774,8 +3785,9 @@ run_check_capture() {
     return 1
   fi
   wait "$FM_ACTIVE_CHECK_PID" 2>/dev/null || rc=$?
+  FM_CHECK_STATUS=$rc
   FM_ACTIVE_CHECK_PID=
-  fm_active_check_stop || return 1
+  fm_active_check_stop || { FM_CHECK_STATUS=1; return 1; }
   FM_CHECK_RESULT=$(cat "$FM_CHECK_OUTPUT" 2>/dev/null || true)
   fm_check_output_cleanup
   # Keep what the check printed before the cut, then report the cut itself.
@@ -4911,6 +4923,36 @@ while :; do
   # what the worker reported (parked_gate_tick).
   parked_gate_tick
 
+  # Review direct, explicitly enrolled commitments through the same ordinary
+  # watcher cycle and durable wake queue as other actionable supervision.
+  # This precedes the inactive-outcome scan so its follow-up bound is not
+  # charged to a synchronous predecessor in the same cycle.
+  commitment_review_out=
+  commitment_review_rc=0
+  if commitment_review_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    bash "$SCRIPT_DIR/fm-commitment-review.sh" scan 2>&1); then
+    :
+  else
+    commitment_review_rc=$?
+  fi
+  if [ "$commitment_review_rc" -eq 0 ]; then
+    if [ -n "$commitment_review_out" ]; then
+      wake "check: commitment-review"
+    fi
+  else
+    triage_log "commitment review unavailable (status $commitment_review_rc)"
+    commitment_failure_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      bash "$SCRIPT_DIR/fm-commitment-review.sh" report-failure "$commitment_review_rc" 2>/dev/null) || \
+      wake "check: commitment-review unavailable (status $commitment_review_rc); durable failure publication unavailable"
+    [ -z "$commitment_failure_out" ] || wake "$commitment_failure_out"
+    # A scan that fails after queuing due rows still wakes for them: the rows are
+    # durable, but this makes them visible now rather than at an unrelated wake.
+    case $'\n'"$commitment_review_out" in
+      *$'\nactionable: '*) wake "check: commitment-review" ;;
+    esac
+  fi
+  watcher_checkpoint
+
   # The existing poll loop also owns the bounded inactive-outcome cadence.
   # This is mechanical and silent unless a durable terminal-outcome obligation
   # was created, so quiet cycles never wake firstmate or consume model tokens.
@@ -4942,6 +4984,39 @@ while :; do
     fi
     watcher_checkpoint
   fi
+
+  # Weekly commitment audit: summarizes reminder decisions, tier mix, cap hits
+  # and scan failures into data/commitment-audit/, and files anomalies as
+  # ordinary firstmate work. Silent unless an anomaly was found; the ledger is
+  # read-only here.
+  if [ "$(age_of "$STATE/.commitment-audit")" -ge "$COMMITMENT_AUDIT_INTERVAL" ]; then
+    commitment_audit_out=
+    if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+        run_check_capture "$SCRIPT_DIR/fm-commitment-review.sh" audit --scheduled \
+        && [ "$FM_CHECK_STATUS" -eq 0 ]; then
+      commitment_audit_out=$FM_CHECK_RESULT
+      : > "$STATE/.commitment-audit"
+      if [ -n "$commitment_audit_out" ]; then
+        audit_summary=$(printf '%s\n' "$commitment_audit_out" | head -1)
+        reason="check: commitment-audit: $audit_summary"
+        fm_wake_append check commitment-audit "$reason" || exit 1
+        wake "$reason"
+      fi
+    else
+      # A failed or timed-out audit must not advance the weekly stamp, which would
+      # silence the audit for a week. Age the stamp so the next attempt comes in
+      # an hour, and surface the failure while it is queued.
+      triage_log "commitment audit unavailable (status $FM_CHECK_STATUS)"
+      retry_back=$(( COMMITMENT_AUDIT_INTERVAL > 3600 ? COMMITMENT_AUDIT_INTERVAL - 3600 : 0 ))
+      set_mtime_epoch "$(( $(date +%s) - retry_back ))" "$STATE/.commitment-audit" 2>/dev/null || true
+      reason="check: commitment audit unavailable (status $FM_CHECK_STATUS); retrying within an hour"
+      if ! fm_wake_queued_keys check | grep -Fxq -- commitment-audit-failed; then
+        fm_wake_append check commitment-audit-failed "$reason" || exit 1
+      fi
+      wake "$reason"
+    fi
+  fi
+  watcher_checkpoint
 
   # Slow per-task checks (firstmate writes these, e.g. a merged-PR poll).
   # Time-based via .last-check mtime so the cadence survives watcher restarts.
