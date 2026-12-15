@@ -510,6 +510,7 @@ family_for_basename_var() {
     fm-task-records.test.sh|\
     fm-merge-gate.test.sh|fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
     fm-closeout.test.sh|fm-task-reap.test.sh|\
+    fm-salvage.test.sh|\
     fm-x-mode.test.sh)
       REPLY_FAMILY=pr-forge
       ;;
@@ -1074,6 +1075,7 @@ tests/fm-resume-doorbell.test.sh 6000
 tests/fm-review-check.test.sh 1931
 tests/fm-rovo-harness.test.sh 20426
 tests/fm-rovo-signals-live-e2e.test.sh 73
+tests/fm-salvage.test.sh 20000
 tests/fm-secondmate-busy-contract-live-e2e.test.sh 6382
 tests/fm-secondmate-harness.test.sh 249628
 tests/fm-secondmate-inbox-guard.test.sh 10965
@@ -2178,6 +2180,9 @@ families_for_changed_path() {
     bin/fm-task-reap.sh)
       printf '%s\n' "__script__:fm-task-reap.test.sh"
       printf '%s\n' "__script__:fm-closeout.test.sh"
+      ;;
+    bin/fm-salvage.sh)
+      printf '%s\n' "__script__:fm-salvage.test.sh"
       ;;
     bin/fm-teardown.sh)
       printf '%s\n' pr-forge

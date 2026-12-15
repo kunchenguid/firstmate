@@ -27,6 +27,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
 | Private bug-bot merge entrypoint | [Bug-bot merge gate](#bug-bot-merge-gate) |
 | Closing merged tasks without a supervisor turn | [Automatic closeout](#automatic-closeout-configauto-closeout) |
+| Where the second copy of a salvage snapshot goes | [Salvage host](#salvage-host-configsalvage-host) |
 | Letting a lane owner land its own approved pull request | [Self-landing](#self-landing-configself-land) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
@@ -115,6 +116,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Successor handoff acknowledgements, `data/handoff-ack-<nonce>.json` (`bin/fm-handoff-lib.sh`).
 - The mission ledger's intake record `data/ledger-intake.tsv`, which says where each filed backlog item came from (`bin/fm-ledger.sh`).
 - Merge review receipts under `data/merge-review/`, one directory per pull request and head commit, with that pull request's review round, finding, and follow-up records beside them (`bin/fm-merge-review.sh`).
+- Salvage snapshots under `data/salvage/<id>/`: the bundle of a task copy's unlanded work and its `receipt` (`bin/fm-salvage.sh`).
 
 `state/` holds runtime records:
 
@@ -1490,6 +1492,16 @@ The watcher closes a merged ship task with no supervisor turn.
 This is on by default.
 Write `off` as the first line of the local, gitignored `config/auto-closeout` file to turn it off in this home.
 `bin/fm-closeout.sh` owns the conditions that keep a task, the retry timing and its environment overrides, and the closeout receipt.
+The file is a home-local setting and is not inherited by secondmate homes.
+
+## Salvage host (config/salvage-host)
+
+The local, gitignored `config/salvage-host` file names where the second copy of a salvage snapshot goes.
+Its first line is an ssh destination, such as a host alias for another of this operator's machines.
+There is no default: with no host configured, a copy that holds unlanded work is not snapshotted and nothing is removed.
+The destination must accept a non-interactive ssh login from this home's account.
+`bin/fm-salvage.sh` owns the remote folder, the checks and the receipt.
+Salvage does not handle a copy that has a submodule or an untracked folder that is its own repository, and it refuses that copy with nothing written or removed.
 The file is a home-local setting and is not inherited by secondmate homes.
 
 ## PR health monitor (config/pr-health-monitor)
