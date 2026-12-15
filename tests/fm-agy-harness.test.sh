@@ -301,15 +301,34 @@ test_agy_busy_signatures_are_harness_scoped() {
 }
 
 test_agy_classify_reports_unknown_when_the_marker_scrolls_out() {
-  local statedir busy idle
+  local statedir busy idle bg_busy bg_zero bg_prose bg_no_running
   statedir="$TMP_ROOT/classify"; mkdir -p "$statedir"
   busy=$(fm_busy_classify tmux fake:win agy agy-case-1 "$statedir" 'turn running
 esc to cancel                                                           Gemini 3.8 Flash · low')
   [ "$busy" = "busy agy-regex" ] || fail "a busy tail must classify busy agy-regex, got '$busy'"
+  bg_busy=$(fm_busy_classify tmux fake:win agy agy-case-bg "$statedir" 'Waiting for background tests
+● [01:05:10] Run unit test suite · running
+────────────────────────────────────────────────────────────────────────────────
+> Type your message
+? for shortcuts · 1 task(s) · /tasks                                    Gemini 4 Neon · high')
+  [ "$bg_busy" = "busy agy-regex" ] || fail "an active background-task footer with a live running task line must classify busy agy-regex, got '$bg_busy'"
+  bg_busy=$(LC_ALL=C fm_busy_classify tmux fake:win agy agy-case-bg-c "$statedir" 'Waiting for background tests
+● [01:05:10] Run unit test suite · running
+? for shortcuts · 2 task(s) · /tasks')
+  [ "$bg_busy" = "busy agy-regex" ] || fail "LC_ALL=C must also classify a live background task as busy agy-regex, got '$bg_busy'"
   idle=$(fm_busy_classify tmux fake:win agy agy-case-2 "$statedir" 'reply landed
 ? for shortcuts                                                         Gemini 3.8 Flash · low')
   [ "$idle" = "unknown agy-regex" ] || fail "a scrolled-out marker must classify unknown, got '$idle'"
-  pass "fm-busy-lib: agy classifies busy on its marker and unknown without it"
+  bg_zero=$(fm_busy_classify tmux fake:win agy agy-case-zero "$statedir" '● [01:05:10] Run unit test suite · running
+? for shortcuts · 0 task(s) · /tasks')
+  [ "$bg_zero" = "unknown agy-regex" ] || fail "a 0 task(s) footer must classify unknown, got '$bg_zero'"
+  bg_no_running=$(fm_busy_classify tmux fake:win agy agy-case-done "$statedir" '● [01:05:10] Run unit test suite · completed
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_no_running" = "unknown agy-regex" ] || fail "a task(s) footer without a live running task line must classify unknown, got '$bg_no_running'"
+  bg_prose=$(fm_busy_classify tmux fake:win agy agy-case-prose "$statedir" 'prose mentioning ● [01:05:10] build is running in scrollback
+? for shortcuts                                                         Gemini 4 Neon · high')
+  [ "$bg_prose" = "unknown agy-regex" ] || fail "stale scrollback prose mentioning running without the pinned task footer must classify unknown, got '$bg_prose'"
+  pass "fm-busy-lib: agy classifies busy on esc-to-cancel or paired live background-task footer and unknown otherwise"
 }
 
 test_agy_tmux_names_the_native_binary_an_agent() {

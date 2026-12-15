@@ -1007,18 +1007,28 @@ fm_busy_rovo_tail_busy() {
 }
 
 # fm_busy_agy_tail_busy: the AGY-only temporary rendered-tail fallback.
-# Consumes the tail on stdin; 0 when AGY's verified busy signature matches:
-# the `esc to cancel` token in the status row the TUI pins to the bottom of
-# the pane while a turn runs (verified live on agy 1.2.0; the idle status row
-# shows `? for shortcuts` instead). The `Generating...` spinner word that
-# renders beside it is deliberately NOT matched: it is a free-floating output
-# line, so ordinary worker output echoing the word would classify an idle
-# worker as busy. agy exposes no hook surface, so this fallback is the only
-# pane-side source; it is never armed as a semantic writer
-# (fm_busy_sources_for_harness trusts nothing for agy).
+# Consumes the tail on stdin; 0 when AGY's verified busy signature matches in
+# the bottom 12 non-blank lines:
+#   - `esc to cancel` in the pinned status row while a turn runs (verified live
+#     on agy 1.2.0; the idle status row shows `? for shortcuts` instead), OR
+#   - an active background-task footer (`<N> task(s) · /tasks` with N >= 1)
+#     paired with a live running task status line (`● [HH:MM:SS] ... running`)
+#     when an agy worker yielded its turn to wait on a background command.
+# Requiring both background-task tokens together prevents stale scrollback prose
+# mentioning `running` or an idle `? for shortcuts` footer with zero running
+# tasks from false-matching. The `Generating...` spinner word is deliberately
+# NOT matched: it is a free-floating output line, so ordinary worker output
+# echoing the word would classify an idle worker as busy. agy exposes no hook
+# surface, so this fallback is the only pane-side source; it is never armed as a
+# semantic writer (fm_busy_sources_for_harness trusts nothing for agy).
 fm_busy_agy_tail_busy() {
-  grep -v '^[[:space:]]*$' | tail -12 \
-    | grep -qiE 'esc[[:space:]]+to[[:space:]]+cancel'
+  local tail12
+  tail12=$(grep -v '^[[:space:]]*$' | tail -12)
+  if printf '%s\n' "$tail12" | grep -qiE 'esc[[:space:]]+to[[:space:]]+cancel'; then
+    return 0
+  fi
+  printf '%s\n' "$tail12" | grep -qiE '[1-9][0-9]*[[:space:]]+task\(s\)[[:space:]]+·[[:space:]]+/tasks' \
+    && printf '%s\n' "$tail12" | grep -qiE '●[[:space:]]+\[[0-9:]+\].*running'
 }
 
 # --- launch-prompt signatures (fm_busy_launch_prompt_parked) ----------------
