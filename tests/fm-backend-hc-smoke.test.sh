@@ -76,6 +76,7 @@ case "\${1:-}" in
 esac
 [ -n "\${FM_TASK_ID:-}" ] && [ -n "\${FM_TASK_INBOX:-}" ] || exit 42
 printf '%s\n' "\$FM_TASK_ID" "\$HC_TERMINAL_ID" "\$PWD" > "\$PWD/launch-proof"
+[ ! -e '$TMP_ROOT/codex-exit' ] || exit 0
 exec '$TMP_ROOT/agent/codex' 60
 EOF
   chmod +x "$TMP_ROOT/fakebin/codex"
@@ -366,6 +367,21 @@ if "$relaunch_supported"; then
   assert_contains "$out" "relaunched $ID" "fm-control verified the running replacement"
   prove_replacement
   pass "hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place"
+
+  relaunch_fixture "hcpane-$RUN_TAG" /bin/sh
+  wait_for 10 idle_shell || fail "plain sh never became an idle relaunch target"
+  mkdir -p "$FM_HOME_DIR/config"
+  : > "$FM_HOME_DIR/config/launch-env-allowlist"
+  : > "$TMP_ROOT/codex-exit"
+  fm_backend_hc_send_text_line "$T" "export FM_HOME=/stale/home FM_TASK_ID=stale-task" "fm-$ID" || fail "could not seed the pane environment"
+  out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
+  prove_replacement
+  rm -f "$TMP_ROOT/codex-exit" "$FM_HOME_DIR/config/launch-env-allowlist" "$TMP_ROOT/pane-env"
+  sleep 1
+  fm_backend_hc_send_text_line "$T" "printf '%s\\n' \"\$FM_HOME\" \"\$FM_TASK_ID\" > '$TMP_ROOT/pane-env'" "fm-$ID" || fail "could not query the pane environment"
+  wait_for 10 test -s "$TMP_ROOT/pane-env" || fail "the pane did not report its environment"
+  assert_equals "$(cat "$TMP_ROOT/pane-env")" "$FM_HOME_DIR"$'\n'"$ID" "the pane shell keeps this home and task with the launch allowlist on"
+  pass "hc smoke: relaunch with the launch allowlist leaves the pane shell on this home and task"
 
   relaunch_fixture "hcread-$RUN_TAG" /bin/sh
   wait_for 10 idle_shell || fail "plain sh never became an idle relaunch target"

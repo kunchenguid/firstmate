@@ -8298,6 +8298,7 @@ spawn_record_traceparent() {
   return "$status"
 }
 
+HC_RELAUNCH_PANE_EXPORTS=
 if [ "$BACKEND" = t3code ]; then
   # No pane to export into: the same facts, under the same conditions as the
   # pane path below, become the launch directory's harness config
@@ -8437,7 +8438,7 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   fi
   LAUNCH="$LAUNCH_ENV_PREFIX /bin/sh -c $(shell_quote "$LAUNCH")"
 fi
-LAUNCH="${HC_RELAUNCH_PANE_EXPORTS:-}$LAUNCH"
+LAUNCH="$HC_RELAUNCH_PANE_EXPORTS$LAUNCH"
 if [ "$BACKEND" = t3code ]; then
   # No pane: the launch is the thread's first message, carrying the same
   # encoded brief the LAUNCH template embeds; MODEL/EFFORT were fixed as the
