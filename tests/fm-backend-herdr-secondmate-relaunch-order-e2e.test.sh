@@ -129,7 +129,6 @@ workspace_label() {  # <workspace-id>
 make_secondmate_home() {  # <id>
   local home="$TMP_ROOT/home-2ndmate-$1"
   mkdir -p "$home/state" "$home/config" "$home/data" "$home/projects" "$home/bin"
-  printf 'on\n' > "$home/config/herdr-presentation-spaces"
   printf '%s\n' "$1" > "$home/.fm-secondmate-home"
   printf '# Firstmate secondmate fixture\n' > "$home/AGENTS.md"
   printf 'Secondmate %s charter.\n' "$1" > "$home/data/charter.md"
@@ -184,6 +183,9 @@ HOME_DIR="$TMP_ROOT/home"
 PROJECT_DIR="$TMP_ROOT/project"
 mkdir -p "$HOME_DIR/state" "$HOME_DIR/config" "$HOME_DIR/data" "$PROJECT_DIR"
 touch "$HOME_DIR/state/.last-watcher-beat"
+# Herdr releases below 0.8.0 project only an explicit opt-in, and a
+# secondmate spawn converges its home setting from this primary home.
+printf 'on\n' > "$HOME_DIR/config/herdr-presentation-spaces"
 git -C "$PROJECT_DIR" init -q
 printf '# Herdr secondmate relaunch E2E fixture\n' > "$PROJECT_DIR/README.md"
 git -C "$PROJECT_DIR" add README.md
