@@ -60,8 +60,9 @@ The watcher queues a `stale:` wake naming `agent dead` or `agent missing` when t
 Other verdicts leave ordinary triage in charge.
 On the wedge path, the watcher normally checks liveness at the escalation threshold after the wait and worktree-write checks let escalation proceed.
 The watcher also checks recorded ships and scouts directly when a pane capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
+After a successful capture, the native T3 Code state read can report `dead` or `missing` immediately for a recorded ship or scout, even after a display change or without a declared wait.
 This direct check uses the recorded launch and current backend evidence, so it can report a gone worker before its first status line.
-The watcher rechecks an unchanged observation for the same launch at most once per minute.
+The supplemental probe is throttled for one minute while the launch and observation stay the same, using the pane hash or capture failure as the observation.
 The direct check skips secondmates, tasks without current metadata, tasks with an active spawn or control lock, workers parked for review, and launches with a matching deliberate-stop record from `bin/fm-control.sh exit`.
 Before queuing a direct report, the watcher rechecks the launch key and these exemptions under the wake-queue lock.
 Direct reports are available on tmux, Herdr, Rex, T3 Code, Tern, and hc when the backend returns either verdict.

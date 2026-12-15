@@ -4310,14 +4310,13 @@ test_exempt_direct_reports_are_never_reported() {
   local dir case_name holder
   sleep 600 >/dev/null 2>&1 &
   holder=$!
-  for case_name in control-exit torn-down review-park secondmate spawn-in-flight; do
+  for case_name in control-exit review-park secondmate spawn-in-flight; do
     case "$case_name" in
       secondmate) dir=$(liveness_fixture "exempt-$case_name" opencode 900 secondmate) ;;
       *) dir=$(liveness_fixture "exempt-$case_name" opencode 900) ;;
     esac
     case "$case_name" in
       control-exit) printf 'spawn_gen=sg-1\n' > "$dir/state/lane.control-exit" ;;
-      torn-down) rm -f "$dir/state/lane.meta" ;;
       review-park) printf 'pending=0\n' > "$dir/state/lane.review-park" ;;
       spawn-in-flight)
         mkdir -p "$dir/state/.spawn-lane.lock"
@@ -4337,7 +4336,47 @@ test_exempt_direct_reports_are_never_reported() {
   endpoint_reset
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
-  pass "deliberate stops, torn-down tasks, review-parked workers, secondmates, and launches in flight are exempt"
+  pass "deliberate stops, review-parked workers, secondmates, and launches in flight are exempt"
+}
+
+test_torn_down_task_blocks_exit_publication() {
+  local dir state fakebin out pid poll_rc=0
+  dir=$(liveness_fixture exempt-torn-down opencode 900)
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
+  printf '{}\n' > "$state/home-summary.json"
+  mv "$fakebin/tmux" "$fakebin/tmux-base"
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ "$*" = 'list-windows -t =test -F #{window_name}' ] && [ -s "$FM_TEST_PROBE_MARKER" ]; then
+  printf '1\n' > "$FM_TEST_PROBE_DIR/probe-entered"
+  for ((i = 0; i < 150; i++)); do
+    if [ -f "$FM_TEST_PROBE_DIR/probe-release" ]; then
+      printf '1\n' > "$FM_TEST_PROBE_DIR/probe-answered"
+      exec "${0%/*}/tmux-base" "$@"
+    fi
+    sleep 0.1
+  done
+  exit 1
+fi
+exec "${0%/*}/tmux-base" "$@"
+SH
+  chmod +x "$fakebin/tmux"
+  endpoint_missing "$dir"
+  FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config" FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_FAKE_TMUX_WINDOW=test:fm-lane FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
+    FM_TEST_PROBE_DIR="$dir" FM_TEST_PROBE_MARKER="$state/.gone-probed-$(watch_window_key test:fm-lane)" \
+    watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  endpoint_reset
+  wait_numeric_file "$dir/probe-entered" 150 || { reap "$pid"; fail "the watcher did not reach the blocked liveness probe"; }
+  rm -f "$state/lane.meta" || { reap "$pid"; fail "could not remove the task record during the probe"; }
+  : > "$dir/probe-release"
+  wait_poll_cycle "$state" "$pid" || poll_rc=$?
+  reap "$pid"
+  [ -s "$dir/probe-answered" ] || fail "the liveness probe did not return its missing endpoint response"
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "a torn-down task queued an exit alert: $(cat "$out")"
+  [ "$poll_rc" -eq 0 ] || fail "the watcher did not complete the poll after teardown: $(cat "$out")"
+  pass "the exit publication guard suppresses a missing endpoint after teardown during its probe"
 }
 
 # A declared wait explains a quiet pane, not a gone agent: a worker that wrote
@@ -4489,4 +4528,5 @@ fm_test_run \
   test_dead_agent_under_launch_seed_reports_once \
   test_dead_agent_with_an_unchanged_display_is_rechecked \
   test_exempt_direct_reports_are_never_reported \
+  test_torn_down_task_blocks_exit_publication \
   test_declared_wait_does_not_hide_a_gone_agent

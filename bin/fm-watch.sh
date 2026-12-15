@@ -122,8 +122,8 @@
 #                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
 #   stale: <window> (<how seen>, agent dead|missing - ...)
 #                          direct liveness verdict for a recorded ship or
-#                          scout (direct_report_gone_check); see
-#                          docs/architecture.md for the direct check's scope.
+#                          scout (direct_report_gone_check or the native T3
+#                          state read); see docs/architecture.md for scope.
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
