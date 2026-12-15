@@ -614,7 +614,7 @@ slot_lease() {  # <id>
     printf 'no\n'
     return 0
   fi
-  fm_treehouse_slot_lease "$project" "$wt" "$id" step_secs 60 || return 1
+  fm_treehouse_slot_lease "$project" "$wt" "$id" 0 step_secs 60 || return 1
   printf 'yes\n'
 }
 

@@ -2190,16 +2190,18 @@ fm_treehouse_slot_owner_release() {  # <worktree> <task-id>
 # home sharing the pool reads, so a later `treehouse get` never hands the copy
 # out and prune never removes it, even after the endpoint shell dies.
 # bin/fm-teardown.sh's treehouse return releases it. A slot already leased to
-# <holder> counts, because treehouse lease refuses to take a lease again.
+# <holder> counts, because treehouse lease refuses to take a lease again. Any
+# other slot state, in use by a live process or leased to another holder, fails
+# when <require-free> is 1.
 # treehouse lease names a slot, resolved against the pool of the repository it
 # runs in, so a pool under a non-default root (<root>/.treehouse/<pool>) is
 # addressed through that root; the printed path is verified either way.
 # <budget...> is a command run before each treehouse call; it prints that
 # call's timeout in seconds or fails to stop. Fails unless <holder> holds it.
-fm_treehouse_slot_lease() {  # <project-dir> <worktree> <holder> <budget...>
-  local project=$1 worktree=$2 holder=$3 slot_path slot_dir pool slot owner leased secs
+fm_treehouse_slot_lease() {  # <project-dir> <worktree> <holder> <require-free:0|1> <budget...>
+  local project=$1 worktree=$2 holder=$3 require_free=$4 slot_path slot_dir pool slot owner leased secs
   local -a root=()
-  shift 3
+  shift 4
   slot_path=$(CDPATH='' cd -- "$worktree" 2>/dev/null && pwd -P) || return 1
   slot_dir=$(dirname "$slot_path")
   slot=$(basename "$slot_dir")
@@ -2208,8 +2210,12 @@ fm_treehouse_slot_lease() {  # <project-dir> <worktree> <holder> <budget...>
   secs=$("$@") || return 1
   owner=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json "${root[@]}") 2>/dev/null \
     | jq -r --arg p "$slot_path" \
-      '[.[] | select(.status == "leased" and .path == $p) | .lease_holder] | first // empty' 2>/dev/null) || owner=
-  [ "$owner" != "$holder" ] || return 0
+      '[.[] | select(.path == $p)] | first
+       | if . == null then "unknown"
+         elif .status == "leased" then "leased:" + (.lease_holder // "")
+         else (.status // "unknown") end' 2>/dev/null) || owner=
+  [ "$owner" != "leased:$holder" ] || return 0
+  [ "$require_free" != 1 ] || [ "$owner" = available ] || return 1
   secs=$("$@") || return 1
   leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$holder" "${root[@]}") 2>/dev/null) || return 1
   [ "$(CDPATH='' cd -- "$leased" 2>/dev/null && pwd -P)" = "$slot_path" ]

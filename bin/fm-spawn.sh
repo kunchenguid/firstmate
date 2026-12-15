@@ -1800,6 +1800,8 @@ CONFIG_INHERIT_LOCK=
 CONFIG_INHERIT_LOCK_HELD=0
 GIT_HOOKS_DIR=
 SPAWN_LAUNCH_SENT=0
+SPAWN_LAUNCH_RECLAIM=
+LAUNCH_SELF_REMOVES=0
 SPAWN_ENDPOINT_CLOSED=0
 SPAWN_STAGED_LAUNCH_FILE=
 
@@ -2120,7 +2122,7 @@ spawn_abort_cleanup() {
     fm_lock_release "$SPAWN_CONTROL_LOCK" || true
   fi
   [ -z "$SPAWN_META_TMP" ] || rm -f "$SPAWN_META_TMP" 2>/dev/null || true
-  if [ "$status" -ne 0 ] && [ "${ORCA_LAUNCH_ENV_ENABLED:-0}" = 1 ] && [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; then
+  if [ "$status" -ne 0 ] && [ "${LAUNCH_SELF_REMOVES:-0}" = 1 ] && [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; then
     if [ "$SPAWN_LAUNCH_SENT" = 0 ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; then
       rm -f -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null || true
     else
@@ -2130,8 +2132,8 @@ spawn_abort_cleanup() {
       local reclaim_status=0
       spawn_reclaim_launch_file || reclaim_status=$?
       case "$reclaim_status" in
-        0) kimi_spawn_fail "spawn ended before Orca terminal $T ran the launch command; removed the launch file and refused the worker launch" || true ;;
-        2) echo "warning: could not remove Orca launch file $SPAWN_STAGED_LAUNCH_FILE; remove it by hand" >&2 ;;
+        0) kimi_spawn_fail "spawn ended before terminal $T ran the launch command; removed the launch file and refused the worker launch" || true ;;
+        2) echo "warning: could not remove launch file $SPAWN_STAGED_LAUNCH_FILE; remove it by hand" >&2 ;;
       esac
     fi
   fi
@@ -5219,7 +5221,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
       echo "error: task $ID's recorded Treehouse slot no longer has a verifiable claim for this task and home (owner: $FM_TREEHOUSE_SLOT_OWNER${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch" >&2
       exit 1
     fi
-    if ! fm_treehouse_slot_lease "$PROJ_ABS" "$WT" "$ID" echo 60; then
+    if ! fm_treehouse_slot_lease "$PROJ_ABS" "$WT" "$ID" 1 echo 60; then
       echo "error: task $ID's recorded Treehouse slot $WT could not be leased durably to it; another holder may have taken it; refusing to relaunch" >&2
       exit 1
     fi
@@ -8463,7 +8465,7 @@ else
     exit 1
   fi
   SPAWN_STAGED_LAUNCH_FILE=$LAUNCH_FILE
-  if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
+  if [ "$LAUNCH_SELF_REMOVES" = 1 ]; then
     # Bash runs the EXIT trap for an untrapped fatal signal with status 0, which
     # abort cleanup reads as success, so exit with the signal's status instead
     # until the pane has consumed the published launch file.
@@ -8485,10 +8487,12 @@ else
   # the interactive pane stays open either way.
   spawn_wait_launch_consumed() {  # <polls>
     local i=0 reclaim_status=0
+    SPAWN_LAUNCH_RECLAIM=
     while [ -e "$LAUNCH_FILE" ]; do
       i=$((i + 1))
       if [ "$i" -gt "$1" ]; then
         spawn_reclaim_launch_file || reclaim_status=$?
+        SPAWN_LAUNCH_RECLAIM=$reclaim_status
         [ "$reclaim_status" != 1 ] || return 0
         return 1
       fi
@@ -8509,14 +8513,25 @@ else
     HC_SUBMIT=$(fm_backend_hc_relaunch_probe "$T" "$ID" "$STATE_REAL" \
       "${SPAWN_SHELL_PREFIX}cd -- $(shell_quote "$WT") && $LAUNCH_SOURCE_TEXT")
     if [ "$HC_SUBMIT" != submitted ]; then
-      echo "error: hc relaunch could not confirm launch input for $ID (terminal reads '$HC_SUBMIT'); inspect $T before retrying" >&2
+      HC_RECLAIM=0
+      spawn_reclaim_launch_file || HC_RECLAIM=$?
+      case "$HC_RECLAIM" in
+        0) echo "error: hc relaunch could not confirm launch input for $ID (terminal reads '$HC_SUBMIT'); removed the launch file, so no worker will start; inspect $T before retrying" >&2 ;;
+        1) echo "error: hc relaunch could not confirm launch input for $ID (terminal reads '$HC_SUBMIT'), but the shell already took the launch file and a worker may have started; inspect $T before retrying" >&2 ;;
+        *) echo "error: hc relaunch could not confirm launch input for $ID (terminal reads '$HC_SUBMIT') and could not remove $LAUNCH_FILE; a worker may still start; remove it by hand and inspect $T" >&2 ;;
+      esac
       exit 1
     fi
     SPAWN_HC_LINE_SUBMITTED=1
-    if ! spawn_wait_launch_consumed "${FM_HC_LAUNCH_CONSUME_POLLS:-150}"; then
-      echo "error: the shell in hc terminal $T accepted the launch line for $ID but did not run it, so no worker was started; a command waiting for input, such as read, can take the line as data; inspect $T before retrying" >&2
+    if ! spawn_wait_launch_consumed 150; then
+      if [ "$SPAWN_LAUNCH_RECLAIM" = 0 ]; then
+        echo "error: the shell in hc terminal $T accepted the launch line for $ID but did not run it, so no worker was started; a command waiting for input, such as read, can take the line as data; inspect $T before retrying" >&2
+      else
+        echo "error: the shell in hc terminal $T accepted the launch line for $ID but the launch file $LAUNCH_FILE could not be removed; a worker may still start; remove it by hand and inspect $T" >&2
+      fi
       exit 1
     fi
+    trap - HUP INT TERM
   elif ! spawn_send_literal "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_SOURCE_TEXT"; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1

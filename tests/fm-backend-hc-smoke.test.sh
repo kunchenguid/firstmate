@@ -79,14 +79,24 @@ printf '%s\n' "\$FM_TASK_ID" "\$HC_TERMINAL_ID" "\$PWD" > "\$PWD/launch-proof"
 exec '$TMP_ROOT/agent/codex' 60
 EOF
   chmod +x "$TMP_ROOT/fakebin/codex"
-  # Treehouse stand-in for a pooled slot: status reports no lease, and lease
-  # prints the slot path unless another holder already took it.
+  # Treehouse stand-in for a pooled slot: status reports the slot from a state
+  # file (available, in_use, or leased:<holder>), and lease records the holder
+  # only when the slot is available, as the real command refuses otherwise.
   cat > "$TMP_ROOT/fakebin/treehouse" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> '$TMP_ROOT/treehouse.log'
+state=\$(cat '$TMP_ROOT/treehouse.state' 2>/dev/null || echo available)
+slot=\$(cat '$TMP_ROOT/treehouse.slot' 2>/dev/null)
 case "\$1" in
-  status) echo '[]' ;;
-  lease) [ ! -e '$TMP_ROOT/treehouse.leased-elsewhere' ] || exit 1; cat '$TMP_ROOT/treehouse.slot' ;;
+  status)
+    case "\$state" in
+      leased:*) printf '[{"path":"%s","status":"leased","lease_holder":"%s"}]\n' "\$slot" "\${state#leased:}" ;;
+      *) printf '[{"path":"%s","status":"%s"}]\n' "\$slot" "\$state" ;;
+    esac ;;
+  lease)
+    [ "\$state" = available ] || exit 1
+    printf 'leased:%s\n' "\$4" > '$TMP_ROOT/treehouse.state'
+    echo "\$slot" ;;
   *) exit 1 ;;
 esac
 EOF
@@ -325,7 +335,7 @@ if "$relaunch_supported"; then
   fm_backend_hc_send_text_line "$T" "read swallowed" "fm-$ID" || fail "could not start read in the shell"
   sleep 0.5
   idle_shell || fail "a shell blocked in read should still read as an idle shell"
-  if out=$(FM_HC_LAUNCH_CONSUME_POLLS=10 run_relaunch fm-spawn.sh --relaunch 2>&1); then
+  if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
     fail "relaunch reported success for a launch line the shell never ran"
   fi
   assert_contains "$out" "did not run it" "relaunch names the unexecuted launch line"
@@ -351,18 +361,20 @@ if "$relaunch_supported"; then
   FIXTURE_POOL=1 relaunch_fixture "hcpool-$$" /bin/sh -c 'exit 0'
   printf '%s\n' "$WT" > "$TMP_ROOT/treehouse.slot"
   wait_for 10 terminal_finished || fail "the pooled terminal did not prove it was finished"
-  : > "$TMP_ROOT/treehouse.leased-elsewhere"
   before=$(cat "$META")
-  if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
-    fail "relaunch rebound a pool slot leased to another holder"
-  fi
-  assert_contains "$out" "could not be leased durably" "relaunch names the lost slot lease"
-  assert_equals "$(cat "$META")" "$before" "a lost slot lease preserves the task record"
-  [ ! -e "$WT/launch-proof" ] || fail "a lost slot lease launched a new worker"
-  rm -f "$TMP_ROOT/treehouse.leased-elsewhere" "$TMP_ROOT/treehouse.log"
+  for taken in leased:other-task in_use; do
+    printf '%s\n' "$taken" > "$TMP_ROOT/treehouse.state"
+    if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
+      fail "relaunch rebound a pool slot reported as $taken"
+    fi
+    assert_contains "$out" "could not be leased durably" "relaunch names the lost slot lease ($taken)"
+    assert_equals "$(cat "$META")" "$before" "a refused slot ($taken) preserves the task record"
+    assert_equals "$(cat "$TMP_ROOT/treehouse.state")" "$taken" "a refused slot ($taken) is left untouched"
+    [ ! -e "$WT/launch-proof" ] || fail "a refused slot ($taken) launched a new worker"
+  done
+  rm -f "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
   out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
-  grep -qx "lease 1 --lease-holder $ID" "$TMP_ROOT/treehouse.log" \
-    || fail "relaunch did not lease the slot durably: $(cat "$TMP_ROOT/treehouse.log" 2>/dev/null)"
+  assert_equals "$(cat "$TMP_ROOT/treehouse.state")" "leased:$ID" "relaunch left the slot leased to the task in Treehouse state"
   prove_replacement "$(fm_meta_get "$META" hc_terminal)"
   pass "hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took"
 
