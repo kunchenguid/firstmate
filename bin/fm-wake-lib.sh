@@ -2215,7 +2215,7 @@ fm_treehouse_slot_lease() {  # <project-dir> <worktree> <holder> <require-free:0
          elif .status == "leased" then "leased:" + (.lease_holder // "")
          else (.status // "unknown") end' 2>/dev/null) || owner=
   [ "$owner" != "leased:$holder" ] || return 0
-  [ "$require_free" != 1 ] || [ "$owner" = available ] || return 1
+  [ "$require_free" != 1 ] || [ "$owner" = available ] || [ "$owner" = dirty ] || return 1
   secs=$("$@") || return 1
   leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$holder" "${root[@]}") 2>/dev/null) || return 1
   [ "$(CDPATH='' cd -- "$leased" 2>/dev/null && pwd -P)" = "$slot_path" ]

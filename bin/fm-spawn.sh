@@ -1847,6 +1847,22 @@ spawn_reclaim_launch_file() {
 
 spawn_abort_cleanup() {
   local status=$?
+  if [ "$status" -ne 0 ] && [ "${LAUNCH_SELF_REMOVES:-0}" = 1 ] && [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; then
+    if [ "$SPAWN_LAUNCH_SENT" = 0 ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; then
+      rm -f -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null || true
+    else
+      # The open terminal may still source the delivered file, and no other
+      # owner is left to remove it once this spawn exits, so arbitrate exactly
+      # as the consume deadline does.
+      local reclaim_status=0
+      spawn_reclaim_launch_file || reclaim_status=$?
+      case "$reclaim_status" in
+        0) kimi_spawn_fail "spawn ended before terminal $T ran the launch command; removed the launch file and refused the worker launch" || true ;;
+        1) echo "warning: the shell in terminal $T already took the launch file for $ID, so a worker may have started; inspect $T" >&2 ;;
+        2) echo "warning: could not remove launch file $SPAWN_STAGED_LAUNCH_FILE; remove it by hand" >&2 ;;
+      esac
+    fi
+  fi
   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
     [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
     [ -n "$SPAWN_META_TMP" ] &&
@@ -2122,21 +2138,6 @@ spawn_abort_cleanup() {
     fm_lock_release "$SPAWN_CONTROL_LOCK" || true
   fi
   [ -z "$SPAWN_META_TMP" ] || rm -f "$SPAWN_META_TMP" 2>/dev/null || true
-  if [ "$status" -ne 0 ] && [ "${LAUNCH_SELF_REMOVES:-0}" = 1 ] && [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; then
-    if [ "$SPAWN_LAUNCH_SENT" = 0 ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; then
-      rm -f -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null || true
-    else
-      # The open terminal may still source the delivered file, and no other
-      # owner is left to remove it once this spawn exits, so arbitrate exactly
-      # as the consume deadline does.
-      local reclaim_status=0
-      spawn_reclaim_launch_file || reclaim_status=$?
-      case "$reclaim_status" in
-        0) kimi_spawn_fail "spawn ended before terminal $T ran the launch command; removed the launch file and refused the worker launch" || true ;;
-        2) echo "warning: could not remove launch file $SPAWN_STAGED_LAUNCH_FILE; remove it by hand" >&2 ;;
-      esac
-    fi
-  fi
   if [ "$CONFIG_INHERIT_LOCK_HELD" = 1 ]; then
     CONFIG_INHERIT_LOCK_HELD=0
     fm_lock_release "$CONFIG_INHERIT_LOCK" || true

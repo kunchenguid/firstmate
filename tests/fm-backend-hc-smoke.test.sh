@@ -80,12 +80,13 @@ exec '$TMP_ROOT/agent/codex' 60
 EOF
   chmod +x "$TMP_ROOT/fakebin/codex"
   # Treehouse stand-in for a pooled slot: status reports the slot from a state
-  # file (available, in_use, or leased:<holder>), and lease records the holder
-  # only when the slot is available, as the real command refuses otherwise.
+  # file (dirty, in-use, or leased:<holder>; dirty is the default because the
+  # fixture slot carries uncommitted edits), and lease refuses only a slot
+  # another holder leased, as the real command also leases an in-use slot.
   cat > "$TMP_ROOT/fakebin/treehouse" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> '$TMP_ROOT/treehouse.log'
-state=\$(cat '$TMP_ROOT/treehouse.state' 2>/dev/null || echo available)
+state=\$(cat '$TMP_ROOT/treehouse.state' 2>/dev/null || echo dirty)
 slot=\$(cat '$TMP_ROOT/treehouse.slot' 2>/dev/null)
 case "\$1" in
   status)
@@ -94,7 +95,7 @@ case "\$1" in
       *) printf '[{"path":"%s","status":"%s"}]\n' "\$slot" "\$state" ;;
     esac ;;
   lease)
-    [ "\$state" = available ] || exit 1
+    case "\$state" in leased:*) exit 1 ;; esac
     printf 'leased:%s\n' "\$4" > '$TMP_ROOT/treehouse.state'
     echo "\$slot" ;;
   *) exit 1 ;;
@@ -110,12 +111,16 @@ HC_TEST_SES=$("$ROOT/bin/fm-hc-lab.sh" name smoke)
 # session processes keep this run nonzero even on an otherwise-clean pass.
 # Armed before provision so a half-provisioned session is still swept when
 # the lab helper left a tripwire behind.
+FIXTURE_IDS=()
 cleanup_lab() {
   local rc=$?
   trap - EXIT
   # Keep the sweep's scan commands from inheriting the lab's process marker.
   unset HC_SESSION
   hc_test_safe_teardown "$ROOT" "$HC_TEST_SES" || rc=1
+  for fixture_id in "${FIXTURE_IDS[@]}"; do
+    rm -rf -- "/tmp/fm-$fixture_id" "/tmp/fm-$fixture_id"+*
+  done
   fm_test_cleanup
   exit "$rc"
 }
@@ -229,6 +234,7 @@ pass "hc smoke: kill closes and removes the terminal"
 
 relaunch_fixture() {  # <id> <program...>
   ID=$1; shift
+  FIXTURE_IDS+=("$ID")
   PROJECT="$TMP_ROOT/project-$ID"
   WT="$TMP_ROOT/work-$ID"
   BRIEF="$FM_HOME_DIR/data/$ID/brief.md"
@@ -362,7 +368,7 @@ if "$relaunch_supported"; then
   printf '%s\n' "$WT" > "$TMP_ROOT/treehouse.slot"
   wait_for 10 terminal_finished || fail "the pooled terminal did not prove it was finished"
   before=$(cat "$META")
-  for taken in leased:other-task in_use; do
+  for taken in leased:other-task in-use; do
     printf '%s\n' "$taken" > "$TMP_ROOT/treehouse.state"
     if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
       fail "relaunch rebound a pool slot reported as $taken"
@@ -371,6 +377,9 @@ if "$relaunch_supported"; then
     assert_equals "$(cat "$META")" "$before" "a refused slot ($taken) preserves the task record"
     assert_equals "$(cat "$TMP_ROOT/treehouse.state")" "$taken" "a refused slot ($taken) is left untouched"
     [ ! -e "$WT/launch-proof" ] || fail "a refused slot ($taken) launched a new worker"
+    if [ "$taken" = in-use ]; then
+      ! grep -q '^lease ' "$TMP_ROOT/treehouse.log" || fail "relaunch asked Treehouse to lease an in-use slot"
+    fi
   done
   rm -f "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
   out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
