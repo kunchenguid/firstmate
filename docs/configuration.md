@@ -472,11 +472,13 @@ The park requires a native interactive Codex session with a readable native tran
 A session resumed in a new Codex process, such as after an app-server restart or upgrade, re-registers through that hook and parks again once the session start it is asked to run takes the lock.
 The running Codex executable must report a canonical `codex-cli major.minor.patch` release at or above `0.163.0`, without leading zeroes, prerelease suffixes, or build metadata.
 A version below the minimum, malformed output, or a failed version probe leaves the session on the foreground checkpoint.
-After a bounded submission, the park has a separate deadline for finding the exact tagged wake as new user input in the registered thread transcript and rechecks ownership before accepting it.
+The park bounds the native queue submission, then uses a separate deadline to find the exact tagged message as new user input in the registered thread transcript.
+It checks the session lock and the park's claim before submitting and again before marking the wake delivered.
 The same confirmation applies to a final result still queued when an active park sees supervision end.
-If submission or confirmation fails, the park warns, preserves pending wakes, and selects [foreground checkpoints](supervision-protocols/codex-checkpoint.md) for the affected session.
-Inspect `state/.codex-park.json` for the recorded failure reason and drain pending wakes before continuing.
-A late wake can still be handled, and the session stays in foreground fallback.
+A delivery failure leaves pending wakes queued and warns on stderr and in syslog where available.
+The park selects [foreground checkpoints](supervision-protocols/codex-checkpoint.md) when it still holds its claim and the registration still names its session and lock owner.
+Drain pending wakes and inspect `state/.codex-park.json` for the recorded failure reason.
+A wake that arrives after the confirmation deadline can still be handled, and foreground fallback stays in effect.
 [Runtime verification](verification/runtime-backends.md#native-codex-supervision-park) lists the releases exercised live.
 The supervision protocol is chosen when the session starts, so create or remove the file before starting the Codex session.
 The file is local to each home and is not inherited by secondmate homes.
