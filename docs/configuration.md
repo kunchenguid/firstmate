@@ -2532,7 +2532,6 @@ On `clear` for such a runner, the `profile:` line ends with `--account '<entry>'
 The shared-quota opt-out measures no account, so under it firstmate still chooses the entry through the [`quota-array-dispatch`](../.agents/skills/quota-array-dispatch/SKILL.md#declared-account-lists) procedure.
 A malformed or unreadable account list is an actionable exit 2, never selected around, and it is refused before the brief is sent.
 Only a runner that a profile or a rule `floor` names has its list checked, so a bad list for a runner the rules never use does not block intake, and the shared-quota opt-out checks none.
-A home with no list sees no change in output, quota reads, or the task record.
 
 **Confidence and fallback rules**
 
@@ -2580,12 +2579,15 @@ Firstmate passes its profile line unless it states a reason to override, such as
 
 For a brief at `data/<id>/brief.md`, or `<FM_DATA_OVERRIDE>/<id>/brief.md` when that override is set, each run first removes that task's `dispatch-resolution.json`, so a decision never outlives a later run.
 Every outcome that exits 0, including off, then attempts to write one JSON object there with `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), `profile`, `confidence`, and `suggested`.
-On `clear`, `profile` holds `harness`, `model`, and `effort`, each `null` when the chosen profile leaves it unset; otherwise `profile` is `null`.
-A chosen declared account appears on the `profile:` line only, never in this record.
+On `clear`, `profile` holds the chosen `harness`, `model`, and `effort`, with unset values recorded as `null`.
+For other outcomes, `profile` is `null`.
 `confidence` is the resolver's answer confidence, kept when a later step fails, and `null` when no valid answer arrived.
-`suggested` has the same shape as `profile` and holds the sole offered profile when the resolver returns `ambiguous` or `escalate`.
-The resolver counts offered profiles before expanding them into account candidates, so a profile offered across multiple accounts still counts once.
-`suggested` is `null` for other outcomes or when zero or multiple profiles were offered.
+On `ambiguous` or `escalate`, `suggested` holds the sole profile from the list the resolver used to produce that outcome, with the same fields as `profile`.
+For a confidence-based `ambiguous` outcome, the list comes from the original answer's option.
+If a runner-up clears its confidence floor and its rule then falls through to the configured default on a quota-floor shortfall, an ensuing `escalate` uses the default list.
+The resolver counts this list before expanding profiles into account candidates or filtering by eligibility and provider, so one profile expanded across several accounts still counts once.
+`suggested` is `null` for other outcomes or when the list has zero or multiple profiles.
+A chosen declared account is passed on the `profile:` line, and the task record stores only the harness, model, and effort for either profile.
 See the [fleet ledger event contract](fleet-ledger.md#events) for how the record appears in `task.dispatched`.
 A usage or configuration error (exit 2) writes no record.
 `fm-spawn.sh` reads this record as the task's decision, as "Per-launch overrides and inherited defaults" describes.
