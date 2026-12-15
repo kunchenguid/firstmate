@@ -2236,7 +2236,9 @@ fm_failure_episode_reset() {
 #     A same-session re-anchor of state/.lock moves S with lock line 1
 #     (fm_autoarm_rekey_session). A claim taken by a Stop firing whose payload
 #     named its Claude session also records "claude_session=C", which every
-#     later owned write of that generation keeps.
+#     later owned write of that generation keeps. A claim also records
+#     "session_open=K", the session-open mark current when it was taken
+#     (fm_autoarm_mark_session_open).
 #     Line 2 is the claiming process's pid-identity, the same identity every other
 #     supervision lock in this repo records (fm_pid_identity above). The
 #     identity is MANDATORY: a claimant that cannot record it does not claim
@@ -2283,6 +2285,20 @@ fm_failure_episode_reset() {
 #     --fork-session resume, still under the lock-holding front end) can only
 #     wake a conversation nobody runs. A claim or a caller without a session
 #     is judged as before.
+#     A claim taken under an earlier session-open mark is not open either.
+#     Claude Code's /restart re-execs the session in place: same pid, start
+#     time, and conversation id, and on a repeat restart the same command
+#     line, so neither descent nor any pid-identity can tell the two images
+#     apart. The pre-restart image's hook survives as that pid's child, but
+#     the new image never delivers its exit 2 (docs/verification/supervision.md),
+#     so deferring to it leaves the home deaf until a captain turn
+#     (tests/fm-claude-stop-autoarm.test.sh,
+#     test_restart_in_place_supersedes_the_pre_restart_claim). The new image's
+#     SessionStart is the one signal it emits, so the auto-arm's SessionStart
+#     firing writes a new mark and the image's first Stop takes over. A
+#     same-image SessionStart (compact, clear) costs at most one superseding
+#     arm that attaches to the live cycle. A pre-change entry and a home with
+#     no mark compare as empty and are judged as before.
 #   - Every firing DEFERS (exits 0) to an open claim; anything else - a
 #     terminal outcome, a dead or identity-mismatched owner, a stuck owner, an
 #     identityless entry, an earlier session's claim, or no claim at all - lets
@@ -2353,8 +2369,9 @@ _fm_autoarm_epoch_field() {  # <epoch-file> <field>
 
 # Parse the current ledger claim. Sets FM_AUTOARM_GEN, FM_AUTOARM_OWNER,
 # FM_AUTOARM_OUTCOME, FM_AUTOARM_SESSION, FM_AUTOARM_RECOVERY,
-# FM_AUTOARM_OWNER_SESSION_ID, FM_AUTOARM_CLAUDE_SESSION (empty for an entry
-# that recorded none), FM_AUTOARM_OWNER_LOCK_IDENTITY (line 3 of the
+# FM_AUTOARM_OWNER_SESSION_ID, FM_AUTOARM_CLAUDE_SESSION and
+# FM_AUTOARM_SESSION_OPEN (empty for an entry that recorded none),
+# FM_AUTOARM_OWNER_LOCK_IDENTITY (line 3 of the
 # entry: the session-lock identity of the holder as the claim was taken), and
 # FM_AUTOARM_IDENTITY (line 2 of the entry, and ONLY
 # line 2 - identity is never substituted from a lock, so a transient
@@ -2369,6 +2386,7 @@ fm_autoarm_ledger_read() {  # <state-dir>
   FM_AUTOARM_RECOVERY=
   FM_AUTOARM_OWNER_SESSION_ID=
   FM_AUTOARM_CLAUDE_SESSION=
+  FM_AUTOARM_SESSION_OPEN=
   FM_AUTOARM_OWNER_LOCK_IDENTITY=
   FM_AUTOARM_IDENTITY=
   FM_AUTOARM_GEN=$(_fm_autoarm_epoch_field "$epoch" epoch) || return 1
@@ -2378,6 +2396,7 @@ fm_autoarm_ledger_read() {  # <state-dir>
   FM_AUTOARM_RECOVERY=$(_fm_autoarm_epoch_field "$epoch" recovery_generation 2>/dev/null || true)
   FM_AUTOARM_OWNER_SESSION_ID=$(_fm_autoarm_epoch_field "$epoch" owner_session_id 2>/dev/null || true)
   FM_AUTOARM_CLAUDE_SESSION=$(_fm_autoarm_epoch_field "$epoch" claude_session 2>/dev/null || true)
+  FM_AUTOARM_SESSION_OPEN=$(_fm_autoarm_epoch_field "$epoch" session_open 2>/dev/null || true)
   case "$FM_AUTOARM_GEN" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -2408,7 +2427,8 @@ fm_pid_descends_from() {  # <pid> <ancestor>
 # build's entry gets its deference from its held role-carrying lock through
 # the legacy shim, and anything else must not defer. A caller that names its
 # Claude session (the Stop payload's session_id) also finds a claim recorded
-# under another session not open.
+# under another session not open, and every caller finds a claim taken under an
+# earlier session-open mark not open.
 fm_autoarm_claim_open() {  # <state-dir> [grace] [claude-session]
   local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} session=${3:-} epoch current lock_pid lock_identity recorded
   epoch="$state/.claude-autoarm-epoch"
@@ -2421,6 +2441,7 @@ fm_autoarm_claim_open() {  # <state-dir> [grace] [claude-session]
     && [ "$session" != "$FM_AUTOARM_CLAUDE_SESSION" ]; then
     return 1
   fi
+  [ "$FM_AUTOARM_SESSION_OPEN" = "$(fm_autoarm_session_open_mark "$state")" ] || return 1
   fm_pid_alive "$FM_AUTOARM_OWNER" || return 1
   [ -n "$FM_AUTOARM_IDENTITY" ] || return 1
   current=$(fm_pid_identity "$FM_AUTOARM_OWNER" 2>/dev/null) || return 1
@@ -2479,6 +2500,30 @@ fm_autoarm_midturn_healthy() {  # <state-dir> [grace]
   [ "$epoch_mtime" -ge "$beacon_mtime" ]
 }
 
+# The current session-open mark (empty when none was ever written), and the
+# writer the auto-arm's SessionStart firing calls. A mark is unique per
+# SessionStart firing; the generation-claim contract above owns why a claim
+# taken under an earlier mark is not open.
+fm_autoarm_session_open_mark() {  # <state-dir>
+  local mark
+  mark=$(sed -n '1p' "$1/.claude-autoarm-session-open" 2>/dev/null || true)
+  case "$mark" in
+    *[!0-9-]*) mark=invalid ;;
+  esac
+  printf '%s\n' "$mark"
+}
+
+fm_autoarm_mark_session_open() {  # <state-dir>
+  local state=$1 pid tmp
+  pid=${BASHPID:-$$}
+  tmp="$state/.claude-autoarm-session-open.tmp.$pid"
+  if ! printf '%s-%s\n' "$(date +%s)" "$pid" > "$tmp" 2>/dev/null \
+    || ! mv -f "$tmp" "$state/.claude-autoarm-session-open" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+}
+
 # Match an interrupted episode to the current lock's process identity AND
 # recorded session id. A changed anchor is still the same session only when
 # the existing trusted-session ownership proof verifies that recorded id.
@@ -2502,7 +2547,7 @@ fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
 # (the ledger holds a claim open to this session), and 1 when the micro-mutex
 # is contended, the mandatory identity cannot be computed, or the write failed.
 fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
-  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} claude_session=${3:-} lock epoch pid gen identity session_id lock_pid lock_identity tmp interrupted_identity interrupted_session
+  local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} claude_session=${3:-} lock epoch pid gen identity session_id lock_pid lock_identity tmp interrupted_identity interrupted_session session_open
   lock="$state/.claude-autoarm.lock"
   epoch="$state/.claude-autoarm-epoch"
   FM_AUTOARM_MY_GEN=
@@ -2545,12 +2590,14 @@ fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
     ''|*[!0-9]*) gen=0 ;;
   esac
   gen=$((gen + 1))
+  session_open=$(fm_autoarm_session_open_mark "$state")
   tmp="$epoch.tmp.$pid"
   if ! {
       printf 'epoch=%s owner_pid=%s outcome=arming updated_at=%s' \
         "$gen" "$pid" "$(date +%s)"
       [ -z "$session_id" ] || printf ' owner_session_id=%s' "$session_id"
       [ -z "$claude_session" ] || printf ' claude_session=%s' "$claude_session"
+      [ -z "$session_open" ] || printf ' session_open=%s' "$session_open"
       printf '\n%s\n' "$identity"
       [ -z "$session_id" ] || printf '%s\n' "$lock_identity"
     } > "$tmp" 2>/dev/null || ! mv -f "$tmp" "$epoch" 2>/dev/null; then

@@ -126,6 +126,14 @@
 #     delayed, never dropped, because after an error end it is the only thing
 #     that guarantees another hook firing; a newer generation that supersedes
 #     the waiting claim owns continuity instead.
+#   - Session replacement: the same script is also registered as a plain
+#     SessionStart command hook. That firing only writes a new session-open
+#     mark (fm_autoarm_mark_session_open) when this session holds state/.lock,
+#     and always exits 0 silently. Claude Code's /restart re-execs the session
+#     in place, so a claim the pre-restart image took still descends from the
+#     lock pid while its exit 2 can never be delivered; the mark is what makes
+#     the new image's first Stop supersede that claim instead of deferring to
+#     it (the generation-claim contract in bin/fm-wake-lib.sh owns the rule).
 #
 # The epoch ledger state/.claude-autoarm-epoch records the latest claim
 # generation and outcome, and binds rewake outcomes to the session-lock pid and
@@ -153,10 +161,12 @@ usage() {
   cat <<'EOF'
 Usage: fm-claude-stop-autoarm.sh
 
-Claude Stop and StopFailure hook registered in .claude/settings.json; not
-for manual use. It reads the hook payload on stdin and, in a primary home
-that needs supervision, arms the watcher or supervision host for this
-session. Exit 0 is silent; exit 2 carries a rewake banner on stderr.
+Claude Stop, StopFailure, and SessionStart hook registered in
+.claude/settings.json; not for manual use. It reads the hook payload on
+stdin. On Stop and StopFailure, in a primary home that needs supervision,
+it arms the watcher or supervision host for this session. On SessionStart
+it only records a session-open mark. Exit 0 is silent; exit 2 carries a
+rewake banner on stderr.
 EOF
 }
 
@@ -249,6 +259,12 @@ fi
 
 # --- scope: genuine primary checkout only -----------------------------------
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+
+# --- session open: mark a possibly replaced process image (header) ------------
+if [ "$HOOK_EVENT_NAME" = SessionStart ]; then
+  fm_session_lock_owned_by_self "$STATE" && fm_autoarm_mark_session_open "$STATE"
+  exit 0
+fi
 
 # --- identity: only the lock-owning session's hooks may arm ------------------
 # A prior session may have died after leaving its harness identity in .lock.

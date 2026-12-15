@@ -277,6 +277,7 @@ The registrations in detail:
 
 - Claude registers two `Stop` hooks in `.claude/settings.json`, both anchored through `CLAUDE_PROJECT_DIR`: `bin/fm-turnend-guard.sh --claude`, and `bin/fm-claude-stop-autoarm.sh` with `asyncRewake: true` and `timeout: 28800`.
   The auto-arm also handles `StopFailure`, without this guard; [watcher continuity](watcher-continuity.md#claude-stop-hook) owns error-ended turn coverage.
+  It is also a plain `SessionStart` command hook that only records the [session-open mark](#auto-arm-generation-claim).
   In a Claude secondmate home, `bin/fm-spawn.sh` writes a `.fm-busy-stop` pointer and gives the mate no `Stop` busy hook, so `--claude` is the only Stop writer of the parent home's busy record for that generation.
   It records idle when it allows the Stop and busy when its exit 2 blocks it into a continuation, because Claude runs Stop hooks in parallel and that continuation fires no `UserPromptSubmit`.
   A home whose guard predates `.fm-busy-stop` cannot close the turn, so that launch keeps the ordinary `Stop` idle hook instead.
@@ -376,8 +377,15 @@ The auto-arm also records the Stop payload's `session_id` on line 1 as `claude_s
 Claude delivers a hook's exit-2 rewake to the session that launched the hook, so a claim taken before Claude continued the conversation under a new session id, as a backgrounded session's `--fork-session` resume does, can only wake a conversation that no longer runs, even while its owner still descends from the lock-holding front end.
 A claim or a payload with no session id is judged as before, and so is every check the guard itself makes, because it names no session.
 
+The auto-arm also records the current session-open mark on line 1 as `session_open`, and a claim taken under an earlier mark is not open.
+The mark is `state/.claude-autoarm-session-open`, which the auto-arm's `SessionStart` firing rewrites whenever this session holds the lock.
+Claude Code's `/restart` re-execs the session in place: same pid, start time, and conversation id, and on a repeat restart the same command line, so neither descent nor any pid-identity tells the two images apart.
+The pre-restart image's hook survives as that pid's child, but the new image never delivers its exit 2 ([verification](verification/supervision.md#claude-restart-in-place)), so the new image's first Stop must take over instead of deferring.
+A same-image `SessionStart`, such as compaction, costs at most one superseding arm that attaches to the live cycle.
+An entry or a home with no mark compares as empty and is judged as before.
+
 Anything else lets the next Stop-owned firing take the next generation and arm.
-That covers a finished outcome, a dead or identity-mismatched owner, an owner orphaned by its session's exit, a stuck owner, an identityless entry, an earlier session's claim, or no entry.
+That covers a finished outcome, a dead or identity-mismatched owner, an owner orphaned by its session's exit or by an in-place `/restart`, a stuck owner, an identityless entry, an earlier session's claim, or no entry.
 Taking a newer generation is the reclaim, and a steady-state predecessor is never signalled or revoked.
 
 No mutex is held across arming or output.

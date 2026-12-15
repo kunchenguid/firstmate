@@ -1762,6 +1762,78 @@ test_resumed_same_id_session_supersedes_the_orphan() {
   pass "auto-arm: a resumed session with the dead session's id still supersedes its orphaned claim"
 }
 
+# Claude Code's /restart replaces the session IN PLACE: the lock-holding process
+# re-execs under the same pid, start time, and conversation id, and on a repeat
+# restart under the same command line, so its pid-identity does not change.
+# The pre-restart image's async Stop hook survives as that pid's child, but the
+# new image never delivers its exit 2 (docs/verification/supervision.md). The
+# orphan still descends from the lock pid, so only the new image's SessionStart
+# can tell its first Stop that the open claim belongs to a replaced image. That
+# Stop must take the next generation, attach to the same cycle, and deliver the
+# actionable close, while the orphan goes silent.
+test_restart_in_place_supersedes_the_pre_restart_claim() {
+  local dir image out status orphan_pid image_pid identity_before identity_after i
+  dir=$(make_primary_dir "$TMP_ROOT/restart-in-place-orphan")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" gated-actionable
+  image="$dir/session-image.sh"
+  # One script for both images, so the re-exec keeps an identical command line.
+  cat > "$image" <<'SH'
+if [ "${FM_TEST_IMAGE:-}" != restarted ]; then
+  printf '%s\n' "$$" > "$FM_HOME/state/.lock"
+  printf '%s\n' '{"session_id":"sess-restart","hook_event_name":"Stop","stop_hook_active":false}' \
+    | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/orphan-out" 2>&1 &
+  printf '%s\n' "$!" > "$FM_HOME/state/orphan-hook-pid"
+  for _ in $(seq 1 250); do [ -e "$FM_HOME/state/arm-ran" ] && break; sleep 0.02; done
+  . "$FM_HOME/bin/fm-wake-lib.sh"
+  fm_pid_identity "$$" > "$FM_HOME/state/identity-before"
+  export FM_TEST_IMAGE=restarted
+  exec "$FAKE_CLAUDE" "$0"
+fi
+. "$FM_HOME/bin/fm-wake-lib.sh"
+fm_pid_identity "$$" > "$FM_HOME/state/identity-after"
+printf '%s\n' '{"session_id":"sess-restart","hook_event_name":"SessionStart","source":"resume"}' \
+  | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/sessionstart-out" 2>&1
+printf '%s\n' "$?" > "$FM_HOME/state/sessionstart-rc"
+printf '%s\n' '{"session_id":"sess-restart","hook_event_name":"Stop","stop_hook_active":false}' \
+  | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/replacement-out" 2>&1 &
+stop_pid=$!
+for _ in $(seq 1 250); do
+  kill -0 "$stop_pid" 2>/dev/null || break
+  [ "$(wc -l < "$FM_HOME/state/arm-ran")" -ge 2 ] && break
+  sleep 0.02
+done
+: > "$FM_HOME/state/arm-release"
+wait "$stop_pid"
+printf '%s\n' "$?" > "$FM_HOME/state/replacement-rc"
+for _ in $(seq 1 250); do [ -e "$FM_HOME/state/orphan-done" ] && break; sleep 0.02; done
+SH
+  FM_HOME="$dir" "$FAKE_CLAUDE" "$image" &
+  image_pid=$!
+  for i in $(seq 1 500); do [ -e "$dir/state/replacement-rc" ] && break; sleep 0.02; done
+  orphan_pid=$(cat "$dir/state/orphan-hook-pid" 2>/dev/null || true)
+  for i in $(seq 1 250); do kill -0 "$orphan_pid" 2>/dev/null || break; sleep 0.02; done
+  kill -0 "$orphan_pid" 2>/dev/null && { kill "$orphan_pid" 2>/dev/null; fail "the pre-restart hook never finished after its cycle closed"; }
+  : > "$dir/state/orphan-done"
+  wait "$image_pid" 2>/dev/null || true
+
+  identity_before=$(cat "$dir/state/identity-before" 2>/dev/null || true)
+  identity_after=$(cat "$dir/state/identity-after" 2>/dev/null || true)
+  [ -n "$identity_before" ] || fail "the pre-restart image recorded no pid identity"
+  [ "$identity_before" = "$identity_after" ] \
+    || fail "the in-place re-exec changed the lock holder's pid identity, so this case no longer reproduces a repeat /restart"
+  expect_code 0 "$(cat "$dir/state/sessionstart-rc")" "the SessionStart firing must never block session start"
+  [ ! -s "$dir/state/sessionstart-out" ] || fail "the SessionStart firing printed output: $(cat "$dir/state/sessionstart-out")"
+  out=$(cat "$dir/state/replacement-out")
+  expect_code 2 "$(cat "$dir/state/replacement-rc")" "the restarted image's first Stop must supersede the pre-restart claim and rewake, not defer to it: $out"
+  assert_contains "$out" "firstmate watcher wake" "the restarted image's rewake must carry the wake banner"
+  assert_contains "$out" "signal: $dir/state/tfmut-116.turn-ended" "the restarted image's rewake must carry the cycle's reason line"
+  [ "$(epoch_outcome "$dir")" = rewake ] || fail "the ledger must record the restarted image's rewake, got: $(cat "$dir/state/.claude-autoarm-epoch")"
+  [ "$(epoch_field "$dir" owner_pid)" != "$orphan_pid" ] || fail "the pre-restart hook still owns the ledger"
+  ! grep -q 'firstmate watcher wake' "$dir/state/orphan-out" || fail "the superseded pre-restart hook still delivered a banner: $(cat "$dir/state/orphan-out")"
+  pass "auto-arm: after an in-place /restart the first Stop supersedes the pre-restart claim and delivers the wake"
+}
+
 # A background session whose bridge is recycled mid-cycle loses the contiguous
 # ancestry from its hook to the still-live pid on state/.lock, but keeps the
 # trusted session id recorded beside it (bin/fm-session-lock-lib.sh owns that
@@ -2483,6 +2555,7 @@ test_open_generation_claim_defers_without_any_lock
 test_stuck_generation_claim_is_superseded_and_rearms
 test_orphaned_claim_from_dead_session_is_superseded_by_replacement
 test_resumed_same_id_session_supersedes_the_orphan
+test_restart_in_place_supersedes_the_pre_restart_claim
 test_claim_without_numeric_session_lock_is_not_open
 test_recycled_bridge_claim_stays_open_on_session_id_match
 test_identityless_ledger_never_defers
