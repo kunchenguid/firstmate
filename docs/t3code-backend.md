@@ -13,7 +13,7 @@ T3 Code runs only the `claude` and `codex` harnesses; every other harness, and a
 Prerequisites:
 
 - A running T3 Code 0.1.3 or later server that passes the [capability gate](#capability-gate).
-  Earlier servers expose the previous Orchestrator V2 tool names and are refused; dated version-specific observations are in [`verification/runtime-backends.md`](verification/runtime-backends.md#t3-code).
+  Earlier servers lack one or more required tools, so the gate refuses them even if they support Orchestrator V2.
 - `node`, which the adapter uses to speak MCP, and `treehouse`.
 - For `codex` tasks, Codex trust for each project (the home, for a secondmate) in the Codex configuration T3's Codex provider instance runs with, by default the server user's `~/.codex/config.toml`: a `[projects."<main checkout>"]` table with `trust_level = "trusted"`.
   Codex applies a project's `.codex/config.toml`, which carries a Codex thread's [per-directory environment](#per-directory-harness-environment), only in a trusted project.
@@ -74,7 +74,7 @@ A task's `--model` must be a model that instance lists in T3's catalog.
 `--model default` uses the T3 project's default model only when its instance matches `config/t3code-instances`; otherwise it refuses and asks for an explicit `--model`.
 `--effort` rides as the driver's reasoning option, `effort` for claude and `reasoningEffort` for codex, and must be one of the values the catalog lists for that model.
 An effort replaces only that option: `--model default` keeps every other project default option, such as Codex's service tier or Claude's fast mode, while an explicit model sends only the effort.
-Every selected option is checked against the model's catalog descriptors.
+Every selected option, including a retained project default, must match a choice in the model's catalog.
 
 ### Capability gate
 
@@ -211,8 +211,10 @@ The poll loop, its wedge timer, and the `FM_BUSY_TURN_MAX_SECS` bound on a runni
 Secondmate threads stay off the splice, as on Herdr.
 In a home that also records Herdr or Rex workers, that backend keeps the push wait and the T3 workers stay on the poll loop, so adding a T3 task never slows Herdr or Rex escalation.
 
-Read and answer a worker's pending questions with [`bin/fm-t3-answer.sh`](../bin/fm-t3-answer.sh), which uses T3's `t3_pending_request` tool with `list`, `read`, and `respond` actions.
-Those tools list and answer questions only; a permission approval is visible through `t3_thread_read`'s activity view as an `approval_request` item, which is how the wake identifies it, but no `/mcp` tool answers it, so it is surfaced as a count and answered only in T3 Code itself.
+Read and answer a worker's pending questions with [`bin/fm-t3-answer.sh`](../bin/fm-t3-answer.sh).
+The `list`, `read`, and `respond` actions of T3's `t3_pending_request` tool handle questions only.
+The wake identifies permission approvals through `approval_request` items in the `t3_thread_read` activity view and reports a count.
+Only T3 Code itself can answer those approvals.
 
 <a id="away-mode"></a>
 

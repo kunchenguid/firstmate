@@ -44,9 +44,10 @@
 //       [--worktree <abs-path>] [--branch <name>] [--message-file <file>]
 //     t3_thread_launch at runtimeMode full-access. With --worktree the
 //     workspace strategy is existing_worktree; without it, root (the project's
-//     own checkout). Reads the thread and its t3_thread_configure back and
-//     archives and refuses it unless T3 bound exactly that workspace, full
-//     access, instance, model, and every requested option value; a refused
+//     own checkout). Reads the thread and checks its configuration with
+//     t3_thread_configure. Archives and refuses the thread unless T3 bound
+//     the exact workspace, full access, instance, model, and every requested
+//     option value. A refused
 //     thread that does not then read back archived with no active run exits
 //     1, because it may still be live. A read-back that fails also archives
 //     and exits 1, since the thread exists but its binding is unproven. T3's
@@ -90,15 +91,14 @@
 //     and unconfirmed otherwise (timeout, or a wait that answered for a
 //     different run). T3 ends the run asynchronously after the request.
 //   fm-t3-mcp.mjs requests --thread <id>
-//     The thread's pending runtime requests: questions (each user-input
-//     request id with its questions, from t3_pending_request list/read) and
-//     approvals, the count of pending requests those tools cannot see or
-//     answer (permission approvals, answered only in T3 Code itself). The
-//     signature names the question ids, the approval count, and the activity
+//     Returns each user-input request id and its questions via the list
+//     and read actions of t3_pending_request. The approvals count covers
+//     permission requests, answered only in T3 Code itself. The signature
+//     names the question ids, the approval count, and the activity
 //     item id of each approval T3 shows among the thread's last 100 items.
 //   fm-t3-mcp.mjs respond --thread <id> --request <request-id> --answers-file <file>
-//     t3_pending_request respond with the JSON object in <file>, keyed by
-//     question id. It cannot approve a permission request.
+//     Sends the JSON object in <file>, keyed by question id, via the respond
+//     action of t3_pending_request. It cannot approve a permission request.
 //   fm-t3-mcp.mjs watch --thread <id>... --timeout-ms <n> [--escalated <id>=<signature>]...
 //     The T3 event wait for the watcher. It first reads every thread: one
 //     whose pending requests changed from its --escalated signature reports
@@ -759,12 +759,9 @@ function modelSelection(flags) {
   return sel;
 }
 
-// An option selection is valid when the model's catalog describes its id and,
-// for a select, lists its value; a boolean option takes a boolean. T3 has
-// described an option two ways: `{type: "select", options: [{id}]}` with
-// `{type: "boolean"}` (T3 <= 0.1.2), and `{values: [...]}` holding the
-// choices themselves, a boolean option carrying `values: [false, true]` and
-// no type (T3 0.1.3). Both are read; a descriptor listing neither is refused.
+// T3's inline values are exhaustive, even when a boolean option lists only
+// false. Only the legacy {type: "boolean"} without a values array implies
+// both choices. Legacy selects list choice ids in options instead.
 function optionProblem(model, option) {
   const descriptor = (model.options ?? []).find((d) => d.id === option.id);
   if (!descriptor) return `option '${option.id}' is not one model ${model.id} offers`;
@@ -1040,10 +1037,9 @@ function threadOf(out) {
   return out?.thread ?? out ?? {};
 }
 
-// The pending runtime requests on one thread: the questions T3's
-// pending-request tools can read and answer, and the remainder of
-// pendingRequestCount, which are approvals those tools cannot see. Each
-// approval is identified by the id of its waiting approval_request item among
+// t3_pending_request lists only questions. The remaining requests in
+// pendingRequestCount are permission approvals. Each approval is identified
+// by the id of its waiting approval_request item among
 // the thread's last READ_LIMIT_MAX activity items, so an approval answered and
 // replaced by another between two reads is a new set; a pending request T3
 // shows no such item for is counted only.

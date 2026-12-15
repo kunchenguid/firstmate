@@ -4,9 +4,10 @@
 //
 // It serves T3's headless OAuth sign-in (/oauth/mcp/register, /decision,
 // /token) and the Orchestrator V2 `/mcp` streamable-HTTP endpoint with the
-// tool subset bin/fm-t3-mcp.mjs drives. Shapes follow T3 main 50647de0 and
-// 0.0.46 nightly as recorded in docs/verification/runtime-backends.md,
-// including the protocol facts a simpler fake would hide:
+// tool subset bin/fm-t3-mcp.mjs drives. The original shapes come from T3
+// main 50647de0 and 0.0.46 nightly. For changes to the tool names and actions
+// see docs/verification/runtime-backends.md, "T3 0.1.3 tool names".
+// The fake preserves protocol facts a simpler fake would hide:
 //   - t3_thread_list pages by cursor (default 50, at most 100) and reports
 //     each thread's relationshipToParent (fork or subagent);
 //   - t3_thread_read caps limit at 100;

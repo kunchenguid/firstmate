@@ -2770,6 +2770,9 @@ Every check passed:
 
 ## T3 Code
 
+The [December lab run](#t3-013-tool-names) and [live transport guard](#live-transport-guard) cover the [current capability gate](../t3code-backend.md#capability-gate).
+Earlier runs below record the tools available to the adapter at the time.
+
 ### Orchestrator V2 transport
 
 The `/mcp` transport was verified live on 2026-10-08 against `t3 v0.0.46-nightly.20261008.2833` (npm launcher plus native `@t3code/t3-darwin-arm64`), run as a loopback lab server with `T3CODE_TELEMETRY_ENABLED=false`, with Claude Code 2.1.295, codex-cli 0.160.1, node 26.8.2, and treehouse 2.3.0 on macOS arm64.
@@ -2917,13 +2920,16 @@ The first line is the sign-in with only the read and operate scopes; the second 
 
 ### T3 0.1.3 tool names
 
-The backend's floor is T3 0.1.3, so T3 0.1.2 and earlier are refused on purpose.
 In the T3 Code source, `v0.1.2` offers `t3_thread_configuration` and `t3_pending_request_list`, `t3_pending_request_read`, and `t3_pending_request_respond`; `v0.1.3` drops them for `t3_thread_configure` and one action-based `t3_pending_request`.
 
 `bin/fm-t3-mcp.mjs` was verified live on 2026-12-14 against `t3 v0.1.16-nightly.20261211.6081`, run as a loopback lab server with its own `--base-dir` and `T3CODE_TELEMETRY_ENABLED=false`, with Claude Code 2.1.346 and node v26.12.1 on Linux x86_64.
 No T3 0.1.3 build itself was run.
 The run drove the helper's verbs directly, without `fm-spawn.sh` or Treehouse, on one `claudeAgent` `claude-haiku-5-5` thread in a scratch project.
-The second `watch` used the signature from the first `blocked` event. The second `send` used a fresh client request ID and a message asking Claude to run `timeout 200 tail -f /dev/null` in the foreground.
+The second `watch` used the signature from the first `blocked` event.
+The second `send` used a fresh client request ID and a message asking Claude to run `timeout 200 tail -f /dev/null` in the foreground.
+
+To repeat the run, use only a disposable loopback server with telemetry off and its own scratch base directory and token file.
+Never use the service-managed server that holds the operator's threads.
 
 ```sh
 export FM_T3CODE_TOKEN_FILE="<scratch>/t3code-token"
@@ -2994,7 +3000,8 @@ FM_T3CODE_LIVE_TOKEN_FILE="${FM_T3CODE_TOKEN_FILE:?}" bin/fm-test-run.sh tests/f
 ok - t3code live transport: T3 0.1.16-nightly.20261211.6081 environment <id> passes the gate (telemetry=off)
 ```
 
-That result is from the 2026-12-14 lab run above. Refresh it in the same shell after signing in to the lab server, then stop that server.
+That result is from the [2026-12-14 lab run](#t3-013-tool-names).
+Refresh it in the same shell with the lab credential, then stop the lab server after archiving all scratch threads.
 
 ### Portable regression coverage
 
