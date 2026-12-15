@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Codex >=0.163.0 model-free supervision. Native SessionStart registers the
-# session; asynchronous Stop owns one foreground arm and queues only a real
-# wake through `codex queue --thread`. Only matching native user input in the
-# registered thread transcript proves delivery. No terminal injection or separate event selector.
+# session; asynchronous Stop owns one foreground arm and sends actionable
+# wakes and recovery or failure notices through `codex queue --thread`.
+# The native queue avoids terminal injection and a separate event selector.
 #
 # Usage: fm-codex-stop-park.sh --session-start|--guard|--capable
 #        fm-codex-stop-park.sh                 (asynchronous Stop hook)
@@ -29,12 +29,12 @@
 # The arm remains the owner of watcher identity, recovery generations and
 # successor following. Quiet polls never return to the model.
 #
-# Async hooks do not themselves wake Codex. After one bounded submission, wait up
-# to 30 seconds for consumption. Failure goes to stderr and syslog where
-# available, latches foreground fallback for the current owner and stays
-# visible to the next synchronous Stop guard. When supervision stops being needed
-# with a final result still queued, that result is delivered the same way before
-# the park exits. One arm failure is reported and
+# Async hooks do not themselves wake Codex. Bound submission to 20 seconds,
+# then poll for a receipt for up to 30 seconds. Failure goes to stderr and
+# syslog where available, latches foreground fallback for the current owner
+# and stays visible to the next synchronous Stop guard. When supervision stops
+# being needed with a final result still queued, use the same delivery path
+# before the park exits. One arm failure is reported and
 # retried; a second consecutive failure also latches fallback. A dead park is
 # reported when the next Stop replaces its stale claim. Signals terminate only
 # the tracked arm child; fm_exec_timed also reaps it after owner death on Perl
@@ -215,8 +215,8 @@ Wake ID: ${capture##*.}"
     delivery_failed submission
   fi
   rm -f "$capture"
-  # Ignore history, tool echoes and incomplete JSONL writes. A late input can
-  # still drain the durable queue, but cannot retroactively clear fallback.
+  # The delivery tag and pre-submit offset rule out earlier inputs. Require
+  # exact user input to exclude tool echoes, then verify ownership again.
   deadline=$((SECONDS + RECEIPT_TIMEOUT))
   while [ "$SECONDS" -lt "$deadline" ]; do
     delivery_owner || delivery_failed owner
