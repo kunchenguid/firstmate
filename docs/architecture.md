@@ -56,18 +56,18 @@ That deferral re-surfaces on the same `FM_PAUSE_RESURFACE_SECS` cadence as a dec
 Every absence of write evidence, including a missing worktree record, a torn-down worktree, a walk that outlives its wall-clock bound on a hung mount, and a failed walk, leaves the existing escalation schedule untouched, so a crew that writes nothing still escalates exactly as before.
 A secondmate's recorded worktree is never probed for write activity, because it is a provisioned firstmate home whose own supervision keeps writing inside it whether or not the mate produces anything, so its endpoint keeps escalating on the unchanged schedule.
 
-The watcher reports a gone worker when the backend's recovery-grade liveness check returns `dead` (the endpoint remains without a running agent) or `missing` (the backend reports the endpoint absent).
+The watcher queues a `stale:` wake naming `agent dead` or `agent missing` when the backend's liveness check returns the corresponding verdict.
 Other verdicts leave ordinary triage in charge.
-On the uncapped wedge path, the watcher checks liveness after the wait and worktree-write checks let the escalation proceed.
+On the wedge path, the watcher normally checks liveness at the escalation threshold after the wait and worktree-write checks let escalation proceed.
 The watcher also checks recorded ships and scouts directly when a pane capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
-This direct check can report an exit before the worker writes any status, and repeats an otherwise unchanged probe at most once per minute.
-It skips secondmates, tasks without a current metadata record, tasks with an active spawn or control lock, workers parked for review, and launches with a matching deliberate-stop record from `bin/fm-control.sh exit`.
-Direct alerts require an integrated backend that can confirm a `dead` or `missing` verdict.
-The watcher can use this path with tmux, Herdr, Rex, T3 Code, Tern, and hc when the backend provides that verdict.
-Backends such as Paseo, cmux, and Zellij continue through ordinary triage.
-The backend-specific checks are described under [tmux agent liveness](tmux-backend.md#agent-liveness-probe) and [Herdr agent liveness](herdr-backend.md#agent-liveness-probe).
+This direct check uses the recorded launch and current backend evidence, so it can report a gone worker before its first status line.
+The watcher rechecks an unchanged observation for the same launch at most once per minute.
+The direct check skips secondmates, tasks without current metadata, tasks with an active spawn or control lock, workers parked for review, and launches with a matching deliberate-stop record from `bin/fm-control.sh exit`.
+Before queuing a direct report, the watcher rechecks the launch key and these exemptions under the wake-queue lock.
+Direct reports are available on tmux, Herdr, Rex, T3 Code, Tern, and hc when the backend returns either verdict.
+See the backend owners for [tmux session targeting](tmux-backend.md#agent-liveness-probe) and the [Herdr handoff check](herdr-backend.md#agent-liveness-probe).
 The away and quiet daemon routes a direct liveness report to its escalation buffer using the watcher's verdict, even when it cannot read the pane or status file.
-The supervisor checks for unlanded work and decides how to reconcile the task record.
+The supervisor reconciles the task record and checks for unlanded work before any cleanup.
 
 Both checks use the same report marker, keyed to the recorded launch (`spawn_gen`) or, for older records, the busy generation.
 Without either generation the wedge check uses the pane hash when available and the direct check uses the task record's modification time.
@@ -129,7 +129,8 @@ If two metadata records name the same endpoint, its marker is not attributable c
 A `kind=secondmate` task's status stream doubles as its parent-directed reply channel, so its lines new since the last classification are read before busy evidence counts: a decision, blocker, terminal outcome, `note:`, correlation-marked line, or unknown verb always surfaces, while unmarked routine `working:` and `paused:` progress is absorbed only by the same provably-working proof an ordinary crewmate gets.
 Its bare turn-ended signal is absorbed only by the ordinary authoritative working proof because an active secondmate does not enter the staleness backbone that would resurface deferred pane-churn evidence.
 A crew that declares `paused:` for a known external wait, or carries a verified `captain-held` transfer, is separately absorbed while idle and re-surfaced only on the longer pause cadence, rather than being treated as a possible wedge, except that a captain-held transfer is not rechecked while the away-posture record exists.
-For an ordinary crew that has stopped, the normal-mode watcher first surfaces one stale wake, then applies that same cadence to an unchanged `paused:` or durable `captain-held` endpoint while attended; the pause classification itself is recovered only when the backend confidently reports its agent dead.
+During ordinary stale triage, the normal-mode watcher can surface an initial stale wake before applying that cadence to an unchanged `paused:` or durable `captain-held` endpoint while attended.
+When crew state cannot account for the wait, the watcher recovers the ordinary crew's pause classification only when the backend reports its agent gone.
 Live or inconclusive liveness remains fail-open at that initial surface, so a worker genuinely waiting on a decision is never silenced.
 Its later sights are still held to that same bounded cadence rather than re-alarming on every pane-hash change, because the throttle is keyed to the declaration and not to the pane an idle parked worker keeps ticking.
 The pause path still never reads a secondmate's endpoint liveness - dead-or-missing recovery belongs to the dedicated liveness tick above - and a mate is admitted to that same cadence only to serve a status-declared wait's bounded re-surface, so a forgotten `paused:` declaration, or an attended `captain-held` declaration, cannot rot invisibly.

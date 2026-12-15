@@ -63,7 +63,7 @@ A stopped agent whose pane still shows the dialog text is not refused.
 T3 Code has no composer and its `/mcp` tools offer no session stop, so `exit` refuses there before sending anything ([`t3code-backend.md`](t3code-backend.md#current-lifecycle-and-safety)).
 
 **Teardown and discard are not verbs and will not become verbs.**
-`exit` preserves the endpoint and worktree and records the deliberate stop for the [direct worker-liveness check](architecture.md#event-driven-supervision).
+After confirming the agent is gone, `exit` attempts to record the deliberate stop for the [direct worker-liveness check](architecture.md#event-driven-supervision).
 Removing a worktree, closing an endpoint, or discarding work stays with [`bin/fm-teardown.sh`](../bin/fm-teardown.sh), which owns the landed-work test.
 
 **`resume` is not a verb.**

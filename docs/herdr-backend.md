@@ -841,7 +841,7 @@ The owner opts out by writing marker files into the session directory, the direc
 | Marker | Written by the owner | Firstmate behavior |
 | --- | --- | --- |
 | `firstmate-server-owner` | Once, for as long as it owns the server; the first line names the owner | Uses a running server; never starts a stopped one, and waits a bounded time for it to report running, then fails naming the owner |
-| `firstmate-server-replacing` | Only for the duration of a restart or handoff | Never starts or uses a server, even one that reports running; waits a bounded time for the marker to clear and the server to report running, then fails naming the marker |
+| `firstmate-server-replacing` | Only for the duration of a restart or handoff | On paths that wait for server readiness, blocks server start and use even when it reports running, and fails naming the marker if the wait expires |
 
 The wait is up to 60 checks half a second apart, 30 seconds in all.
 A replacement marker that clears with no owner marker hands the session back to the default, so Firstmate starts the server if it is still down.
@@ -913,7 +913,7 @@ The process-level proof only decides whether that registration is backed by a ru
 The session-start sweep and the watcher's dedicated secondmate liveness tick use this probe.
 Idle secondmates remain exempt from stale-pane escalation.
 [Secondmate endpoint recovery](architecture.md) owns the shared supervision mechanism.
-For direct worker reports, the watcher treats the liveness probe as `unreadable` if the session directory's replacement marker is present before or after the probe.
+When the status response identifies the socket path, the watcher's direct worker probe returns `unreadable` if the [replacement marker](#externally-managed-servers) is present before or after the liveness read.
 
 ## Agent status authority and relaunch
 
