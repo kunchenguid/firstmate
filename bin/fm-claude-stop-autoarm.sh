@@ -780,7 +780,7 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     exit 0
   fi
   # The host owns its own successors and stops its cycle before handing back.
-  if [ "$HOST_MODE" -eq 0 ]; then
+  if [ "$HOST_MODE" -eq 0 ] && need_supervision; then
     start_handling_successor "$CLOSED_ARM_PID" || true
   fi
   {

@@ -214,6 +214,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-supervision-engine-lib.sh
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
+# shellcheck source=bin/fm-supervision-lib.sh
+. "$SCRIPT_DIR/fm-supervision-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
 # shellcheck source=bin/fm-backend.sh
@@ -1318,6 +1320,11 @@ while :; do
   fi
   if [ -e "$STATE/.afk" ]; then
     log_line "pass-through	the away daemon's flag exists	$(printf '%s\n' "$REASON" | head -n 1)"
+    emit
+    exit 0
+  fi
+  if [ "$PRIMARY" = claude ] && [ -n "$AUTOARM_GEN" ] \
+    && [ -s "$STATE/.wake-queue" ] && ! fm_supervision_needed "$STATE" "$GRACE"; then
     emit
     exit 0
   fi

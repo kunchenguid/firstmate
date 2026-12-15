@@ -902,6 +902,48 @@ test_restart_takeover_keeps_a_queued_wake_on_the_default_host() {
   pass "host+hook: resume SessionStart replaces the default host and delivers a queued wake for main"
 }
 
+test_queue_only_resume_leaves_no_successor() {
+  local home mode status
+  for mode in plain host acknowledged sweep; do
+    home=$(make_primary_home "queue-only-resume-$mode")
+    rm -f "$home/state/demo.meta"
+    case "$mode" in
+      plain) : > "$home/config/supervision-host-off" ;;
+      acknowledged) : > "$home/config/supervision-handoff-ack" ;;
+      sweep) : > "$home/config/supervision-midturn-sweep" ;;
+    esac
+    FM_HOME="$home" bash -c '. "$1"; fm_wake_append check procevent:when-fixture:1 "check: when fixture fired"' _ "$ROOT/bin/fm-wake-lib.sh" \
+      || fail "$mode: could not queue the terminal result"
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+      PATH="$home/fakebin:$PATH" "$FAKE_CLAUDE" -c '
+        printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+        printf "%s\n" "$$" >> "$FM_HOME/claude-pids"
+        "$FM_HOME/bin/fm-host-mirror.sh" hook claude < "$FM_HOME/mirror-seed.0"
+        "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null > "$FM_HOME/hook.out" 2> "$FM_HOME/hook.err"
+        printf "%s\n" "$?" > "$FM_HOME/hook.rc"
+        if [ -r "$FM_HOME/state/.watch.lock/pid" ] \
+          && kill -0 "$(cat "$FM_HOME/state/.watch.lock/pid")" 2>/dev/null; then
+          exit 91
+        fi
+        "$FM_HOME/bin/fm-wake-drain.sh" > "$FM_HOME/main-drain" 2>&1 || exit 92
+        ack=$(sed -n "s/^WAKE_ACK_REQUIRED: after handling completes run bin\/fm-wake-drain.sh //p" "$FM_HOME/main-drain" | tail -1)
+        [ -n "$ack" ] || exit 93
+        read -r -a args <<< "$ack"
+        "$FM_HOME/bin/fm-wake-drain.sh" "${args[@]}" > "$FM_HOME/main-ack" 2>&1 || exit 94
+      ' 2>> "$home/claude.err"
+    status=$?
+    expect_code 0 "$status" "$mode: queue-only delivery must leave no watcher and allow acknowledgement: $(cat "$home/hook.err" "$home/claude.err")"
+    assert_rewoke_main "$home" "$mode queue-only resume"
+    assert_grep 'when fixture fired' "$home/main-drain" "$mode: the original result must reach the handling turn"
+    wait_until 100 no_home_arms "$home" || fail "$mode: queue-only delivery left a detached arm"
+    [ ! -e "$home/state/.supervision-host-left" ] || fail "$mode: queue-only delivery recorded a successor"
+    [ ! -e "$home/state/.supervision-handoff-owner" ] || fail "$mode: queue-only delivery left a handoff owner"
+    [ ! -e "$home/engine-call.1" ] || fail "$mode: queue-only delivery launched an engine turn"
+    stop_home_processes "$home"
+  done
+  pass "host+hook: queue-only resume delivers and acknowledges once without a successor on either path"
+}
+
 test_cleanup_reaps_a_paused_predecessor() {
   local home pid
   home=$(make_primary_home restart-cleanup)
@@ -963,6 +1005,7 @@ test_cleanup_rejects_a_reused_or_identityless_pid() {
 }
 
 fm_test_run \
+  test_queue_only_resume_leaves_no_successor \
   test_resume_plain_arm_resurfaces_an_undelivered_close \
   test_cleanup_rejects_a_reused_or_identityless_pid \
   test_cleanup_reaps_a_paused_predecessor \
