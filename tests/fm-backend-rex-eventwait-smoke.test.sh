@@ -112,7 +112,7 @@ mark_record() {  # the block's Firstmate record as "<state>|<kind>|<title>|<msg>
     | jq -r '[.records[] | select(.app == "firstmate")] | first // empty | "\(.state)|\(.kind)|\(.title)|\(.msg)"'
 }
 marks sync || fail "the marks sync failed on a real Rex block"
-[ "$(mark_record)" = "blocked|question|fm-evmark|Needs your decision: pick a database" ] \
+[ "$(mark_record)" = "blocked|question|evmark|Needs your decision: pick a database" ] \
   || fail "Rex must record Firstmate's mark on the task's pane, got '$(mark_record)'"
 pass "real rex: an opt-in attention mark is one app=firstmate record on the task's pane, titled with its tab label"
 

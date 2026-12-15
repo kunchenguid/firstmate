@@ -32,8 +32,9 @@
 # ROUTING AUTHORITY: the immutable block id. Rex never reuses an id, so the
 # recorded id names exactly one block for its whole life and nothing else
 # afterwards; labels are mutable and non-unique and are used only for the
-# human (`fm-<id>` window labels), for duplicate refusal, and for list_live
-# discovery (the home-scoped block label). Every call passes an explicit
+# human (the window label: the task's owner-aware title,
+# fm_backend_task_title), for duplicate refusal, and for list_live discovery
+# (the home-scoped block label). Every call passes an explicit
 # `-s <session-id>` and `-b <block-id>`: without -s the CLI defaults to the
 # session containing the caller's block.
 #
@@ -68,6 +69,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$FM_BACKEND_REX_ROOT/bin/fm-composer-lib.sh"
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$FM_BACKEND_REX_ROOT/bin/fm-agent-process-lib.sh"
+# shellcheck source=bin/fm-omp-process-lib.sh
+. "$FM_BACKEND_REX_ROOT/bin/fm-omp-process-lib.sh"
 # shellcheck source=bin/fm-transition-lib.sh
 . "$FM_BACKEND_REX_ROOT/bin/fm-transition-lib.sh"
 
@@ -282,6 +285,17 @@ fm_backend_rex_scoped_name() {  # <fm-task-label>
   printf 'fm-%s-%s' "$(fm_backend_rex_home_label)" "$rest"
 }
 
+# fm_backend_rex_tab_title: the window label a task's tab shows: <title> when
+# given, else the owner-aware title of this home for the fm-<id> task label.
+# Display only; nothing looks a task up by it.
+fm_backend_rex_tab_title() {  # <fm-task-label> [title]
+  if [ -n "${2:-}" ]; then
+    printf '%s' "$2"
+  else
+    fm_backend_task_title "${1#fm-}"
+  fi
+}
+
 # fm_backend_rex_session_view: one session's structured view (windows, their
 # layers, and blocks with labels).
 fm_backend_rex_session_view() {  # <session-id>
@@ -439,13 +453,15 @@ fm_backend_rex_home_sessions() {  # <label>
 # crewmate or scout of THIS home (the launcher's own Rex session when there is
 # one) and other-home for a --secondmate launch, which always uses that other
 # home's own per-home session (the caller shadows FM_HOME, FM_ROOT, and STATE).
-# The window label
-# is the task label the captain reads in the tab bar; the block label is the
-# home-scoped name. <mode> is spawn or reclaim and decides what a block
-# already carrying that name in the chosen session means
-# (fm_backend_rex_open_tab_locked).
-fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spawn|reclaim]
-  local label=$1 cwd=$2 relationship=${3:-launcher-home} mode=${4:-spawn} home_label sid wid bid
+# The window label is <title>, the owner-aware task title the captain reads in
+# the tab bar (default: fm_backend_task_title of <label> without its fm-
+# prefix, for this FM_HOME; an other-home caller passes the launching home's
+# title, because FM_HOME is shadowed). <label> is the internal fm-<id> task
+# label: the block label is its home-scoped name. <mode> is spawn or reclaim
+# and decides what a block already carrying that name in the chosen session
+# means (fm_backend_rex_open_tab_locked).
+fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spawn|reclaim] [title]
+  local label=$1 cwd=$2 relationship=${3:-launcher-home} mode=${4:-spawn} title=${5:-} home_label sid wid bid
   local sessions count out launcher_sid launcher_rc=2
   home_label=$(fm_backend_rex_home_label)
   fm_backend_rex_session_lock || {
@@ -472,7 +488,7 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
     count=$(printf '%s' "$sessions" | grep -c . || true)
     case "$count" in
       0)
-        if ! out=$(fm_backend_rex_cli new "$home_label" --window "$label" --cwd "$cwd" --json); then
+        if ! out=$(fm_backend_rex_cli new "$home_label" --window "$(fm_backend_rex_tab_title "$label" "$title")" --cwd "$cwd" --json); then
           fm_backend_rex_session_unlock
           echo "error: rex could not create the '$home_label' session for '$label'" >&2
           return 1
@@ -498,7 +514,7 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
     esac
   fi
   if [ -z "$bid" ]; then
-    fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" "$mode" || {
+    fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" "$mode" "$title" || {
       [ "$?" -ne 2 ] || echo "error: rex session $sid disappeared before a tab for '$label' could be opened" >&2
       fm_backend_rex_session_unlock
       return 1
@@ -516,17 +532,17 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
 
 # fm_backend_rex_create_task_in_session: open a fresh tab for a task in an
 # EXACT existing session, the relaunch reclaim path for a task whose recorded
-# block is proven gone. Prints the same triple. Returns 2, creating nothing,
-# when that session is itself gone (a structured not-found), and 1 on any
-# other failure.
-fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd>
-  local sid=$1 label=$2 cwd=$3 rc=0
+# block is proven gone. Prints the same triple; <title> as for
+# fm_backend_rex_create_task. Returns 2, creating nothing, when that session
+# is itself gone (a structured not-found), and 1 on any other failure.
+fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd> [title]
+  local sid=$1 label=$2 cwd=$3 title=${4:-} rc=0
   fm_backend_rex_id_valid session "$sid" || return 1
   fm_backend_rex_session_lock || {
     echo "error: could not take the rex session lock; refusing to reclaim '$label'" >&2
     return 1
   }
-  fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" reclaim || rc=$?
+  fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" reclaim "$title" || rc=$?
   fm_backend_rex_session_unlock
   [ "$rc" -eq 0 ] || return "$rc"
   fm_backend_rex_finish_tab "$sid" "$FM_BACKEND_REX_NEW_WINDOW" "$FM_BACKEND_REX_NEW_BLOCK" "$label"
@@ -541,8 +557,8 @@ fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd>
 # its record was republished, wherever that reclaim placed it: a bare shell
 # there is closed first, and anything else refuses. Call it directly, not in a
 # command substitution, so the globals reach the caller.
-fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim>
-  local sid=$1 label=$2 cwd=$3 mode=$4 name view err rc husk state out
+fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim> [title]
+  local sid=$1 label=$2 cwd=$3 mode=$4 title=${5:-} name view err rc husk state out
   FM_BACKEND_REX_NEW_WINDOW=
   FM_BACKEND_REX_NEW_BLOCK=
   name=$(fm_backend_rex_scoped_name "$label")
@@ -586,7 +602,7 @@ fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim>
   done <<EOF
 $(printf '%s' "$view" | jq -r --arg n "$name" '(.windows // [])[]?.layers[]?.blocks[]? | select(.label == $n) | .block_id' 2>/dev/null)
 EOF
-  out=$(fm_backend_rex_cli window new -s "$sid" "$label" --focus=false --cwd "$cwd" --json) || {
+  out=$(fm_backend_rex_cli window new -s "$sid" "$(fm_backend_rex_tab_title "$label" "$title")" --focus=false --cwd "$cwd" --json) || {
     echo "error: rex could not open a tab for '$label' in session $sid" >&2
     return 1
   }
@@ -774,13 +790,22 @@ fm_backend_rex_process_chain() {  # <target>
 
 # fm_backend_rex_process_kind: agent|shell|other for one process, from its
 # name, install path, argv[0], and live pid through the shared classifier.
+# Rex names a bun-launched omp by its executable, bun, so that one name has
+# its live command line read for the harness.
 fm_backend_rex_process_kind() {  # <pid> <name> <path> <argv0>
-  local pid=$1 name=$2 path=$3 argv0=$4 kind
+  local pid=$1 name=$2 path=$3 argv0=$4 kind args
   kind=$(fm_agent_process_classify "$name" "$argv0" '' "$pid")
   [ "$kind" != agent ] || { printf 'agent'; return 0; }
   if [ -n "$path" ] && [ "$(fm_agent_process_classify_name "$path" "$argv0")" = agent ]; then
     printf 'agent'
     return 0
+  fi
+  if [ -n "$pid" ] && [ "${name##*/}" = bun ]; then
+    args=$(ps -o args= -p "$pid" 2>/dev/null) || args=
+    if fm_omp_process_matches "$name" "$args"; then
+      printf 'agent'
+      return 0
+    fi
   fi
   printf '%s' "$kind"
 }
@@ -1382,7 +1407,7 @@ fm_backend_rex_wait_transition() {  # <session> <timeout_secs> <state_dir> <wind
 # notifications, and streams every change as `program_status_changed`. A
 # record is `ESC ] 7501 ; state=<s>[:kind=<k>][:app=<a>][:id=<i>][:msg=<b64>]
 # ESC \`; a record with an id is independent of the pane's root record, so
-# Firstmate's own records (app=firstmate, id=fm and its validation-progress
+# Firstmate's own records (app=firstmate, id=fm and its progress
 # child id=fm/validate on a worker pane, id=fm-wedge on the supervisor pane)
 # never overwrite a harness's report and a harness never overwrites them.
 # Those records, and the worker-side bridge's app=firstmate-<harness> root
@@ -1487,7 +1512,7 @@ fm_backend_rex_mark() { # <target> <state> [kind] [msg] [expected-label] [notify
   fm_backend_rex_tty_write "$1" "$bytes"
 }
 
-# fm_backend_rex_progress: set Firstmate's validation-progress record
+# fm_backend_rex_progress: set Firstmate's progress record
 # (id=fm/validate, state working) on a task pane, or with <percent> `clear`
 # remove it. An empty <percent> is indeterminate. Rex shows the record's
 # progress and message in the tab and pane hover cards. Same label check as
@@ -1536,6 +1561,37 @@ fm_backend_rex_status_records() { # <target>
   local out
   out=$(fm_backend_rex_block_call "$1" program_status) || return 1
   printf '%s' "$out" | jq -ce '.records | if type == "array" then . else error("no records") end' 2>/dev/null
+}
+
+# fm_backend_rex_resume_pending: 0 while the Rex server has program resume
+# (it answers program_resume_records, OSC 7577) and started less than
+# FM_BACKEND_REX_RESUME_GRACE seconds ago, so Rex itself may still start a
+# saved program in a block that reads as a bare shell. The block's own records
+# cannot answer this: they are empty until the restarted program reports again
+# (verified, rex 1.0.2-preview.2). A server older than program resume has no
+# such method and is never pending; a server that has it but whose start time
+# cannot be read is treated as pending, so no second agent is typed.
+FM_BACKEND_REX_RESUME_GRACE=${FM_BACKEND_REX_RESUME_GRACE:-120}
+fm_backend_rex_resume_pending() {  # <target>
+  local out started
+  out=$(fm_backend_rex_block_call "$1" program_resume_records) || return 1
+  printf '%s' "$out" | jq -e '.records | type == "array"' >/dev/null 2>&1 || return 1
+  # RFC 3339 with Z or a +HH:MM/-HH:MM offset, fractional seconds dropped.
+  started=$(fm_backend_rex_read api call server.status 2>/dev/null \
+    | jq -r '.started_at // empty
+        | capture("^(?<t>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+        | ((.t + "Z") | fromdateiso8601)
+          - (if .z == "Z" then 0
+             else (if .z[0:1] == "+" then 1 else -1 end) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60) end)' 2>/dev/null) || started=
+  case "$started" in '' | *[!0-9]*) return 0 ;; esac
+  [ $(($(date +%s) - started)) -lt "$FM_BACKEND_REX_RESUME_GRACE" ]
+}
+
+# fm_backend_rex_window_label: set the label a task's tab shows in the tab
+# bar. The label is display only: recovery and duplicate refusal use the
+# block's home-scoped label, never this one. It never starts a stopped server.
+fm_backend_rex_window_label() {  # <session-id> <window-id> <label>
+  FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_cli window rename -s "$1" "$2" "$3" >/dev/null
 }
 
 # fm_backend_rex_mark_read: "<state>\t<kind>\t<msg>\t<title>\t<progress>" of
