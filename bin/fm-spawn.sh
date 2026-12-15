@@ -1192,6 +1192,7 @@ AK_GRANT_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
+PROVIDER_FAILOVER=0
 RELAUNCH=0
 PR_BRANCH=
 PR_BRANCH_SET=0
@@ -1400,6 +1401,9 @@ for a in "$@"; do
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
     ;;
+  --provider-failover)
+    PROVIDER_FAILOVER=1
+    ;;
   *) POS+=("$a") ;;
   esac
 done
@@ -1473,8 +1477,16 @@ esac
   echo "error: --account requires a non-empty value" >&2
   exit 1
 }
-# A secondmate, local or remote, launches on its own per-mate pin, so --account
-# is refused here, before the remote route could ignore it.
+# A secondmate launches on its own per-mate pin, so --account is refused here,
+# before the remote route could ignore it. The one exception is a local
+# relaunch authorized by --provider-failover (enforced after KIND is loaded
+# from the relaunch record), where bin/fm-control.sh moves a refused mate to
+# another declared config/claude-accounts entry for that launch only; the pin
+# file is never edited, so a later relaunch without --account re-reads it.
+[ "$PROVIDER_FAILOVER" -eq 0 ] || [ "$RELAUNCH" -eq 1 ] || {
+  echo "error: --provider-failover is allowed only with --relaunch" >&2
+  exit 2
+}
 [ "$ACCOUNT_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
   echo "error: --account applies to ships and scouts; secondmate ${POS[0]:-} launches on its own config/secondmate-accounts/<id>/claude-account pin" >&2
   exit 1
@@ -3014,6 +3026,20 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: --relaunch refused after locking: $FM_BACKLOG_TRANSITION_ERROR" >&2
     exit 1
   }
+  # Fail fast on unauthorized secondmate --account relaunches regardless of
+  # whether the recorded endpoint is alive, dead, or missing.
+  if [ "$ACCOUNT_SET" -eq 1 ] && [ "$(fm_meta_get "$RELAUNCH_META" kind)" = secondmate ]; then
+    if [ "$PROVIDER_FAILOVER" -ne 1 ]; then
+      echo "error: --account for a secondmate is allowed only with --relaunch --provider-failover" >&2
+      exit 2
+    fi
+    recorded_tx=$(fm_meta_get "$RELAUNCH_META" control_relaunch_tx)
+    if [ -z "${FM_CONTROL_RELAUNCH_TX:-}" ] \
+       || [ "$recorded_tx" != "$FM_CONTROL_RELAUNCH_TX" ]; then
+      echo "error: --account for a secondmate is allowed only through fm-control relaunch --provider-failover" >&2
+      exit 2
+    fi
+  fi
   fm_backend_validate_task_endpoint "$RELAUNCH_META" "$ID" || exit 1
   BACKEND=$FM_BACKEND_VALIDATED_BACKEND
   RELAUNCH_TARGET=$FM_BACKEND_VALIDATED_TARGET
@@ -3270,15 +3296,16 @@ FACTS
   }
   # Gone-secondmate recovery has one owner per path: --secondmate for the
   # liveness sweep and same-pin restart, and fm-control relaunch that named
-  # --harness or --model (which sets FM_CONTROL_RELAUNCH_TX and stamps the
-  # same token on the record) for a proven-gone quota or control-plane
-  # replace. Direct --relaunch of a gone secondmate is refused so those two
-  # cannot both mint a window. The env var alone is not enough.
+  # --harness, --model, or --provider-failover (which sets
+  # FM_CONTROL_RELAUNCH_TX and stamps the same token on the record) for a
+  # proven-gone quota, provider-failover, or control-plane replace. Direct
+  # --relaunch of a gone secondmate is refused so those two cannot both mint a
+  # window. The env var alone is not enough.
   if [ "$RELAUNCH_REBIND" -eq 1 ] && [ "$KIND" = secondmate ]; then
     recorded_tx=$(fm_meta_get "$RELAUNCH_META" control_relaunch_tx)
     if [ -z "${FM_CONTROL_RELAUNCH_TX:-}" ] \
        || [ "$recorded_tx" != "$FM_CONTROL_RELAUNCH_TX" ]; then
-      echo "error: --relaunch of a gone secondmate is refused except through fm-control relaunch that named --harness or --model on a proven-gone endpoint; recover it with --secondmate" >&2
+      echo "error: --relaunch of a gone secondmate is refused except through fm-control relaunch that named --harness, --model, or --provider-failover on a proven-gone endpoint; recover it with --secondmate" >&2
       exit 4
     fi
   fi
@@ -4409,6 +4436,18 @@ RAW_COMMAND=
 [ "$RAW_LAUNCH" = 0 ] || RAW_COMMAND=$ARG3
 WORKER_ACCOUNT_MATE=
 [ "$KIND" != secondmate ] || WORKER_ACCOUNT_MATE=$ID
+if [ "$KIND" = secondmate ] && [ "$ACCOUNT_SET" -eq 1 ]; then
+  if [ "$RELAUNCH" -ne 1 ] || [ "$PROVIDER_FAILOVER" -ne 1 ]; then
+    echo "error: --account for a secondmate is allowed only with --relaunch --provider-failover" >&2
+    exit 2
+  fi
+  recorded_tx=$(fm_meta_get "$RELAUNCH_META" control_relaunch_tx)
+  if [ -z "${FM_CONTROL_RELAUNCH_TX:-}" ] \
+     || [ "$recorded_tx" != "$FM_CONTROL_RELAUNCH_TX" ]; then
+    echo "error: --account for a secondmate is allowed only through fm-control relaunch --provider-failover" >&2
+    exit 2
+  fi
+fi
 # A declared Claude account list (config/claude-accounts) needs the entry this
 # launch spends: --account on a fresh spawn, and on a relaunch that flag or
 # else the account the task already records.
@@ -8354,14 +8393,11 @@ BUSY_GEN=
     j_submit=$(json_escape "$busy_cmd_prefix busy $busy_suffix --event user-prompt-submit 2>/dev/null || true")
     j_stopfail=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event stop-failure 2>/dev/null || true")
     j_sessionend=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event session-end 2>/dev/null || true")
-    # A ship or scout also records a provider refusal (429, usage limit,
-    # billing) from the same StopFailure payload for the watcher's provider
-    # failover (bin/fm-failover.sh hook).
-    stopfail_extra=
-    if [ "$KIND" != secondmate ]; then
-      j_failover=$(json_escape "$(shell_quote "$FM_ROOT/bin/fm-failover.sh") hook $(shell_quote "$ID") --gen $(shell_quote "$BUSY_GEN") --state $(shell_quote "$STATE_REAL") 2>/dev/null || true")
-      stopfail_extra=",{\"type\":\"command\",\"command\":\"$j_failover\"}"
-    fi
+    # Every Claude task, a secondmate included, also records a provider
+    # refusal (429, usage limit, billing) from the same StopFailure payload for
+    # the watcher's provider failover (bin/fm-failover.sh hook).
+    j_failover=$(json_escape "$(shell_quote "$FM_ROOT/bin/fm-failover.sh") hook $(shell_quote "$ID") --gen $(shell_quote "$BUSY_GEN") --state $(shell_quote "$STATE_REAL") 2>/dev/null || true")
+    stopfail_extra=",{\"type\":\"command\",\"command\":\"$j_failover\"}"
     stop_entry=
     if [ "$KIND" = secondmate ] && grep -qF '.fm-busy-stop' "$WT/bin/fm-turnend-guard.sh" 2>/dev/null; then
       {

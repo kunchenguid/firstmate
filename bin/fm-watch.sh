@@ -697,7 +697,7 @@ CREW_RELAUNCH_WINDOW_SECS=${FM_CREW_RELAUNCH_WINDOW_SECS:-}
 case "$CREW_RELAUNCH_WINDOW_SECS" in ''|*[!0-9]*|0) CREW_RELAUNCH_WINDOW_SECS=3600 ;; esac
 CREW_RELAUNCH_TIMEOUT=${FM_CREW_RELAUNCH_TIMEOUT:-}
 case "$CREW_RELAUNCH_TIMEOUT" in ''|*[!0-9]*|0) CREW_RELAUNCH_TIMEOUT=300 ;; esac
-# Provider failover of an idle ship or scout (provider_failover_check): the
+# Provider failover of an idle ship, scout, or mate (provider_failover_check): the
 # wall-clock bound on one whole bin/fm-failover.sh worker call, every runtime
 # it tries included (FM_FAILOVER_WATCH_TIMEOUT), on each relaunch inside it
 # (FM_FAILOVER_WATCH_RELAUNCH_TIMEOUT), and the earlier deadline fm-failover.sh
@@ -2685,11 +2685,13 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
   fm_lock_release "$lock" 2>/dev/null || true
   return 0
 }
-# Provider failover of an idle ship or scout whose last turn ended on a provider
-# refusal (HTTP 429, rate, usage, or billing limit). The verdict comes from the
-# task's provider-error record, which its Claude StopFailure hook writes and
-# which counts only for the agent's current turn end, or else from the refusal
-# row the idle screen shows (fm_wd_provider_error_screen). A screen is judged
+# Provider failover of an idle ship, scout, or second mate whose last turn ended
+# on a provider refusal (HTTP 429, rate, usage, or billing limit). The verdict
+# comes from the task's provider-error record, which its Claude StopFailure hook
+# writes and which counts only for the agent's current turn end. Without that
+# record, a second mate moves only when its idle screen shows the usage-limit
+# menu (fm_wd_observe_dialog), and a ship or scout moves on the refusal row the
+# idle screen shows (fm_wd_provider_error_screen). A screen is judged
 # once (state/<task>.failover-judged), and a Claude task whose hook recorded an
 # ordinary turn end is not judged by its screen at all. It runs
 # bin/fm-failover.sh worker once per distinct idle screen, remembered in
@@ -2699,13 +2701,18 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
 # or remote task is left to the ordinary stale path. Returns 0 when it ran and
 # queued a check wake, 1 when the window is out of scope or nothing ran.
 provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
-  local w=$1 task=$2 kind=$3 screen=$4 h=$5 seen judged class src out rc=0 line detail display key now reason
-  case "$kind" in ship|scout) ;; *) return 1 ;; esac
+  local w=$1 task=$2 kind=$3 screen=$4 h=$5 seen judged class src out rc=0 line detail display key now reason kept='its local copy, branch, and gates were kept'
+  case "$kind" in ship|scout|secondmate) ;; *) return 1 ;; esac
+  [ "$kind" != secondmate ] || kept='its home and records were kept'
   case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   seen="$STATE/$task.failover-seen"
   [ "$(cat "$seen" 2>/dev/null || true)" != "$h" ] || return 1
   if class=$(fm_failover_record_class "$STATE" "$task" 2>/dev/null); then
     src=record
+  elif [ "$kind" = secondmate ]; then
+    [ "$(fm_wd_observe_dialog "$screen" 2>/dev/null)" = usage-limit ] || return 1
+    class=usage_limit
+    src=dialog
   else
     judged="$STATE/$task.failover-judged"
     [ "$(cat "$judged" 2>/dev/null || true)" != "$h" ] || return 1
@@ -2713,6 +2720,9 @@ provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
   fi
   [ -z "$(fm_meta_get "$STATE/$task.meta" remote_host 2>/dev/null || true)" ] || return 1
   if status_is_captain_held "$(status_declared_wait_line "$STATE/$task.status")" || task_captain_call_open "$task"; then
+    return 1
+  fi
+  if [ "$kind" = secondmate ] && status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")"; then
     return 1
   fi
   if [ "$src" = screen ]; then
@@ -2738,10 +2748,10 @@ provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
   case "$rc" in
     0)
       case "$line" in
-        relaunched\ *waiting=usage-limit*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is on a usage-limit screen ($detail) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again" ;;
-        relaunched\ *waiting=launch_screen*|relaunched\ *launch=unverified*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, but the new session was not seen past its launch screen ($detail) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again" ;;
-        relaunched\ *) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is waiting on a prompt ($detail) - its local copy, branch, and gates were kept; answer the prompt in its terminal rather than relaunching it again" ;;
-        *) reason="check: $task moved to the next runtime after a $class refusal from its provider ($detail) - its local copy, branch, and gates were kept; reconcile its current state rather than relaunching it again" ;;
+        relaunched\ *waiting=usage-limit*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is on a usage-limit screen ($detail) - $kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again" ;;
+        relaunched\ *waiting=launch_screen*|relaunched\ *launch=unverified*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, but the new session was not seen past its launch screen ($detail) - $kept; check its terminal rather than relaunching it again" ;;
+        relaunched\ *) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is waiting on a prompt ($detail) - $kept; answer the prompt in its terminal rather than relaunching it again" ;;
+        *) reason="check: $task moved to the next runtime after a $class refusal from its provider ($detail) - $kept; reconcile its current state rather than relaunching it again" ;;
       esac ;;
     1) reason="check: $task stopped on a $class refusal from its provider and no runtime in the failover order took over (${display:-no result line}) - relaunch it by hand on an available runtime, or queue it until the limit resets" ;;
     3) reason="check: $task stopped on a $class refusal from its provider again, and automatic failover paused at its attempt bound (${display:-no result line}) - recover it by hand" ;;
@@ -7089,6 +7099,16 @@ EOF
     # this guard: reaching it would require backlog reads for windows this gate
     # deliberately skips, putting that read on the ordinary poll hot path.
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
+      # A Claude mate's StopFailure hook records a provider refusal. Without
+      # that record, an idle mate whose pane shows the usage-limit menu is the
+      # same refusal: the menu can appear with no hook record, and the mate
+      # would otherwise sit on it. provider_failover_check runs once per pane
+      # hash, closes the endpoint by relaunch, and never types into the menu.
+      if [ -n "$task" ] \
+        && watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" \
+        && ! window_is_busy "$w" "$WATCHER_CAPTURE"; then
+        provider_failover_check "$w" "$task" "$kind" "$WATCHER_CAPTURE" "$(printf '%s' "$WATCHER_CAPTURE" | hash_pane)" || true
+      fi
       live_status_refresh "$task" "$kind"
       continue
     fi
@@ -7119,7 +7139,7 @@ EOF
       echo 1 > "$cf"
       continue
     fi
-    if [ "$busy_now" -ne 0 ] && provider_failover_check "$w" "$task" "$kind" "$tail40" "$h"; then
+    if [ "$kind" != secondmate ] && [ "$busy_now" -ne 0 ] && provider_failover_check "$w" "$task" "$kind" "$tail40" "$h"; then
       echo "$h" > "$hf"
       echo 1 > "$cf"
       printf '%s' "$h" > "$sf"

@@ -9,21 +9,29 @@
 #   --candidate <harness:model>  a comparable runtime, in preference order;
 #                                repeatable. Without one, the candidates come
 #                                from config/supervisor-failover-candidates
-#                                (docs/configuration.md "Supervisor failover").
+#                                (docs/configuration.md "Supervisor failover"),
+#                                and without that file from the non-Claude
+#                                entries of the shipped default failover order
+#                                (FM_FAILOVER_DEFAULT_ORDER in
+#                                bin/fm-failover-lib.sh); a custom
+#                                config/failover-order is never read here.
 #   --reason <token>             why the supervisor needs replacing
 #                                (default: <current harness>_pool_exhausted)
 #
 # The captain declares which models are comparable: a candidate must keep the
-# supervisor's reasoning class, so this script never invents one, and an empty
-# list leaves only the Claude account step.
+# supervisor's reasoning class, so this script never invents one: without a
+# declared list it uses only the shipped comparable models.
 # Candidates are judged in this order, and the first with measured headroom
 # wins (bin/fm-supervisor-failover-lib.sh owns the quota verdict):
-#   1. primary only: each other config/claude-accounts entry that is already
-#      signed in (claude auth status), on a claude successor. Orca agent launch
-#      cannot select an account, so on Orca this step is skipped. The current
-#      account is CLAUDE_CONFIG_DIR, or ordinary when it is unset.
-#      A secondmate runs on its own account pin, which only the captain
-#      changes, so it has no account step.
+#   1. each other config/claude-accounts entry that is already signed in
+#      (claude auth status), on a claude successor; a secondmate takes this
+#      step only while it runs on Claude. For a primary, Orca agent
+#      launch cannot select an account, so on Orca this step is skipped, and
+#      the current account is CLAUDE_CONFIG_DIR, or ordinary when it is unset.
+#      A secondmate's current account is the one its record names, else its
+#      pin; it moves to the new entry for that relaunch only, through
+#      fm-control.sh relaunch --account --provider-failover, and its pin file
+#      is never edited.
 #   2. each candidate whose harness is claude, codex, or agy and differs from
 #      the current one. Muse and every other adapter are refused. For a
 #      primary, agy needs the tmux backend and a home agy already trusts, as
@@ -40,8 +48,9 @@
 # transfer, so the home, state/<id>.meta records, backlog, and checks carry
 # over unchanged. Run it in the background like the launcher.
 # A secondmate is relaunched in its own home through bin/fm-control.sh <id>
-# relaunch --harness --model --note, which owns the stop, the checkpoint, and
-# every pre-stop refusal. Its harness pin is left unchanged, so a later
+# relaunch --harness --model --note (plus --account --provider-failover for
+# the account step), which owns the stop, the checkpoint, and every pre-stop
+# refusal. Its harness pin is left unchanged, so a later
 # relaunch without --harness, such as the watcher's automatic one, returns the
 # secondmate to its configured runtime.
 #
@@ -97,20 +106,30 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-supervisor-failover-lib.sh
 . "$SCRIPT_DIR/fm-supervisor-failover-lib.sh"
+# shellcheck source=bin/fm-failover-lib.sh
+. "$SCRIPT_DIR/fm-failover-lib.sh"
 
 DELEGATE_BIN=$SCRIPT_DIR
 if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_SUPERVISOR_FAILOVER_TEST_BIN:-}" ]; then
   DELEGATE_BIN=$FM_SUPERVISOR_FAILOVER_TEST_BIN
 fi
 
-if [ "${#CANDIDATES[@]}" -eq 0 ] && [ -e "$CONFIG/supervisor-failover-candidates" ]; then
-  [ -f "$CONFIG/supervisor-failover-candidates" ] && [ -r "$CONFIG/supervisor-failover-candidates" ] \
+if [ "${#CANDIDATES[@]}" -eq 0 ] && { [ -e "$CONFIG/supervisor-failover-candidates" ] || [ -L "$CONFIG/supervisor-failover-candidates" ]; }; then
+  [ ! -L "$CONFIG/supervisor-failover-candidates" ] && [ -f "$CONFIG/supervisor-failover-candidates" ] && [ -r "$CONFIG/supervisor-failover-candidates" ] \
     || die 'config/supervisor-failover-candidates must be a readable regular file'
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
     case "$line" in ''|'#'*) continue ;; esac
     CANDIDATES+=("$line")
   done < "$CONFIG/supervisor-failover-candidates"
+fi
+if [ "${#CANDIDATES[@]}" -eq 0 ] && [ ! -e "$CONFIG/supervisor-failover-candidates" ] && [ ! -L "$CONFIG/supervisor-failover-candidates" ]; then
+  # The shipped comparable models, in order (Claude accounts are step 1). An
+  # empty or comment-only candidates file declares none, so it keeps step 1 only.
+  while IFS= read -r line; do
+    case "$line" in claude|claude[:@]*) continue ;; esac
+    CANDIDATES+=("$line")
+  done <<< "$FM_FAILOVER_DEFAULT_ORDER"
 fi
 for c in ${CANDIDATES[@]+"${CANDIDATES[@]}"}; do
   case "$c" in
@@ -140,7 +159,8 @@ else
   FROM_HARNESS=$(fm_meta_get "$META" harness)
   FROM_MODEL=$(fm_meta_get "$META" model)
   FROM_MODEL=${FROM_MODEL:-default}
-  FROM_ACCOUNT=pin
+  FROM_ACCOUNT=$(fm_meta_get "$META" account)
+  FROM_ACCOUNT=${FROM_ACCOUNT:-pin}
   BACKEND=$(fm_meta_get "$META" backend)
   BACKEND=${BACKEND:-tmux}
 fi
@@ -153,39 +173,66 @@ CHOICE_HARNESS='' CHOICE_MODEL='' CHOICE_ACCOUNT='' CHOICE_REPORT_ACCOUNT='' CHO
 report() { # <harness> <model> <account> <result>
   printf 'candidate harness=%s model=%s account=%s %s\n' "$1" "$(fm_failover_token "$2")" "$(fm_failover_token "$3")" "$4"
 }
+# same_claude_root <entry> <entry>: true when both name one Claude config root,
+# so `ordinary` and $HOME/.claude (or a symlinked alias) are the same account.
+canonical_claude_root() {
+  local p=$1 home=${HOME:-} phys
+  while [ "$home" != / ] && [ "${home%/}" != "$home" ]; do home=${home%/}; done
+  case "$p" in ''|ordinary) p="${home}/.claude" ;; esac
+  while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done
+  if [ -d "$p" ] && phys=$(CDPATH='' cd -P -- "$p" 2>/dev/null && pwd -P); then
+    printf '%s\n' "$phys"
+  else
+    printf '%s\n' "$p"
+  fi
+}
+same_claude_root() {
+  [ "$(canonical_claude_root "$1")" = "$(canonical_claude_root "$2")" ]
+}
 take() { # <harness> <model> <launch-account> <report-account> <via> <quota>
   CHOICE_HARNESS=$1 CHOICE_MODEL=$2 CHOICE_ACCOUNT=$3 CHOICE_REPORT_ACCOUNT=$4 CHOICE_VIA=$5 CHOICE_QUOTA=$6
 }
 
-# Step 1: another signed-in Claude account (primary only).
-if [ "$SCOPE" = primary ]; then
-  listed=$(fm_worker_account_list claude "$CONFIG") || exit 2
-  claude_bin=$(command -v claude 2>/dev/null) || claude_bin=''
-  while IFS= read -r entry; do
-    [ -n "$entry" ] && [ -z "$CHOICE_HARNESS" ] || continue
-    if [ "$FROM_HARNESS" = claude ] && [ "$entry" = "$FROM_ACCOUNT" ]; then
-      report claude default "$entry" 'skip=current_account'
-      continue
-    fi
-    if [ "$BACKEND" != tmux ]; then
-      report claude default "$entry" "skip=${BACKEND}_cannot_select_account"
-      continue
-    fi
-    root=$entry
-    [ "$root" != ordinary ] || root=''
-    if [ -z "$claude_bin" ] || ! fm_worker_account_check claude "$entry" "$root" "$claude_bin" '' config/claude-accounts 2>/dev/null; then
-      report claude default "$entry" 'skip=not_signed_in'
-      continue
-    fi
-    [ -n "$root" ] || root="${HOME:?HOME is required to measure the ordinary account}/.claude"
-    if quota=$(fm_failover_quota_check claude default "$root"); then
-      report claude default "$entry" "$quota"
-      take claude default "$entry" "$entry" account_switch "$quota"
-    else
-      report claude default "$entry" "$quota"
-    fi
-  done <<< "$listed"
+# Step 1: another signed-in Claude account. A secondmate takes it only while
+# it runs on Claude; a mate on another runtime returns to Claude on its pin.
+ACCOUNT_STEP=1
+[ "$SCOPE" = primary ] || [ "$FROM_HARNESS" = claude ] || ACCOUNT_STEP=0
+if [ "$SCOPE" = secondmate ] && [ "$ACCOUNT_STEP" = 1 ] && [ "$FROM_ACCOUNT" = pin ]; then
+  # An unrecorded account is the mate's pin (or ambient Claude root when
+  # unpinned); read the pin file directly without invoking claude auth status.
+  if pin=$(fm_worker_account_read claude "$CONFIG/secondmate-accounts/$TARGET/claude-account" 2>/dev/null) && [ -n "$pin" ]; then
+    FROM_ACCOUNT=${pin%%$'\t'*}
+  else
+    FROM_ACCOUNT=${CLAUDE_CONFIG_DIR:-ordinary}
+  fi
 fi
+listed=''
+[ "$ACCOUNT_STEP" = 0 ] || listed=$(fm_worker_account_list claude "$CONFIG") || exit 2
+claude_bin=$(command -v claude 2>/dev/null) || claude_bin=''
+while IFS= read -r entry; do
+  [ -n "$entry" ] && [ -z "$CHOICE_HARNESS" ] || continue
+  if { [ "$FROM_HARNESS" = claude ] || [ "$SCOPE" = secondmate ]; } && same_claude_root "$entry" "$FROM_ACCOUNT"; then
+    report claude default "$entry" 'skip=current_account'
+    continue
+  fi
+  if [ "$SCOPE" = primary ] && [ "$BACKEND" != tmux ]; then
+    report claude default "$entry" "skip=${BACKEND}_cannot_select_account"
+    continue
+  fi
+  root=$entry
+  [ "$root" != ordinary ] || root=''
+  if [ -z "$claude_bin" ] || ! fm_worker_account_check claude "$entry" "$root" "$claude_bin" '' config/claude-accounts 2>/dev/null; then
+    report claude default "$entry" 'skip=not_signed_in'
+    continue
+  fi
+  [ -n "$root" ] || root="${HOME:?HOME is required to measure the ordinary account}/.claude"
+  if quota=$(fm_failover_quota_check claude default "$root"); then
+    report claude default "$entry" "$quota"
+    take claude default "$entry" "$entry" account_switch "$quota"
+  else
+    report claude default "$entry" "$quota"
+  fi
+done <<< "$listed"
 
 # Step 2: a comparable model on another verified runtime.
 for c in ${CANDIDATES[@]+"${CANDIDATES[@]}"}; do
@@ -260,6 +307,7 @@ if [ "$SCOPE" = primary ]; then
 else
   args=(--harness "$CHOICE_HARNESS")
   [ "$CHOICE_MODEL" = default ] || args+=(--model "$CHOICE_MODEL")
+  [ -z "$CHOICE_ACCOUNT" ] || args+=(--account "$CHOICE_ACCOUNT" --provider-failover)
   note="Supervisor failover: $FROM_HARNESS pool ran out ($REASON); relaunched on $CHOICE_HARNESS $CHOICE_MODEL ($CHOICE_QUOTA)."
   bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
 fi

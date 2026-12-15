@@ -224,7 +224,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-supervisor-failover.sh` | Replace a primary or secondmate supervisor whose pool ran out with another signed-in Claude account, or a declared comparable model on another verified runtime, that still has quota headroom, and report the replacement and reason |
 | `fm-supervisor-failover-lib.sh` | Successor quota preflight, supported failover runtimes, agy trust check, and the `SUPERVISOR v1` failover log shared by the handoff launcher and supervisor failover |
 | `fm-handoff-relaunch.sh` | A second mate's planned-fresh-start relaunch request: publish it once on the parent channel as an open keyed blocker, answer the mate's restart gate from the local request record, and close it in the parent home when a relaunch completes |
-| `fm-failover.sh` | Preflight configured provider runtimes and move a refused worker or primary to an eligible successor ([configuration](configuration.md#provider-failover-configfailover-order)) |
+| `fm-failover.sh` | Preflight configured provider runtimes and move a refused worker, second mate, or primary to an eligible successor ([configuration](configuration.md#provider-failover-configfailover-order)) |
 | `fm-failover-lib.sh` | Shared provider failover order parsing and refusal records |
 | `fm-stall-watch.sh` | Opt-in built-in stall check: read and redact a worker's or the captain's screen, judge it by rule first and by Jev only when ambiguous, and fail over, nudge, or notify ([configuration](configuration.md#stall-watch-configstall-watch)) |
 | `fm-typesafe-lib.sh` | Shared TypeSafe base setting and validation and the bounded `/v1/systemone` POST used by `fm-dispatch-resolve.sh` and `fm-stall-watch.sh` |
