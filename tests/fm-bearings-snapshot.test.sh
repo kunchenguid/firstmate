@@ -2677,7 +2677,7 @@ test_row_text_carries_whole_landed_decision_and_underway_text() {
   long_call="Choose whether the scanner warning ships in the next firmware train or waits for the vendor review"
   long_reason="waiting on the scanner vendor to confirm which firmware ships next quarter and whether the warning fits"
   mate_ship="Tighten the ledger contract so every secondmate home publishes the same child names the parent shows"
-  mate_landed="Publish whole child names from every secondmate home so the parent board never cuts a title short"
+  mate_landed="Publish whole child names from every secondmate home so the parent board never cuts a title short, even when a captain writes a long descriptive title that runs past the old one hundred twenty character handoff bound and keeps going for a while"
   mate_call="Decide whether the secondmate ledger keeps whole titles or returns to the compact handoff bound"
   cat > "$home/data/backlog.md" <<EOF
 ## In flight

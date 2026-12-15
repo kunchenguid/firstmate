@@ -1220,7 +1220,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           question:(if .hold_kind == "captain" then (.title + ": " + .hold_reason) else null end),
           blocked_by:((.blocked_by // null) | if . == null then null else trunc(120) end),
           blocked_by_ids:((.blocked_by_ids // []) | map(trunc(120))),
-          unresolved_blocker_ids:(((.hold_kind // null) == "captain") as $exact | (.unresolved_blocker_ids // []) | map(if $exact then tostring else trunc(120) end)),
+          unresolved_blocker_ids:(((.hold_bucket // null) == "blocked") as $exact | (.unresolved_blocker_ids // []) | map(if $exact then tostring else trunc(120) end)),
           blocked_reason:((.blocked_reason // null) | if . == null then null else tostring | gsub("\\s+"; " ") end),
           hold_reason:((.hold_reason // null) | if . == null then null else tostring | gsub("\\s+"; " ") end),
           hold_kind:((.hold_kind // null) | if . == null then null else trunc(40) end),
