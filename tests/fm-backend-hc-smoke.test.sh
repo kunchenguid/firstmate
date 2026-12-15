@@ -111,15 +111,21 @@ HC_TEST_SES=$("$ROOT/bin/fm-hc-lab.sh" name smoke)
 # session processes keep this run nonzero even on an otherwise-clean pass.
 # Armed before provision so a half-provisioned session is still swept when
 # the lab helper left a tripwire behind.
-FIXTURE_IDS=()
+FIXTURE_DIRS=()
+RUN_TAG="$$-$(date +%s)-$RANDOM"
+home_launch_token() {
+  local root
+  root=$(cd "$FM_HOME_DIR" && pwd -P) || return 1
+  printf '%s' "$root" | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}'
+}
 cleanup_lab() {
   local rc=$?
   trap - EXIT
   # Keep the sweep's scan commands from inheriting the lab's process marker.
   unset HC_SESSION
   hc_test_safe_teardown "$ROOT" "$HC_TEST_SES" || rc=1
-  for fixture_id in "${FIXTURE_IDS[@]}"; do
-    rm -rf -- "/tmp/fm-$fixture_id" "/tmp/fm-$fixture_id"+*
+  for fixture_dir in "${FIXTURE_DIRS[@]}"; do
+    rm -rf -- "$fixture_dir"
   done
   fm_test_cleanup
   exit "$rc"
@@ -234,12 +240,12 @@ pass "hc smoke: kill closes and removes the terminal"
 
 relaunch_fixture() {  # <id> <program...>
   ID=$1; shift
-  FIXTURE_IDS+=("$ID")
   PROJECT="$TMP_ROOT/project-$ID"
   WT="$TMP_ROOT/work-$ID"
   BRIEF="$FM_HOME_DIR/data/$ID/brief.md"
   META="$FM_HOME_DIR/state/$ID.meta"
   mkdir -p "${BRIEF%/*}" "${META%/*}" "$FM_HOME_DIR/projects" "$TMP_ROOT/user-home"
+  FIXTURE_DIRS+=("/tmp/fm-$ID" "/tmp/fm-$ID+$(home_launch_token)")
   fm_git_init_commit "$PROJECT"
   if [ -n "${FIXTURE_POOL:-}" ]; then
     # A Treehouse pool slot claimed by this task and home.
@@ -316,7 +322,7 @@ time.sleep(60)
 }
 
 if "$relaunch_supported"; then
-  relaunch_fixture "hcidle-$$" /bin/sh
+  relaunch_fixture "hcidle-$RUN_TAG" /bin/sh
   idle_shell() { [ "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" = idle ]; }
   wait_for 10 idle_shell || fail "plain sh never became an idle relaunch target"
   FM_HC_SOCKET=/nonexistent/core.sock refuses_relaunch unreadable
@@ -335,7 +341,7 @@ if "$relaunch_supported"; then
   prove_replacement
   pass "hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place"
 
-  relaunch_fixture "hcread-$$" /bin/sh
+  relaunch_fixture "hcread-$RUN_TAG" /bin/sh
   wait_for 10 idle_shell || fail "plain sh never became an idle relaunch target"
   # The shell waits in read, which still looks like an idle shell.
   fm_backend_hc_send_text_line "$T" "read swallowed" "fm-$ID" || fail "could not start read in the shell"
@@ -345,15 +351,16 @@ if "$relaunch_supported"; then
     fail "relaunch reported success for a launch line the shell never ran"
   fi
   assert_contains "$out" "did not run it" "relaunch names the unexecuted launch line"
+  case "$out" in *"worker may have started"*|*"a worker may still start"*) fail "a reclaimed launch file also warned that a worker may have started: $out" ;; esac
   [ ! -e "$WT/launch-proof" ] || fail "the swallowed launch line started a worker"
-  for launch_file in "/tmp/fm-$ID+"*/launch.*.sh; do
+  for launch_file in "/tmp/fm-$ID+$(home_launch_token)"/launch.*.sh; do
     [ ! -e "$launch_file" ] || fail "the unexecuted launch file $launch_file was left behind"
   done
   out=$(run_relaunch fm-control.sh relaunch --note 'Continue after the refused launch' 2>&1) || fail "$out"
   prove_replacement
   pass "hc smoke: relaunch refuses a launch line a shell in read took as data, and a retry then launches"
 
-  relaunch_fixture "hcfinished-$$" /bin/sh -c 'exit 0'
+  relaunch_fixture "hcfinished-$RUN_TAG" /bin/sh -c 'exit 0'
   terminal_finished() { [ "$(fm_backend_hc_relaunch_probe "$T" "$ID" "$FM_HOME_DIR/state")" = finished ]; }
   wait_for 10 terminal_finished || fail "the terminal did not prove it was finished"
   out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
@@ -364,7 +371,7 @@ if "$relaunch_supported"; then
     "finished terminal proof still sees surviving worker identity after rebinding"
   pass "hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout"
 
-  FIXTURE_POOL=1 relaunch_fixture "hcpool-$$" /bin/sh -c 'exit 0'
+  FIXTURE_POOL=1 relaunch_fixture "hcpool-$RUN_TAG" /bin/sh -c 'exit 0'
   printf '%s\n' "$WT" > "$TMP_ROOT/treehouse.slot"
   wait_for 10 terminal_finished || fail "the pooled terminal did not prove it was finished"
   before=$(cat "$META")
@@ -388,7 +395,7 @@ if "$relaunch_supported"; then
   pass "hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took"
 
   keep_of() { fm_backend_hc_cli "$SES" get --json "$1" | jq -r '.keep // false'; }
-  relaunch_fixture "hcplain-$$" /bin/sh -c 'exit 0'
+  relaunch_fixture "hcplain-$RUN_TAG" /bin/sh -c 'exit 0'
   wait_for 10 terminal_finished || fail "the plain terminal did not prove it was finished"
   out=$(FM_HC_KEEP_TASKS=1 run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
   replacement=$(fm_meta_get "$META" hc_terminal)
@@ -398,7 +405,7 @@ if "$relaunch_supported"; then
   pass "hc smoke: relaunch of an ordinary task ignores the ambient keep variable"
 
   if bash -c '. "$1/bin/fm-backend.sh"; fm_backend_source hc && fm_backend_hc_version_check 0.1.15' _ "$ROOT" 2>/dev/null; then
-    FIXTURE_KEEP=1 relaunch_fixture "hckept-$$" /bin/sh -c 'exit 0'
+    FIXTURE_KEEP=1 relaunch_fixture "hckept-$RUN_TAG" /bin/sh -c 'exit 0'
     wait_for 10 terminal_finished || fail "the kept terminal did not prove it was finished"
     out=$(unset FM_HC_KEEP_TASKS; run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
     replacement=$(fm_meta_get "$META" hc_terminal)

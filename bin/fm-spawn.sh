@@ -1838,11 +1838,15 @@ parse_orca_worktree_result() {
 # it (the worker is refused), 1 when the pane already had, and 2 when the file
 # could not be removed.
 spawn_reclaim_launch_file() {
-  rm -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null && return 0
-  if [ -e "$SPAWN_STAGED_LAUNCH_FILE" ] || [ -L "$SPAWN_STAGED_LAUNCH_FILE" ]; then
-    return 2
+  case "$SPAWN_LAUNCH_RECLAIM" in 0|1) return "$SPAWN_LAUNCH_RECLAIM" ;; esac
+  if rm -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null; then
+    SPAWN_LAUNCH_RECLAIM=0
+  elif [ -e "$SPAWN_STAGED_LAUNCH_FILE" ] || [ -L "$SPAWN_STAGED_LAUNCH_FILE" ]; then
+    SPAWN_LAUNCH_RECLAIM=2
+  else
+    SPAWN_LAUNCH_RECLAIM=1
   fi
-  return 1
+  return "$SPAWN_LAUNCH_RECLAIM"
 }
 
 spawn_abort_cleanup() {
@@ -1854,12 +1858,13 @@ spawn_abort_cleanup() {
       # The open terminal may still source the delivered file, and no other
       # owner is left to remove it once this spawn exits, so arbitrate exactly
       # as the consume deadline does.
-      local reclaim_status=0
+      local reclaim_status=0 reclaim_prior=$SPAWN_LAUNCH_RECLAIM
       spawn_reclaim_launch_file || reclaim_status=$?
-      case "$reclaim_status" in
-        0) kimi_spawn_fail "spawn ended before terminal $T ran the launch command; removed the launch file and refused the worker launch" || true ;;
-        1) echo "warning: the shell in terminal $T already took the launch file for $ID, so a worker may have started; inspect $T" >&2 ;;
-        2) echo "warning: could not remove launch file $SPAWN_STAGED_LAUNCH_FILE; remove it by hand" >&2 ;;
+      case "$reclaim_prior:$reclaim_status" in
+        0:*|1:*) ;;
+        *:0) kimi_spawn_fail "spawn ended before terminal $T ran the launch command; removed the launch file and refused the worker launch" || true ;;
+        *:1) echo "warning: the shell in terminal $T already took the launch file for $ID, so a worker may have started; inspect $T" >&2 ;;
+        *:2) echo "warning: could not remove launch file $SPAWN_STAGED_LAUNCH_FILE; remove it by hand" >&2 ;;
       esac
     fi
   fi
@@ -8488,17 +8493,16 @@ else
   # the interactive pane stays open either way.
   spawn_wait_launch_consumed() {  # <polls>
     local i=0 reclaim_status=0
-    SPAWN_LAUNCH_RECLAIM=
     while [ -e "$LAUNCH_FILE" ]; do
       i=$((i + 1))
       if [ "$i" -gt "$1" ]; then
         spawn_reclaim_launch_file || reclaim_status=$?
-        SPAWN_LAUNCH_RECLAIM=$reclaim_status
         [ "$reclaim_status" != 1 ] || return 0
         return 1
       fi
       sleep 0.2
     done
+    SPAWN_LAUNCH_RECLAIM=1
   }
   SPAWN_LAUNCH_SENT=1
   # errexit is on here: a failed send still exits, and Orca source mode first
