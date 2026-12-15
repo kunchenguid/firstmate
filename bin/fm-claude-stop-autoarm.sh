@@ -121,9 +121,9 @@
 #     and while it stands no hook commits a continuation, including one an
 #     earlier Stop started; a blocker it cannot record undoes the stop. A
 #     secondmate's report its parent channel cannot take keeps the continuation,
-#     leaving "resolving" after the restored count so the next failure retries
-#     the report. A count already at 3 has reached the parent, so a later
-#     failure stops without a new report.
+#     leaving "resolving" after the restored count so the next failure that trips
+#     the breaker retries the report. A count already at 3 has reached the parent,
+#     so a later failure stops without a new report.
 #     The next ordinary Stop resolves it and resets the count; a resolution it cannot
 #     deliver leaves "resolving" (alone or after a restarted count), which the
 #     next Stop retries while StopFailures count from 0 again. It runs before the

@@ -684,7 +684,7 @@ test_turn_failure_stop_undelivered_resolution_keeps_transient_continuation() {
 
 # With the flag, a secondmate whose stop cannot reach its parent, through a
 # missing parent binding or an unwritable parent channel, must keep its
-# continuation so a later failure retries the report; once the report lands the
+# continuation so the next failure that trips the breaker retries the report; once the report lands the
 # stop holds, and a good turn still resolves the blocker recorded meanwhile.
 test_turn_failure_stop_unreported_parent_keeps_continuation() {
   local dir rc payload
