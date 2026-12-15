@@ -549,28 +549,25 @@ hash_pane() {
   if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi
 }
 
-# <tail40> is the same bounded capture already read for hashing and is passed
-# into the contract's harness-scoped rendered-text checks: the Grok/Rovo/AGY
-# busy fallbacks and the launch-prompt backstop that keeps a launch pinned at
-# its fm-spawn seed from reading as provably working.
-window_busy_verdict() {  # <window> <tail40>
-  local w=$1 tail40=$2 task meta
-  task=$(window_to_task "$w" "$STATE")
-  meta="$STATE/$task.meta"
-  if [ -n "$task" ] && [ -f "$meta" ]; then
-    fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40"
-  else
-    fm_busy_classify "$(window_backend "$w")" "$w" "$(window_harness "$w")" \
-      "${task:-unknown}" "$STATE" "$tail40"
-  fi
-}
-
 # window_is_busy: 0 when the semantic busy-state contract (bin/fm-busy-lib.sh)
 # reports busy. Idle, unknown, and dead return 1, so a converted
 # adapter whose semantic state is missing, malformed, stale, or unverified is
 # treated as not-provably-working and surfaces rather than being absorbed.
+# <tail40> is the same bounded capture already read for hashing and is passed
+# into the contract's harness-scoped rendered-text checks: the Grok/Rovo/AGY
+# busy fallbacks and the launch-prompt backstop that keeps a launch pinned at
+# its fm-spawn seed from reading as provably working.
 window_is_busy() {  # <window> <tail40>
-  case "$(window_busy_verdict "$@")" in
+  local w=$1 tail40=$2 task meta verdict
+  task=$(window_to_task "$w" "$STATE")
+  meta="$STATE/$task.meta"
+  if [ -n "$task" ] && [ -f "$meta" ]; then
+    verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40")
+  else
+    verdict=$(fm_busy_classify "$(window_backend "$w")" "$w" "$(window_harness "$w")" \
+      "${task:-unknown}" "$STATE" "$tail40")
+  fi
+  case "$verdict" in
     busy\ *) return 0 ;;
     *) return 1 ;;
   esac
@@ -5066,12 +5063,8 @@ EOF
     # harness renders its busy indicator) so busy-looking strings in displayed
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
-    busy_verdict=$(window_busy_verdict "$w" "$tail40")
-    case "$busy_verdict" in
-      busy\ *) busy_now=0 ;;
-      *) busy_now=1 ;;
-    esac
-    if [ "$kind" != secondmate ] && [ "$busy_verdict" != 'busy t3code-native' ]; then
+    if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
+    if [ "$kind" != secondmate ]; then
       # A busy verdict on an unchanged display may be a record nothing will ever
       # settle over a dead agent, and a declared `paused:` wait parks an unchanged
       # display on the long recheck cadence; either may hide a gone agent, so
