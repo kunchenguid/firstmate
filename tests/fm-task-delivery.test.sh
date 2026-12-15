@@ -763,6 +763,8 @@ test_local_merge_uses_the_recorded_ship_branch() {
 EOF
   printf 'project=%s\nmode=local-only\nbranch=fix/%s\n' "$proj" "$id" > "$home/state/$id.meta"
   printf 'local_done_head=%s\n' "$fix" >> "$home/state/$id.meta"
+  printf '%s\n' "${FM_TEST_AUTHOR_META[@]}" >> "$home/state/$id.meta"
+  fm_test_review_file "$home" "local:$id" "$fix" >/dev/null || fail "could not write the local review file"
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$MERGE_LOCAL" "$id") \
     || fail "local merge did not use the branch recorded at task intake: $out"
   [ "$(git -C "$proj" rev-parse HEAD)" = "$fix" ] \

@@ -145,9 +145,39 @@ SH
   : > "$home/gh-axi.log"
 }
 
+# Every merge needs an exact-head non-author review file
+# (bin/fm-review-file-lib.sh). Give each task record of a state directory an
+# approving one: a local-only task at its done head, a task with a pull request
+# at the head the fake forge reports. A record that names no author harness
+# gets the default test author first.
+seed_reviews() {  # <home> [state-dir]
+  local home=$1 state=${2:-$1/state} meta id head pr
+  for meta in "$state"/*.meta; do
+    [ -f "$meta" ] || continue
+    id=${meta##*/}
+    id=${id%.meta}
+    grep -q '^harness=' "$meta" || printf '%s\n' "${FM_TEST_AUTHOR_META[@]}" >> "$meta"
+    head=$(sed -n 's/^local_done_head=//p' "$meta" | tail -n 1)
+    if [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+      fm_test_review_file "$home" "local:$id" "$head" "--meta=$meta" >/dev/null || return 1
+    fi
+    pr=$(sed -n 's/^pr=//p' "$meta" | tail -n 1)
+    if [ -n "$pr" ]; then
+      fm_test_review_file "$home" "$pr" 1111111111111111111111111111111111111111 "--meta=$meta" \
+        >/dev/null || return 1
+    fi
+  done
+}
+
 run_pr_merge() {  # <home> <id> <url>
   local home=$1
   shift
+  seed_reviews "$home" || return 1
+  # The pull request named here may not be in the task record yet.
+  if [ -f "$home/state/${1:-}.meta" ] && [ -n "${2:-}" ]; then
+    fm_test_review_file "$home" "$2" 1111111111111111111111111111111111111111 \
+      "--meta=$home/state/$1.meta" >/dev/null || return 1
+  fi
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_CONFIG_OVERRIDE="$home/config" FM_TEST_GH_LOG="$home/gh.log" \
@@ -2918,6 +2948,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   show=$(tasks_in "$home" show "$local_id" --full) || fail "the released local merge disappeared"
   assert_not_contains "$show" "hold_kind: captain" \
     "local merge approval retained its captain hold kind"
+  seed_reviews "$home" || fail "could not write the local review file"
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-merge-local.sh" "$local_id" \
     > "$home/local-merge.out" 2> "$home/local-merge.err" \
@@ -3553,6 +3584,7 @@ test_local_merge_entrypoint_refuses_a_captain_held_task() {
   printf 'local_done_head=%s\n' "$(git -C "$local_wt" rev-parse HEAD)" >> "$home/state/$local_id.meta"
   run_captain "$home" hold "$local_id" --reason "captain local merge approval pending" \
     >/dev/null || fail "could not hold the local entrypoint fixture"
+  seed_reviews "$home" || fail "could not write the local review file"
   before=$(git -C "$local_repo" rev-parse main)
 
   # Without the entrypoint guard, this run fast-forwards main while the task
@@ -3622,6 +3654,7 @@ test_local_merge_entrypoint_separates_an_unreadable_record_from_an_absent_one() 
     "project=$repo" "harness=codex" "kind=ship" "mode=local-only" \
     "spawn_gen=fixture-$id"
   printf 'local_done_head=%s\n' "$(git -C "$wt" rev-parse HEAD)" >> "$home/state/$id.meta"
+  seed_reviews "$home" || fail "could not write the local review file"
   before=$(git -C "$repo" rev-parse main)
 
   # Unreadable authority record: refuse, and leave the default branch where it was.
@@ -3642,6 +3675,7 @@ test_local_merge_entrypoint_separates_an_unreadable_record_from_an_absent_one() 
 
   # No backlog at all: nothing can be held, so the landing proceeds.
   rm "$home/data/backlog.md"
+  seed_reviews "$home" || fail "could not write the local review file"
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-merge-local.sh" "$id" \
@@ -3825,6 +3859,7 @@ test_merge_entrypoints_refuse_a_reused_task_incarnation() {
     "kind=ship" "mode=local-only" "spawn_gen=original-$local_id"
   printf 'local_done_head=%s\n' "$(git -C "$local_old_wt" rev-parse HEAD)" >> "$local_home/state/$local_id.meta"
   printf 'done: local merge ready\n' > "$local_home/state/$local_id.status"
+  seed_reviews "$local_home" || fail "could not write the local review file"
 
   local_teardown_ready="$local_home/reuse-teardown-ready"
   local_teardown_release="$local_home/reuse-teardown-release"
@@ -4009,6 +4044,7 @@ SH
     "spawn_gen=fixture-$local_id"
   printf 'local_done_head=%s\n' "$(git -C "$local_wt" rev-parse HEAD)" >> "$local_home/state/$local_id.meta"
   printf 'done: local merge ready\n' > "$local_home/state/$local_id.status"
+  seed_reviews "$local_home" || fail "could not write the local review file"
   run_captain "$local_home" hold "$local_id" \
     --reason "captain local merge approval pending" >/dev/null \
     || fail "could not hold the local teardown-race fixture"

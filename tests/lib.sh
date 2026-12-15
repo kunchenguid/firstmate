@@ -1000,6 +1000,65 @@ fm_write_meta() {
   done
 }
 
+# fm_test_review_file <home> <target> <head> [key=value | -key ...]: write the
+# exact-head non-author review file bin/fm-review-file-lib.sh reads before a
+# merge of <target> (a pull request URL or local:<task-id>) at <head>, and echo
+# its path. The defaults are an approving codex review of a task whose record
+# holds the lines FM_TEST_AUTHOR_META lists. --meta=<file> first takes the
+# author from that task record instead. key=value replaces or adds a key;
+# -key drops it.
+# shellcheck disable=SC2034 # The suites that source this file write it into task records.
+FM_TEST_AUTHOR_META=(harness=claude model=claude-test-author)
+fm_test_review_file() {
+  local home=$1 target=$2 head=$3 path kv key i found author_tool=claude author_model=claude-test-author
+  local author_seat=claude:default seat=codex:default tool=codex model=gpt-test-reviewer author
+  shift 3
+  path=$(FM_HOME="$home" bash -c '. "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" && fm_review_file_path "$2" "$3"' \
+    _ "$ROOT" "$target" "$head") || return 1
+  case "${1:-}" in
+    --meta=*)
+      author=$(bash -c '. "$1/bin/fm-review-file-lib.sh" && fm_review_file_author "$2" &&
+        printf "%s\n%s\n%s\n" "$FM_REVIEW_FILE_AUTHOR_TOOL" "$FM_REVIEW_FILE_AUTHOR_MODEL" "$FM_REVIEW_FILE_AUTHOR_SEAT"' \
+        _ "$ROOT" "${1#--meta=}") || return 1
+      author_tool=$(sed -n 1p <<< "$author")
+      [ -z "$(sed -n 2p <<< "$author")" ] || author_model=$(sed -n 2p <<< "$author")
+      author_seat=$(sed -n 3p <<< "$author")
+      [ "$author_seat" != "$seat" ] || seat=codex:reviewer
+      # A task record without a model needs a reviewer on another tool.
+      if [ "$author_tool" = "$tool" ]; then
+        tool=droid model=glm-test-reviewer seat=droid:default
+      fi
+      shift
+      ;;
+  esac
+  local -a lines=(format=fm-review-file-v1 "target=$target" "head=$head" "tool=$tool" "model=$model"
+    "seat=$seat" "author_tool=$author_tool" "author_model=$author_model" "author_seat=$author_seat" verdict=APPROVE)
+  for kv in "$@"; do
+    case "$kv" in
+      -*)
+        key=${kv#-}
+        for i in "${!lines[@]}"; do
+          [ "${lines[$i]%%=*}" != "$key" ] || unset 'lines[i]'
+        done
+        ;;
+      *)
+        key=${kv%%=*}
+        found=false
+        for i in "${!lines[@]}"; do
+          if [ "${lines[$i]%%=*}" = "$key" ]; then
+            lines[i]=$kv
+            found=true
+          fi
+        done
+        [ "$found" = true ] || lines+=("$kv")
+        ;;
+    esac
+  done
+  mkdir -p "${path%/*}" || return 1
+  printf '%s\n' "${lines[@]}" > "$path" || return 1
+  printf '%s\n' "$path"
+}
+
 # fm_write_secondmate_meta <file> <home> [window] [projects] [harness]: write the
 # standard kind=secondmate meta block used across the secondmate suites. Window
 # defaults to firstmate:fm-<id>, projects defaults to alpha, and harness defaults

@@ -49,7 +49,9 @@
 #                   repository, or no approved two-model review exists at
 #                   --head (bin/fm-merge-review.sh owns that verdict). In front
 #                   of the merge command the review must also name the merge
-#                   base of the diff that was checked.
+#                   base of the diff that was checked. The head also needs
+#                   an exact-head non-author review file
+#                   (bin/fm-review-file-lib.sh owns the rule).
 #   task            the task has no record in this home, or its away-posture
 #                   record cannot be read.
 #   forge-read      the pull request, its file list, or a branch could not be
@@ -204,6 +206,8 @@ SL_GRACE=120
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-review-file-lib.sh
+. "$SCRIPT_DIR/fm-review-file-lib.sh"
 
 # The merge gates: the entry points that decide a merge, every library one of
 # them loads directly or through another library, and the poll script the pull
@@ -219,6 +223,7 @@ bin/fm-merge-gate-preconditions.sh
 bin/fm-merge-local.sh
 bin/fm-merge-review.sh
 bin/fm-review-diff.sh
+bin/fm-review-file-lib.sh
 bin/fm-captain-hold.sh
 bin/fm-afk-contract.sh
 bin/fm-backlog-transition-lib.sh
@@ -462,6 +467,8 @@ require_review_evidence() {
       refuse evidence "the merge review did not report an approval at head $HEAD$scope"
       ;;
   esac
+  fm_review_file_check "$URL" "$HEAD" "$META" \
+    || refuse evidence "$FM_REVIEW_FILE_REFUSAL"
 }
 
 sl_branch_name_valid() {  # <name>

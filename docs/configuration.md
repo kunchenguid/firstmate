@@ -1455,6 +1455,7 @@ council-config=<absolute path to the roster>
 `bin/fm-merge-review.sh` owns the verdict rule, the review rounds and the findings that carry across them, the tie-break, the converging review (`ak=`), the receipt and ledger format under `data/merge-review/`, the model identity evidence, and the limits of a local receipt.
 The `ship-landing` skill owns when a supervisor dispatches the review worker.
 This file holds only merges that go through `bin/fm-pr-merge.sh` for a repository a `require` line names; a merge made any other way, or in an unlisted repository, is not checked.
+Separately, every merge path needs an exact-head non-author review file whether or not this file names the repository, and an approved review here never stands in for that file ([`bin/fm-review-file-lib.sh`](../bin/fm-review-file-lib.sh) owns that rule and its review file).
 The file is a home-local setting and is not inherited by secondmate homes.
 
 ## Self-landing (config/self-land)

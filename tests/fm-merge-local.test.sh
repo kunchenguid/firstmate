@@ -27,6 +27,8 @@ make_case() {
   X=$(git -C "$WT" rev-parse HEAD)
   printf 'kind=ship\nmode=local-only\nbranch=fm/local-task\nproject=%s\nworktree=%s\nspawn_gen=fixture-1\n' \
     "$PROJ" "$WT" > "$META"
+  printf '%s\n' "${FM_TEST_AUTHOR_META[@]}" >> "$META"
+  fm_test_review_file "$HOME_DIR" local:local-task "$X" >/dev/null || fail 'the review file was not written'
 }
 
 record_done() {
@@ -64,6 +66,43 @@ test_branch_advance_does_not_change_approval() {
   [ "$(cat "$PROJ/approved.txt")" = 'approved X' ] || fail 'landing did not update the checkout'
   [ -z "$(git -C "$PROJ" status --porcelain)" ] || fail 'landing left a dirty checkout'
   pass 'branch advance refuses, and restoring the reported X lands exactly X'
+}
+
+# No local landing without an exact-head non-author review file of the done
+# head, saved before the landing.
+test_landing_needs_an_exact_head_non_author_review() {
+  local out rc review
+  make_case review-missing
+  record_done || fail 'review fixture done was not accepted'
+  review=$(fm_test_review_file "$HOME_DIR" local:local-task "$X")
+  rm -f "$review"
+  rc=0; out=$(land 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "landing with no review file succeeded: $out"
+  assert_contains "$out" 'no exact-head non-author review file exists' 'review-missing: the refusal did not name the review file'
+  assert_refused
+
+  fm_test_review_file "$HOME_DIR" local:local-task "$X" "head=$BASE" >/dev/null
+  rc=0; out=$(land 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "landing with an other-head review succeeded: $out"
+  assert_contains "$out" "not the merge's expected head $X" 'review-other-head: the refusal did not name the head'
+  assert_refused
+
+  fm_test_review_file "$HOME_DIR" local:local-task "$X" model=claude-test-author tool=claude seat=claude:second >/dev/null
+  rc=0; out=$(land 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "landing reviewed by the author model succeeded: $out"
+  assert_contains "$out" "is the author's model" 'review-same-model: the refusal did not name the model'
+  assert_refused
+
+  fm_test_review_file "$HOME_DIR" local:local-task "$X" model=claude-other tool=claude seat=claude:default >/dev/null
+  rc=0; out=$(land 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "landing reviewed from the author seat succeeded: $out"
+  assert_contains "$out" "is the author's seat" 'review-same-seat: the refusal did not name the seat'
+  assert_refused
+
+  fm_test_review_file "$HOME_DIR" local:local-task "$X" >/dev/null
+  land >/dev/null 2>&1 || fail 'the reviewed head did not land'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'the reviewed landing did not use X'
+  pass 'a local landing refuses a missing, other-head, author-model, or author-seat review and lands a non-author one'
 }
 
 test_missing_and_malformed_head_refuse() {
@@ -208,6 +247,9 @@ test_two_tasks_cannot_undo_a_same_tree_landing() {
   git -C "$PROJ" update-ref refs/heads/fm/other-task "$other"
   printf 'kind=ship\nmode=local-only\nbranch=fm/other-task\nproject=%s\nspawn_gen=fixture-2\nlocal_done_head=%s\n' \
     "$PROJ" "$other" > "$HOME_DIR/state/other-task.meta"
+  printf '%s\n' "${FM_TEST_AUTHOR_META[@]}" >> "$HOME_DIR/state/other-task.meta"
+  fm_test_review_file "$HOME_DIR" local:other-task "$other" >/dev/null || fail 'the other review file was not written'
+
   [ "$other" != "$X" ] || fail 'same-tree commits were not distinct'
   [ "$(git -C "$PROJ" rev-parse "$other^{tree}")" = "$(git -C "$PROJ" rev-parse "$X^{tree}")" ] \
     || fail 'the two approved commits have different trees'
@@ -309,6 +351,7 @@ SH
 }
 
 fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
+  test_landing_needs_an_exact_head_non_author_review \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks

@@ -2083,7 +2083,8 @@ card_case() {  # <name>: isolated caller state, Git worktree, fake Orca
   mkdir -p "$CARD_HOME/config" "$CARD_HOME/data/$CARD_ID" "$CARD_STATE"
   fm_git_worktree "$CARD_PROJ" "$CARD_WT" "fm/$CARD_ID"
   fm_write_meta "$CARD_STATE/$CARD_ID.meta" "project=$CARD_PROJ" "worktree=$CARD_WT" \
-    "branch=fm/$CARD_ID" "kind=ship" "mode=local-only" "backend=orca" "orca_worktree_id=card-id"
+    "branch=fm/$CARD_ID" "kind=ship" "mode=local-only" "backend=orca" "orca_worktree_id=card-id" \
+    "${FM_TEST_AUTHOR_META[@]}"
   CARD_ROOT=$(neutral_fm_root "$CASE_DIR/neutral")
   fm_fake_exit0 "$FB" no-mistakes
   printf '#!/usr/bin/env bash\nexit 1\n' > "$FB/gh"
@@ -2109,6 +2110,8 @@ card_site() {  # <pr|merge|local> [extra environment assignments]
     local)
       git -C "$CARD_WT" -c user.name=Tests -c user.email=tests@example.invalid commit --allow-empty -qm local-landing
       printf 'local_done_head=%s\n' "$(git -C "$CARD_WT" rev-parse HEAD)" >> "$CARD_STATE/$CARD_ID.meta"
+      fm_test_review_file "$CARD_HOME" "local:$CARD_ID" "$(git -C "$CARD_WT" rev-parse HEAD)" >/dev/null \
+        || fail 'the local review file was not written'
       card_env env "$@" "$ROOT/bin/fm-merge-local.sh" "$CARD_ID" ;;
   esac
 }

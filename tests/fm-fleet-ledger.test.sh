@@ -101,6 +101,8 @@ run_lifecycle() {
     commit -qm 'landed'
   LANDED_HEAD=$(git -C "$WT_DIR" rev-parse HEAD)
   printf 'local_done_head=%s\n' "$LANDED_HEAD" >> "$HOME_DIR/state/$TASK.meta"
+  fm_test_review_file "$HOME_DIR" "local:$TASK" "$LANDED_HEAD" "--meta=$HOME_DIR/state/$TASK.meta" >/dev/null \
+    || fail 'the review file was not written'
   out=$(in_home "$ROOT/bin/fm-merge-local.sh" "$TASK" 2>&1) || fail "local merge failed: $out"
   out=$(in_home "$ROOT/bin/fm-teardown.sh" "$TASK" 2>&1) || fail "teardown failed: $out"
 }

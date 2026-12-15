@@ -20,6 +20,9 @@
 # docs/captain-hold-lifecycle.md owns the accepted merge-to-cleanup residual.
 # A per-checkout lock in the project's Git directory serializes different
 # tasks across the checks, checkout update, ref transaction, and rollback.
+# The landing also needs an exact-head non-author review file for that head;
+# bin/fm-review-file-lib.sh owns the rule, and a missing, other-head, or
+# same-author review refuses before the fast-forward.
 # tests/fm-merge-local.test.sh covers pinned-head landing and race refusals.
 # Usage: fm-merge-local.sh <task-id>
 set -eu
@@ -34,6 +37,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-review-file-lib.sh
+. "$SCRIPT_DIR/fm-review-file-lib.sh"
 if [ "$#" -ne 1 ] || ! fm_pr_task_id_valid "$1"; then
   echo "error: invalid local merge request" >&2
   exit 2
@@ -103,6 +108,13 @@ MERGE_HEAD=$(fm_dod_local_done_head "$META") || {
 PROJ=$(grep '^project=' "$META" | cut -d= -f2-)
 MODE=$(grep '^mode=' "$META" | cut -d= -f2- || true)
 [ "$MODE" = local-only ] || { echo "error: task $ID is mode=$MODE, not local-only; merge PR tasks with bin/fm-pr-merge.sh <id> <PR url> after approval" >&2; exit 1; }
+# The landed head needs its exact-head non-author review file
+# (bin/fm-review-file-lib.sh owns the rule and the local:<task-id> path).
+if ! fm_review_file_check "local:$ID" "$MERGE_HEAD" "$META"; then
+  echo "error: refusing to land task $ID at $MERGE_HEAD: $FM_REVIEW_FILE_REFUSAL" >&2
+  exit 1
+fi
+echo "verified: exact-head non-author review: $FM_REVIEW_FILE_PROOF" >&2
 
 default_branch() {
   local ref branch
