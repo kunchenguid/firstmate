@@ -24,6 +24,13 @@ An explicit setting always wins; see "Runtime auto-detection" below for when hc 
 The core a task lands on is the one `HC_SESSION` names when the task is spawned, or hc's `default` session when it is unset.
 The Herdr app shows the terminals of the session it bound at launch, `default` unless the app was started with a different `HC_SESSION`.
 
+### Opt-in primary startup after boot
+
+Follow the [shared Linux primary boot service setup](herdr-backend.md#opt-in-primary-startup-after-boot).
+For hc, the session argument selects the core and overrides any inherited `HC_SESSION`.
+The launcher checks the core protocol before starting the private launcher as the program in a new terminal.
+It records the terminal address as `terminal` in the boot attempt file.
+
 ### Keep task terminals across a restart
 
 Set `FM_HC_KEEP_TASKS=1` in the environment that runs `bin/fm-spawn.sh` to keep new hc task terminals.
