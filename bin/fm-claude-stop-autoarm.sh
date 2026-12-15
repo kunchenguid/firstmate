@@ -292,15 +292,16 @@ fi
 need_supervision() {
   fm_supervision_needed "$STATE" "$GRACE"
 }
-need_supervision || exit 0
 
 # After the arm: main is needed while supervision is, or when the host handed
 # back captain outcomes (header "Supervision host").
 need_main() {
   need_supervision && return 0
+  [ "$SESSION_START" -eq 1 ] && [ -s "$STATE/.wake-queue" ] && return 0
   [ "${HOST_MODE:-0}" -eq 1 ] && [ -n "${OUT:-}" ] \
     && grep -q '^supervision-host: branch-outcome:' "$OUT" 2>/dev/null
 }
+need_main || exit 0
 
 # --- stale session-lock recovery ---------------------------------------------
 # Delegate the claim to fm-lock.sh so its live-owner refusal and write semantics

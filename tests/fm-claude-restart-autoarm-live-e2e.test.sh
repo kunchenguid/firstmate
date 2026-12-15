@@ -12,8 +12,9 @@
 #      the rewake as an unprompted turn, whose own Stop then arms again.
 # Without the session-open mark, step 3 defers to the orphan and step 4 never
 # reaches the session. The project and FM_HOME are isolated; Claude keeps its
-# existing managed authentication and one trusted temporary folder. A few
-# Haiku turns are submitted, and the model's tools are denied.
+# existing managed authentication. This opt-in guard grants Claude folder trust
+# to its temporary folder in the selected Claude profile; the trust entry stays
+# after cleanup. A few Haiku turns are submitted, and the model's tools are denied.
 # shellcheck disable=SC2016 # the model, not this test shell, reads the prompt text
 set -u
 

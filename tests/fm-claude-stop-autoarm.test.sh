@@ -1940,6 +1940,53 @@ SH
   pass "auto-arm: only resume with a queued unacknowledged downtime close restarts the watcher"
 }
 
+test_resume_delivers_retired_when_result() {
+  local dir mode retirement entry out status queued
+  for mode in plain host; do
+    for retirement in before during; do
+      dir=$(make_primary_dir "$TMP_ROOT/resume-retired-when-$mode-$retirement")
+      mkdir -p "$dir/state/procevent"
+      : > "$dir/state/procevent/when-fixture.source"
+      FM_HOME="$dir" bash -c '. "$1"; fm_wake_append check procevent:when-fixture:1 "check: when fixture fired"' _ "$ROOT/bin/fm-wake-lib.sh" \
+        || fail "could not queue the terminal when result"
+      queued=$(cat "$dir/state/.wake-queue")
+      entry=fm-watch-arm.sh
+      if [ "$mode" = host ]; then
+        rm -f "$dir/config/supervision-host-off"
+        entry=fm-supervision-host.sh
+      fi
+      cat > "$dir/bin/$entry" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${FM_WATCH_PREDECESSOR_ARM_PID:-}" ]; then
+  printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+  exit 0
+fi
+rm -f "$FM_HOME/state/procevent/when-fixture.source"
+printf 'pending:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
+awk -F '\t' '{ print $5 }' "$FM_HOME/state/.wake-queue"
+SH
+      chmod +x "$dir/bin/$entry"
+      if [ "$retirement" = before ]; then
+        rm -f "$dir/state/procevent/when-fixture.source"
+        out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+        expect_code 0 "$status" "ordinary Stop must retain its idle-home behavior: $out"
+        [ ! -e "$dir/state/.claude-autoarm-epoch" ] || fail "ordinary Stop claimed an idle home"
+      fi
+      out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+        printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+        "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null
+      ' 2>&1); status=$?
+      expect_code 2 "$status" "$mode resume must deliver a queued when result retired $retirement arming: $out"
+      assert_contains "$out" "check: when fixture fired" "resume must deliver the terminal result"
+      [ "$(epoch_outcome "$dir")" = rewake ] || fail "resume did not commit its rewake"
+      [ "$queued" = "$(cat "$dir/state/.wake-queue")" ] || fail "resume consumed the result before handling"
+      FM_HOME="$dir" bash -c '. "$1"; fm_supervision_needed "$FM_HOME/state"' _ "$ROOT/bin/fm-supervision-lib.sh" \
+        && fail "the retired source must leave no monitoring demand"
+    done
+  done
+  pass "auto-arm: resume delivers retired when results through plain and host paths without monitoring demand"
+}
+
 test_replaced_mark_invalidates_every_owned_operation() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/replaced-mark-operations")
@@ -2746,6 +2793,7 @@ test_restart_in_place_supersedes_the_pre_restart_claim
 test_resume_waits_for_a_contended_ledger
 test_routine_turn_end_does_not_wait_for_the_ledger
 test_resume_restarts_only_an_unacknowledged_queued_close
+test_resume_delivers_retired_when_result
 test_replaced_mark_invalidates_every_owned_operation
 test_resume_registration_marks_only_eligible_claude
 test_delayed_pre_restart_claim_cannot_adopt_new_mark
