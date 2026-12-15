@@ -1186,6 +1186,57 @@ SH
   pass "T3 stale watcher: harness=$harness status=$session turn=${turn:-fresh} -> $expected"
 }
 
+test_t3_native_busy_exit_probe() {
+  local session state hash out reads _ thread=thread-live key
+  key=$(window_key "$thread")
+  for session in running failed; do
+    t3_case "exit-probe-$session" "$session"
+    state="$CASE_DIR/state"; out="$CASE_DIR/watch.out"
+    mkdir -p "$state" "$CASE_DIR/data"
+    fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" \
+      "t3_thread_id=$thread" "harness=codex" "kind=ship" "spawn_gen=1"
+    printf 'paused: waiting on an external dependency\n' > "$state/worker.status"
+    bash -c '. "$1/bin/fm-wake-lib.sh"; fm_wake_status_mark_current "$2" "$2/worker.status"' _ "$ROOT" "$state" \
+      || fail "could not mark the existing pause as seen"
+    printf '{}\n' > "$state/home-summary.json"
+    hash=$(t3_run 'fm_backend_capture t3code "$1" 40' "$thread") || fail "could not seed the unchanged capture"
+    printf '%s' "$hash" | { if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi; } \
+      > "$state/.hash-$key"
+    : > "$LOG"
+    FM_HOME="$CASE_DIR" FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$state" \
+      FM_DATA_OVERRIDE="$CASE_DIR/data" FM_WATCH_HANDLING_SUCCESSOR=1 \
+      FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_BUSY_TURN_MAX_SECS=999999 \
+      "$ROOT/bin/fm-watch.sh" > "$out" 2>&1 &
+    WATCH_PID=$!
+    for _ in $(seq 1 150); do
+      kill -0 "$WATCH_PID" 2>/dev/null || break
+      if [ "$session" = running ] && grep -Fq '"tool":"t3_thread_wait"' "$LOG"; then break; fi
+      sleep 0.1
+    done
+    if [ "$session" = running ]; then
+      kill -0 "$WATCH_PID" 2>/dev/null || fail "a busy thread woke firstmate: $(cat "$out")"
+      reads=$(node -e '
+const log = require("fs").readFileSync(process.argv[1], "utf8");
+const calls = log.split("\n").slice(0, -1).map((line) => JSON.parse(line));
+const capture = calls.findIndex((r) => r.tool === "t3_thread_read" && r.arguments.view === "activity");
+const wait = calls.findIndex((r) => r.tool === "t3_thread_wait");
+if (capture < 0 || wait <= capture) process.exit(1);
+process.stdout.write(String(calls.slice(capture + 1, wait).filter((r) => r.tool === "t3_thread_read").length));
+' "$LOG") || fail "watcher did not complete the stable busy poll: $(cat "$out")"
+      [ "$reads" = 2 ] || fail "expected one busy read and one read for the event wait, got $reads after capture"
+      assert_absent "$state/.wake-queue" "a busy thread must not queue a wake"
+      kill "$WATCH_PID" 2>/dev/null || true
+    else
+      kill -0 "$WATCH_PID" 2>/dev/null && fail "a failed thread under a declared wait did not wake firstmate"
+      assert_contains "$(cat "$out")" 'agent dead' "a failed thread must be reported dead"
+      assert_contains "$(cat "$out")" 'under a declared wait' "the direct exit probe must still run after an unknown busy verdict"
+    fi
+    wait "$WATCH_PID" 2>/dev/null || true
+    WATCH_PID=
+  done
+  pass "T3 watcher reuses native busy liveness and still reports genuine exits"
+}
+
 test_control_lib_tables() {
   bash -c '. "$0/bin/fm-control-lib.sh"; fm_control_backend_supports_key t3code Escape && fm_control_backend_supports_key t3code Enter && fm_control_backend_supports_key t3code C-c && ! fm_control_backend_supports_key t3code C-u && fm_control_backend_state_verified t3code' "$ROOT" \
     || fail "control-lib must accept Enter/Escape/C-c, refuse C-u, and treat t3code as state-verified"
@@ -2740,6 +2791,7 @@ test_reported_unknown_stall_is_not_escalated_again_when_idle
 test_t3_stale_watcher failed dead codex fresh
 test_unreadable_thread_defers_like_busy
 test_stale_classifier_resolves_t3_thread
+test_t3_native_busy_exit_probe
 test_t3_stale_watcher running absorb
 test_t3_stale_watcher running absorb claude
 test_t3_stale_watcher waiting absorb
