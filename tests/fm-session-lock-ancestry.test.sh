@@ -294,8 +294,10 @@ SH
 # the helper on the shared background service (860) instead, whose own parent is
 # the TUI that first started it (870). The helper is installed under an
 # opencode/bin tree, and FM_TEST_OC_SHAPE picks how each platform reports it:
-# Linux the kernel exec name in comm, macOS the install path. Pid 880 is an
-# ordinary OpenCode session whose argv is FM_TEST_OC_PROMPT_ARGS.
+# Linux the kernel exec name in comm, macOS the install path. FM_TEST_OC_SPACED=1
+# installs OpenCode itself under a path with a space, which ps joins into its
+# argv indistinguishably from argument separators. Pid 880 is an ordinary
+# OpenCode session whose argv is FM_TEST_OC_PROMPT_ARGS.
 OC2_PTY_PATH=/home/u/.cache/opencode/bin/opencode-pty/0.5.2-bc9cb0fa0ebb4e56/opencode-pty
 write_opencode2_ps() {  # <fakebin>
   cat > "$1/ps" <<'SH'
@@ -310,9 +312,13 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "${FM_TEST_OC_SHAPE:-linux}" in
-  macos) home=/Users/u oc_comm=/Users/u/.opencode/bin/opencode ;;
-  *) home=/home/u oc_comm=opencode ;;
+  macos) home=/Users/u ;;
+  *) home=/home/u ;;
 esac
+oc_path=$home/.opencode/bin/opencode
+[ "${FM_TEST_OC_SPACED:-0}" != 1 ] || oc_path='/opt/My Apps/opencode'
+oc_comm=opencode
+[ "${FM_TEST_OC_SHAPE:-linux}" != macos ] || oc_comm=$oc_path
 pty_path=$home/.cache/opencode/bin/opencode-pty/0.5.2-bc9cb0fa0ebb4e56/opencode-pty
 pty_comm=opencode-pty
 [ "${FM_TEST_OC_SHAPE:-linux}" != macos ] || pty_comm=$pty_path
@@ -327,7 +333,7 @@ case "$pid:$field" in
   840:ppid=) printf '%s\n' 850 ;;
   850:args=) printf '%s\n' 'opencode --standalone --auto' ;;
   850:ppid=|870:ppid=) printf '%s\n' 1 ;;
-  860:args=) printf '%s\n' "$home/.opencode/bin/opencode serve --service" ;;
+  860:args=) printf '%s\n' "$oc_path serve --service" ;;
   860:ppid=) printf '%s\n' 870 ;;
   870:args=) printf '%s\n' opencode ;;
   880:comm=) printf '%s\n' "$oc_comm" ;;
@@ -385,27 +391,35 @@ test_opencode2_pty_helper_is_never_the_session() {
 }
 
 test_opencode2_shared_service_is_never_a_session() {
-  local dir fakebin shape pid got
+  local dir fakebin shape spaced pid got
   dir="$TMP_ROOT/opencode2-shared-service"
   fakebin=$(fm_fakebin "$dir")
   write_opencode2_ps "$fakebin"
-  for shape in linux macos; do
-    # The TUI above the service is a live harness, so a walk that climbed past
-    # the service would elect another session's TUI.
-    FM_TEST_OC_SHAPE="$shape" lib_eval "$fakebin" 'fm_harness_pid_alive 870' \
-      || fail "$shape: the fixture TUI above the service is not a harness, so the walk check proves nothing"
-    if got=$(FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_HOST=service lib_eval "$fakebin" 'fm_harness_ancestry_pids'); then
-      fail "$shape: a tool shell under the shared service resolved a session: $got"
-    fi
-    FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_HOST=service lib_eval "$fakebin" \
-      'fm_harness_ancestry_pids >/dev/null; [ "$FM_HARNESS_ANCESTRY_SHARED_SERVICE" = 1 ]' \
-      || fail "$shape: the walk did not report that it stopped at the shared service"
-    for pid in 860 830; do
-      if FM_TEST_OC_SHAPE="$shape" lib_eval "$fakebin" "fm_session_lock_pid_blocks_reclaim $pid"; then
-        fail "$shape: a lock left by a session under the shared service (pid $pid) still blocks reclaim"
+  for spaced in 0 1; do
+    for shape in linux macos; do
+      export FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_SPACED="$spaced"
+      # The service is OpenCode-named in either install, so the name rules
+      # alone would accept it; only the service's own argv shape refuses it.
+      lib_eval "$fakebin" 'fm_harness_pid_alive 860' \
+        && fail "$shape spaced=$spaced: the shared service still reads as a session"
+      # The TUI above the service is a live harness, so a walk that climbed past
+      # the service would elect another session's TUI.
+      lib_eval "$fakebin" 'fm_harness_pid_alive 870' \
+        || fail "$shape spaced=$spaced: the fixture TUI above the service is not a harness, so the walk check proves nothing"
+      if got=$(FM_TEST_OC_HOST=service lib_eval "$fakebin" 'fm_harness_ancestry_pids'); then
+        fail "$shape spaced=$spaced: a tool shell under the shared service resolved a session: $got"
       fi
+      FM_TEST_OC_HOST=service lib_eval "$fakebin" \
+        'fm_harness_ancestry_pids >/dev/null; [ "$FM_HARNESS_ANCESTRY_SHARED_SERVICE" = 1 ]' \
+        || fail "$shape spaced=$spaced: the walk did not report that it stopped at the shared service"
+      for pid in 860 830; do
+        if lib_eval "$fakebin" "fm_session_lock_pid_blocks_reclaim $pid"; then
+          fail "$shape spaced=$spaced: a lock left by a session under the shared service (pid $pid) still blocks reclaim"
+        fi
+      done
     done
   done
+  unset FM_TEST_OC_SHAPE FM_TEST_OC_SPACED
   # Only a `serve ... --service` argv is the shared service; the private server
   # and a plain serve stay sessions.
   lib_eval "$fakebin" "fm_harness_process_matches opencode 'opencode serve --stdio --port 0'" \
@@ -425,7 +439,7 @@ test_opencode2_shared_service_is_never_a_session() {
 # ps joins argv with spaces, so a session whose prompt mentions `serve` and
 # `--service` must keep its live lock rather than read as the service.
 test_opencode_prompt_naming_the_shared_service_keeps_its_lock() {
-  local dir fakebin shape args
+  local dir fakebin shape args spaced
   dir="$TMP_ROOT/opencode-prompt-shared-service"
   fakebin=$(fm_fakebin "$dir")
   mkdir -p "$dir/state"
@@ -435,14 +449,21 @@ test_opencode_prompt_naming_the_shared_service_keeps_its_lock() {
     "opencode --prompt serve --service" \
     "opencode -p serve --service" \
     "opencode run serve --service" \
-    "opencode --standalone --prompt opencode serve --service"; do
+    "opencode --standalone --prompt opencode serve --service" \
+    "/opt/My Apps/opencode --prompt serve --service" \
+    "/opt/My Apps/opencode --prompt /opt/My Apps/opencode serve --service" \
+    "/usr/bin/env --prompt /opt/opencode serve --service"; do
     for shape in linux macos; do
-      FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_PROMPT_ARGS="$args" lib_eval "$fakebin" 'fm_harness_pid_alive 880' \
+      # A session started from the spaced install reports that path in comm
+      # on macOS, like the spaced shared service does.
+      spaced=0
+      case "$args" in "/opt/My Apps/"*) spaced=1 ;; esac
+      FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_SPACED="$spaced" FM_TEST_OC_PROMPT_ARGS="$args" lib_eval "$fakebin" 'fm_harness_pid_alive 880' \
         || fail "$shape: the session '$args' was read as the shared service, not a live session"
-      FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_PROMPT_ARGS="$args" lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 880' \
+      FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_SPACED="$spaced" FM_TEST_OC_PROMPT_ARGS="$args" lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 880' \
         || fail "$shape: the live lock of the session '$args' became reclaimable"
       printf '880\n' > "$dir/state/.lock"
-      FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_PROMPT_ARGS="$args" lib_eval "$fakebin" "fm_session_lock_foreign_owner_live '$dir/state'" \
+      FM_TEST_OC_SHAPE="$shape" FM_TEST_OC_SPACED="$spaced" FM_TEST_OC_PROMPT_ARGS="$args" lib_eval "$fakebin" "fm_session_lock_foreign_owner_live '$dir/state'" \
         || fail "$shape: the lock of the live session '$args' did not read as another live session's"
     done
   done

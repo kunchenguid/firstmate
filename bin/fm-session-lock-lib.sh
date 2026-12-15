@@ -81,22 +81,43 @@ fm_harness_path_name() {  # <path>
 #     subcommand position may be preceded only by OpenCode's global logging
 #     flags, and `--service` must be a flag of `serve`, never a flag's value,
 #     so a session whose prompt merely mentions `serve` or `--service` stays a
-#     session.
+#     session. ps joins argv with spaces, so the subcommand is read after the
+#     whole executable path, which may itself contain spaces: the command name
+#     when it is that full path (macOS), otherwise an absolute path running up
+#     to its first word named like opencode, with no option word inside it.
 fm_opencode_pty_helper() {  # <comm> <args>
   local argv0=${2%% *}
   [ "${1##*/}" = opencode-pty ] || [ "${argv0##*/}" = opencode-pty ]
 }
 
 fm_opencode_shared_service() {  # <comm> <args>
-  local argv0=${2%% *} word in_serve=0 skip=0
+  local comm=$1 args=$2 exe_base='' word i n in_serve=0 skip=0
   local -a words=()
-  case "${1##*/}/${argv0##*/}" in
+  if [ "${comm#/}" != "$comm" ] && [ "${args#"$comm" }" != "$args" ]; then
+    exe_base=${comm##*/}
+    read -r -a words <<< "${args#"$comm" }"
+  else
+    read -r -a words <<< "$args"
+    n=${#words[@]}
+    [ "$n" -gt 0 ] || return 1
+    i=0
+    if [ "${words[0]#/}" != "${words[0]}" ]; then
+      while [ "$i" -lt "$n" ]; do
+        case "${words[i]}" in -*) i=0; break ;; esac
+        case "${words[i]##*/}" in *opencode*) break ;; esac
+        i=$((i + 1))
+      done
+      [ "$i" -lt "$n" ] || i=0
+    fi
+    exe_base=${words[i]##*/}
+    words=("${words[@]:i+1}")
+  fi
+  case "${comm##*/}/$exe_base" in
     *opencode*) ;;
     *) return 1 ;;
   esac
-  read -r -a words <<< "$2"
-  [ "${#words[@]}" -gt 1 ] || return 1
-  for word in "${words[@]:1}"; do
+  [ "${#words[@]}" -gt 0 ] || return 1
+  for word in "${words[@]}"; do
     if [ "$skip" -eq 1 ]; then
       skip=0
       continue
