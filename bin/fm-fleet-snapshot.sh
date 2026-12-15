@@ -794,7 +794,9 @@ prefetch_task_current_states() {
 # accepted delivery identity, never a URL from an arbitrary historical event.
 ship_awaiting_landing() (  # <meta> <id> <current-json>
   local meta=$1 id=$2 current=$3 head base project url detail branch rc=0
-  # shellcheck source=bin/fm-dod-lib.sh
+  # Lint this library as a separate root. Its lazy backend import can make
+  # ShellCheck attribute subshell assignments to the caller's FM_HOME and FM_ROOT.
+  # shellcheck source=/dev/null
   . "$SCRIPT_DIR/fm-dod-lib.sh"
   if [ "$(meta_value "$meta" mode)" = local-only ]; then
     # shellcheck source=bin/fm-tangle-lib.sh
