@@ -195,6 +195,10 @@ HOMES_FILE="$TMP_ROOT/homes"
 # Stop whatever a case left running, by the exact pids its home recorded.
 stop_home_processes() {  # <home>
   local home=$1 pid arms='' i=0
+  while IFS= read -r pid; do
+    kill -TERM "$pid" 2>/dev/null || true
+    kill -CONT "$pid" 2>/dev/null || true
+  done < <(cat "$home/orphan-pid" 2>/dev/null)
   pid=$(cut -f1 "$home/state/.supervision-handoff-owner" 2>/dev/null || true)
   [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
   if [ -f "$home/state/.supervision-host" ]; then
@@ -218,9 +222,6 @@ stop_home_processes() {  # <home>
       kill -TERM "$pid" 2>/dev/null || true
     fi
   done < <(cat "$home/claude-pids" 2>/dev/null)
-  while IFS= read -r pid; do
-    kill -TERM "$pid" 2>/dev/null || true
-  done < <(cat "$home/orphan-pid" 2>/dev/null)
 }
 suite_cleanup() {
   local home

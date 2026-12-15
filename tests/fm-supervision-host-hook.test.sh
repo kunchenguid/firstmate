@@ -742,6 +742,7 @@ test_acknowledgement_between_arms_leaves_a_verified_replacement() {
   owner=$(cut -f1 "$home/state/.supervision-handoff-owner")
   arm=$(cut -f1 "$home/state/.supervision-host-left")
   watcher=$(cat "$home/state/.watch.lock/pid")
+  printf '%s\n' "$owner" >> "$home/orphan-pid"
   kill -STOP "$owner"
   printf 'working [at=%s]: another event\n' "$(date +%s)" >> "$home/state/other.status"
   wait_until 250 bash -c '! kill -0 "$1" 2>/dev/null' _ "$watcher" || { kill -CONT "$owner"; fail "ack between arms: the arm's watcher did not close"; }
@@ -876,8 +877,7 @@ test_restart_takeover_keeps_a_queued_wake_on_the_default_host() {
       printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/old.out" 2> "$FM_HOME/old.err" &
       old=$!
       while [ ! -e "$FM_HOME/restart.go" ]; do sleep 0.1; done
-      printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start
-      printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/hook.out" 2> "$FM_HOME/hook.err"
+      printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start > "$FM_HOME/hook.out" 2> "$FM_HOME/hook.err"
       printf "%s\n" "$?" > "$FM_HOME/hook.rc"
       wait "$old"
       printf "%s\n" "$?" > "$FM_HOME/old.rc"
@@ -885,6 +885,7 @@ test_restart_takeover_keeps_a_queued_wake_on_the_default_host() {
   wait_until 150 watcher_live "$home" || fail "restart default: the original host never armed"
   old_host=$(awk -F '\t' '$1 == "host" {print $2; exit}' "$home/state/.supervision-host")
   old_watcher=$(cat "$home/state/.watch.lock/pid")
+  printf '%s\n' "$old_host" >> "$home/orphan-pid"
   kill -STOP "$old_host" || fail "restart default: could not pause the old host"
   FM_HOME="$home" bash -c '. "$1"; fm_wake_append check restart-default "check: restart-default queued before replacement"' _ "$ROOT/bin/fm-wake-lib.sh" \
     || fail "restart default: could not queue the wake"
@@ -898,10 +899,27 @@ test_restart_takeover_keeps_a_queued_wake_on_the_default_host() {
   expect_code 0 "$(cat "$home/old.rc")" "restart default: superseded hook must stay silent"
   assert_no_re 'firstmate watcher wake' "$home/old.err" "restart default: old hook emitted a duplicate wake"
   stop_home_processes "$home"
-  pass "host+hook: restart takeover replaces the default host and preserves a queued wake for main"
+  pass "host+hook: resume SessionStart replaces the default host and delivers a queued wake for main"
+}
+
+test_cleanup_reaps_a_paused_predecessor() {
+  local home pid
+  home=$(make_primary_home restart-cleanup)
+  bash -c 'trap "exit 0" TERM; printf ready > "$1/paused-ready"; while :; do sleep 0.1; done' _ "$home" &
+  pid=$!
+  printf '%s\n' "$pid" >> "$home/orphan-pid"
+  wait_until 100 test -s "$home/paused-ready" || fail "cleanup: predecessor did not start"
+  kill -STOP "$pid" || fail "cleanup: predecessor could not be paused"
+  wait_until 100 bash -c 'case "$(ps -o stat= -p "$1")" in *T*) exit 0 ;; *) exit 1 ;; esac' _ "$pid" \
+    || fail "cleanup: predecessor never stopped"
+  stop_home_processes "$home"
+  wait_until 100 bash -c '! kill -0 "$1" 2>/dev/null' _ "$pid" || fail "cleanup: paused predecessor survived teardown"
+  wait "$pid" || fail "cleanup: predecessor did not handle TERM"
+  pass "host+hook: teardown resumes and reaps a paused predecessor"
 }
 
 fm_test_run \
+  test_cleanup_reaps_a_paused_predecessor \
   test_restart_takeover_keeps_a_queued_wake_on_the_default_host \
   test_main_only_close_after_handled_turn_restores_inherited_handling \
   test_main_only_close_after_handled_turn_delivers_restore_failure \

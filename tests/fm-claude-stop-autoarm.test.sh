@@ -1768,11 +1768,10 @@ test_resumed_same_id_session_supersedes_the_orphan() {
 # The pre-restart image's async Stop hook survives as that pid's child, but the
 # new image never delivers its exit 2 (docs/verification/supervision.md). The
 # orphan still descends from the lock pid, so only the new image's SessionStart
-# can tell its first Stop that the open claim belongs to a replaced image. That
-# Stop must take the next generation, attach to the same cycle, and deliver the
+# takes the next generation itself, attaches to the same cycle, and delivers the
 # actionable close, while the orphan goes silent.
 test_restart_in_place_supersedes_the_pre_restart_claim() {
-  local dir image out status orphan_pid image_pid identity_before identity_after i
+  local dir image out orphan_pid image_pid identity_before identity_after i
   dir=$(make_primary_dir "$TMP_ROOT/restart-in-place-orphan")
   : > "$dir/state/task.meta"
   write_arm_fixture "$dir" gated-actionable
@@ -1793,18 +1792,15 @@ fi
 . "$FM_HOME/bin/fm-wake-lib.sh"
 fm_pid_identity "$$" > "$FM_HOME/state/identity-after"
 printf '%s\n' '{"session_id":"sess-restart","hook_event_name":"SessionStart","source":"resume"}' \
-  | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start > "$FM_HOME/state/sessionstart-out" 2>&1
-printf '%s\n' "$?" > "$FM_HOME/state/sessionstart-rc"
-printf '%s\n' '{"session_id":"sess-restart","hook_event_name":"Stop","stop_hook_active":false}' \
-  | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/replacement-out" 2>&1 &
-stop_pid=$!
+  | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start > "$FM_HOME/state/replacement-out" 2>&1 &
+resume_pid=$!
 for _ in $(seq 1 250); do
-  kill -0 "$stop_pid" 2>/dev/null || break
+  kill -0 "$resume_pid" 2>/dev/null || break
   [ "$(wc -l < "$FM_HOME/state/arm-ran")" -ge 2 ] && break
   sleep 0.02
 done
 : > "$FM_HOME/state/arm-release"
-wait "$stop_pid"
+wait "$resume_pid"
 printf '%s\n' "$?" > "$FM_HOME/state/replacement-rc"
 for _ in $(seq 1 250); do [ -e "$FM_HOME/state/orphan-done" ] && break; sleep 0.02; done
 SH
@@ -1822,22 +1818,20 @@ SH
   [ -n "$identity_before" ] || fail "the pre-restart image recorded no pid identity"
   [ "$identity_before" = "$identity_after" ] \
     || fail "the in-place re-exec changed the lock holder's pid identity, so this case no longer reproduces a repeat /restart"
-  expect_code 0 "$(cat "$dir/state/sessionstart-rc")" "the SessionStart firing must never block session start"
-  [ ! -s "$dir/state/sessionstart-out" ] || fail "the SessionStart firing printed output: $(cat "$dir/state/sessionstart-out")"
   out=$(cat "$dir/state/replacement-out")
-  expect_code 2 "$(cat "$dir/state/replacement-rc")" "the restarted image's first Stop must supersede the pre-restart claim and rewake, not defer to it: $out"
+  expect_code 2 "$(cat "$dir/state/replacement-rc")" "the restarted image's resume SessionStart must supersede the pre-restart claim and rewake, not defer to it: $out"
   assert_contains "$out" "firstmate watcher wake" "the restarted image's rewake must carry the wake banner"
   assert_contains "$out" "signal: $dir/state/tfmut-116.turn-ended" "the restarted image's rewake must carry the cycle's reason line"
   [ "$(epoch_outcome "$dir")" = rewake ] || fail "the ledger must record the restarted image's rewake, got: $(cat "$dir/state/.claude-autoarm-epoch")"
   [ "$(epoch_field "$dir" owner_pid)" != "$orphan_pid" ] || fail "the pre-restart hook still owns the ledger"
   ! grep -q 'firstmate watcher wake' "$dir/state/orphan-out" || fail "the superseded pre-restart hook still delivered a banner: $(cat "$dir/state/orphan-out")"
-  pass "auto-arm: after an in-place /restart the first Stop supersedes the pre-restart claim and delivers the wake"
+  pass "auto-arm: after an in-place /restart resume SessionStart delivers the idle wake without a Stop"
 }
 
 test_resume_registration_marks_only_eligible_claude() {
   local dir cmd mode out status
   dir=$(make_primary_dir "$TMP_ROOT/resume-registration")
-  cmd=$(jq -r '.hooks.SessionStart[] | select(.matcher == "resume") | .hooks[].command' "$ROOT/.claude/settings.json")
+  cmd=$(jq -r '.hooks.SessionStart[] | select(.matcher == "resume") | .hooks[] | select(.asyncRewake == true and .timeout == 28800) | .command' "$ROOT/.claude/settings.json")
   [ -n "$cmd" ] || fail "resume must have a SessionStart registration"
   mkdir -p "$dir/no-jq"
   printf '#!/usr/bin/env bash\nexit 127\n' > "$dir/no-jq/jq"
@@ -1865,9 +1859,9 @@ test_delayed_pre_restart_claim_cannot_adopt_new_mark() {
   out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
     printf "%s\n" "$$" > "$FM_HOME/state/.lock"
     . "$FM_HOME/bin/fm-wake-lib.sh"
-    fm_autoarm_mark_session_open "$FM_HOME/state" || exit 90
+    "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null || exit 90
     old_mark=$(fm_autoarm_session_open_mark "$FM_HOME/state")
-    ( fm_autoarm_mark_session_open "$FM_HOME/state" ) || exit 91
+    "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null || exit 91
     new_mark=$(fm_autoarm_session_open_mark "$FM_HOME/state")
     [ "$old_mark" != "$new_mark" ] || exit 92
     fm_autoarm_claim_next "$FM_HOME/state" 300 sess-restart "$old_mark"

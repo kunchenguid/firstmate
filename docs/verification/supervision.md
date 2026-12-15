@@ -609,6 +609,15 @@ The `Stop` hook logged its pid, parent pid, and `session_id`, slept 120 seconds,
 | Control: a prompt after `/restart`, whose hook exited 2 | `Stop hook feedback` followed by a reply |
 | A second `/restart` | The session pid, start time, command line, and executable were all unchanged, so the pid-identity was identical |
 
+A follow-up worker probe on Claude Code 2.1.347 on Linux registered a command `SessionStart` hook with `asyncRewake: true` and reported these results.
+
+| Step | Observed |
+| --- | --- |
+| Startup with the async SessionStart hook waiting | Session start completed without waiting for the hook |
+| The startup hook exited 2 with the session idle | `Stop hook feedback` and a reply, without an operator prompt |
+| `/restart` while the async SessionStart hook waited | Restart succeeded and emitted `source=resume` to the replacement image's hook |
+| Both images' hooks exited 2 after restart | Only the replacement image's exit 2 produced `Stop hook feedback` and a reply in the idle session |
+
 `/restart` refuses a session that was started with a tool allowlist or `--settings`.
 `FM_CLAUDE_RESTART_LIVE_E2E=1 tests/fm-claude-restart-autoarm-live-e2e.test.sh` refreshes the Firstmate-level result against the tracked hooks, and `tests/fm-claude-stop-autoarm.test.sh` pins it deterministically in `test_restart_in_place_supersedes_the_pre_restart_claim`.
 

@@ -126,14 +126,12 @@
 #     delayed, never dropped, because after an error end it is the only thing
 #     that guarantees another hook firing; a newer generation that supersedes
 #     the waiting claim owns continuity instead.
-#   - Session replacement: the same script is also registered as a plain
-#     SessionStart command hook. That firing only writes a new session-open
-#     mark (fm_autoarm_mark_session_open) when this session holds state/.lock,
-#     and always exits 0 silently. Claude Code's /restart re-execs the session
-#     in place, so a claim the pre-restart image took still descends from the
-#     lock pid while its exit 2 can never be delivered; the mark is what makes
-#     the new image's first Stop supersede that claim instead of deferring to
-#     it (the generation-claim contract in bin/fm-wake-lib.sh owns the rule).
+#   - Session replacement: the resume SessionStart asyncRewake firing writes
+#     a session-open mark (fm_autoarm_mark_session_open) while owning the lock,
+#     then takes over through the same admission and arm path as Stop. Its
+#     exit 2 delivers the close to the idle replacement image; the first Stop
+#     remains a backstop. A pre-restart hook still in setup can read the new
+#     mark before capturing its firing snapshot; that bounded race is accepted.
 #
 # The epoch ledger state/.claude-autoarm-epoch records the latest claim
 # generation and outcome, and binds rewake outcomes to the session-lock pid and
@@ -151,8 +149,8 @@
 # lock contention, it exits 0 and leaves continuity to the synchronous guard and
 # the model.
 #
-# The Stop hook passes no arguments, so any argument means a manual run: -h or
-# --help prints usage and an unknown argument is refused, both before anything
+# Stop passes no arguments; resume SessionStart passes --session-start. The -h
+# or --help argument prints usage and an unknown argument is refused before anything
 # is sourced, read, or armed. A park started from a model's tool call would be
 # owned by that short-lived process and leave supervision down once it exits.
 set -u
@@ -163,10 +161,10 @@ Usage: fm-claude-stop-autoarm.sh [--session-start]
 
 Claude Stop, StopFailure, and SessionStart hook registered in
 .claude/settings.json; not for manual use. It reads the hook payload on
-stdin. On Stop and StopFailure, in a primary home that needs supervision,
-it arms the watcher or supervision host for this session. On SessionStart
-it only records a session-open mark. Exit 0 is silent; exit 2 carries a
-rewake banner on stderr.
+stdin. Stop, StopFailure, and resume SessionStart arm the watcher or
+supervision host in a primary home that needs supervision. SessionStart
+first records a session-open mark to supersede the replaced image's claim.
+Exit 0 is silent; exit 2 carries a rewake banner on stderr.
 EOF
 }
 
@@ -265,8 +263,9 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
 # --- session open: mark a possibly replaced process image (header) ------------
 if [ "${SESSION_START:-0}" = 1 ]; then
-  fm_session_lock_owned_by_self "$STATE" && fm_autoarm_mark_session_open "$STATE"
-  exit 0
+  fm_session_lock_owned_by_self "$STATE" || exit 0
+  fm_autoarm_mark_session_open "$STATE" || exit 0
+  HOOK_SESSION_OPEN=$(fm_autoarm_session_open_mark "$STATE")
 fi
 
 # --- identity: only the lock-owning session's hooks may arm ------------------

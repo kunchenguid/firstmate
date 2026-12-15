@@ -2295,8 +2295,8 @@ fm_failure_episode_reset() {
 #     (tests/fm-claude-stop-autoarm.test.sh,
 #     test_restart_in_place_supersedes_the_pre_restart_claim). The new image's
 #     SessionStart is the one signal it emits, so the auto-arm's SessionStart
-#     firing writes a new mark and the image's first Stop takes over. A
-#     pre-change entry and a home with no mark compare as empty and are judged
+#     firing writes a new mark and takes over, with the first Stop as backstop.
+#     A pre-change entry and a home with no mark compare as empty and are judged
 #     as before.
 #   - Every firing DEFERS (exits 0) to an open claim; anything else - a
 #     terminal outcome, a dead or identity-mismatched owner, a stuck owner, an

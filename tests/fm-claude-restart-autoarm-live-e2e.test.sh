@@ -7,7 +7,7 @@
 #   2. `/restart` re-execs the session in place (same lock pid, conversation id
 #      `resume` SessionStart), so that hook survives as an orphan whose exit 2
 #      the new image never delivers.
-#   3. A second turn ends; its Stop must supersede the orphaned claim and arm.
+#   3. The resume SessionStart supersedes the orphaned claim and arms.
 #   4. The cycle closes actionable with the session idle; the session must get
 #      the rewake as an unprompted turn, whose own Stop then arms again.
 # Without the session-open mark, step 3 defers to the orphan and step 4 never
@@ -59,7 +59,15 @@ JSON
 cat > "$PROJECT/bin/session-logger.sh" <<'SH'
 #!/usr/bin/env bash
 P=$(cat 2>/dev/null || true)
-printf '%s\n' "$P" | jq -r '.source // "unknown"' >> "$FM_HOME/state/session-starts.log" 2>/dev/null
+SOURCE=$(printf '%s\n' "$P" | jq -r '.source // "unknown"')
+if [ "$SOURCE" = resume ]; then
+  . "$CLAUDE_PROJECT_DIR/bin/fm-wake-lib.sh"
+  LOCK_PID=$(sed -n 1p "$FM_HOME/state/.lock")
+  fm_pid_descends_from "$$" "$LOCK_PID" || exit 1
+  printf '%s\n' "$LOCK_PID" > "$FM_HOME/state/resumed-session-pid"
+  printf '%s\n' "$P" | jq -r '.transcript_path // empty' > "$FM_HOME/state/resumed-transcript"
+fi
+printf '%s\n' "$SOURCE" >> "$FM_HOME/state/session-starts.log"
 exit 0
 SH
 
@@ -106,7 +114,7 @@ unset_inherited() {
   local name
   while IFS= read -r name; do
     printf -- '-u %s ' "$name"
-  done < <(env | grep -E '^(CLAUDECODE|CLAUDE_CODE_[A-Z_]+|CLAUDE_PID|CLAUDE_EFFORT|FM_[A-Z_]+)=' | cut -d= -f1 | sort -u)
+  done < <(env | grep -E '^(CLAUDECODE|CLAUDE_CODE_SESSION_ID|CLAUDE_PID|FM_[A-Z_]+)=' | cut -d= -f1 | sort -u)
 }
 
 tmux -L "$SOCKET" new-session -d -s "$SESSION" -x 160 -y 44 -c "$PROJECT" \
@@ -169,11 +177,20 @@ send_line '/restart'
 wait_lines "$HOME_DIR/state/session-starts.log" 2 "the restarted image's SessionStart" 600 resume
 [ "$(sed -n 1p "$HOME_DIR/state/.lock")" = "$LOCK_PID" ] \
   || fail "Claude Code $CLAUDE_VERSION /restart changed the session-lock pid, so it no longer re-execs in place: $LOCK_PID -> $(sed -n 1p "$HOME_DIR/state/.lock")"
-kill -0 "$ORPHAN_PID" 2>/dev/null || fail "the pre-restart Stop hook did not survive /restart, so this case no longer reproduces the orphan"
-
-sleep 3
-send_line 'Reply with exactly the word TWO and nothing else.'
-wait_lines "$HOME_DIR/state/arm-ran" 2 "the restarted image's Stop to supersede the pre-restart claim and arm (it deferred to the orphan)" 400
+[ "$(cat "$HOME_DIR/state/resumed-session-pid")" = "$LOCK_PID" ] \
+  || fail "the resume logger did not descend from the original session process"
+wait_lines "$HOME_DIR/state/arm-ran" 2 "the restarted image's resume SessionStart to supersede the orphan and arm without another prompt" 400
+REPLACEMENT_PID=$(sed -n 's/^.*owner_pid=\([0-9][0-9]*\).*$/\1/p' "$HOME_DIR/state/.claude-autoarm-epoch")
+[ -n "$REPLACEMENT_PID" ] && [ "$REPLACEMENT_PID" != "$ORPHAN_PID" ] \
+  || fail "the resume SessionStart did not take a new claim"
+. "$ROOT/bin/fm-wake-lib.sh"
+for pid in "$ORPHAN_PID" "$REPLACEMENT_PID"; do
+  case "$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')" in
+    ''|*Z*) fail "hook $pid is not a live non-zombie claimant before the actionable close" ;;
+  esac
+  fm_pid_identity "$pid" >/dev/null || fail "hook $pid has no live process identity"
+  fm_pid_descends_from "$pid" "$LOCK_PID" || fail "hook $pid does not descend from the original session process"
+done
 
 # Close both open cycles with the session idle. Only a delivered rewake starts
 # a turn, and only that turn's Stop runs cycle 3.
@@ -182,10 +199,14 @@ sleep 2
 wait_lines "$HOME_DIR/state/arm-ran" 3 "the idle restarted session to receive the actionable close as a rewake turn" 600
 
 screen | grep -q 'Stop hook feedback' || fail "the rewake turn left no Stop hook feedback on screen: $(screen)"
+TRANSCRIPT=$(cat "$HOME_DIR/state/resumed-transcript")
+[ -n "$TRANSCRIPT" ] && [ -f "$TRANSCRIPT" ] || fail "the resumed session named no readable transcript"
+grep -Fq 'stale: fixture-restart actionable' "$TRANSCRIPT" \
+  || fail "the delivered feedback omitted the fixture's exact actionable reason"
 # The new image never reaps the orphan, so a finished one lingers as a zombie.
 case "$(ps -o stat= -p "$ORPHAN_PID" 2>/dev/null | tr -d ' ')" in
   ''|Z*) : ;;
   *) fail "the superseded pre-restart hook is still running after its cycle closed" ;;
 esac
 
-printf 'ok - Claude %s live E2E: after an in-place /restart the first Stop superseded the orphaned claim and the idle session received the rewake\n' "$CLAUDE_VERSION"
+printf 'ok - Claude %s live E2E: after an in-place /restart resume SessionStart superseded the orphan and delivered the idle wake without another prompt\n' "$CLAUDE_VERSION"

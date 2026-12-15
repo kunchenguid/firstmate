@@ -277,7 +277,7 @@ The registrations in detail:
 
 - Claude registers two `Stop` hooks in `.claude/settings.json`, both anchored through `CLAUDE_PROJECT_DIR`: `bin/fm-turnend-guard.sh --claude`, and `bin/fm-claude-stop-autoarm.sh` with `asyncRewake: true` and `timeout: 28800`.
   The auto-arm also handles `StopFailure`, without this guard; [watcher continuity](watcher-continuity.md#claude-stop-hook) owns error-ended turn coverage.
-  It is also a plain `SessionStart` command hook that only records the [session-open mark](#auto-arm-generation-claim).
+  Its resume `SessionStart` registration uses the same async-rewake timeout and takes over through the [session-open mark](#auto-arm-generation-claim).
   In a Claude secondmate home, `bin/fm-spawn.sh` writes a `.fm-busy-stop` pointer and gives the mate no `Stop` busy hook, so `--claude` is the only Stop writer of the parent home's busy record for that generation.
   It records idle when it allows the Stop and busy when its exit 2 blocks it into a continuation, because Claude runs Stop hooks in parallel and that continuation fires no `UserPromptSubmit`.
   A home whose guard predates `.fm-busy-stop` cannot close the turn, so that launch keeps the ordinary `Stop` idle hook instead.
@@ -380,7 +380,9 @@ A claim or a payload with no session id is judged as before, and so is every che
 The auto-arm also records the current session-open mark on line 1 as `session_open`, and a claim taken under an earlier mark is not open.
 The mark is `state/.claude-autoarm-session-open`, which the auto-arm's `SessionStart` firing rewrites on `resume` whenever this session holds the lock.
 Claude Code's `/restart` re-execs the session in place: same pid, start time, and conversation id, and on a repeat restart the same command line, so neither descent nor any pid-identity tells the two images apart.
-The pre-restart image's hook survives as that pid's child, but the new image never delivers its exit 2 ([verification](verification/supervision.md#claude-restart-in-place)), so the new image's first Stop must take over instead of deferring.
+The pre-restart image's hook survives as that pid's child, but the new image never delivers its exit 2 ([verification](verification/supervision.md#claude-restart-in-place)), so the new image's async resume SessionStart takes over instead of deferring and can deliver the close without another operator prompt.
+The first eligible Stop or StopFailure remains the takeover backstop.
+A pre-restart Stop hook still in setup across the restart can capture the replacement's mark before taking its claim; this bounded residual is accepted without launch-identity tracking.
 An entry or a home with no mark compares as empty and is judged as before.
 
 Anything else lets the next Stop-owned firing take the next generation and arm.
