@@ -1918,10 +1918,12 @@ make_superseded_pause_case() {  # <name> <status-line> [armed|unarmed]
   mkdir -p "$dir/config"
   [ "$arm" = unarmed ] || : > "$dir/config/paused-wait-supersession"
   printf 'idle at declared wait\n' > "$dir/pane.txt"
-  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/paused.meta"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\nspawn_gen=superseded-1\n' "$window" > "$state/paused.meta"
   printf '%s\n' "$status_line" > "$state/paused.status"
   sig=$(seen_sig "$state/paused.status"); printf '%s' "$sig" > "$state/.seen-paused_status"
   key=$(printf '%s' "$window" | tr ':/.' '___')
+  # Supersession is evaluated independently after any exit has been reported.
+  printf 'dead superseded-1\n' > "$state/.dead-reported-$key"
   printf '%s' "$(hash_text 'idle at declared wait')" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
   printf '%s\n' "$dir"
