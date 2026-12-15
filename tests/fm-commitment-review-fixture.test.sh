@@ -83,4 +83,40 @@ expect_unknown_scan
 [ ! -s "$home/state/.wake-queue" ] || fail 'unchanged unknown rows were re-queued'
 grep -E '^notified=(unreadable|urgent):[a-f0-9]{32}:[0-9]+$' "$home/state/.commitment-review" > "$fixture/receipts" || fail 'notification receipts missing'
 [ "$(wc -l < "$fixture/receipts")" -eq 2 ] || fail 'expected one receipt per notified commitment'
-printf 'ok - native settlement, uncertain reads, and ordered readiness\n'
+# --- owner path: a Pi- and an OMP-named primary session authenticates --------
+# state/.lock line 1 is the owning harness pid and the extension marker names
+# that same owner, so drive the real tool from a child of a harness-shaped
+# process instead of asserting the marker parser in isolation.
+owner_case() {  # <marker-name> <harness-name>
+  local marker_name=$1 harness=$2 dir state
+  dir="$fixture/owner-$harness"
+  state="$dir/state"
+  mkdir -p "$state" "$dir/data" "$dir/config" "$fixture/bin"
+  ln -sf "$(command -v bash)" "$fixture/bin/$harness"
+  cat > "$fixture/owner-$harness.sh" <<SH
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "\$\$" > "$state/.lock"
+generation=\$(sed -n '1p' "$state/.lock")
+if [ "$marker_name" = .pi-watch-extension-loaded ]; then
+  generation=owner-$harness
+  printf 'sha256:fixture\n%s\ngeneration=%s phase=active\n' "\$\$" "\$generation" > "$state/$marker_name"
+else
+  printf 'sha256:fixture\n%s\n' "\$\$" > "$state/$marker_name"
+fi
+FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_COMMITMENT_OWNER_MARKER="$marker_name" \
+  bash "$root/bin/fm-commitment-review.sh" validate-owner "\$generation"
+# A different generation must be refused, so the passing case above cannot be
+# vacuous.
+if FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_COMMITMENT_OWNER_MARKER="$marker_name" \
+    bash "$root/bin/fm-commitment-review.sh" validate-owner not-the-owner; then
+  exit 1
+fi
+SH
+  chmod +x "$fixture/owner-$harness.sh"
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$fixture/bin/$harness" "$fixture/owner-$harness.sh" \
+    || fail "owner path failed for $harness"
+}
+owner_case .pi-watch-extension-loaded pi
+owner_case .omp-watch-extension-loaded omp
+printf 'ok - native settlement, uncertain reads, ordered readiness, and Pi/OMP ownership\n'

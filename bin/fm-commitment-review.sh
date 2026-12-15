@@ -22,24 +22,6 @@
 # Scan writes at most 16 bounded decision lines to the owner-only regular
 # state/.commitment-review-diagnostic; no task bodies or extra row reads are
 # retained, and disabled or unsafe output cannot change queue decisions.
-# Timing scalars use Unix seconds: scan_epoch is the producer's current scan
-# clock sample. loop_entry_epoch is the natural watcher cycle's entry sample,
-# taken only after the safe owner-only opt-in metadata gate. Four fixed
-# predecessor samples follow pending replies, secondmate stalls, optional
-# process-event reconciliation, and queued/downtime surfacing. call_entry_epoch
-# is sampled immediately before the natural scan invocation. The preceding
-# scan's exit sample and native return status in the same watcher process are
-# prior_call_exit_epoch and prior_call_rc. Available values must be ordered:
-# prior exit <= loop entry <= ordered predecessor samples <= call entry <= scan
-# epoch; independently ordered partial samples remain available when another
-# sample is unavailable. Prior exit is bounded by the earliest valid loop,
-# predecessor, or call-entry sample.
-# Invalid or missing samples and backwards clocks make the affected fields
-# unavailable independently; the prior exit/status pair is unavailable
-# together. Direct scans without watcher timing inputs and a new watcher
-# process have no prior-call continuity.
-# These observations are evidence, not a delivery deadline or a change to
-# native scan decisions.
 # The scan budget is 180 seconds and an unchanged notification is due for
 # re-review after 300 seconds, not guaranteed delivery at 300 seconds.
 # tests/fm-commitment-followup.test.sh exercises those scan decisions.
@@ -505,14 +487,6 @@ DIAGNOSTIC_ROWS=
 DIAGNOSTIC_MARKER_AGE=not_evaluated
 DIAGNOSTIC_MARKER_MATCH=not_evaluated
 DIAGNOSTIC_DUE_SCAN=not_evaluated
-DIAGNOSTIC_LOOP_ENTRY_EPOCH=unavailable
-DIAGNOSTIC_AFTER_PENDING_EPOCH=unavailable
-DIAGNOSTIC_AFTER_SECONDMATE_EPOCH=unavailable
-DIAGNOSTIC_AFTER_PROCEVENT_EPOCH=unavailable
-DIAGNOSTIC_AFTER_SURFACE_EPOCH=unavailable
-DIAGNOSTIC_CALL_ENTRY_EPOCH=unavailable
-DIAGNOSTIC_PRIOR_CALL_EXIT_EPOCH=unavailable
-DIAGNOSTIC_PRIOR_CALL_RC=unavailable
 diagnostic_select() {  # <enrolled-ids>
   local enrolled=$1 line id count=0 first='' second='' content size
   DIAGNOSTIC_IDS=
@@ -547,81 +521,6 @@ diagnostic_select() {  # <enrolled-ids>
 diagnostic_selected() {  # <task-id>
   case " $DIAGNOSTIC_IDS " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
-diagnostic_epoch_valid() {  # <epoch>
-  local maximum=9223372036854775807 i digit limit
-  case "$1" in ''|0|*[!0-9]*) return 1 ;; esac
-  [ "${#1}" -le 19 ] || return 1
-  [ "${#1}" -ne 19 ] || for ((i = 0; i < 19; i++)); do
-    digit=${1:i:1}
-    limit=${maximum:i:1}
-    [ "$digit" -eq "$limit" ] && continue
-    [ "$digit" -lt "$limit" ] || return 1
-    break
-  done
-}
-diagnostic_rc_valid() {  # <native status>
-  case "$1" in ''|*[!0-9]*) return 1 ;; esac
-  [ "${#1}" -le 3 ] && [ "$1" -le 255 ]
-}
-diagnostic_timing_context() {  # <scan epoch>
-  local scan_epoch=$1
-  local loop_entry=${FM_COMMITMENT_REVIEW_LOOP_ENTRY_EPOCH:-}
-  local after_pending=${FM_COMMITMENT_REVIEW_AFTER_PENDING_EPOCH:-}
-  local after_secondmate=${FM_COMMITMENT_REVIEW_AFTER_SECONDMATE_EPOCH:-}
-  local after_procevent=${FM_COMMITMENT_REVIEW_AFTER_PROCEVENT_EPOCH:-}
-  local after_surface=${FM_COMMITMENT_REVIEW_AFTER_SURFACE_EPOCH:-}
-  local call_entry=${FM_COMMITMENT_REVIEW_CALL_ENTRY_EPOCH:-}
-  local prior_exit=${FM_COMMITMENT_REVIEW_PRIOR_CALL_EXIT_EPOCH:-}
-  local prior_rc=${FM_COMMITMENT_REVIEW_PRIOR_CALL_RC:-} prior_bound='' previous_bound='' upper_bound=$scan_epoch
-  DIAGNOSTIC_LOOP_ENTRY_EPOCH=unavailable
-  DIAGNOSTIC_AFTER_PENDING_EPOCH=unavailable
-  DIAGNOSTIC_AFTER_SECONDMATE_EPOCH=unavailable
-  DIAGNOSTIC_AFTER_PROCEVENT_EPOCH=unavailable
-  DIAGNOSTIC_AFTER_SURFACE_EPOCH=unavailable
-  DIAGNOSTIC_CALL_ENTRY_EPOCH=unavailable
-  DIAGNOSTIC_PRIOR_CALL_EXIT_EPOCH=unavailable
-  DIAGNOSTIC_PRIOR_CALL_RC=unavailable
-  if diagnostic_epoch_valid "$call_entry" && [ "$call_entry" -le "$scan_epoch" ]; then
-    DIAGNOSTIC_CALL_ENTRY_EPOCH=$call_entry
-    upper_bound=$call_entry
-  fi
-  if diagnostic_epoch_valid "$loop_entry" && [ "$loop_entry" -le "$upper_bound" ]; then
-    DIAGNOSTIC_LOOP_ENTRY_EPOCH=$loop_entry
-    previous_bound=$loop_entry
-    prior_bound=$loop_entry
-  fi
-  if diagnostic_epoch_valid "$after_pending" && [ "$after_pending" -le "$upper_bound" ] \
-      && { [ -z "$previous_bound" ] || [ "$after_pending" -ge "$previous_bound" ]; }; then
-    DIAGNOSTIC_AFTER_PENDING_EPOCH=$after_pending
-    previous_bound=$after_pending
-    [ -n "$prior_bound" ] || prior_bound=$after_pending
-  fi
-  if diagnostic_epoch_valid "$after_secondmate" && [ "$after_secondmate" -le "$upper_bound" ] \
-      && { [ -z "$previous_bound" ] || [ "$after_secondmate" -ge "$previous_bound" ]; }; then
-    DIAGNOSTIC_AFTER_SECONDMATE_EPOCH=$after_secondmate
-    previous_bound=$after_secondmate
-    [ -n "$prior_bound" ] || prior_bound=$after_secondmate
-  fi
-  if diagnostic_epoch_valid "$after_procevent" && [ "$after_procevent" -le "$upper_bound" ] \
-      && { [ -z "$previous_bound" ] || [ "$after_procevent" -ge "$previous_bound" ]; }; then
-    DIAGNOSTIC_AFTER_PROCEVENT_EPOCH=$after_procevent
-    previous_bound=$after_procevent
-    [ -n "$prior_bound" ] || prior_bound=$after_procevent
-  fi
-  if diagnostic_epoch_valid "$after_surface" && [ "$after_surface" -le "$upper_bound" ] \
-      && { [ -z "$previous_bound" ] || [ "$after_surface" -ge "$previous_bound" ]; }; then
-    DIAGNOSTIC_AFTER_SURFACE_EPOCH=$after_surface
-    previous_bound=$after_surface
-    [ -n "$prior_bound" ] || prior_bound=$after_surface
-  fi
-  [ -n "$prior_bound" ] || prior_bound=$DIAGNOSTIC_CALL_ENTRY_EPOCH
-  if [ "$prior_bound" != unavailable ] \
-      && diagnostic_epoch_valid "$prior_exit" && diagnostic_rc_valid "$prior_rc" \
-      && [ "$prior_exit" -le "$prior_bound" ]; then
-    DIAGNOSTIC_PRIOR_CALL_EXIT_EPOCH=$prior_exit
-    DIAGNOSTIC_PRIOR_CALL_RC=$prior_rc
-  fi
-}
 diagnostic_set() {  # <task-id> <complete sanitized record>
   local id=$1 record=$2 line retained=''
   diagnostic_selected "$id" || return 0
@@ -645,12 +544,8 @@ diagnostic_outcome() {  # <task-id> <pending-state> <outcome>
   diagnostic_set "$id" "$before pending=$pending_state $after outcome=$outcome"
 }
 diagnostic_context() {
-  printf 'scan_epoch=%s marker_age=%s marker_match=%s due_scan=%s loop_entry_epoch=%s after_pending_epoch=%s after_secondmate_epoch=%s after_procevent_epoch=%s after_surface_epoch=%s call_entry_epoch=%s prior_call_exit_epoch=%s prior_call_rc=%s' \
-    "$1" "$DIAGNOSTIC_MARKER_AGE" "$DIAGNOSTIC_MARKER_MATCH" "$DIAGNOSTIC_DUE_SCAN" \
-    "$DIAGNOSTIC_LOOP_ENTRY_EPOCH" "$DIAGNOSTIC_AFTER_PENDING_EPOCH" \
-    "$DIAGNOSTIC_AFTER_SECONDMATE_EPOCH" "$DIAGNOSTIC_AFTER_PROCEVENT_EPOCH" \
-    "$DIAGNOSTIC_AFTER_SURFACE_EPOCH" "$DIAGNOSTIC_CALL_ENTRY_EPOCH" \
-    "$DIAGNOSTIC_PRIOR_CALL_EXIT_EPOCH" "$DIAGNOSTIC_PRIOR_CALL_RC"
+  printf 'scan_epoch=%s marker_age=%s marker_match=%s due_scan=%s' \
+    "$1" "$DIAGNOSTIC_MARKER_AGE" "$DIAGNOSTIC_MARKER_MATCH" "$DIAGNOSTIC_DUE_SCAN"
 }
 diagnostic_publish() {
   local output=$DIAGNOSTIC_OUTPUT tmp retained keep
@@ -820,7 +715,7 @@ REVIEW_REPO=
 REVIEW_BODY=
 review_row() {
   local id=$1 out=${2-} state held blocked priority created blocked_by body deadline='' due=9999999999 now eligible=0 fingerprint=-
-  if [ "$#" -eq 1 ]; then out=$(FM_TASKS_AXI_TIMEOUT=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 2; fi
+  if [ "$#" -eq 1 ]; then out=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 2; fi
   state=$(printf '%s\n' "$out" | sed -n 's/^  state: *//p' | head -1)
   held=$(printf '%s\n' "$out" | sed -n 's/^  held: *//p' | head -1)
   blocked=$(printf '%s\n' "$out" | sed -n 's/^  blocked: *//p' | head -1)
@@ -829,7 +724,7 @@ review_row() {
   blocked_by=$(printf '%s\n' "$out" | sed -n 's/^  blocked_by: *//p' | head -1)
   REVIEW_REPO=$(printf '%s\n' "$out" | sed -n 's/^  repo: *//p' | head -1)
   REVIEW_BODY=
-  state=${state//\"/}; held=${held//\"/}; blocked=${blocked//\"/}; priority=${priority//\"/}; created=${created//\"/}; REVIEW_REPO=${REVIEW_REPO//\"/}
+  state=${state//\"/}; held=${held//\"/}; blocked=${blocked//\"/}; blocked_by=${blocked_by//\"/}; priority=${priority//\"/}; created=${created//\"/}; REVIEW_REPO=${REVIEW_REPO//\"/}
   [ "$REVIEW_REPO" != - ] || REVIEW_REPO=
   [[ "$state" =~ ^(queued|in_flight|done|held)$ && "$held" =~ ^(yes|no)$ && "$blocked" =~ ^(yes|no)$ && "$priority" =~ ^([0-4]|-)$ && "$created" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}|-)$ ]] || return 2
   [ -n "$blocked_by" ] || return 2
@@ -857,7 +752,7 @@ review_row() {
 }
 task_fields() {
   local id=$1 out=${2-} body field state
-  if [ "$#" -eq 1 ]; then out=$(FM_TASKS_AXI_TIMEOUT=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 2; fi
+  if [ "$#" -eq 1 ]; then out=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 2; fi
   state=$(printf '%s\n' "$out" | sed -n 's/^  state: *//p' | head -1)
   state=${state//\"/}
   case "$state" in queued|in_flight|held) ;; done) return 4 ;; *) return 2 ;; esac
@@ -915,7 +810,6 @@ scan() {
   now=$(date +%s)
   [[ "$now" =~ ^[0-9]+$ ]] || return 1
   diagnostic_select "$ids"
-  diagnostic_timing_context "$now"
   marker_age_value=$(marker_age)
   DIAGNOSTIC_MARKER_AGE=$marker_age_value
   if [ "$marker_age_value" -lt "$REVIEW_SECS" ]; then
@@ -994,6 +888,12 @@ scan() {
     fi
     if [ "$eligible" != 1 ]; then
       forget_cadence "$id" || return 1
+      # A held, blocked, or otherwise ineligible task keeps no pending review:
+      # its cadence is gone, so a queued row would still be delivered as due
+      # work that ready no longer lists.
+      fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+      remove_review_wakes_locked "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
       diagnostic_set "$id" "task=$id $(diagnostic_context "$now") native=read state=$state held=$held blocked=$blocked eligible=0 work=$working pending=not_evaluated receipt_epoch=not_evaluated due_at=not_evaluated outcome=deferred_ineligible"
       continue
     fi
@@ -1247,18 +1147,33 @@ ready() {
   [ -z "$uncertain" ] || printf 'COMMITMENT NATIVE READ UNKNOWN:\n%s\n' "$uncertain"
 }
 # The primary owner marker is bin/fm-wake-lib.sh's contract: one build line,
-# the loading pid, then `generation=<id> phase=<active|handoff>`. The trusted
-# session id lives beside the lock in state/.lock-session, not in the marker.
+# the loading pid, then `generation=<id> phase=<active|handoff>` for Pi, while
+# OMP's marker carries only the build and pid. state/.lock line 1 names the
+# owning harness pid, and state/.lock-session holds a trusted Claude session id
+# when one exists. bin/fm-session-lock-lib.sh owns how those prove ownership.
+
+# The generation identity of the owner: Pi's recorded generation when the
+# loaded extension writes one, otherwise the lock's owning harness pid.
 owner_generation() {  # <marker>
   local owner
-  owner=$(sed -n '3p' "$1") || return 1
-  case "$owner" in
-    generation=*\ phase=active) owner=${owner#generation=}; printf '%s\n' "${owner%% *}" ;;
-    *) return 1 ;;
-  esac
+  if [ -f "$1" ] && [ ! -L "$1" ]; then
+    owner=$(sed -n '3p' "$1") || return 1
+    case "$owner" in
+      '') ;;  # omp records only the build and pid; the lock pid is its identity
+      generation=*\ phase=active) owner=${owner#generation=}; printf '%s\n' "${owner%% *}"; return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  sed -n '1p' "$STATE/.lock" 2>/dev/null
 }
+# The session identity of the owner: a trusted Claude session id when the lock
+# recorded one, otherwise the lock's owning harness pid. Never empty.
 owner_session() {
-  fm_session_lock_recorded_session_id "$STATE"
+  local lock_pid
+  if fm_session_lock_recorded_session_id "$STATE"; then return 0; fi
+  lock_pid=$(sed -n '1p' "$STATE/.lock" 2>/dev/null) || return 1
+  fm_session_pid_valid "$lock_pid" || return 1
+  printf '%s\n' "$lock_pid"
 }
 owner_matches() {
   local session=$1 generation=$2 marker_name marker lock_pid
@@ -1268,12 +1183,21 @@ owner_matches() {
     .pi-watch-extension-loaded|.omp-watch-extension-loaded) ;;
     *) return 1 ;;
   esac
-  [ -f "$marker" ] && [ ! -L "$marker" ] && [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] || return 1
+  [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] || return 1
   lock_pid=$(sed -n '1p' "$STATE/.lock") || return 1
-  [ -n "$lock_pid" ] && [ "$(sed -n '2p' "$marker")" = "$lock_pid" ] &&
-    fm_harness_pid_alive "$lock_pid" && fm_session_lock_owned_by_self "$STATE" || return 1
-  [ "$(owner_generation "$marker")" = "$generation" ] &&
-    [ "$(owner_session)" = "$session" ]
+  fm_session_pid_valid "$lock_pid" || return 1
+  fm_harness_pid_alive "$lock_pid" || return 1
+  fm_session_lock_owned_by_self "$STATE" || return 1
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+    [ "$(sed -n '2p' "$marker")" = "$lock_pid" ] || return 1
+  else
+    # Claude has no primary watch extension marker; its trusted session id
+    # beside the lock is the owner identity.
+    fm_session_lock_recorded_session_id "$STATE" >/dev/null || return 1
+  fi
+  [ -n "$session" ] && [ "$(owner_session)" = "$session" ] || return 1
+  [ -n "$generation" ] && [ "$(owner_generation "$marker")" = "$generation" ]
 }
 
 store_valid() {
@@ -1347,14 +1271,14 @@ show_target() {
   local id=$1 row eligibility
   [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || return 3
   fm_backlog_backend_manual "$FM_HOME/config" && return 3
-  row=$(FM_TASKS_AXI_TIMEOUT=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 3
+  row=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 3
   eligibility=$(review_row "$id" "$row") || return 3
   [ "${eligibility%%$'\t'*}" = 1 ] && task_fields "$id" "$row" >/dev/null || return 3
   printf '%s\n' "$row"
 }
 intake_task_eligible() {
   local row eligibility status
-  row=$(FM_TASKS_AXI_TIMEOUT=3 fm_backlog_row_show "$DATA" "$1" --full 2>&1) || return 2
+  row=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$1" --full 2>&1) || return 2
   eligibility=$(review_row "$1" "$row") || return 2
   [ "${eligibility%%$'\t'*}" = 1 ] || return 3
   task_fields "$1" "$row" >/dev/null && return 0
@@ -1376,7 +1300,7 @@ intake() {
   if [ -n "$supplied_digest" ] && [ "$digest" != "$supplied_digest" ]; then refuse; return 3; fi
   expected=$(< "$ACCEPTANCE")
   if fm_backlog_backend_manual "$FM_HOME/config"; then revoke "$expected" || return 2; return 3; fi
-  fm_backlog_row_probe "$DATA" "$id" >/dev/null 2>&1 || status=$?
+  FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_probe "$DATA" "$id" >/dev/null 2>&1 || status=$?
   if [ "$status" -ne 0 ]; then
     if [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then revoke "$expected" || return 2; return 3; fi
     return 2
@@ -1463,11 +1387,12 @@ intake() {
   return "$status"
 }
 validate_owner() {
-  local marker generation
+  local marker generation session
   marker="$STATE/${FM_COMMITMENT_OWNER_MARKER:-.pi-watch-extension-loaded}"
-  [ -f "$marker" ] && [ ! -L "$marker" ] || return 3
   generation=$(owner_generation "$marker") || return 3
-  [ "$generation" = "$1" ] && owner_matches "$(owner_session || true)" "$generation" || return 3
+  session=$(owner_session) || return 3
+  [ -n "$generation" ] && [ -n "$session" ] || return 3
+  [ "$generation" = "$1" ] && owner_matches "$session" "$generation" || return 3
 }
 validate_intake() {
   local id=$1 request=$2 digest=$3 home record line last_record='' status=0 marker session generation
@@ -1672,18 +1597,22 @@ run_audit() {
   fi
   summary="commitment audit week=$week_from..$week_to decisions=$decisions commitments=$commitments reminders=$reminders tiers=strong:$tiers_strong,action:$tiers_action,none:$tiers_none cap_hits=$cap_hits scan_failures=$scan_failures discord_failures=$discord_failures log=$REMINDER_DECISION_LOG"
   audit_dir="$DATA/commitment-audit"
-  if [ ! -L "$audit_dir" ] && { [ ! -e "$audit_dir" ] || [ -d "$audit_dir" ]; }; then
+  if [ -L "$audit_dir" ] || { [ -e "$audit_dir" ] && [ ! -d "$audit_dir" ]; }; then
+    printf 'audit: commitment audit directory is unsafe\n' >&2
+    status=1
+  else
     (umask 077; mkdir -p "$audit_dir") 2>/dev/null || true
-  fi
-  if [ -d "$audit_dir" ] && [ ! -L "$audit_dir" ]; then
     tmp=$(umask 077; mktemp "$audit_dir/.audit.XXXXXX" 2>/dev/null) || tmp=
-    if [ -n "$tmp" ]; then
-      if printf '%s\n%s%s' "$summary" "$report" "$anomalies" > "$tmp" && chmod 600 "$tmp" &&
-          mv -f "$tmp" "$audit_dir/$(epoch_date "$now").md"; then
-        :
-      else
-        rm -f "$tmp"
-      fi
+    if [ -z "$tmp" ]; then
+      printf 'audit: could not create the weekly summary\n' >&2
+      status=1
+    elif printf '%s\n%s%s' "$summary" "$report" "$anomalies" > "$tmp" && chmod 600 "$tmp" &&
+        mv -f "$tmp" "$audit_dir/$(epoch_date "$now").md"; then
+      :
+    else
+      rm -f "$tmp"
+      printf 'audit: could not write the weekly summary\n' >&2
+      status=1
     fi
   fi
   printf '%s' "$anomalies"

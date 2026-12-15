@@ -110,18 +110,6 @@ scan_unavailable() {
   bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/scan" || status=$?
   [ "$status" -eq 2 ] || fail "unavailable native scan did not report failure at $FM_TEST_EPOCH"
 }
-scan_with_timing() {  # <loop-entry> <after-pending> <after-secondmate> <after-procevent> <after-surface> <call-entry> <prior-exit> <prior-rc>
-  FM_COMMITMENT_REVIEW_LOOP_ENTRY_EPOCH=$1 \
-    FM_COMMITMENT_REVIEW_AFTER_PENDING_EPOCH=$2 \
-    FM_COMMITMENT_REVIEW_AFTER_SECONDMATE_EPOCH=$3 \
-    FM_COMMITMENT_REVIEW_AFTER_PROCEVENT_EPOCH=$4 \
-    FM_COMMITMENT_REVIEW_AFTER_SURFACE_EPOCH=$5 \
-    FM_COMMITMENT_REVIEW_CALL_ENTRY_EPOCH=$6 \
-    FM_COMMITMENT_REVIEW_PRIOR_CALL_EXIT_EPOCH=$7 \
-    FM_COMMITMENT_REVIEW_PRIOR_CALL_RC=$8 \
-    bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/scan" \
-    || fail "timed scan at $FM_TEST_EPOCH"
-}
 stamp() { fm_touch_epoch "$FM_TEST_EPOCH" "$marker" || fail 'marker timestamp'; }
 count() { grep -Fc 'commitment review due: task=followup ' "$queue" || true; }
 ack() {
@@ -232,42 +220,12 @@ grep -F 'native=read' "$trace" >/dev/null || fail 'diagnostic trace did not bind
 grep -F 'outcome=' "$trace" >/dev/null || fail 'diagnostic trace omitted publication or deferral outcome'
 ! grep -F 'Owner:' "$trace" >/dev/null || fail 'diagnostic trace retained task body text'
 [ ! -s "$FM_TEST_ACTIONS" ] || fail 'diagnostic output repeated a native task action'
-grep -F 'loop_entry_epoch=unavailable after_pending_epoch=unavailable after_secondmate_epoch=unavailable after_procevent_epoch=unavailable after_surface_epoch=unavailable call_entry_epoch=unavailable prior_call_exit_epoch=unavailable prior_call_rc=unavailable' "$trace" >/dev/null \
-  || fail 'direct producer scan invented caller timing context'
-stamp
-FM_TEST_EPOCH=$((base + 1201)); export FM_TEST_EPOCH
-: > "$FM_TEST_SHOWS"
-scan_with_timing $((base + 1190)) $((base + 1191)) $((base + 1192)) $((base + 1193)) $((base + 1194)) $((base + 1195)) $((base + 1180)) 7
-[ ! -s "$FM_TEST_SHOWS" ] || fail 'diagnostic trace performed a second native evaluation under the unchanged scan budget'
-grep -F "loop_entry_epoch=$((base + 1190)) after_pending_epoch=$((base + 1191)) after_secondmate_epoch=$((base + 1192)) after_procevent_epoch=$((base + 1193)) after_surface_epoch=$((base + 1194)) call_entry_epoch=$((base + 1195)) prior_call_exit_epoch=$((base + 1180)) prior_call_rc=7" "$trace" >/dev/null \
-  || fail 'diagnostic trace did not retain supplied natural-call timing context'
-stamp
-FM_TEST_EPOCH=$((base + 1202)); export FM_TEST_EPOCH
-scan_with_timing invalid $((base + 1200)) $((base + 1199)) $((base + 1201)) $((base + 1201)) $((base + 1201)) $((base + 1190)) 0
-grep -F "loop_entry_epoch=unavailable after_pending_epoch=$((base + 1200)) after_secondmate_epoch=unavailable after_procevent_epoch=$((base + 1201)) after_surface_epoch=$((base + 1201)) call_entry_epoch=$((base + 1201)) prior_call_exit_epoch=$((base + 1190)) prior_call_rc=0" "$trace" >/dev/null \
-  || fail 'invalid loop entry hid independent ordered call and prior timing'
-stamp
-FM_TEST_EPOCH=$((base + 1203)); export FM_TEST_EPOCH
-scan_with_timing $((base + 1190)) $((base + 1191)) $((base + 1192)) $((base + 1193)) $((base + 1194)) '' $((base + 1180)) 7
-grep -F "loop_entry_epoch=$((base + 1190)) after_pending_epoch=$((base + 1191)) after_secondmate_epoch=$((base + 1192)) after_procevent_epoch=$((base + 1193)) after_surface_epoch=$((base + 1194)) call_entry_epoch=unavailable prior_call_exit_epoch=$((base + 1180)) prior_call_rc=7" "$trace" >/dev/null \
-  || fail 'missing call entry discarded ordered predecessor and prior evidence'
-stamp
-FM_TEST_EPOCH=$((base + 1204)); export FM_TEST_EPOCH
-scan_with_timing invalid $((base + 1191)) $((base + 1190)) $((base + 1192)) $((base + 1193)) '' $((base + 1180)) 7
-grep -F "loop_entry_epoch=unavailable after_pending_epoch=$((base + 1191)) after_secondmate_epoch=unavailable after_procevent_epoch=$((base + 1192)) after_surface_epoch=$((base + 1193)) call_entry_epoch=unavailable prior_call_exit_epoch=$((base + 1180)) prior_call_rc=7" "$trace" >/dev/null \
-  || fail 'missing call and loop entry lost independent ordered predecessors'
-stamp
-FM_TEST_EPOCH=$((base + 1205)); export FM_TEST_EPOCH
-scan_with_timing ../../unsafe 9999999999999999999 1 2 3 9999999999999999999 $((base + 1190)) 256
-grep -F 'loop_entry_epoch=unavailable after_pending_epoch=unavailable after_secondmate_epoch=1 after_procevent_epoch=2 after_surface_epoch=3 call_entry_epoch=unavailable prior_call_exit_epoch=unavailable prior_call_rc=unavailable' "$trace" >/dev/null \
-  || fail 'invalid samples hid independently valid predecessor timing'
-! grep -F '../../unsafe' "$trace" >/dev/null || fail 'diagnostic trace retained unsafe caller timing input'
 cp "$trace" "$fixture/trace-before-disabled"
 mv "$FM_HOME/state/.commitment-review-diagnostic-enable" "$fixture/diagnostic-enable-disabled"
 stamp
 FM_TEST_EPOCH=$((base + 1206)); export FM_TEST_EPOCH
-scan_with_timing $((base + 1200)) $((base + 1200)) $((base + 1200)) $((base + 1201)) $((base + 1201)) $((base + 1201)) $((base + 1199)) 0
-cmp -s "$trace" "$fixture/trace-before-disabled" || fail 'disabled diagnostic capture published timing output'
+scan
+cmp -s "$trace" "$fixture/trace-before-disabled" || fail 'disabled diagnostic capture published output'
 mv "$fixture/diagnostic-enable-disabled" "$FM_HOME/state/.commitment-review-diagnostic-enable"
 cp "$trace" "$fixture/trace-before-clock-failure"
 stamp
@@ -275,7 +233,7 @@ FM_TEST_EPOCH=clock-failure; export FM_TEST_EPOCH
 clock_rc=0
 bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/clock-failure" || clock_rc=$?
 [ "$clock_rc" -eq 1 ] || fail 'invalid diagnostic clock did not preserve the native scan failure'
-cmp -s "$trace" "$fixture/trace-before-clock-failure" || fail 'failed diagnostic clock published a reconstructed timing row'
+cmp -s "$trace" "$fixture/trace-before-clock-failure" || fail 'failed diagnostic clock published a reconstructed row'
 FM_TEST_EPOCH=$((base + 1206)); export FM_TEST_EPOCH
 for offset in 1207 1208 1209 1210 1211 1212 1213 1214; do
   FM_TEST_EPOCH=$((base + offset)); export FM_TEST_EPOCH

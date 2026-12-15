@@ -4941,15 +4941,21 @@ while :; do
     fi
   else
     triage_log "commitment review unavailable (status $commitment_review_rc)"
-    commitment_failure_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-      bash "$SCRIPT_DIR/fm-commitment-review.sh" report-failure "$commitment_review_rc" 2>/dev/null) || \
-      wake "check: commitment-review unavailable (status $commitment_review_rc); durable failure publication unavailable"
-    [ -z "$commitment_failure_out" ] || wake "$commitment_failure_out"
-    # A scan that fails after queuing due rows still wakes for them: the rows are
-    # durable, but this makes them visible now rather than at an unrelated wake.
+    commitment_failure_out=
+    if ! commitment_failure_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      bash "$SCRIPT_DIR/fm-commitment-review.sh" report-failure "$commitment_review_rc" 2>/dev/null); then
+      # report-failure could not queue its own durable row, so queue the reason
+      # here before any wake ends this cycle.
+      commitment_failure_out="check: commitment-review unavailable (status $commitment_review_rc); durable failure publication unavailable"
+      fm_wake_append check commitment-review-failure "$commitment_failure_out" || exit 1
+    fi
+    # A scan that fails after queuing due rows still wakes for them first: the
+    # rows are durable, and the failure reason is already queued, so one wake
+    # surfaces both instead of the failure wake ending the cycle before them.
     case $'\n'"$commitment_review_out" in
       *$'\nactionable: '*) wake "check: commitment-review" ;;
     esac
+    [ -z "$commitment_failure_out" ] || wake "$commitment_failure_out"
   fi
   watcher_checkpoint
 
