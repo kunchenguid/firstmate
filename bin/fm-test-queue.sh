@@ -7,7 +7,7 @@
 # a ticket, waits its turn, runs, and leaves.
 #
 # Usage:
-#   fm-test-queue.sh run [--label <text>] -- <command> [args...]
+#   fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command> [args...]
 #   fm-test-queue.sh status
 #   fm-test-queue.sh --help
 #
@@ -29,6 +29,14 @@
 # While it waits, it prints a line to stderr whenever its position or the
 # reason it waits changes.
 # --label names the run in status output; it defaults to the command line.
+# --max-wait-secs bounds the wait for admission (default 1200, 20 minutes; a
+# positive whole number of seconds). A ticket still unserved once that much
+# time has passed since it was taken leaves the line, within a second after
+# the limit and never before it, without running its command, says so on
+# stderr, and run exits 125, so a stalled line fails
+# loudly instead of holding its caller indefinitely. The bound covers only the
+# wait: a served command runs for as long as it runs. A nested run is never
+# bounded by it, because it never waits.
 #
 # A run nested inside a served run (FM_TEST_QUEUE_HELD names a served ticket
 # that is still live under the lifetime rules below) runs at once without a second
@@ -207,9 +215,9 @@
 #
 # Exit status: run exits with the command's status, 128+N when a signal N ends
 # the wait or the run, 2 on a usage error, and 125 when the queue itself cannot
-# run the command (invalid configuration, unwritable spool, or a lock that
-# cannot be taken). status exits 0, 2 on a usage error, or 125 on invalid
-# configuration.
+# run the command (invalid configuration, unwritable spool, a lock that cannot
+# be taken, or a wait that reached --max-wait-secs). status exits 0, 2 on a
+# usage error, or 125 on invalid configuration.
 set -u
 set +m
 CALLER_LC_ALL_SET=${LC_ALL+x}
@@ -217,7 +225,7 @@ CALLER_LC_ALL=${LC_ALL-}
 export LC_ALL=C
 
 usage() {
-  echo "usage: fm-test-queue.sh run [--label <text>] -- <command> [args...] | status | --help" >&2
+  echo "usage: fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command> [args...] | status | --help" >&2
   exit 2
 }
 
@@ -850,16 +858,29 @@ command_exec() {
   exec "$@"
 }
 
+# Leave the line from the admission loop, lock held, once the wait limit has
+# passed: the command never runs and run exits 125.
+leave_unserved() {  # <ticket number> <max wait>
+  lock_release
+  echo "fm-test-queue: ticket $1 waited ${2}s (--max-wait-secs) without being served (position $POSITION: ${WAIT_REASON:-a slot had just freed}); leaving the line without running the command" >&2
+  finish 125
+}
+
 cmd_run() {
-  local label="" n last="" remote_retry=0 now
+  local label="" n last="" remote_retry=0 now max_wait=1200 wait_started
   while [ $# -gt 0 ]; do
     case "$1" in
       --label) [ $# -ge 2 ] || usage; label=$2; shift 2 ;;
+      --max-wait-secs) [ $# -ge 2 ] || usage; max_wait=$2; shift 2 ;;
       --) shift; break ;;
       *) usage ;;
     esac
   done
   [ $# -gt 0 ] || usage
+  is_uint "$max_wait" && [ "$max_wait" -gt 0 ] || {
+    echo "fm-test-queue: --max-wait-secs must be a positive whole number of seconds, got '$max_wait'" >&2
+    exit 2
+  }
   load_config
 
   # Already inside a served run: run at once rather than waiting on ourselves.
@@ -887,12 +908,21 @@ cmd_run() {
 
   take_ticket "$label"
   n=$MY_NUMBER
+  # The wait is timed with the shell's own clock: a failed fork cannot empty it.
+  # SECONDS counts whole seconds, so a difference of max_wait can come from
+  # well under max_wait seconds across a second boundary; only a larger one
+  # proves the limit has passed.
+  wait_started=$SECONDS
 
   while :; do
     lock_acquire
     reclaim_dead
     [ -f "$MY_TICKET" ] || { lock_release; die "ticket $n vanished from $TICKETS"; }
     admission_check
+    # An expired wait leaves before any admission, even when a slot just freed.
+    if [ $(( SECONDS - wait_started )) -gt "$max_wait" ]; then
+      leave_unserved "$n" "$max_wait"
+    fi
     now=$(date +%s)
     if [ "$WANT_REMOTE" = 1 ] && [ "$now" -ge "$remote_retry" ]; then
       lock_release
@@ -905,6 +935,11 @@ cmd_run() {
     if [ -z "$WAIT_REASON" ]; then
       ticket_read "$MY_TICKET"
       T_SERVED=$(date +%s)
+      # The work since the check above can outlast the limit too, so it is
+      # checked again just before the ticket is marked served.
+      if [ $(( SECONDS - wait_started )) -gt "$max_wait" ]; then
+        leave_unserved "$n" "$max_wait"
+      fi
       ticket_write "$MY_TICKET" || { lock_release; die "cannot update ticket $n"; }
       REC_HOST=local
       [ -z "$REMOTE_HOST" ] || REC_HOST="remote:$REMOTE_HOST"

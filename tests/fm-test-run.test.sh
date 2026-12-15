@@ -93,8 +93,11 @@ test_changed_file_selection_is_conservative() {
   pass "changed-file selection stays conservative (never silent full suite)"
 }
 
+# A second argument of "real" installs the real bounded-execution libraries, for
+# fixtures whose --changed run selects under the suite bound; the default keeps
+# bin/fm-timeout-lib.sh an empty mapping subject.
 init_changed_fixture_repo() {
-  local repo=$1 script
+  local repo=$1 timeout_lib=${2:-empty} script
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
@@ -134,7 +137,11 @@ init_changed_fixture_repo() {
   : >"$repo/tests/fm-backend-herdr-eventwait.test.py"
   : >"$repo/bin/fm-supervisor-target-lib.sh"
   : >"$repo/bin/fm-control-lib.sh"
-  : >"$repo/bin/fm-timeout-lib.sh"
+  if [ "$timeout_lib" = real ]; then
+    cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
+  else
+    : >"$repo/bin/fm-timeout-lib.sh"
+  fi
   : >"$repo/bin/fm-procevent-quota.sh"
   : >"$repo/bin/fm-quota-axi-lib.sh"
   : >"$repo/bin/fm-quota-choose.sh"
@@ -623,10 +630,16 @@ PY
   mkdir -p "$timeout_repo/bin" "$timeout_repo/tests"
   cp "$RUNNER" "$timeout_repo/bin/fm-test-run.sh"
   cp "$ROOT/tests/git-config-helpers.sh" "$timeout_repo/tests/"
+  # The changed-file selection runs through fm_run_timed_fn; only the script
+  # bound is under test here, so the selection passes straight through.
   cat >"$timeout_repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
-  [ "$1" -eq 1500 ] || return 99
+  [ "$1" -eq 300 ] || return 99
   return 124
+}
+fm_run_timed_fn() {
+  shift
+  "$@"
 }
 SH
   cat >"$timeout_repo/$timeout_script" <<'SH'
@@ -825,10 +838,16 @@ test_empty_selection_emits_summary() {
   local tmp repo out json rc fake_bin real_git
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-empty.XXXXXX")
   repo="$tmp/repo"
-  init_changed_fixture_repo "$repo"
-  printf 'documentation only\n' >"$repo/README.md"
-  out=$(cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --json "$tmp/artifacts/timing.json" 2>"$tmp/err") \
-    || fail "empty valid changed selection must pass"
+  init_changed_fixture_repo "$repo" real
+  # A clean tree changes nothing, so its selection is empty without being a
+  # documentation-only change.
+  set +e
+  out=$(cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --json "$tmp/artifacts/timing.json" 2>"$tmp/err")
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "an empty changed selection executed no test and must exit 1, got $rc"
+  grep -q 'executed no test cannot pass' "$tmp/err" \
+    || fail "an empty selection must say it executed no test: $(cat "$tmp/err")"
   printf '%s\n' "$out" | grep -Eq \
     '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' \
     || fail "empty selection summary is missing or malformed: $out"
@@ -855,6 +874,8 @@ fi
 exec "$REAL_GIT" "$@"
 SH
   chmod +x "$fake_bin/git"
+  # A documentation-only change that outran its budget still fails.
+  printf 'documentation only\n' >"$repo/README.md"
   set +e
   (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" SLOW_GIT_MARKER="$tmp/slow-git" \
     bin/fm-test-run.sh --changed --base HEAD --max-wall-ms 100) \
@@ -880,7 +901,208 @@ SH
   set -e
   [ "$rc" -eq 2 ] || fail "malformed timeout on an empty selection must be refused, got $rc"
   rm -rf "$tmp"
-  pass "empty changed selection emits deterministic text and JSON summaries"
+  pass "empty changed selection emits deterministic text and JSON summaries and cannot pass"
+}
+
+# A change made only of files the documentation rule maps to no test passes
+# with one line saying so; any other empty selection still fails.
+test_docs_only_change_passes_with_one_line() {
+  local tmp repo out rc
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-docs-only.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo" real
+  mkdir -p "$repo/assets"
+  printf 'documentation only\n' >"$repo/README.md"
+  printf 'license\n' >"$repo/LICENSE"
+  printf 'guide\n' >"$repo/docs/guide.md"
+  printf '<svg/>\n' >"$repo/assets/logo.svg"
+  printf '*.tmp\n' >"$repo/.gitignore"
+  set +e
+  out=$(cd "$repo" && FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD 2>"$tmp/err")
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "a documentation-only change must pass, got $rc: $(cat "$tmp/err")"
+  [ "$(grep -c 'documentation-only change' "$tmp/err")" -eq 1 ] \
+    || fail "a documentation-only change must say so in one line: $(cat "$tmp/err")"
+  ! grep -q 'cannot pass' "$tmp/err" \
+    || fail "a documentation-only change must not report that it cannot pass: $(cat "$tmp/err")"
+  printf '%s\n' "$out" | grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' \
+    || fail "a documentation-only change omitted its summary: $out"
+  # A removed source file with no test consumer also selects nothing, but it is
+  # not documentation, so the same empty selection fails.
+  git -C "$repo" rm -q src/unmapped.ts
+  set +e
+  (cd "$repo" && FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD) >"$tmp/mixed.out" 2>"$tmp/mixed.err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "an empty selection that is not documentation-only must fail, got $rc: $(cat "$tmp/mixed.err")"
+  grep -q 'executed no test cannot pass' "$tmp/mixed.err" \
+    || fail "a mixed empty selection must say it executed no test: $(cat "$tmp/mixed.err")"
+  ! grep -q 'documentation-only change' "$tmp/mixed.err" \
+    || fail "a mixed empty selection must not claim to be documentation-only: $(cat "$tmp/mixed.err")"
+  rm -rf "$tmp"
+  pass "a documentation-only change passes with one line, and any other empty selection still fails"
+}
+
+# A script the external timeout mechanism bounds must receive INT with its
+# default disposition, as an unbounded script does: a test that ends itself by
+# INT exits 130. Without job control, the async launch leaves INT ignored.
+test_bounded_script_receives_int_by_default() {
+  local tmp repo rc
+  if ! type -P timeout >/dev/null 2>&1 && ! type -P gtimeout >/dev/null 2>&1; then
+    echo "skip: fm-test-run.sh bounded-script INT check: no timeout or gtimeout on PATH, so the external timeout mechanism cannot run"
+    return 0
+  fi
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-int.XXXXXX")
+  repo="$tmp/repo"
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  cat >"$repo/tests/fm-self-int.test.sh" <<'SH'
+#!/usr/bin/env bash
+sh -c 'kill -INT $$'
+rc=$?
+[ "$rc" -eq 130 ] || { echo "not ok - a self-INT exited $rc, not 130"; exit 1; }
+echo "ok - a self-INT exited 130"
+SH
+  chmod +x "$repo/bin/fm-test-run.sh" "$repo/tests/fm-self-int.test.sh"
+  set +e
+  (cd "$repo" && env -u FM_TIMEOUT_MECHANISM_OVERRIDE FM_TEST_RUN_QUEUE=off \
+    bin/fm-test-run.sh --per-script-timeout-secs 60 tests/fm-self-int.test.sh) >"$tmp/out" 2>&1
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "a bounded script that ends itself by INT must exit 130 under the external timeout mechanism, run exit $rc: $(grep -e '^not ok' -e 'fm-test-run' "$tmp/out" | head -5)"
+  grep -q '^ok - a self-INT exited 130$' "$tmp/out" \
+    || fail "the bounded self-INT script did not report its 130: $(cat "$tmp/out")"
+  rm -rf "$tmp"
+  pass "fm-test-run.sh: a script bounded by the external timeout mechanism receives INT by default"
+}
+
+# A --changed run in a task makes its primary-checkout check inside the
+# bounded selection, so a stalled git read there ends near the suite bound.
+test_changed_primary_check_runs_under_the_suite_bound() {
+  local tmp repo fake_bin real_git rc started elapsed
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-primary-bound.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo" real
+  printf 'documentation only\n' >"$repo/README.md"
+  fake_bin="$tmp/fake-bin"
+  real_git=$(command -v git)
+  mkdir -p "$fake_bin"
+  cat >"$fake_bin/git" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = --absolute-git-dir ]; then
+    sleep 10
+    break
+  fi
+done
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$fake_bin/git"
+  started=$SECONDS
+  set +e
+  (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" FM_TASK_ID=fm-fixture-task \
+    FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs 2) >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  elapsed=$((SECONDS - started))
+  [ "$elapsed" -lt 8 ] \
+    || fail "a stalled primary-checkout check was not bounded by the suite bound: ${elapsed}s elapsed, exit $rc: $(cat "$tmp/err")"
+  [ "$rc" -eq 1 ] || fail "a primary-checkout check that outran the suite bound must fail the run with 1, got $rc: $(cat "$tmp/err")"
+  grep -q 'selection did not finish within the suite bound of 2s' "$tmp/err" \
+    || fail "a primary-checkout check that outran the suite bound must say the selection did not finish: $(cat "$tmp/err")"
+  rm -rf "$tmp"
+  pass "--changed makes its primary-checkout check under the suite bound"
+}
+
+# A git listing that fails leaves its changes unclassified, so the run stops
+# with exit 2 rather than passing on what the other listings saw: here a
+# committed README.md change beside an untracked source file must never pass
+# as documentation-only because the listing after it failed.
+test_changed_failed_git_listing_stops_the_run() {
+  local tmp repo fake_bin real_git rc listing
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-listing.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo" real
+  printf 'documentation only\n' >"$repo/README.md"
+  git -C "$repo" add README.md
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm docs
+  printf 'source\n' >"$repo/src/new-unmapped.ts"
+  fake_bin="$tmp/fake-bin"
+  real_git=$(command -v git)
+  mkdir -p "$fake_bin"
+  cat >"$fake_bin/git" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"$FAIL_GIT_LISTING") echo "fatal: simulated failure" >&2; exit 128 ;;
+esac
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$fake_bin/git"
+  for listing in 'diff --name-only HEAD~1...HEAD' 'diff --name-only HEAD' 'ls-files --others --exclude-standard'; do
+    set +e
+    (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" FAIL_GIT_LISTING="$listing" \
+      FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD~1) >"$tmp/out" 2>"$tmp/err"
+    rc=$?
+    set -e
+    [ "$rc" -eq 2 ] || fail "a failed 'git $listing' must stop the run with 2, got $rc: $(cat "$tmp/err")"
+    grep -q '^fm-test-run: cannot list ' "$tmp/err" \
+      || fail "a failed 'git $listing' must say which listing failed: $(cat "$tmp/err")"
+    ! grep -q 'documentation-only change' "$tmp/err" \
+      || fail "a failed 'git $listing' must never pass as documentation-only: $(cat "$tmp/err")"
+  done
+  rm -rf "$tmp"
+  pass "--changed stops on a failed git listing instead of classifying only the rest"
+}
+
+# The --changed file selection runs under --suite-timeout-secs, so a stalled
+# git read ends the run near the bound instead of after every read finishes.
+# Under a one-second bound the selection still starts: the stalled read runs
+# and leaves its mark before the bound stops it.
+test_changed_selection_runs_under_the_suite_bound() {
+  local tmp repo fake_bin real_git rc started elapsed duration
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-selection-bound.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo" real
+  printf 'documentation only\n' >"$repo/README.md"
+  fake_bin="$tmp/fake-bin"
+  real_git=$(command -v git)
+  mkdir -p "$fake_bin"
+  cat >"$fake_bin/git" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = diff ]; then
+    : >"$GIT_DIFF_MARK"
+    sleep 10
+    break
+  fi
+done
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$fake_bin/git"
+  started=$SECONDS
+  set +e
+  (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" GIT_DIFF_MARK="$tmp/diff-ran" \
+    FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs 1) >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  elapsed=$((SECONDS - started))
+  [ -e "$tmp/diff-ran" ] \
+    || fail "a one-second suite bound must still start the selection, but its git diff never ran: $(cat "$tmp/err")"
+  [ "$rc" -eq 1 ] || fail "a selection that outran the suite bound must fail the run, got $rc: $(cat "$tmp/err")"
+  grep -q 'selection did not finish within the suite bound of 1s' "$tmp/err" \
+    || fail "a selection that outran the suite bound must say so: $(cat "$tmp/err")"
+  ! grep -q 'documentation-only change' "$tmp/err" \
+    || fail "an unfinished selection must never pass as documentation-only: $(cat "$tmp/err")"
+  duration=$(sed -n 's/^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=\([0-9][0-9]*\)$/\1/p' "$tmp/out")
+  [ -n "$duration" ] || fail "a selection that outran the suite bound omitted its summary: $(cat "$tmp/out")"
+  # Two stalled diff reads take 20s unbounded; the bound ends the run near 1s.
+  [ "$duration" -lt 8000 ] && [ "$elapsed" -lt 9 ] \
+    || fail "the selection was not bounded by the suite bound: duration_ms=$duration, ${elapsed}s elapsed"
+  rm -rf "$tmp"
+  pass "--changed selects files under the suite bound and fails a selection that outruns it"
 }
 
 test_timing_markers_and_json() {
@@ -963,9 +1185,10 @@ SH
 }
 
 test_gate_skip_accounting() {
-  local tmp skip_f out json
+  local tmp skip_f ran_f out json rc
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-skip.XXXXXX")
   skip_f="$tmp/skip.test.sh"
+  ran_f="$tmp/ran.test.sh"
   out="$tmp/out.txt"
   json="$tmp/timing.json"
   cat >"$skip_f" <<'SH'
@@ -973,22 +1196,38 @@ test_gate_skip_accounting() {
 echo "skip: herdr not found"
 exit 0
 SH
-  chmod +x "$skip_f"
-  "$RUNNER" --json "$json" "$skip_f" >"$out" 2>"$tmp/err.txt" \
-    || fail "gate-skip fixture must exit 0 from the runner"
-  grep -Eq '^FM_TEST_END .+ exit=0 duration_ms=[0-9]+ gate_skip=true$' "$out" \
+  cat >"$ran_f" <<'SH'
+#!/usr/bin/env bash
+echo "ok - ran beside a gate skip"
+SH
+  chmod +x "$skip_f" "$ran_f"
+  "$RUNNER" --json "$json" "$skip_f" "$ran_f" >"$out" 2>"$tmp/err.txt" \
+    || fail "a gate skip beside an executed script must exit 0 from the runner: $(cat "$tmp/err.txt")"
+  grep -Eq "^FM_TEST_END .+ $skip_f exit=0 duration_ms=[0-9]+ gate_skip=true\$" "$out" \
     || fail "END must mark gate_skip=true: $(grep '^FM_TEST_END' "$out")"
-  grep -q 'FM_TEST_SUMMARY total=1 failed=0 skipped_gate=1' "$out" \
+  grep -q 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=1' "$out" \
     || fail "summary must count skipped_gate=1: $(grep FM_TEST_SUMMARY "$out")"
   python3 -c '
 import json, sys
 doc = json.load(open(sys.argv[1]))
-assert doc["scripts"][0]["gate_skip"] is True
+skip = [r for r in doc["scripts"] if r["path"] == sys.argv[2]]
+assert skip and skip[0]["gate_skip"] is True, doc["scripts"]
 assert doc["summary"]["skipped_gate"] == 1
 assert doc["summary"]["failed"] == 0
-' "$json" || { rm -rf "$tmp"; fail "JSON gate_skip accounting is wrong"; }
+' "$json" "$skip_f" || { rm -rf "$tmp"; fail "JSON gate_skip accounting is wrong"; }
+  # A run whose every script gate-skipped executed no test, so it cannot pass,
+  # while the skip itself is still accounted as a skip rather than a failure.
+  set +e
+  "$RUNNER" --json "$json" "$skip_f" >"$out" 2>"$tmp/err.txt"
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "a run that only gate-skipped must exit 1, got $rc"
+  grep -q 'FM_TEST_SUMMARY total=1 failed=0 skipped_gate=1' "$out" \
+    || fail "an all-skip run must still count the skip: $(grep FM_TEST_SUMMARY "$out")"
+  grep -q 'executed no test' "$tmp/err.txt" \
+    || fail "an all-skip run must say it executed no test: $(cat "$tmp/err.txt")"
   rm -rf "$tmp"
-  pass "gate-skip accounting is honest and non-failing"
+  pass "gate-skip accounting is honest, and a run of only gate skips cannot pass"
 }
 
 test_gate_skip_reason_is_recorded() {
@@ -1002,18 +1241,19 @@ test_gate_skip_reason_is_recorded() {
 echo "skip: live: fmnosuchharness absent"
 exit 0
 SH
-  chmod +x "$skip_f"
-  "$RUNNER" --json "$json" "$skip_f" >"$out" 2>"$tmp/err.txt" \
-    || fail "a capability skip must still exit 0 from the runner"
+  printf '#!/usr/bin/env bash\necho "ok - ran"\n' >"$tmp/ran.test.sh"
+  chmod +x "$skip_f" "$tmp/ran.test.sh"
+  "$RUNNER" --json "$json" "$skip_f" "$tmp/ran.test.sh" >"$out" 2>"$tmp/err.txt" \
+    || fail "a capability skip beside an executed script must still exit 0 from the runner"
   grep -q 'live: fmnosuchharness absent' "$tmp/err.txt" \
     || fail "the runner log must name what this host could not exercise: $(cat "$tmp/err.txt")"
   python3 -c '
 import json, sys
 doc = json.load(open(sys.argv[1]))
-record = doc["scripts"][0]
+record = [r for r in doc["scripts"] if r["path"] == sys.argv[2]][0]
 assert record["gate_skip"] is True, record
 assert record["gate_skip_reason"] == "live: fmnosuchharness absent", record
-' "$json" || { rm -rf "$tmp"; fail "the timing artifact must carry the skip reason"; }
+' "$json" "$skip_f" || { rm -rf "$tmp"; fail "the timing artifact must carry the skip reason"; }
   rm -rf "$tmp"
   pass "a gate skip records why it skipped"
 }
@@ -1048,15 +1288,17 @@ test_live_guards_expect_a_capability_skip_class() {
   out="$tmp/out.txt"
   # FM_LIVE=0 makes every live guard refuse without touching a harness, so this
   # exercises the real family through the real runner in bounded time.
+  printf '#!/usr/bin/env bash\necho "ok - ran"\n' >"$tmp/ran.test.sh"
+  chmod +x "$tmp/ran.test.sh"
   FM_LIVE=0 "$RUNNER" --json "$tmp/timing.json" \
-    tests/fm-composer-matrix-live-e2e.test.sh >"$out" 2>"$tmp/err.txt" \
+    tests/fm-composer-matrix-live-e2e.test.sh "$tmp/ran.test.sh" >"$out" 2>"$tmp/err.txt" \
     || fail "a disabled live guard must not fail the runner: $(cat "$tmp/err.txt")"
   grep -q 'expected_gate_skip=live-capability' "$out" \
     || fail "the live-harness family must expect a capability skip: $(grep FM_TEST_BEGIN "$out")"
   python3 -c '
 import json, sys
 doc = json.load(open(sys.argv[1]))
-record = doc["scripts"][0]
+record = [r for r in doc["scripts"] if r["path"] == "tests/fm-composer-matrix-live-e2e.test.sh"][0]
 assert record["expected_gate_skip"] == "live-capability", record
 assert record["gate_skip"] is True, record
 assert record["gate_skip_reason"].startswith("live: "), record
@@ -2167,44 +2409,154 @@ SH
 # failure, not a note in the log.
 # tests/fm-watch-triage.test.sh is the slowest watcher-wake-lock member at about
 # 593s under CI load (pause and wedge-defer siblings are 467s and 527s), so the
-# automatic --changed bound must leave a slow but healthy watcher-wake-lock
+# --changed bounds must leave an allowlisted slow but healthy watcher-wake-lock
 # script room while still bounding a genuinely hung one
 # (upstream issue #3869). The stub records the bound the runner hands it.
-test_changed_bound_gives_slow_watcher_suites_headroom() {
-  local tmp repo script bound rc
-  tmp=$(mktemp -d)
-  repo="$tmp/repo"
-  script=tests/fm-watch-triage.test.sh
+# Build a git fixture repo holding the runner, a recording fm_run_timed stand-in,
+# and the given test scripts, commit it, then touch each script so --changed
+# selects them. The stand-in appends "<bound> <args...>" to $BOUND_LOG and runs
+# the command, so a case reads which bound each script received.
+changed_bound_fixture() {  # <repo> <script>...
+  local repo=$1 script
+  shift
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  # The changed-file selection runs through fm_run_timed_fn; it passes through
+  # unrecorded, so the log holds only the bounds the scripts received.
   cat >"$repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
-  printf '%s\n' "$1" >bound-secs
+  printf '%s\n' "$*" >>"$BOUND_LOG"
+  shift
+  "$@"
+}
+fm_run_timed_fn() {
   shift
   "$@"
 }
 SH
-  cat >"$repo/$script" <<'SH'
-#!/usr/bin/env bash
-echo "ok - healthy but slow watcher suite"
-SH
-  chmod +x "$repo/bin/fm-test-run.sh" "$repo/$script"
+  for script in "$@"; do
+    printf '#!/usr/bin/env bash\necho "ok - %s"\n' "$script" >"$repo/$script"
+    chmod +x "$repo/$script"
+  done
+  chmod +x "$repo/bin/fm-test-run.sh"
   git -C "$repo" init -q
   git -C "$repo" add .
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm baseline
-  printf '\n' >>"$repo/$script"
+  for script in "$@"; do
+    printf '\n' >>"$repo/$script"
+  done
+}
+
+# Print the bound the recording stand-in received for <script>.
+recorded_bound() {  # <log> <script>
+  awk -v want="$2" '{ for (i = 2; i <= NF; i++) if ($i == want) { print $1; exit } }' "$1"
+}
+
+test_changed_bounds_and_long_script_allowlist() {
+  local tmp repo short long weighted jobs bound rc
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed-bounds.XXXXXX")
+  repo="$tmp/repo"
+  # fm-calm-pi-extension runs well under 300s. fm-watch-triage has a recorded
+  # runtime above 300s, so it is on the long-script allowlist. fm-supervision-host
+  # carries a 550000 ms scheduling weight that docs/fm-test-portable-shards.md
+  # records as a derived split estimate, not a runtime, so it stays off the
+  # allowlist: a scheduling weight alone must never lift its bound.
+  short=tests/fm-calm-pi-extension.test.sh
+  long=tests/fm-watch-triage.test.sh
+  weighted=tests/fm-supervision-host.test.sh
+  changed_bound_fixture "$repo" "$short" "$long" "$weighted"
+  for jobs in auto 1; do
+    : >"$tmp/bounds"
+    set +e
+    if [ "$jobs" = auto ]; then
+      (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD) >"$tmp/out" 2>"$tmp/err"
+    else
+      (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD --jobs 1) >"$tmp/out" 2>"$tmp/err"
+    fi
+    rc=$?
+    set -e
+    [ "$rc" -eq 0 ] || fail "a healthy changed run (jobs=$jobs) must pass, got $rc: $(cat "$tmp/out" "$tmp/err")"
+    bound=$(recorded_bound "$tmp/bounds" "$short")
+    [ "$bound" = 300 ] \
+      || fail "a --changed script measured under 300s must get the 300s default (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
+    bound=$(recorded_bound "$tmp/bounds" "$weighted")
+    [ "$bound" = 300 ] \
+      || fail "an unlisted script with a high scheduling weight must get the 300s default (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
+    bound=$(recorded_bound "$tmp/bounds" "$long")
+    [ -n "$bound" ] && [ "$bound" -gt 300 ] && [ "$bound" -le 900 ] \
+      || fail "an allowlisted long script must get the 900s suite bound as its own (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
+  done
+  # An explicit per-script bound applies to every script alike.
+  : >"$tmp/bounds"
+  (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD --per-script-timeout-secs 7) \
+    >"$tmp/out" 2>"$tmp/err" || fail "an explicit per-script bound run failed: $(cat "$tmp/err")"
+  [ "$(recorded_bound "$tmp/bounds" "$short")|$(recorded_bound "$tmp/bounds" "$long")|$(recorded_bound "$tmp/bounds" "$weighted")" = "7|7|7" ] \
+    || fail "an explicit --per-script-timeout-secs must bound every script alike: $(cat "$tmp/bounds")"
+  # A suite bound below a script's own bound gives it only the time left.
+  : >"$tmp/bounds"
+  (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs 60) \
+    >"$tmp/out" 2>"$tmp/err" || fail "an explicit suite bound run failed: $(cat "$tmp/err")"
+  bound=$(recorded_bound "$tmp/bounds" "$short")
+  [ -n "$bound" ] && [ "$bound" -le 60 ] && [ "$bound" -ge 1 ] \
+    || fail "a script must get no more than the suite time left, got '${bound}': $(cat "$tmp/bounds")"
   set +e
-  (cd "$repo" && bin/fm-test-run.sh --changed --base HEAD) >"$tmp/out" 2>"$tmp/err"
+  (cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs nope) >"$tmp/out" 2>"$tmp/err"
   rc=$?
   set -e
-  [ "$rc" -eq 0 ] || fail "healthy changed watcher script must pass, got $rc: $(cat "$tmp/out" "$tmp/err")"
-  [ -s "$repo/bound-secs" ] || fail "changed watcher script did not run under the automatic bound: $(cat "$tmp/out")"
-  bound=$(cat "$repo/bound-secs")
-  [ "$bound" -ge 1500 ] \
-    || fail "automatic --changed bound for $script must be at least 1500s, got ${bound}s"
+  [ "$rc" -eq 2 ] || fail "--suite-timeout-secs with a non-number must be refused, got $rc"
   rm -rf "$tmp"
-  pass "the automatic --changed bound gives the slow watcher suite at least 1500s"
+  pass "--changed bounds every script at 300s, only an allowlisted long script at the 900s suite bound, and never beyond the time left"
+}
+
+test_suite_bound_interrupts_a_hang_and_starts_nothing_after() {
+  local tmp repo runner first second rc began ended
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-suite-bound.XXXXXX")
+  repo="$tmp/repo"
+  runner="$repo/bin/fm-test-run.sh"
+  first=tests/fm-suite-bound-first.test.sh
+  second=tests/fm-suite-bound-second.test.sh
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$runner"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
+  # Each fixture records that it started, then hangs well past the suite bound.
+  for script in "$first" "$second"; do
+    cat >"$repo/$script" <<'SH'
+#!/usr/bin/env bash
+echo "$0" >>"$STARTED_LOG"
+echo "ok - suite bound fixture started"
+sleep 600
+SH
+    chmod +x "$repo/$script"
+  done
+  chmod +x "$runner"
+  began=$(date +%s)
+  set +e
+  STARTED_LOG="$tmp/started" "$runner" --jobs 1 --suite-timeout-secs 5 "$first" "$second" \
+    >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  ended=$(date +%s)
+  [ "$rc" -eq 1 ] || fail "a run stopped by its suite bound must exit 1, got $rc: $(cat "$tmp/out")"
+  [ "$((ended - began))" -lt 60 ] \
+    || fail "the suite bound did not stop a 600s hang (took $((ended - began))s)"
+  [ "$(wc -l <"$tmp/started" | tr -d ' ')" = 1 ] \
+    || fail "exactly one fixture must start before the suite bound: $(cat "$tmp/started")"
+  grep -Fq "$first reached the suite bound of 5s and was terminated" "$tmp/out" \
+    || fail "the interrupted script was not named: $(cat "$tmp/out")"
+  grep -Fq "$second was not started: the suite bound of 5s was reached" "$tmp/out" \
+    || fail "the script kept from starting was not named: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $first exit=124 " "$tmp/out" \
+    || fail "the interrupted script must be recorded as exit 124: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $second exit=124 " "$tmp/out" \
+    || fail "the script kept from starting must be recorded as exit 124: $(cat "$tmp/out")"
+  grep -Fq 'FM_TEST_SUMMARY total=2 failed=2 skipped_gate=0' "$tmp/out" \
+    || fail "the bounded run did not report a complete summary: $(cat "$tmp/out")"
+  grep -Fq 'suite bound of 5s reached: 1 script(s) not started' "$tmp/err" \
+    || fail "the runner did not report the scripts the suite bound kept from starting: $(cat "$tmp/err")"
+  rm -rf "$tmp"
+  pass "--suite-timeout-secs interrupts a hung script and starts nothing after the bound"
 }
 
 test_max_wall_ms_is_a_result_not_advice() {
@@ -2390,11 +2742,14 @@ SH
   grep -q 'FM_TEST_SUMMARY total=1 failed=1' "$tmp/out5" \
     || { rm -rf "$tmp"; fail "parallel stderr hard-fail summary wrong: $(grep FM_TEST_SUMMARY "$tmp/out5")"; }
 
-  "$runner" --jobs 2 "$d" >"$tmp/out6" 2>"$tmp/err6" \
+  # A run of only gate skips executed no test and cannot pass, so the skip runs
+  # beside a proven script that executes.
+  printf '#!/usr/bin/env bash\necho "ok - executed beside the gate skip"\n' >"$repo/$b"
+  "$runner" --jobs 2 "$d" "$b" >"$tmp/out6" 2>"$tmp/err6" \
     || { rm -rf "$tmp"; fail "ordinary parallel stderr gate skip must remain successful"; }
-  grep -Eq '^FM_TEST_END .+ exit=0 duration_ms=[0-9]+ gate_skip=true$' "$tmp/out6" \
+  grep -Eq "^FM_TEST_END .+ $d exit=0 duration_ms=[0-9]+ gate_skip=true\$" "$tmp/out6" \
     || { rm -rf "$tmp"; fail "parallel stderr gate skip was not recorded"; }
-  grep -q 'FM_TEST_SUMMARY total=1 failed=0 skipped_gate=1' "$tmp/out6" \
+  grep -q 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=1' "$tmp/out6" \
     || { rm -rf "$tmp"; fail "parallel stderr skip summary wrong: $(grep FM_TEST_SUMMARY "$tmp/out6")"; }
 
   rm -rf "$tmp"
@@ -2505,8 +2860,12 @@ test_real_repo_coverage_guard_and_live_e2e_family() {
     assert_contains "$listed" "$s" "family live-harness-optin must include $s"
   done
 
+  # The disabled guard runs beside a script that executes, because a run of only
+  # gate skips executed no test and cannot pass.
+  printf '#!/usr/bin/env bash\necho "ok - ran"\n' >"$tmp/ran.test.sh"
+  chmod +x "$tmp/ran.test.sh"
   FM_LIVE=0 FM_STOP_POLICY_LIVE_E2E=0 "$RUNNER" --json "$tmp/timing.json" \
-    tests/fm-stop-policy-live-e2e.test.sh >"$tmp/out.txt" 2>"$tmp/err.txt" \
+    tests/fm-stop-policy-live-e2e.test.sh "$tmp/ran.test.sh" >"$tmp/out.txt" 2>"$tmp/err.txt" \
     || { local err; err=$(cat "$tmp/err.txt"); rm -rf "$tmp"; fail "disabled stop-policy live guard must exit 0: $err"; }
   grep -q 'family=live-harness-optin' "$tmp/out.txt" \
     || { local out_txt; out_txt=$(cat "$tmp/out.txt"); rm -rf "$tmp"; fail "stop-policy live guard must report family=live-harness-optin: $out_txt"; }
@@ -2885,6 +3244,11 @@ test_windows_posix_mode_emulation_does_not_fail_parallel_runs
 test_script_list_uses_bounded_automatic_concurrency
 test_family_proofs_run_in_separate_concurrent_phases
 test_empty_selection_emits_summary
+test_docs_only_change_passes_with_one_line
+test_changed_selection_runs_under_the_suite_bound
+test_bounded_script_receives_int_by_default
+test_changed_primary_check_runs_under_the_suite_bound
+test_changed_failed_git_listing_stops_the_run
 test_timing_markers_and_json
 test_aggregate_exit_behavior
 test_gate_skip_accounting
@@ -2922,7 +3286,8 @@ case "$(uname -s)" in
     test_a_killed_runner_does_not_orphan_its_script
     ;;
 esac
-test_changed_bound_gives_slow_watcher_suites_headroom
+test_changed_bounds_and_long_script_allowlist
+test_suite_bound_interrupts_a_hang_and_starts_nothing_after
 test_max_wall_ms_is_a_result_not_advice
 test_jobs_parallel_scheduler_and_failure_propagation
 test_herdr_ci_family_run_has_a_step_timeout
