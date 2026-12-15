@@ -102,13 +102,13 @@ touch -- "$target" 2>/dev/null || true
 state_dir=${target%/*}
 [ -n "$cfg_dir" ] || cfg_dir="${state_dir%/*}/config"
 [ -n "$doorbell" ] || doorbell="${state_dir%/*}/bin/fm-watch-doorbell.sh"
-if [ -e "$cfg_dir/watch-fast-wake" ]; then
-  case "$doorbell" in
-    /*/fm-watch-doorbell.sh)
-      [ ! -x "$doorbell" ] || "$doorbell" "$state_dir" "$cfg_dir" >/dev/null 2>&1 || true
-      ;;
-  esac
-fi
+case "$doorbell" in
+  /*/fm-watch-doorbell.sh)
+    if [ -r "$doorbell" ]; then
+      . "$doorbell" >/dev/null 2>&1 && fm_watcher_ring_doorbell "$state_dir" "$cfg_dir" >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
 exit 0
 '''
 

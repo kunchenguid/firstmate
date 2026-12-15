@@ -266,8 +266,120 @@ test_codex_unarmed_done_coalesces_with_notify_turnend() {
   pass "config/watch-fast-wake: unarmed Codex done: coalesces with notify turn-end (${elapsed}ms)"
 }
 
+test_pi_bare_turnend_survives_delayed_agent_settled_idle() {
+  local dir state cfg out window gen t0 t1 elapsed
+  dir=$(make_case pi-bare-delayed-idle)
+  state="$dir/state"
+  cfg="$dir/config"
+  out="$dir/watch.out"
+  window="test:fm-pi-bare"
+  mkdir -p "$cfg" "$dir/data"
+  : > "$cfg/watch-fast-wake"
+  printf 'pi awaiting reply\n' > "$dir/pane.txt"
+  printf 'window=%s\nkind=ship\nharness=pi\nbackend=tmux\n' "$window" > "$state/pibare1.meta"
+  printf 'working [at=1700000000]: working\n' > "$state/pibare1.status"
+  printf '%s' "$(seen_sig "$state/pibare1.status")" > "$state/.seen-pibare1_status"
+  # Prime stale suppressor on the rendered pane so only the bare .turn-ended
+  # signal can wake the watcher within FM_POLL=15.
+  printf '%s' "$(hash_text "pi awaiting reply")" > "$state/.stale-$(watch_window_key "$window")"
+  gen=$("$BUSY_EVENT" arm "$state" pibare1)
+  "$BUSY_EVENT" apply "$state" pibare1 busy --gen "$gen" --source pi-ext --event agent-start
+
+  start_fast_watcher "$dir" "$out" \
+    FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt"
+
+  # Pi turn_end touches .turn-ended while agent_settled is still busy inside
+  # closeStream() past FM_SIGNAL_SETTLE_SECS (0.15s), then agent_settled records
+  # idle without touching .turn-ended or .status.
+  t0=$(now_ms)
+  touch "$state/pibare1.turn-ended"
+  "$DOORBELL" "$state" "$cfg"
+  (
+    sleep 0.55
+    "$BUSY_EVENT" apply "$state" pibare1 idle --gen "$gen" \
+      --source pi-ext --event agent-settled
+  ) &
+  wait_for_exit "$FAST_WATCH_PID" 80 \
+    || { reap "$FAST_WATCH_PID"; fail "bare .turn-ended was swallowed across delayed busy->idle transition: $(cat "$out")"; }
+  t1=$(now_ms)
+  elapsed=$((t1 - t0))
+  [ "$elapsed" -ge 400 ] \
+    || fail "watcher woke (${elapsed}ms) while Pi worker was still busy"
+  [ "$elapsed" -lt 4500 ] \
+    || fail "bare .turn-ended after delayed idle took ${elapsed}ms (FM_POLL=15)"
+  assert_contains "$(cat "$out")" "signal:" "delayed-idle bare .turn-ended did not emit signal: wake"
+  assert_contains "$(cat "$out")" "pibare1.turn-ended" "delayed-idle wake omitted pibare1.turn-ended"
+  pass "config/watch-fast-wake: bare Pi .turn-ended stays pending across delayed agent_settled idle (${elapsed}ms)"
+}
+
+test_frequent_progress_doorbells_cannot_starve_inactive_reconcile() {
+  local dir state cfg out window old_window gen old_gen feeder_pid
+  dir=$(make_case doorbell-no-starve-inactive)
+  state="$dir/state"
+  cfg="$dir/config"
+  out="$dir/watch.out"
+  window="test:fm-chatty"
+  old_window="test:fm-oldfail"
+  mkdir -p "$cfg" "$dir/data" "$dir/wt-old"
+  : > "$cfg/watch-fast-wake"
+  printf 'chatty working...\n' > "$dir/pane.txt"
+  printf 'window=%s\nkind=ship\nharness=pi\nbackend=tmux\n' "$window" > "$state/chatty1.meta"
+  printf 'working [at=1700000000]: boot\n' > "$state/chatty1.status"
+  printf '%s' "$(seen_sig "$state/chatty1.status")" > "$state/.seen-chatty1_status"
+  printf '%s' "$(hash_text "chatty working...")" > "$state/.stale-$(watch_window_key "$old_window")"
+  gen=$("$BUSY_EVENT" arm "$state" chatty1)
+  "$BUSY_EVENT" apply "$state" chatty1 busy --gen "$gen" --source pi-ext --event agent-start
+
+  start_fast_watcher "$dir" "$out" \
+    FM_POLL=1 \
+    FM_SIGNAL_GRACE=1 \
+    FM_STALE_ESCALATE_SECS=9999 \
+    FM_INACTIVE_RECONCILE_SECS=60 \
+    FM_FAKE_TMUX_WINDOWS="fm-chatty"$'\n'"fm-oldfail" \
+    FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
+    FM_FAKE_CREW_STATE="state: working · source: pane · harness busy"
+
+  # Keep ringing progress doorbells every 0.25s (< FM_POLL=1s) so every cycle
+  # after startup is doorbell-driven.
+  (
+    n=1
+    while [ "$n" -le 30 ]; do
+      printf 'working [at=%s]: progress %s\n' "$((1700000100 + n))" "$n" >> "$state/chatty1.status"
+      "$DOORBELL" "$state" "$cfg"
+      sleep 0.25
+      n=$((n + 1))
+    done
+  ) &
+  feeder_pid=$!
+
+  # Introduce an aged inactive failed sibling whose status signature was already
+  # seen earlier, and age .inactive-outcome-reconcile past its 60s cadence so
+  # only fm-inactive-reconcile.sh scan can surface it.
+  sleep 0.2
+  printf 'window=%s\nworktree=%s\nkind=scout\nharness=pi\nbackend=tmux\n' "$old_window" "$dir/wt-old" > "$state/oldfail1.meta"
+  printf 'failed [at=1700000000]: crashed earlier\n' > "$state/oldfail1.status"
+  old_gen=$("$BUSY_EVENT" arm "$state" oldfail1)
+  "$BUSY_EVENT" apply "$state" oldfail1 idle --gen "$old_gen" --source pi-ext --event agent-settled
+  touch -t 202001010000 "$state/oldfail1.meta" "$state/oldfail1.status" "$state/.inactive-outcome-reconcile"
+  printf '%s' "$(seen_sig "$state/oldfail1.status")" > "$state/.seen-oldfail1_status"
+
+  if ! wait_for_exit "$FAST_WATCH_PID" 100; then
+    kill "$feeder_pid" 2>/dev/null || true
+    wait "$feeder_pid" 2>/dev/null || true
+    reap "$FAST_WATCH_PID"
+    fail "frequent progress doorbells starved fm-inactive-reconcile.sh scan: $(cat "$out")"
+  fi
+  kill "$feeder_pid" 2>/dev/null || true
+  wait "$feeder_pid" 2>/dev/null || true
+  assert_contains "$(cat "$out")" "check: inactive-outcome" \
+    "watcher did not emit check: inactive-outcome under continuous progress doorbells"
+  pass "config/watch-fast-wake: frequent progress doorbells cannot starve fm-inactive-reconcile.sh past FM_POLL"
+}
+
 test_inbox_note_wakes_fast_under_15s_poll
 test_crew_completion_wakes_fast_under_30s_signal_grace
 test_midturn_working_and_inner_turnend_produce_zero_false_wakes
 test_midturn_done_coalesces_with_trailing_turnend_once
 test_codex_unarmed_done_coalesces_with_notify_turnend
+test_pi_bare_turnend_survives_delayed_agent_settled_idle
+test_frequent_progress_doorbells_cannot_starve_inactive_reconcile

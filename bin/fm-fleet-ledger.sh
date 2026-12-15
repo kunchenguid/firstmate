@@ -205,9 +205,9 @@ case "$cmd" in
     ;;
   appended)
     capture_task "$APPENDED_TASK" || rc=1
-    if [ "${FM_WATCH_FAST_WAKE:-}" = 1 ] || { [ -z "${FM_WATCH_FAST_WAKE:-}" ] && [ -e "$CONFIG/watch-fast-wake" ]; }; then
-      "$SCRIPT_DIR/fm-watch-doorbell.sh" "$STATE" "$CONFIG" >/dev/null 2>&1 || true
-    fi
+    # shellcheck source=bin/fm-watch-doorbell.sh
+    . "$SCRIPT_DIR/fm-watch-doorbell.sh"
+    fm_watcher_ring_doorbell "$STATE" "$CONFIG" >/dev/null 2>&1 || true
     ;;
   dispatched)
     rm -f -- "$(offset_path "$2")"

@@ -827,6 +827,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
 
 resolve_directory_input() {
   local name=$1 path=$2 resolved raw_bytes
@@ -3053,7 +3055,7 @@ launch_template() {
     if [ "$kind" = secondmate ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__ && { [ ! -e __FASTWAKECFG__ ] || __DOORBELL__ __STATEDIR__ __CONFIGDIR__ >/dev/null 2>&1 || true; }\"]" "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
   opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":{"*":"allow"}__EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
@@ -7427,13 +7429,13 @@ touch "\$t" 2>/dev/null || true
 state_dir=\${t%/*}
 [ -n "\$cfg_dir" ] || cfg_dir="\${state_dir%/*}/config"
 [ -n "\$doorbell" ] || doorbell="\${state_dir%/*}/bin/fm-watch-doorbell.sh"
-if [ -e "\$cfg_dir/watch-fast-wake" ]; then
-  case "\$doorbell" in
-    /*/fm-watch-doorbell.sh)
-      [ ! -x "\$doorbell" ] || "\$doorbell" "\$state_dir" "\$cfg_dir" >/dev/null 2>&1 || true
-      ;;
-  esac
-fi
+case "\$doorbell" in
+  /*/fm-watch-doorbell.sh)
+    if [ -r "\$doorbell" ]; then
+      . "\$doorbell" >/dev/null 2>&1 && fm_watcher_ring_doorbell "\$state_dir" "\$cfg_dir" >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
 exit 0
 EOF
     chmod +x "$GROK_HOOKS_DIR/fm-turn-end.sh"
@@ -7857,10 +7859,6 @@ fi
 
 sq_brief=$(shell_quote "$BRIEF")
 sq_turnend=$(shell_quote "$TURNEND")
-sq_fastwakecfg=$(shell_quote "$CONFIG/watch-fast-wake")
-sq_doorbell=$(shell_quote "$FM_ROOT/bin/fm-watch-doorbell.sh")
-sq_statedir=$(shell_quote "$STATE_REAL")
-sq_configdir=$(shell_quote "$CONFIG")
 sq_piext=$(shell_quote "$STATE/$ID.pi-ext.ts")
 sq_piturnend=$(shell_quote "$PROJ_ABS/.pi/extensions/fm-primary-turnend-guard.ts")
 sq_piwatch=$(shell_quote "$PROJ_ABS/.pi/extensions/fm-primary-pi-watch.ts")
@@ -7914,12 +7912,16 @@ if [ "$HARNESS" = rovo ]; then
   }
   LAUNCH=${LAUNCH//__ROVOCONFIGOVERRIDE__/$ROVOCONFIGOVERRIDE}
 fi
+case "$LAUNCH" in
+*__CODEXNOTIFY__*)
+  codex_doorbell_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG")
+  codex_notify_toml="notify=[\"bash\",\"-c\",\"$(json_escape "touch $sq_turnend && $codex_doorbell_cmd")\"]"
+  sq_codexnotify=$(shell_quote "$codex_notify_toml")
+  LAUNCH=${LAUNCH//__CODEXNOTIFY__/$sq_codexnotify}
+  ;;
+esac
 LAUNCH=${LAUNCH//__BRIEF__/$sq_brief}
 LAUNCH=${LAUNCH//__TURNEND__/$sq_turnend}
-LAUNCH=${LAUNCH//__FASTWAKECFG__/$sq_fastwakecfg}
-LAUNCH=${LAUNCH//__DOORBELL__/$sq_doorbell}
-LAUNCH=${LAUNCH//__STATEDIR__/$sq_statedir}
-LAUNCH=${LAUNCH//__CONFIGDIR__/$sq_configdir}
 LAUNCH=${LAUNCH//__PIEXT__/$sq_piext}
 LAUNCH=${LAUNCH//__PITURNEND__/$sq_piturnend}
 LAUNCH=${LAUNCH//__PIWATCH__/$sq_piwatch}

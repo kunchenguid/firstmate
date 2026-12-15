@@ -3754,12 +3754,18 @@ fm_capture_output_cleanup() {
   FM_CAPTURE_OUTPUT=
 }
 
+FM_SLEEP_PID=
+_FM_DOORBELL_TRAP_FIRED=0
+
 # Sleep up to <seconds>, returning early with FM_DOORBELL_RUNG=1 when
 # config/watch-fast-wake is enabled and state/.watch-doorbell advances or
-# SIGUSR1 interrupts `wait`. Zero command substitutions run while the USR1 trap
-# is armed so Bash 5.2 cannot parse a substitution with a pending trap.
+# SIGUSR1 interrupts `wait`. Sleep is forked before the USR1 trap and second
+# token check, and the trap terminates FM_SLEEP_PID directly so a signal between
+# the second check and `wait` cannot strand `wait` for the full interval. Zero
+# command substitutions run while the USR1 trap is armed so Bash 5.2 cannot
+# parse a substitution with a pending trap.
 doorbell_sleep() {  # <seconds>
-  local secs=$1 spid cur
+  local secs=$1 cur
   if [ "${FAST_WAKE_ENABLED:-0}" != 1 ]; then
     sleep "$secs"
     return 0
@@ -3771,21 +3777,26 @@ doorbell_sleep() {  # <seconds>
     FM_DOORBELL_RUNG=1
     return 0
   fi
-  trap 'FM_DOORBELL_RUNG=1' USR1
+  { sleep "$secs" >/dev/null 2>&1 & } 2>/dev/null
+  FM_SLEEP_PID=$!
+  _FM_DOORBELL_TRAP_FIRED=0
+  trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_SLEEP_PID:-}" ] || kill "$FM_SLEEP_PID" 2>/dev/null || true' USR1
   cur=
   { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
-  if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ]; then
+  if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ] || [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ]; then
     trap '' USR1
-    WATCH_DOORBELL_SEEN=$cur
+    [ "$cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$cur
     FM_DOORBELL_RUNG=1
+    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+    FM_SLEEP_PID=
     return 0
   fi
-  { sleep "$secs" >/dev/null 2>&1 & } 2>/dev/null
-  spid=$!
-  wait "$spid" 2>/dev/null || true
+  wait "$FM_SLEEP_PID" 2>/dev/null || true
   trap '' USR1
-  kill "$spid" 2>/dev/null || true
-  wait "$spid" 2>/dev/null || true
+  kill "$FM_SLEEP_PID" 2>/dev/null || true
+  wait "$FM_SLEEP_PID" 2>/dev/null || true
+  FM_SLEEP_PID=
   cur=
   { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
   if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ]; then
@@ -3829,16 +3840,18 @@ watcher_waited() {  # <command...>
     return 2
   fi
   if [ "${FM_WAIT_ALLOW_DOORBELL:-0}" = 1 ] && [ "${FAST_WAKE_ENABLED:-0}" = 1 ]; then
-    trap 'FM_DOORBELL_RUNG=1; doorbell_interrupted=1' USR1
+    _FM_DOORBELL_TRAP_FIRED=0
+    trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_ACTIVE_CHECK_PGID:-}" ] || kill -TERM -- "-$FM_ACTIVE_CHECK_PGID" 2>/dev/null || true; [ -z "${FM_ACTIVE_CHECK_PID:-}" ] || kill -TERM "$FM_ACTIVE_CHECK_PID" 2>/dev/null || true' USR1
     { IFS= read -r doorbell_cur < "$STATE/.watch-doorbell"; } 2>/dev/null || doorbell_cur=
-    if [ "$doorbell_cur" != "${WATCH_DOORBELL_SEEN:-}" ]; then
-      WATCH_DOORBELL_SEEN=$doorbell_cur
+    if [ "$doorbell_cur" != "${WATCH_DOORBELL_SEEN:-}" ] || [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ]; then
+      [ "$doorbell_cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$doorbell_cur
       FM_DOORBELL_RUNG=1
       doorbell_interrupted=1
       rc=1
     else
       wait "$FM_ACTIVE_CHECK_PID" 2>/dev/null
       rc=$?
+      [ "$_FM_DOORBELL_TRAP_FIRED" -ne 1 ] || doorbell_interrupted=1
     fi
     trap '' USR1
     if [ "$doorbell_interrupted" -eq 1 ]; then
@@ -4255,9 +4268,15 @@ EOF
       codex*|grok*|kimi*) return 1 ;;
     esac
   done
+  for task in $turnend_tasks; do
+    if pending_task_is_busy "$task"; then
+      return 1
+    fi
+  done
   for f in $status_files; do
     task=${f##*/}
     task=${task%.status}
+    case " $turnend_tasks " in *" $task "*) continue ;; esac
     if signal_files_actionable "$f" && pending_task_is_busy "$task"; then
       return 1
     fi
@@ -4434,6 +4453,11 @@ watcher_cleanup() {
   fi
   # Quietly: a stop usually lands inside the waited event wait, and bash would
   # report the group it kills here as a "Terminated" job line on stderr.
+  if [ -n "${FM_SLEEP_PID:-}" ]; then
+    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+    FM_SLEEP_PID=
+  fi
   fm_active_check_stop 2>/dev/null || cleanup_status=1
   fm_check_output_cleanup
   fm_capture_output_cleanup
@@ -4624,6 +4648,8 @@ resurface_after_downtime() {
   wake "check: rearm-resurface"
 }
 
+LAST_INACTIVE_RECONCILE_AT=
+
 while :; do
   PR_DEGRADED_WATCH_ENABLED=0
   [ ! -e "$CONFIG/pr-degraded-watch" ] || PR_DEGRADED_WATCH_ENABLED=1
@@ -4783,13 +4809,31 @@ while :; do
   # The existing poll loop also owns the bounded inactive-outcome cadence.
   # This is mechanical and silent unless a durable terminal-outcome obligation
   # was created, so quiet cycles never wake firstmate or consume model tokens.
-  # On a doorbell-interrupted mid-poll cycle in a main home (no parent channel
-  # needing per-poll ledger-first forwarding), defer this 15-minute cadence
-  # scan to the regular poll so sub-second wake latency skips its startup cost.
-  if [ "$cycle_from_doorbell" -ne 1 ] || [ -e "$FM_HOME/.fm-secondmate-home" ] || [ -L "$FM_HOME/.fm-secondmate-home" ]; then
+  # When fast-wake is enabled, a doorbell-interrupted mid-poll cycle in a main
+  # home skips this scan only while fewer than POLL seconds have elapsed since
+  # the last scan, avoiding startup overhead on isolated wakes without letting
+  # frequent progress doorbells starve inactive reconciliation. The default path
+  # (FAST_WAKE_ENABLED=0) never skips.
+  skip_inactive_reconcile=0
+  if [ "$FAST_WAKE_ENABLED" -eq 1 ] && [ "$cycle_from_doorbell" -eq 1 ] \
+    && [ -n "$LAST_INACTIVE_RECONCILE_AT" ] \
+    && [ ! -e "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ]; then
+    inactive_poll_bound=${POLL%%.*}
+    case "$inactive_poll_bound" in
+      ''|*[!0-9]*) inactive_poll_bound=15 ;;
+    esac
+    if [ "$inactive_poll_bound" -eq 0 ] && [ "$POLL" != 0 ]; then
+      inactive_poll_bound=1
+    fi
+    if [ $((SECONDS - LAST_INACTIVE_RECONCILE_AT)) -lt "$inactive_poll_bound" ]; then
+      skip_inactive_reconcile=1
+    fi
+  fi
+  if [ "$skip_inactive_reconcile" -ne 1 ]; then
     inactive_out=
     if inactive_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       "$SCRIPT_DIR/fm-inactive-reconcile.sh" scan 2>/dev/null); then
+      LAST_INACTIVE_RECONCILE_AT=$SECONDS
       if [ -n "$inactive_out" ]; then
         wake "check: inactive-outcome"
       fi

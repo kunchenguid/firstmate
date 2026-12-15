@@ -23,11 +23,13 @@
 #
 # Usage:
 #   fm-watch-doorbell.sh [ring] <state-dir> [config-dir]
+#   fm-watch-doorbell.sh shell-cmd <state-dir> [config-dir]
 #   fm-watch-doorbell.sh -h | --help
 #
-# Also sourceable by bin/fm-wake-lib.sh and bin/fm-watch.sh for in-process calls:
+# Also sourceable by bin/ scripts for in-process calls and command generation:
 #   fm_watcher_fast_wake_enabled [config-dir]
 #   fm_watcher_ring_doorbell <state-dir> [config-dir]
+#   fm_watcher_doorbell_shell_cmd <doorbell-script> <state-dir> <config-dir>
 
 if [ "${BASH_SOURCE[0]}" != "$0" ] && [ "${_FM_WATCH_DOORBELL_LOADED:-0}" = 1 ]; then
   return 0
@@ -42,6 +44,36 @@ fm_watcher_fast_wake_enabled() {  # [config-dir]
     '') [ -n "$cfg" ] && [ -e "$cfg/watch-fast-wake" ] ;;
     *) return 1 ;;
   esac
+}
+
+_fm_doorbell_shell_quote() {  # <value>
+  local rest=$1 out="'"
+  while :; do
+    case "$rest" in
+      *"'"*)
+        out="${out}${rest%%\'*}'\\''"
+        rest=${rest#*\'}
+        ;;
+      *)
+        printf "%s%s'" "$out" "$rest"
+        return 0
+        ;;
+    esac
+  done
+}
+
+# Emit a self-contained one-line shell command that rings the doorbell only
+# when fast-wake is enabled (matching fm_watcher_fast_wake_enabled), paying
+# zero forks on the default disabled path and always exiting zero.
+fm_watcher_doorbell_shell_cmd() {  # <doorbell-script> <state-dir> <config-dir>
+  local q_doorbell q_state q_cfg q_flag
+  q_doorbell=$(_fm_doorbell_shell_quote "$1")
+  q_state=$(_fm_doorbell_shell_quote "$2")
+  q_cfg=$(_fm_doorbell_shell_quote "$3")
+  q_flag=$(_fm_doorbell_shell_quote "$3/watch-fast-wake")
+  # shellcheck disable=SC2016 # ${FM_WATCH_FAST_WAKE:-} expands when the emitted snippet runs.
+  printf '{ { [ "${FM_WATCH_FAST_WAKE:-}" = 1 ] || { [ -z "${FM_WATCH_FAST_WAKE:-}" ] && [ -e %s ]; }; } && %s %s %s >/dev/null 2>&1 || true; }' \
+    "$q_flag" "$q_doorbell" "$q_state" "$q_cfg"
 }
 
 _fm_doorbell_proc_starttime_to() {  # <output-var> <proc-root> <pid>
@@ -119,7 +151,19 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -u
   case "${1:-}" in
     -h|--help)
-      sed -n '2,32{s/^# \{0,1\}//;p;}' "$0"
+      sed -n '2,33{s/^# \{0,1\}//;p;}' "$0"
+      exit 0
+      ;;
+    shell-cmd)
+      shift
+      if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "${1:-}" ]; then
+        printf 'usage: %s shell-cmd <state-dir> [config-dir]\n' "${0##*/}" >&2
+        exit 2
+      fi
+      _fm_db_dir=$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)
+      _fm_db_cfg=${2:-${CONFIG:-${FM_CONFIG_OVERRIDE:-${1%/*}/config}}}
+      fm_watcher_doorbell_shell_cmd "$_fm_db_dir/fm-watch-doorbell.sh" "$1" "$_fm_db_cfg"
+      printf '\n'
       exit 0
       ;;
     ring)
@@ -127,7 +171,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       ;;
   esac
   if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "${1:-}" ]; then
-    printf 'usage: %s [ring] <state-dir> [config-dir]\n' "${0##*/}" >&2
+    printf 'usage: %s [ring|shell-cmd] <state-dir> [config-dir]\n' "${0##*/}" >&2
     exit 2
   fi
   fm_watcher_ring_doorbell "$1" "${2:-}"

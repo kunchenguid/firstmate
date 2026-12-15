@@ -49,12 +49,6 @@ _fm_wake_require_session_lock() {
 # primitives pay nothing and need no extra file when fast-wake is off.
 _fm_wake_ring_doorbell() {
   local cfg=${CONFIG:-${FM_CONFIG_OVERRIDE:-${FM_HOME:+$FM_HOME/config}}}
-  case "${FM_WATCH_FAST_WAKE:-}" in
-    1) ;;
-    0) return 0 ;;
-    '') [ -n "$cfg" ] && [ -e "$cfg/watch-fast-wake" ] || return 0 ;;
-    *) return 0 ;;
-  esac
   if ! declare -F fm_watcher_ring_doorbell >/dev/null 2>&1; then
     [ -f "$FM_WAKE_LIB_DIR/fm-watch-doorbell.sh" ] || return 0
     # shellcheck source=bin/fm-watch-doorbell.sh

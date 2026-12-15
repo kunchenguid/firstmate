@@ -368,8 +368,8 @@ umask "$old_umask"
 lock_release
 if [ "$NEW_STATE" != busy ] || [ "$TURN_ENDED" != 0 ]; then
   _busy_cfg=${FM_CONFIG_OVERRIDE:-${STATE%/*}/config}
-  if [ "${FM_WATCH_FAST_WAKE:-}" = 1 ] || { [ -z "${FM_WATCH_FAST_WAKE:-}" ] && [ -e "$_busy_cfg/watch-fast-wake" ]; }; then
-    "$SCRIPT_DIR/fm-watch-doorbell.sh" "$STATE" "$_busy_cfg" >/dev/null 2>&1 || true
-  fi
+  # shellcheck source=bin/fm-watch-doorbell.sh
+  . "$SCRIPT_DIR/fm-watch-doorbell.sh"
+  fm_watcher_ring_doorbell "$STATE" "$_busy_cfg" >/dev/null 2>&1 || true
 fi
 exit 0

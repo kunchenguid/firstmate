@@ -3,8 +3,8 @@
 # fast-wake interruption under config/watch-fast-wake.
 set -u
 
-# shellcheck source=tests/lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/fixtures.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-wake-lib.sh"
 
@@ -279,6 +279,189 @@ SH
   pass "fm_backend_herdr_wait_transition: live idle edge triggers early rescan only when scan_signals is dirty"
 }
 
+test_pre_wait_usr1_between_second_token_check_and_wait() {
+  local dir="$TMP_ROOT/prewait-usr1" state cfg subpid t0 t1 elapsed i
+  state="$dir/state"
+  cfg="$dir/config"
+  mkdir -p "$state/.watch.lock" "$cfg"
+  : > "$cfg/watch-fast-wake"
+
+  # 1. doorbell_sleep: park inside the second .watch-doorbell read via a FIFO,
+  # keep the read token unchanged ("") so only the USR1 trap can wake the sleep,
+  # and deliver SIGUSR1 before `wait` enters.
+  mkfifo "$state/.watch-doorbell"
+  exec 3<>"$state/.watch-doorbell"
+  printf '\n' >&3
+  # shellcheck disable=SC2016 # The inner shell expands its own positional parameters.
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$cfg" "$BASH" -c '
+    . "$1"
+    FAST_WAKE_ENABLED=1
+    WATCH_DOORBELL_SEEN=
+    FM_DOORBELL_RUNG=0
+    : > "$2/sleep-started"
+    doorbell_sleep 15
+    [ "$FM_DOORBELL_RUNG" = 1 ] && printf "ok\n" > "$2/sleep-done"
+  ' _ "$WATCH" "$dir" &
+  subpid=$!
+
+  i=0
+  while [ ! -e "$dir/sleep-started" ] && [ "$i" -lt 50 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -e "$dir/sleep-started" ] || { kill "$subpid" 2>/dev/null || true; exec 3>&-; fail "pre-wait doorbell_sleep child did not start"; }
+  sleep 0.15
+  kill -STOP "$subpid"
+  printf '\n\n' >&3
+  kill -USR1 "$subpid"
+  t0=$(now_ms)
+  kill -CONT "$subpid"
+  wait "$subpid" || { exec 3>&-; fail "pre-wait doorbell_sleep child exited non-zero"; }
+  t1=$(now_ms)
+  exec 3>&-
+  rm -f "$state/.watch-doorbell"
+  elapsed=$((t1 - t0))
+  [ -f "$dir/sleep-done" ] || fail "pre-wait SIGUSR1 in doorbell_sleep did not set FM_DOORBELL_RUNG=1"
+  [ "$elapsed" -lt 2500 ] || fail "pre-wait SIGUSR1 in doorbell_sleep lost the wakeup (${elapsed}ms)"
+
+  # 2. watcher_waited (event_wait_or_sleep): same pre-wait SIGUSR1 window before
+  # `wait "$FM_ACTIVE_CHECK_PID"` with unchanged .watch-doorbell token.
+  mkfifo "$state/.watch-doorbell"
+  exec 3<>"$state/.watch-doorbell"
+  # shellcheck disable=SC2016 # The inner shell expands its own positional parameters.
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$cfg" "$BASH" -c '
+    . "$1"
+    FAST_WAKE_ENABLED=1
+    POLL=15
+    WATCH_DOORBELL_SEEN=
+    FM_DOORBELL_RUNG=0
+    recorded_windows() { printf "default:pane-1\n"; }
+    window_backend() { printf "herdr\n"; }
+    window_kind() { printf "ship\n"; }
+    fm_backend_has_push() { return 0; }
+    fm_backend_events_capable() { return 0; }
+    fm_backend_wait_transition() { sleep 15; return 1; }
+    : > "$2/waited-started"
+    event_wait_or_sleep
+    printf "fails=%s ok=%s rung=%s\n" "$_event_cap_fails" "$_event_cap_ok" "$FM_DOORBELL_RUNG" > "$2/waited-done"
+  ' _ "$WATCH" "$dir" &
+  subpid=$!
+
+  i=0
+  while [ ! -e "$dir/waited-started" ] && [ "$i" -lt 50 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -e "$dir/waited-started" ] || { kill "$subpid" 2>/dev/null || true; exec 3>&-; fail "pre-wait watcher_waited child did not start"; }
+  sleep 0.2
+  kill -STOP "$subpid"
+  printf '\n\n' >&3
+  kill -USR1 "$subpid"
+  t0=$(now_ms)
+  kill -CONT "$subpid"
+  wait "$subpid" || { exec 3>&-; fail "pre-wait watcher_waited child exited non-zero"; }
+  t1=$(now_ms)
+  exec 3>&-
+  rm -f "$state/.watch-doorbell"
+  elapsed=$((t1 - t0))
+  [ "$elapsed" -lt 2500 ] || fail "pre-wait SIGUSR1 in watcher_waited lost the wakeup (${elapsed}ms)"
+  assert_contains "$(cat "$dir/waited-done")" "fails=0 ok=1 rung=1" \
+    "pre-wait SIGUSR1 in watcher_waited must set FM_DOORBELL_RUNG=1 without capability failure"
+  pass "doorbell_sleep + watcher_waited: pre-wait SIGUSR1 between second token read and wait returns immediately"
+}
+
+test_env_override_without_flag_file_across_generated_commands() {
+  local dir="$TMP_ROOT/env-override" home proj proj_grok wt_codex wt_grok fakebin launch_log grok_home
+  local brief_cmd launch codex_notify_cmd grok_hook
+  home="$dir/home"
+  proj="$dir/project"
+  proj_grok="$dir/project-grok"
+  wt_codex="$dir/wt-codex"
+  wt_grok="$dir/wt-grok"
+  grok_home="$dir/grok-home"
+  launch_log="$dir/launch.log"
+  mkdir -p "$grok_home"
+  fakebin=$(make_spawn_fakebin "$dir/fake" gh-axi gh codex grok)
+  fm_test_spawn_home "$home"
+  fm_git_worktree "$proj" "$wt_codex" "fm/env-codex"
+  fm_git_worktree "$proj_grok" "$wt_grok" "fm/env-grok"
+
+  # 1. bin/fm-brief.sh generated status command.
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" FM_DATA_OVERRIDE="$home/data" \
+    "$ROOT/bin/fm-brief.sh" env-brief-1 "repo" --project "$proj" --mode direct-PR >/dev/null \
+    || fail "fm-brief.sh failed"
+  # shellcheck disable=SC2016 # The backticks match literal Markdown in brief.md.
+  brief_cmd=$(sed -n 's/^   `\(echo "{state}.*\)`$/\1/p' "$home/data/env-brief-1/brief.md")
+  [ -n "$brief_cmd" ] || fail "could not extract generated status command from brief.md"
+  brief_cmd=${brief_cmd//\{state\}/working}
+  brief_cmd=${brief_cmd//<epoch>/1700000000}
+  brief_cmd=${brief_cmd//\{one short line\}/env override check}
+
+  assert_absent "$home/config/watch-fast-wake" "watch-fast-wake flag must start absent"
+  "$BASH" -c "$brief_cmd" || fail "generated brief status command failed when default-off"
+  assert_absent "$home/state/.watch-doorbell" "default-off brief status command must not write .watch-doorbell"
+
+  FM_WATCH_FAST_WAKE=1 "$BASH" -c "$brief_cmd" || fail "generated brief status command failed with FM_WATCH_FAST_WAKE=1"
+  assert_present "$home/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=1 must ring doorbell from brief command without config/watch-fast-wake"
+
+  rm -f "$home/state/.watch-doorbell"
+  : > "$home/config/watch-fast-wake"
+  FM_WATCH_FAST_WAKE=0 "$BASH" -c "$brief_cmd" || fail "generated brief status command failed with FM_WATCH_FAST_WAKE=0"
+  assert_absent "$home/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=0 must suppress brief doorbell even with config/watch-fast-wake"
+  rm -f "$home/config/watch-fast-wake"
+
+  # 2. bin/fm-spawn.sh Codex -c notify=[...] turn-end command.
+  fm_test_spawn_brief "$home" env-codex brief
+  FM_FAKE_LAUNCH_LOG="$launch_log" fm_test_run_spawn "$home" "$wt_codex" "$fakebin" \
+    env-codex "$proj" codex --mode direct-PR --yolo off >/dev/null \
+    || fail "codex spawn failed"
+  launch=$(fm_test_launch_unframe "$(cat "$launch_log")")
+  codex_notify_cmd=$(python3 - "$launch" <<'PY'
+import json
+import shlex
+import sys
+
+tokens = shlex.split(sys.argv[1])
+for i, tok in enumerate(tokens):
+    if tok == "-c" and i + 1 < len(tokens) and tokens[i + 1].startswith("notify="):
+        arr = json.loads(tokens[i + 1].split("notify=", 1)[1])
+        assert arr[:2] == ["bash", "-c"], arr
+        print(arr[2])
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+  ) || fail "could not parse Codex -c notify=[...] command from launch: $launch"
+
+  rm -f "$home/state/.watch-doorbell" "$home/state/env-codex.turn-ended" "$home/config/watch-fast-wake"
+  FM_WATCH_FAST_WAKE=1 "$BASH" -c "$codex_notify_cmd" || fail "Codex notify command failed under FM_WATCH_FAST_WAKE=1"
+  assert_present "$home/state/env-codex.turn-ended" "Codex notify command did not touch .turn-ended"
+  assert_present "$home/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=1 must ring doorbell from Codex notify without config/watch-fast-wake"
+
+  rm -f "$home/state/.watch-doorbell"
+  : > "$home/config/watch-fast-wake"
+  FM_WATCH_FAST_WAKE=0 "$BASH" -c "$codex_notify_cmd" || fail "Codex notify command failed under FM_WATCH_FAST_WAKE=0"
+  assert_absent "$home/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=0 must suppress Codex notify doorbell even with config/watch-fast-wake"
+  rm -f "$home/config/watch-fast-wake"
+
+  # 3. bin/fm-spawn.sh Grok installed fm-turn-end.sh hook.
+  fm_test_spawn_brief "$home" env-grok brief
+  GROK_HOME="$grok_home" fm_test_run_spawn "$home" "$wt_grok" "$fakebin" \
+    env-grok "$proj_grok" grok --mode direct-PR --yolo off >/dev/null \
+    || fail "grok spawn failed"
+  grok_hook="$grok_home/hooks/fm-turn-end.sh"
+  rm -f "$home/state/.watch-doorbell" "$home/state/env-grok.turn-ended" "$home/config/watch-fast-wake"
+  FM_WATCH_FAST_WAKE=1 GROK_WORKSPACE_ROOT="$wt_grok" "$BASH" "$grok_hook" || fail "Grok turn-end hook failed under FM_WATCH_FAST_WAKE=1"
+  assert_present "$home/state/env-grok.turn-ended" "Grok turn-end hook did not touch .turn-ended"
+  assert_present "$home/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=1 must ring doorbell from Grok hook without config/watch-fast-wake"
+
+  rm -f "$home/state/.watch-doorbell"
+  : > "$home/config/watch-fast-wake"
+  FM_WATCH_FAST_WAKE=0 GROK_WORKSPACE_ROOT="$wt_grok" "$BASH" "$grok_hook" || fail "Grok turn-end hook failed under FM_WATCH_FAST_WAKE=0"
+  assert_absent "$home/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=0 must suppress Grok hook doorbell even with config/watch-fast-wake"
+  rm -f "$home/config/watch-fast-wake"
+  pass "FM_WATCH_FAST_WAKE=1/0 overrides config/watch-fast-wake across fm-brief.sh, Codex notify, and Grok turn-end hook"
+}
+
 test_help_and_usage
 test_opt_in_off_is_complete_noop
 test_missing_identity_or_non_watcher_role_never_signals
@@ -286,3 +469,5 @@ test_pid_reuse_start_time_mismatch_never_signals
 test_doorbell_sleep_usr1_and_dekker_prewait_wakeup
 test_push_event_wait_interrupts_without_cap_failure
 test_herdr_live_stream_breaks_out_only_on_dirty_signals
+test_pre_wait_usr1_between_second_token_check_and_wait
+test_env_override_without_flag_file_across_generated_commands
