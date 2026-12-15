@@ -7,7 +7,7 @@
 # lookup returns what a scan returns, falls back to the scan whenever the
 # snapshot no longer matches the home (including an earlier meta written in the
 # stamp's mtime tick, or with an mtime older than the stamp), and answers a hit
-# without reading any other meta.
+# without reading any other meta, in time linear in the number of records.
 set -u
 
 # shellcheck source=tests/wake-helpers.sh
@@ -240,6 +240,56 @@ test_index_yields_to_rounded_down_earlier_meta() {
   pass "an earlier meta older than the stamp wins over the cached hit"
 }
 
+# A removed record stays in the build's path list, so the create check has to
+# pass over it rather than read every later path as new and rescan.
+test_index_hit_survives_an_earlier_removal() {
+  local state="$TMP_ROOT/removed/state"
+  mkdir -p "$state"
+  fm_write_meta "$state/alpha.meta" window=sess:w1:p1
+  fm_write_meta "$state/bravo.meta" window=sess:w1:p2
+  fm_write_meta "$state/charlie.meta" window=sess:w1:p3
+  fm_backend_meta_index_build "$state"
+  rm -f "$state/alpha.meta"
+  fm_backend_meta_index_lookup sess:w1:p3 "$state" \
+    || fail "removing an earlier meta dropped the cached hit for a later one"
+  [ "$FM_BACKEND_META_INDEX_HIT" = "$state/charlie.meta" ] \
+    || fail "the cached hit after a removal was '$FM_BACKEND_META_INDEX_HIT'"
+  fm_backend_meta_index_clear
+  pass "removing an earlier meta keeps later cached hits"
+}
+
+# timed <command...>: runs it in this shell, so an index it builds survives, and
+# sets ELAPSED_MS to its wall time.
+timed() {
+  local TIMEFORMAT=%3R status=0 seconds
+  { time "$@" >/dev/null 2>&1 || status=$?; } 2> "$TMP_ROOT/elapsed"
+  seconds=$(cat "$TMP_ROOT/elapsed")
+  seconds=${seconds/[.,]/}
+  ELAPSED_MS=$((10#$seconds))
+  return "$status"
+}
+
+# Issue 8963: each earlier path was searched for from the start of the build's
+# path list, so one cached lookup grew with the square of the record count.
+# The build reads every record once, so it is the linear yardstick on the same
+# machine under the same load: the quadratic search cost over 30 builds, one pass under one.
+test_index_lookup_stays_linear_in_records() {
+  local state="$TMP_ROOT/linear/state" i build lookup
+  mkdir -p "$state"
+  for ((i = 1000; i < 2000; i++)); do
+    printf 'window=sess:w:p%s\n' "$i" > "$state/t$i.meta"
+  done
+  timed fm_backend_meta_index_build "$state" || fail "the build failed"
+  build=$ELAPSED_MS
+  timed fm_backend_meta_index_lookup sess:w:p1999 "$state" \
+    || fail "the last record was not a cached hit"
+  lookup=$ELAPSED_MS
+  [ "$lookup" -le "$((build * 5))" ] \
+    || fail "one cached lookup took ${lookup}ms against a ${build}ms build of 1000 records"
+  fm_backend_meta_index_clear
+  pass "a cached lookup costs a linear pass over the records"
+}
+
 # A wake-and-rearm cycle builds the index, so the watcher's exit must drop the
 # stamp it created next to the metas (and must not leave one in TMPDIR).
 test_watcher_exit_removes_index_stamp() {
@@ -265,5 +315,7 @@ test_index_yields_to_earlier_changed_meta
 test_index_yields_to_same_tick_earlier_meta
 test_index_yields_to_rounded_down_earlier_meta
 test_index_falls_back_when_home_changes
+test_index_hit_survives_an_earlier_removal
+test_index_lookup_stays_linear_in_records
 test_index_hit_reads_no_other_meta
 test_watcher_exit_removes_index_stamp
