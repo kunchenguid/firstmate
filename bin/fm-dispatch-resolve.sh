@@ -843,7 +843,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     confidence: $a.confidence, probabilities: $a.probabilities
   }
   + (if $fb.to then {fallback: "\($choice) (\(when_of($choice))) probability \($fb.p) clears its floor \($fb.to_floor); \($picked) probability \($a.probabilities[$picked]) is below its floor \($picked_floor)"} else {} end)
-  + {offered: (if $fb.below or $sel.escalate then $answer_use else ($sel.use // []) end)}
+  + {offered: (if ($fb.below and ($fb.global or ($fb.to | not))) or $sel.escalate then $answer_use else ($sel.use // []) end)}
   as $ev |
   if $sel.invalid then $ev + {status: "error", reason: $sel.invalid}
   elif $fb.below and $fb.global then

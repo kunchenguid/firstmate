@@ -1457,6 +1457,15 @@ assert_contains "$out" '  fallback: rule_4 (A simple bug fix with a stated root 
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the runner-up rule's profiles are resolved"
 assert_not_contains "$(cat "$LOG/body")" 'min_confidence' "the model never sees confidence floors"
 
+jq '.rules[0].min_confidence = 0.1 | .default = [{harness:"cursor",model:"cursor-grok-4.6-high"}]' "$FLOOR_RULES" > "$RULES"
+jq '(.providers[] | select(.provider == "cursor").quotaSemantics.effectiveAvailability) |= map(.runway.status = "exhausted_now")' "$QUOTA" > "$TMP_ROOT/fallback-exhausted.json"
+reset_log
+write_floor_response "$RESPONSE" rule_2 0.76 0.18 0.76 0.02 0.02 0.02
+TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$TMP_ROOT/fallback-exhausted.json" run code out err "$TASK_BRIEF"
+assert_equals 'escalate cursor cursor-grok-4.6-high' "$(jq -r '"\(.status) \(.suggested.harness) \(.suggested.model)"' "$TASK_RECORD")" \
+  "a failed runner-up floor suggests the default profile actually considered"
+
+cp "$FLOOR_RULES" "$RULES"
 reset_log
 write_floor_response "$RESPONSE" rule_2 0.76 0.02 0.76 0.02 0.08 0.12
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
