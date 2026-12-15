@@ -338,15 +338,15 @@ fi
 case "$HOOK_SESSION" in
   *[!A-Za-z0-9._-]*) HOOK_SESSION= ;;
 esac
-fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN" && exit 0
-fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN"
+fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" && exit 0
+fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN" "$SESSION_START"
 CLAIM_RC=$?
 if [ "$CLAIM_RC" -ne 0 ]; then
   [ "$CLAIM_RC" -eq 2 ] && exit 0
   ROLE=$(fm_lock_role "$OWNER_LOCK" 2>/dev/null || true)
   [ -n "$ROLE" ] || exit 0
   fm_autoarm_release_abandoned "$STATE" "$GRACE" || exit 0
-  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN" || exit 0
+  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN" "$SESSION_START" || exit 0
 fi
 MY_GEN=$FM_AUTOARM_MY_GEN
 [ -n "$MY_GEN" ] || exit 0
@@ -602,7 +602,12 @@ ARM_PID=
 CLOSED_ARM_PID=
 run_arm() {  # <output file, or empty for none>
   local -a args=()
-  [ "$SESSION_START" -ne 1 ] || args=(--restart)
+  if [ "$SESSION_START" -eq 1 ] && [ -s "$STATE/.wake-queue" ] \
+    && fm_recovery_marker_snapshot "$STATE/.watcher-down"; then
+    case "$FM_RECOVERY_MARKER_TOKEN" in
+      pending:downtime:*|announced:downtime:*) args=(--restart) ;;
+    esac
+  fi
   if [ -n "$1" ]; then
     FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" ${args[@]+"${args[@]}"} >"$1" 2>&1 &
   else

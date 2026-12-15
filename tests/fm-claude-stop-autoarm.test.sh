@@ -1869,6 +1869,75 @@ test_resume_waits_for_a_contended_ledger() {
   pass "auto-arm: resume waits for the ledger mutex before publishing its mark and delivering"
 }
 
+test_routine_turn_end_does_not_wait_for_the_ledger() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/routine-claim-contention")
+  : > "$dir/state/task.meta"
+  out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    . "$FM_HOME/bin/fm-wake-lib.sh"
+    for event in Stop StopFailure; do
+      fm_lock_try_acquire "$FM_HOME/state/.claude-autoarm.lock" || exit 90
+      (
+        printf "{\"hook_event_name\":\"%s\"}\n" "$event" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
+        printf "%s\n" "$?" > "$FM_HOME/state/$event.rc"
+      ) &
+      child=$!
+      for _ in $(seq 1 100); do [ -s "$FM_HOME/state/$event.rc" ] && break; sleep 0.02; done
+      [ -s "$FM_HOME/state/$event.rc" ] || exit 91
+      [ "$(cat "$FM_HOME/state/$event.rc")" = 0 ] || exit 92
+      fm_lock_release "$FM_HOME/state/.claude-autoarm.lock"
+      wait "$child" || exit 93
+    done
+    [ ! -e "$FM_HOME/state/.claude-autoarm-epoch" ] || exit 94
+  ' 2>&1); status=$?
+  expect_code 0 "$status" "routine Stop and StopFailure must exit while the bare ledger mutex remains held: $out"
+  pass "auto-arm: routine turn ends try the ledger once while resume retains its bounded wait"
+}
+
+test_resume_restarts_only_an_unacknowledged_queued_close() {
+  local dir mode out status expected
+  for mode in clean marker-only pending announced acked handling routine; do
+    dir=$(make_primary_dir "$TMP_ROOT/restart-selection-$mode")
+    : > "$dir/state/task.meta"
+    write_arm_fixture "$dir" actionable
+    mv "$dir/bin/fm-watch-arm.sh" "$dir/bin/fixture-arm.sh"
+    cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+if [ -z "${FM_WATCH_PREDECESSOR_ARM_PID:-}" ]; then
+  printf '%s\n' "$*" > "$FM_HOME/state/arm-arguments"
+fi
+exec "$FM_HOME/bin/fixture-arm.sh" "$@"
+SH
+    chmod +x "$dir/bin/fm-watch-arm.sh"
+    case "$mode" in
+      pending|announced|acked|handling|routine)
+        FM_HOME="$dir" bash -c '. "$1"; fm_wake_append check fixture "check: fixture"' _ "$ROOT/bin/fm-wake-lib.sh" || fail "could not queue recovery fixture"
+        ;;
+    esac
+    case "$mode" in
+      marker-only|pending|routine) printf 'pending:downtime:previous-image\n' > "$dir/state/.watcher-down" ;;
+      announced) printf 'announced:downtime:previous-image\n' > "$dir/state/.watcher-down" ;;
+      acked) printf 'acked:downtime:previous-image\n' > "$dir/state/.watcher-down" ;;
+      handling) printf 'pending:handling:previous-image\n' > "$dir/state/.watcher-down" ;;
+    esac
+    out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+      if [ "$1" = routine ]; then
+        "$FM_HOME/bin/fm-claude-stop-autoarm.sh" </dev/null
+      else
+        "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null
+      fi
+    ' _ "$mode" 2>&1); status=$?
+    expect_code 2 "$status" "the $mode fixture must reach the arm and deliver its actionable close: $out"
+    expected=
+    case "$mode" in pending|announced) expected=--restart ;; esac
+    [ -f "$dir/state/arm-arguments" ] || fail "$mode did not invoke the arm"
+    [ "$(cat "$dir/state/arm-arguments")" = "$expected" ] || fail "$mode selected the wrong arm mode"
+  done
+  pass "auto-arm: only resume with a queued unacknowledged downtime close restarts the watcher"
+}
+
 test_replaced_mark_invalidates_every_owned_operation() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/replaced-mark-operations")
@@ -1940,9 +2009,7 @@ test_delayed_pre_restart_claim_cannot_adopt_new_mark() {
     [ "$?" -eq 1 ] || exit 93
     [ ! -e "$FM_HOME/state/.claude-autoarm-epoch" ] || exit 94
     fm_autoarm_claim_next "$FM_HOME/state" 300 sess-restart "$new_mark" || exit 95
-    fm_autoarm_claim_open "$FM_HOME/state" 300 sess-restart "$new_mark" || exit 96
-    fm_autoarm_claim_open "$FM_HOME/state" 300 sess-restart "$old_mark"
-    [ "$?" -eq 1 ] || exit 97
+    fm_autoarm_claim_open "$FM_HOME/state" 300 sess-restart || exit 96
     fm_autoarm_claim_next "$FM_HOME/state" 300 sess-restart "$old_mark"
     [ "$?" -eq 1 ] || exit 98
     fm_autoarm_ledger_read "$FM_HOME/state" || exit 99
@@ -2675,6 +2742,8 @@ test_orphaned_claim_from_dead_session_is_superseded_by_replacement
 test_resumed_same_id_session_supersedes_the_orphan
 test_restart_in_place_supersedes_the_pre_restart_claim
 test_resume_waits_for_a_contended_ledger
+test_routine_turn_end_does_not_wait_for_the_ledger
+test_resume_restarts_only_an_unacknowledged_queued_close
 test_replaced_mark_invalidates_every_owned_operation
 test_resume_registration_marks_only_eligible_claude
 test_delayed_pre_restart_claim_cannot_adopt_new_mark

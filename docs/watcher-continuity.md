@@ -92,7 +92,7 @@ The hook fires on every Stop and StopFailure and on resume SessionStart, coverin
 On each event, an eligible primary with supervision need admits one home-scoped owner, which foregrounds `bin/fm-watch-arm.sh` inside the hook-owned process tree.
 If `/restart` re-execs the session in place, the replacement image's async resume SessionStart supersedes the orphaned claim and delivers an actionable close while the session is idle.
 The first eligible Stop or StopFailure remains the backstop for an orphaned claim after session replacement.
-The default supervision host replaces the previous host and starts a fresh cycle against the durable wake queue; plain-arm resume uses the existing watcher restart recovery so an unacknowledged close can resurface.
+The default supervision host replaces the previous host and starts a fresh cycle against the durable wake queue; plain-arm resume uses the existing watcher restart recovery only when queued wakes and an unacknowledged downtime close need resurfacing.
 Ordinary Stop arms can attach to a running watcher through `bin/fm-watch-arm.sh`.
 The hook's `resume` SessionStart registration records the session-open mark and continues through the same admission and arm path; the [generation-claim contract](turnend-guard.md#auto-arm-generation-claim) names the accepted setup-race residual.
 [`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition.
