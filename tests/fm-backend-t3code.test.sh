@@ -1230,11 +1230,13 @@ assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidenc
     sleep 0.1
   done
   assert_equals "$queued" "$(cat "$state/.wake-queue")" "the reported T3 exit must not queue another stale alert"
-  [ "$captures" -ge 4 ] && kill -0 "$WATCH_PID" 2>/dev/null \
-    || fail "the restarted watcher did not keep polling the failed thread: $(cat "$out")"
-  kill "$WATCH_PID" 2>/dev/null || true
-  wait "$WATCH_PID" 2>/dev/null || true
-  WATCH_PID=
+  if [ "$captures" -ge 4 ] && kill -0 "$WATCH_PID" 2>/dev/null; then
+    kill "$WATCH_PID" 2>/dev/null || true
+    wait "$WATCH_PID" 2>/dev/null || true
+    WATCH_PID=
+  else
+    fail "the restarted watcher did not keep polling the failed thread: $(cat "$out")"
+  fi
 }
 
 test_t3_exit_during_busy_poll() {
