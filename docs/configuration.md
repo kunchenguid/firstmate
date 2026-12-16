@@ -1440,7 +1440,7 @@ Any other malformed line is an error that refuses both a review run and a covere
 | `post` | `on` or `off` (default `off`) | With `on`, each review is also posted as a pull request comment; approvals count only with that comment's URL, while a valid BLOCK still blocks if posting fails. Posting works on GitHub only. |
 | `timeout` | 60 to 14400 seconds (default 1800) | The bound on one reviewer call. |
 | `council-config` | an absolute path to an AgentKit council roster | From review round three, a finding the seats disagree on goes to that council through `ak council run`, and stays open unless the council defers it. One answer stands for a head; a call that gives no answer leaves the finding waiting, and the next run asks again. With the key absent no council is asked, no stored council answer counts at the head it was given for or at a later head, and such a finding stays open. A later head then keeps a deferral it carries only when the seats still declared deferred it themselves at the head before. |
-| `ak` | absolute path to an executable agent-kit `ak` | Turns on the converging review: each round is recorded in a per-pull-request ledger, and agent-kit's `ak review scope` and `ak review decide` choose the next round and the verdict. Every seat id must map to a distinct agent-kit seat id. |
+| `ak` | absolute path to an executable agent-kit `ak` | Names the `ak` for the converging review, which is the default: each round is recorded in a per-pull-request ledger, and agent-kit's `ak review scope` and `ak review decide` choose the next round and the verdict, so the review stops at the ledger's round cap. With the key absent, the `ak` on `PATH` is used when it has the `ak review decide` command. Only when no such `ak` resolves does a run keep the legacy rounds, and it then prints one line that the bounded decision is unavailable. A pull request that already has a ledger is never judged by the legacy rounds: without a review-capable `ak`, every command on it stops with an error. The rule is chosen per pull request from its own records. A pull request that has legacy receipts and no ledger finishes under the legacy rounds at every head, so an existing legacy approval stands and no re-review is forced; each command then prints one line naming that rule. A pull request with neither uses the converging review when an `ak` resolves. Every seat id must map to a distinct agent-kit seat id. |
 | `repro` | `on` or `off` (default `off`) | Converging review only. With `on`, a fix-only round runs each reviewer-written reproduction at the head, and at the merge base only when it fails at the head, so a new finding it proves blocks, subject to ak's severity rule. The script is not sandboxed and runs on the worker host. With `off`, no reproduction runs, and a new finding is filed as a follow-up unless it is a security, destructive or data-loss finding. |
 
 `<family>` is this home's own name for a model family, such as `anthropic` or `google`.
@@ -1449,6 +1449,8 @@ Two reviews from one family count as one, so a run needs seats from at least two
 Leave `<effort>` out for a model whose name already carries its effort.
 A `<model>` name that holds the part `.council` is refused, because that part names a seat's stored council files.
 AgentKit owns the roster that `council-config` names and the council that reads it; the review worker needs the `ak` tool on its `PATH`, and a council call sends the seats' reviews, not the diff, to the roster's models.
+The tie-break belongs to the legacy rounds, so a converging review never asks it.
+Before each seat call, each seat's council call, and each `ak council run`, a pre-dispatch quota check (`bin/fm-quota-gate-lib.sh`) reads `quota-axi` for the provider the seat's harness maps to and binds the seat through the shared quota join of `bin/fm-quota-axi-lib.sh` (its account lane and the scopes that bound its model, so AGY groups and Cursor pools apply). Only a seat proven not set up, or at 0% remaining in a known scope that bounds its model, refuses dispatch; a harness with no provider mapping, a missing tool, a failed, timed-out or unknown read, or an unreadable roster is disclosed and never blocks. For `ak council run` the check reads only the harness (the base name of `command[0]`) and model (`requested`) of each launcher of the roster's pair seats and veto; a seat refuses only when every launcher in its chain does, and one refused seat refuses the council.
 
 ```text
 seat=anthropic:claude:<model>
@@ -1459,7 +1461,7 @@ post=on
 council-config=<absolute path to the roster>
 ```
 
-`bin/fm-merge-review.sh` owns the verdict rule, the review rounds and the findings that carry across them, the tie-break, the converging review (`ak=`), the receipt and ledger format under `data/merge-review/`, the model identity evidence, and the limits of a local receipt.
+`bin/fm-merge-review.sh` owns the verdict rule, the review rounds and the findings that carry across them, the tie-break, the converging review (`ak=` or `ak` on `PATH`), the receipt and ledger format under `data/merge-review/`, the model identity evidence, and the limits of a local receipt.
 The `ship-landing` skill owns when a supervisor dispatches the review worker.
 This file holds only merges that go through `bin/fm-pr-merge.sh` for a repository a `require` line names; a merge made any other way, or in an unlisted repository, is not checked.
 Separately, every merge path needs an exact-head non-author review file whether or not this file names the repository, and an approved review here never stands in for that file ([`bin/fm-review-file-lib.sh`](../bin/fm-review-file-lib.sh) owns that rule and its review file).
@@ -1865,6 +1867,7 @@ The file holds `key=value` lines; blank lines and `#` comments are ignored:
 | `ak` | Optional path to the `ak` executable; default `ak` on `PATH`. |
 
 A non-regular config file, a missing roster, an invalid `after-secs`, or no executable `ak` logs a watcher diagnostic and skips the council for that poll; the rest of the watcher cycle still runs.
+The same pre-dispatch quota check as the merge review's `ak council run` runs before the council starts; when a roster seat refuses, the watcher logs a diagnostic and skips the council for that poll without claiming the gate, so a later poll asks again.
 
 A gate qualifies when its open status record has verb `needs-decision`, key `nm-<run>-<step>`, a valid `[at=<epoch>]` at least `after-secs` old, and the note `ask-user findings=<ids> file=<path>` with `<path>` a regular file whose real path, after symlinks resolve, is under `data/<task>/`.
 Deferred waits, captain-held tasks, open captain calls, and the parent channel are excluded; a captain-call lookup that cannot answer counts as held.

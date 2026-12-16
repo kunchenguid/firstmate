@@ -239,6 +239,45 @@ SH
   chmod +x "$1/ak"
 }
 
+# quota-axi stand-in. The mode for a provider is read from
+# $FM_TEST_REVIEW_STUB/quota.<provider>.mode, else quota.mode (default ok):
+# ok, absent (notSetUp), exhausted (all_models at 0), model-exhausted (all_models
+# at 50 and model:<quota.scope-model, default other-model> at 0), fail, or hang.
+# Each call appends its arguments to quota.calls.
+write_quota_stub() {  # <fakebin>
+  cat > "$1/quota-axi" <<'SH'
+#!/usr/bin/env bash
+stub=$FM_TEST_REVIEW_STUB
+printf '%s\n' "$*" >> "$stub/quota.calls"
+p=''
+prev=''
+for arg in "$@"; do [ "$prev" = --provider ] && p=$arg; prev=$arg; done
+mode=$(cat "$stub/quota.$p.mode" 2>/dev/null || cat "$stub/quota.mode" 2>/dev/null || echo ok)
+scope_model=$(cat "$stub/quota.scope-model" 2>/dev/null || echo other-model)
+scopes() {  # <all-models-percent> [<model> <percent>]
+  printf '{"schemaVersion":5,"providers":[{"provider":"%s","notSetUp":null,"quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":%s}' "$p" "$1"
+  [ "$#" -lt 3 ] || printf ',{"scope":"model:%s","status":"known","effectivePercentRemaining":%s}' "$2" "$3"
+  printf ']}}]}\n'
+}
+agy_groups() {  # <gemini-percent> <claude_gpt-percent>: all_models holds their minimum
+  printf '{"schemaVersion":5,"providers":[{"provider":"%s","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":0},{"scope":"model:gemini","status":"known","effectivePercentRemaining":%s},{"scope":"model:claude_gpt","status":"known","effectivePercentRemaining":%s}]}}]}\n' "$p" "$1" "$2"
+}
+case "$mode" in
+  fail) echo "quota unavailable" >&2; exit 1 ;;
+  hang) sleep 30 ;;
+  absent) printf '{"providers":[{"provider":"%s","notSetUp":true}]}\n' "$p" ;;
+  exhausted) scopes 0 ;;
+  model-exhausted) scopes 50 "$scope_model" 0 ;;
+  agy-gemini-left) agy_groups 60 0 ;;
+  agy-gemini-empty) agy_groups 0 60 ;;
+  other-account-exhausted)
+    printf '{"schemaVersion":6,"providers":[{"provider":"%s","accountKey":"work","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":0}]}},{"provider":"%s","accountKey":"default","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":50}]}}]}\n' "$p" "$p" ;;
+  *) scopes 50 ;;
+esac
+SH
+  chmod +x "$1/quota-axi"
+}
+
 # Build one case: a home, a repository with a base commit on origin/main and a
 # head commit that adds feature.txt, and the stand-in tools.
 # Sets CASE, HOME_DIR, REPO, HEAD_SHA, STUB, FAKEBIN.
@@ -264,6 +303,7 @@ make_case() {  # <name> [config-line]...
   write_gh_stub "$FAKEBIN"
   # Every case has the stand-in, so no test can reach an installed ak.
   write_ak_stub "$FAKEBIN"
+  write_quota_stub "$FAKEBIN"
   if [ "$#" -gt 0 ]; then
     printf '%s\n' "$@" > "$HOME_DIR/config/merge-review"
   fi
@@ -3779,6 +3819,257 @@ test_a_new_edge_case_the_other_seat_rejects_goes_to_the_agentkit_council() {
   pass "a new edge case the other seat calls unsupported goes to the AgentKit council with that answer"
 }
 
+test_quota_gate_refuses_only_the_seat_proven_exhausted_or_absent() {
+  local rc=0 mode
+  for mode in exhausted absent; do
+    make_case "quota-$mode" "${THREE_SEATS[@]}"
+    printf '%s\n' "$mode" > "$STUB/quota.claude.mode"
+    rc=0
+    run_at_head || rc=$?
+    expect_code 0 "$rc" "quota-$mode: the other seat and the spare approve ($(cat "$CASE/stdout"))"
+    assert_equals 0 "$(calls claude)" "quota-$mode: the refused seat's model was called"
+    assert_equals 1 "$(calls agy)" "quota-$mode: the seat with quota was not called"
+    assert_equals 1 "$(calls grok)" "quota-$mode: the spare was not called in the refused seat's place"
+    assert_grep "seat $CLAUDE_SEAT: refused by pre-dispatch quota check" "$CASE/stdout" "quota-$mode: the refusal was not reported"
+    assert_grep 'refusing dispatch' "$CASE/stderr" "quota-$mode: the refusal reason was not given"
+  done
+  pass "the quota check refuses only the seat proven exhausted or not set up, and the others still review"
+}
+
+test_quota_gate_reads_only_the_all_models_and_seat_model_scopes() {
+  local rc=0
+  make_case quota-other-model "${TWO_SEATS[@]}"
+  printf 'model-exhausted\n' > "$STUB/quota.claude.mode"
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "quota-other-model: another model's empty scope refused the seat ($(cat "$CASE/stdout"))"
+  assert_equals 1 "$(calls claude)" "quota-other-model: the seat was not called"
+  make_case quota-own-model "${THREE_SEATS[@]}"
+  printf 'model-exhausted\n' > "$STUB/quota.claude.mode"
+  printf 'claude-test-1\n' > "$STUB/quota.scope-model"
+  rc=0
+  run_at_head || rc=$?
+  assert_equals 0 "$(calls claude)" "quota-own-model: a seat whose own model is exhausted was called"
+  pass "the quota check reads only the all_models scope and the seat's own model scope"
+}
+
+# The quota-axi contract (bin/fm-quota-axi-lib.sh, quota-array-dispatch): a
+# grouped AGY model is bounded by its group scope, not the collapsed
+# all_models minimum, and a schema 6 seat binds to its own account lane.
+test_quota_gate_binds_each_seat_through_the_shared_quota_join() {
+  local rc=0
+  make_case quota-agy-group "${TWO_SEATS[@]}"
+  printf 'agy-gemini-left\n' > "$STUB/quota.agy.mode"
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "quota-agy-group: an empty claude_gpt group refused a gemini seat ($(cat "$CASE/stderr"))"
+  assert_equals 1 "$(calls agy)" "quota-agy-group: the gemini seat with quota was not called"
+  make_case quota-agy-group-empty "${THREE_SEATS[@]}"
+  printf 'agy-gemini-empty\n' > "$STUB/quota.agy.mode"
+  rc=0
+  run_at_head || rc=$?
+  assert_equals 0 "$(calls agy)" "quota-agy-group-empty: a seat whose own group is exhausted was called"
+  assert_grep 'seat agy (gemini-test-high) has proven exhausted quota' "$CASE/stderr" "quota-agy-group-empty: the refusal was not explained"
+  make_case quota-lanes "${TWO_SEATS[@]}"
+  printf 'other-account-exhausted\n' > "$STUB/quota.claude.mode"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "quota-lanes: another account's empty lane refused the seat ($(cat "$CASE/stderr"))"
+  assert_equals 1 "$(calls claude)" "quota-lanes: the seat on its own default lane was not called"
+  pass "the quota check binds each seat to its own AGY group and account lane"
+}
+
+test_quota_gate_discloses_a_failed_or_hung_read_and_proceeds() {
+  local rc=0 mode
+  for mode in fail hang; do
+    make_case "quota-$mode" "${TWO_SEATS[@]}"
+    printf '%s\n' "$mode" > "$STUB/quota.mode"
+    rc=0
+    FM_QUOTA_GATE_TIMEOUT=2 run_at_head || rc=$?
+    expect_code 0 "$rc" "quota-$mode: the review did not proceed ($(cat "$CASE/stdout"))"
+    assert_equals 1 "$(calls claude)" "quota-$mode: the seat was not called"
+    assert_equals 1 "$(calls agy)" "quota-$mode: the seat was not called"
+    assert_grep 'quota read failed for claude; proceeding (disclosed)' "$CASE/stderr" "quota-$mode: the read was not disclosed"
+  done
+  assert_grep '--max-age' "$STUB/quota.calls" "quota-hang: the read does not reuse a recent reading"
+  pass "a failed or hung quota read is disclosed and the seat is still called"
+}
+
+# A roster shaped like AgentKit's: a pair and a veto, each a launcher chain.
+# Each launcher is <seat>:<harness>:<model>; a seat lists its chain in order.
+write_roster() {  # <file> <pair-a-chain> <pair-b-chain> <veto-chain>
+  local file=$1
+  shift
+  jq -n --arg a "$1" --arg b "$2" --arg v "$3" '
+    def seat($spec): ($spec | split(",") | map(split(":"))) as $l
+      | {seat: $l[0][0], chain: ($l | map({actor: .[1], lineage: [.[1]], command: ["/usr/local/bin/" + .[1], "-p"], requested: .[2]}))};
+    {pair: [seat($a), seat($b)], veto: seat($v)}' > "$file"
+}
+
+test_the_tie_break_council_is_gated_on_the_roster_seats_it_dispatches() {
+  local rc=0
+  tie_rounds tie-quota-seat
+  split_reviews
+  write_roster "$CASE/roster.json" 'pa:claude:opus' 'pb:grok:grok-4' 'pv:codex:gpt-5'
+  printf 'exhausted\n' > "$STUB/quota.codex.mode"
+  run_at_head || rc=$?
+  assert_equals 1 "$(council_calls)" "tie-quota-seat: an exhausted veto seat blocked a council that can decide without it"
+
+  tie_rounds tie-quota-veto-approve
+  split_reviews
+  write_roster "$CASE/roster.json" 'pa:claude:opus' 'pb:grok:grok-4' 'pv:codex:gpt-5'
+  printf 'exhausted\n' > "$STUB/quota.codex.mode"
+  printf 'approve\n' > "$STUB/ak.outcome"
+  rc=0
+  run_at_head || rc=$?
+  assert_equals 1 "$(council_calls)" "tie-quota-veto-approve: both primaries approve with an exhausted veto, and the veto was launched or the council never ran"
+  assert_grep 'provider codex' "$STUB/quota.calls" "tie-quota-veto-approve: the veto quota was never checked at launch time"
+
+  tie_rounds tie-quota-spare
+  split_reviews
+  write_roster "$CASE/roster.json" 'pa:claude:opus,pa:kimi:k2' 'pb:grok:grok-4' 'pv:agy:gemini'
+  printf 'exhausted\n' > "$STUB/quota.kimi.mode"
+  rc=0
+  run_at_head || rc=$?
+  assert_equals 1 "$(council_calls)" "tie-quota-spare: an exhausted fallback launcher that is never reached blocked the council"
+  assert_no_grep 'provider kimi' "$STUB/quota.calls" "tie-quota-spare: a fallback launcher was checked though the first had quota"
+
+  tie_rounds tie-quota-fallback
+  split_reviews
+  write_roster "$CASE/roster.json" 'pa:kimi:k2,pa:claude:opus' 'pb:grok:grok-4' 'pv:agy:gemini'
+  printf 'absent\n' > "$STUB/quota.kimi.mode"
+  rc=0
+  run_at_head || rc=$?
+  assert_equals 0 "$(council_calls)" "tie-quota-fallback: an exhausted first launcher was passed to the council attempt despite a healthy fallback"
+  assert_grep 'has no usable launcher' "$CASE/stderr" "tie-quota-fallback: the first-launcher refusal was not named"
+
+  tie_rounds tie-quota-unreadable
+  split_reviews
+  printf 'not json\n' > "$CASE/roster.json"
+  rc=0
+  run_at_head || rc=$?
+  assert_equals 1 "$(council_calls)" "tie-quota-unreadable: an unreadable roster blocked the council"
+  assert_grep 'the council roster cannot be read; proceeding (disclosed)' "$CASE/stderr" "tie-quota-unreadable: the roster read was not disclosed"
+  pass "the tie-break council is refused only when a seat it dispatches has no usable launcher"
+}
+
+test_pr489_fix_opencode_and_ledger_without_config() {
+  local rc=0
+  tie_rounds tie-quota-opencode
+  split_reviews
+  write_roster "$CASE/roster.json" 'pa:opencode:anthropic/claude-sonnet-4-6' 'pb:grok:grok-4' 'pv:agy:gemini'
+  printf 'exhausted\n' > "$STUB/quota.codex.mode"
+  run_at_head || rc=$?
+  assert_equals 1 "$(council_calls)" "tie-quota-opencode: a Codex reading refused a non-Codex OpenCode seat"
+  assert_grep 'not inferred from the tool name' "$CASE/stderr" "tie-quota-opencode: the unknown quota was not disclosed"
+  converge_skip 'pr489-fix: ledger without config' && return 0
+  converge_case pr489-ledger-noconfig
+  printf '%s\n' "${TWO_SEATS[@]}" > "$HOME_DIR/config/merge-review"
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$CONVERGE_AK" > "$FAKEBIN/ak"
+  chmod +x "$FAKEBIN/ak"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "pr489-ledger-noconfig: converging run"
+  rm -f "$HOME_DIR/config/merge-review"
+  printf '#!/bin/sh\necho "usage: ak council run"\n' > "$FAKEBIN/ak"
+  chmod +x "$FAKEBIN/ak"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 2 "$rc" "pr489-ledger-noconfig: check with a ledger, no config and no ak must stop, got $rc"
+  assert_grep 'has a converging review ledger' "$CASE/stderr" "pr489-ledger-noconfig: the ledger stop was not restored without a config"
+  pass "an OpenCode seat is never refused on a Codex reading, and a ledger with no config and no ak still stops"
+}
+
+test_the_seat_council_call_is_gated_on_quota() {
+  local rc=0
+  make_case council-quota "${TWO_SEATS[@]}"
+  two_approved_rounds council-quota
+  set_review claude \
+    'FINDING NEW | EDGE-CASE | none | feature.txt:3 | A file over 2 GB overflows the counter.' \
+    'VERDICT: APPROVE-WITH-NONBLOCKING @HEAD@'
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "council-quota: round 3 with no council answer"
+  assert_equals 1 "$(wc -l < "$STUB/agy.council-calls" | tr -d ' ')" "council-quota: the seat with quota was not asked once"
+  printf 'agy-gemini-empty\n' > "$STUB/quota.agy.mode"
+  set_council agy \
+    'DISPOSITION F1 | EDGE-CASE | none | The merge base uses the same 32-bit counter, so nothing regressed.' \
+    'COUNCIL: DONE @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "council-quota: a rerun with the asked seat exhausted"
+  assert_equals 1 "$(wc -l < "$STUB/agy.council-calls" | tr -d ' ')" "council-quota: an exhausted seat was asked for its disposition"
+  assert_grep "seat $AGY_SEAT: council call refused by pre-dispatch quota check" "$CASE/stdout" "council-quota: the refusal was not reported"
+  assert_grep "merge-review: incomplete" "$CASE/stdout" "council-quota: the unanswered finding did not keep the head waiting"
+  pass "a seat proven exhausted is not asked for a council disposition, and the finding waits"
+}
+
+test_without_a_review_capable_ak_the_legacy_rounds_say_the_decision_is_unavailable() {
+  local rc=0
+  make_case legacy-no-ak "${TWO_SEATS[@]}"
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "legacy-no-ak: two approving families"
+  assert_grep 'bounded review decision unavailable' "$CASE/stdout" "legacy-no-ak: the run did not say the bounded decision is unavailable"
+  assert_equals 1 "$(grep -c 'bounded review decision unavailable' "$CASE/stdout")" "legacy-no-ak: the line was not printed once"
+  assert_grep "merge-review: approved head=$HEAD_SHA approvals=" "$CASE/stdout" "legacy-no-ak: the legacy verdict line is missing"
+  pass "with no ak that has the review command, the legacy rounds run and say the bounded decision is unavailable"
+}
+
+test_an_ak_on_path_makes_the_review_converge_without_the_key() {
+  local rc=0
+  converge_skip 'converge: ak on PATH' && return 0
+  converge_case converge-path
+  printf '%s\n' "${TWO_SEATS[@]}" > "$HOME_DIR/config/merge-review"
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$CONVERGE_AK" > "$FAKEBIN/ak"
+  chmod +x "$FAKEBIN/ak"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge-path: run with two approving families ($(cat "$CASE/stderr"))"
+  assert_grep 'converging review: full round' "$CASE/stdout" "converge-path: the run did not converge"
+  assert_no_grep 'bounded review decision unavailable' "$CASE/stdout" "converge-path: the run fell back to the legacy rounds"
+  assert_grep "merge-review: approved head=$HEAD_SHA seats=" "$CASE/stdout" "converge-path: the verdict did not come from ak review decide"
+  assert_grep '"mode":"full"' "$(ledger_file)" "converge-path: the ledger has no full round"
+  printf '#!/bin/sh\necho "usage: ak council run"\n' > "$FAKEBIN/ak"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 2 "$rc" "converge-path: a check without a review-capable ak on a converged PR ($(cat "$CASE/stdout"))"
+  assert_no_grep 'merge-review: approved' "$CASE/stdout" "converge-path: the check approved a converged PR on the legacy rules"
+  assert_grep 'has a converging review ledger, but no ak with the review decide command resolves' "$CASE/stderr" "converge-path: the check refusal was not explained"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 2 "$rc" "converge-path: a rerun without a review-capable ak on a converged PR"
+  assert_no_grep 'bounded review decision unavailable' "$CASE/stdout" "converge-path: the rerun fell back to the legacy rounds"
+  pass "an ak on PATH with the review command makes the review converge without config/merge-review ak=, and a converged PR is never judged by the legacy rules"
+}
+
+test_a_legacy_reviewed_pull_request_keeps_the_legacy_rounds_when_an_ak_appears() {
+  local rc=0
+  converge_skip 'converge: legacy receipts with an ak on PATH' && return 0
+  make_case legacy-then-ak "${TWO_SEATS[@]}"
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "legacy-then-ak: the legacy review ($(cat "$CASE/stderr"))"
+  assert_grep 'bounded review decision unavailable' "$CASE/stdout" "legacy-then-ak: the first review was not a legacy round"
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$CONVERGE_AK" > "$FAKEBIN/ak"
+  chmod +x "$FAKEBIN/ak"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 0 "$rc" "legacy-then-ak: check on a legacy-approved head ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$HEAD_SHA" "$CASE/stdout" "legacy-then-ak: the legacy approval did not stand"
+  assert_grep 'legacy rounds for this pull request: it has legacy receipts and no review ledger' "$CASE/stderr" "legacy-then-ak: the rule in use was not named"
+  rc=0
+  run_supervisor followup "$PR_URL" --head "$HEAD_SHA" --finding F1 --ref 'backlog item 12' || rc=$?
+  expect_code 2 "$rc" "legacy-then-ak: a legacy follow-up for a finding that does not exist"
+  assert_no_grep 'converging followup does not take --head' "$CASE/stderr" "legacy-then-ak: followup --head was refused as a converging followup"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "legacy-then-ak: a rerun ($(cat "$CASE/stderr"))"
+  assert_no_grep 'converging review:' "$CASE/stdout" "legacy-then-ak: the rerun started a converging round"
+  assert_no_grep 'bounded review decision unavailable' "$CASE/stdout" "legacy-then-ak: the rerun claimed no ak resolved although one did"
+  rc=0
+  run_supervisor respond "$PR_URL" --finding F1 --response fixed || rc=$?
+  expect_code 2 "$rc" "legacy-then-ak: respond on a pull request that keeps the legacy rounds"
+  assert_grep 'has legacy receipts and no review ledger' "$CASE/stderr" "legacy-then-ak: the respond refusal did not name the rule in use"
+  assert_no_grep 'needs an ak with the review decide command' "$CASE/stderr" "legacy-then-ak: respond claimed no ak resolved although one did"
+  assert_absent "$(ledger_file)" "legacy-then-ak: the rerun started a review ledger"
+  pass "a pull request with legacy receipts and no ledger keeps the legacy rounds when an ak with the review command appears"
+}
+
 test_a_council_roster_must_be_an_absolute_path() {
   local rc=0
   make_case tie-config "${TWO_SEATS[@]}" 'council-config=roster.json'
@@ -5542,6 +5833,16 @@ fm_test_run \
   test_a_council_call_with_no_answer_leaves_the_tie_waiting_and_a_rerun_asks_again \
   test_the_council_is_not_asked_past_a_class_a_block_verdict_or_a_single_ruling \
   test_a_new_edge_case_the_other_seat_rejects_goes_to_the_agentkit_council \
+  test_quota_gate_refuses_only_the_seat_proven_exhausted_or_absent \
+  test_quota_gate_reads_only_the_all_models_and_seat_model_scopes \
+  test_quota_gate_binds_each_seat_through_the_shared_quota_join \
+  test_quota_gate_discloses_a_failed_or_hung_read_and_proceeds \
+  test_the_tie_break_council_is_gated_on_the_roster_seats_it_dispatches \
+  test_pr489_fix_opencode_and_ledger_without_config \
+  test_the_seat_council_call_is_gated_on_quota \
+  test_without_a_review_capable_ak_the_legacy_rounds_say_the_decision_is_unavailable \
+  test_an_ak_on_path_makes_the_review_converge_without_the_key \
+  test_a_legacy_reviewed_pull_request_keeps_the_legacy_rounds_when_an_ak_appears \
   test_a_council_roster_must_be_an_absolute_path \
   test_a_classed_note_on_an_open_finding_is_a_dissent_that_leaves_a_receipt \
   test_a_review_with_a_form_defect_settles_no_earlier_finding \

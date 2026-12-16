@@ -412,6 +412,8 @@ esac
 . "$SCRIPT_DIR/fm-x-lib.sh"
 # shellcheck source=bin/fm-check-lib.sh
 . "$SCRIPT_DIR/fm-check-lib.sh"
+# shellcheck source=bin/fm-quota-gate-lib.sh
+. "$SCRIPT_DIR/fm-quota-gate-lib.sh"
 # Parent-owned secondmate missed-report guards: durable pending-reply
 # expectations created by fm-send on marked secondmate requests. The tick is
 # cheap when no records exist and never scrapes secondmate conversation.
@@ -4663,6 +4665,12 @@ EOT
   done
   watch_record_progress_beat
   [ -n "$due_task" ] || return 0
+  if ! fm_quota_council_usable "$roster"; then
+    watch_record_progress_beat
+    echo 'watcher: gate council skipped: a council seat failed the pre-dispatch quota check' >&2
+    return 0
+  fi
+  watch_record_progress_beat
   claim_lock="$STATE/.away-gate-council-claims.lock"
   fm_lock_try_acquire "$claim_lock" || return 0
   if [ -n "$(gate_council_claim_state "$claim_file" "$due_task" "$due_key" "$due_opened")" ] \

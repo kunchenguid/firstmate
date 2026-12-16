@@ -848,6 +848,39 @@ test_gate_council_status_read_failure_keeps_ruling() {
   pass 'a status log read failure with no trusted cursor counts as open and keeps the ruling'
 }
 
+# The away gate council runs the same pre-dispatch quota check as the merge
+# review: a roster seat proven exhausted refuses the council without a claim,
+# so a later poll asks again; a seat with quota lets it start.
+test_gate_council_is_gated_on_roster_quota() {
+  local saved_path=$PATH
+  gate_council_setup
+  FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+  cat > "$TMP_ROOT/bin-stub/quota-axi" <<'SH'
+#!/usr/bin/env bash
+p=''
+prev=''
+for arg in "$@"; do [ "$prev" = --provider ] && p=$arg; prev=$arg; done
+pct=50
+[ "$p" != "${GATE_QUOTA_EXHAUSTED:-}" ] || pct=0
+printf '{"schemaVersion":5,"providers":[{"provider":"%s","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":%s}]}}]}\n' "$p" "$pct"
+SH
+  chmod +x "$TMP_ROOT/bin-stub/quota-axi"
+  printf '%s\n' '{"pair":[{"seat":"pa","chain":[{"actor":"claude","lineage":["claude"],"command":["claude","-p"],"requested":"opus"}]},{"seat":"pb","chain":[{"actor":"grok","lineage":["grok"],"command":["grok"],"requested":"grok-4"}]}],"veto":{"seat":"pv","chain":[{"actor":"agy","lineage":["agy"],"command":["agy"],"requested":"gemini"}]}}' \
+    > "$TMP_ROOT/roster.json"
+  PATH="$TMP_ROOT/bin-stub:$PATH"
+  GATE_QUOTA_EXHAUSTED=grok away_gate_council_tick 4600 2> "$TMP_ROOT/gate-quota.err"
+  PATH=$saved_path
+  [ ! -e "$STATE/.away-gate-council-claims" ] || fail 'a council with an exhausted roster seat started'
+  grep -q 'council seat pb has no usable launcher' "$TMP_ROOT/gate-quota.err" || fail 'the refused roster seat was not named'
+  grep -q 'gate council skipped' "$TMP_ROOT/gate-quota.err" || fail 'the skipped council was not logged'
+  PATH="$TMP_ROOT/bin-stub:$PATH"
+  away_gate_council_tick 4700 2>/dev/null
+  PATH=$saved_path
+  grep -q $'\trunning\t' "$STATE/.away-gate-council-claims" || fail 'a council whose roster seats have quota did not start'
+  gate_council_wait_exit "$FM_HOME/data/worker/gate-council-nm-r1-review-1000"
+  pass 'the away gate council is refused only while a roster seat it dispatches is proven exhausted'
+}
+
 test_away_age_scan_refreshes_beacon() {
   local age
   reset_case
@@ -1139,7 +1172,7 @@ fm_test_run test_disabled test_oldest_and_backoff test_numeric_keys_are_distinct
   test_gate_council_refuses_findings_outside_task_data test_gate_council_hold_lookup_failure_counts_as_held \
   test_gate_council_held_task_does_not_block_other_task \
   test_gate_council_unreadable_status_keeps_ruling test_gate_council_status_read_failure_keeps_ruling \
-  test_invalid_gate_council_config_keeps_watcher_running \
+  test_invalid_gate_council_config_keeps_watcher_running test_gate_council_is_gated_on_roster_quota \
   test_away_age_scan_refreshes_beacon test_away_gate_council_scan_refreshes_beacon \
   test_away_scans_refresh_after_final_fold \
   test_away_claim_scans_refresh_between_records test_away_claim_scan_blocked_fold_does_not_beat \

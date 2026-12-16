@@ -117,14 +117,22 @@
 #         calls; tokens sum what the tools reported, and tokens_unreported
 #         counts receipts with no token report.
 # respond, followup (converging review)
-#         With config/merge-review ak=<path>, a task worker appends the
-#         author's answer to one ledger row, or the https URL of the follow-up
-#         issue it filed for one, and the command prints each recorded line as
-#         {id, kind}. The next run or check reads it. Without ak=, followup
+#         In a converging review, a task worker appends the author's answer
+#         to one ledger row, or the https URL of the follow-up issue it filed
+#         for one, and the command prints each recorded line as {id, kind}.
+#         The next run or check reads it. In the legacy rounds, followup
 #         records a local deferred finding's follow-up ref at --head.
 #
-# Converging review (config/merge-review ak=<path>). Agent-kit's ak review
-# owns the rule; this script feeds it and reads its answer:
+# Converging review: the default. config/merge-review ak=<path> names the
+# agent-kit ak; without the key the ak on PATH is used, as the watcher's gate
+# council finds it, when it has the ak review decide command. ak review decide
+# is the round decision. Only when no such ak resolves, run keeps the legacy
+# rounds below and prints one line that the bounded decision is unavailable.
+# A pull request that already has a ledger is never judged by the legacy
+# rounds: with no such ak, every command on it stops with an error. A pull
+# request with legacy receipts and no ledger finishes under the legacy rounds.
+# Agent-kit's ak review owns the rule; this script feeds it and reads its
+# answer:
 #   - Each pull request keeps data/merge-review/<...>/<number>/ledger.jsonl.
 #     run calls ak review scope first. full, or new-scope, is a full round;
 #     closure is a fix-only round over delta.patch, the change since the head
@@ -246,7 +254,13 @@
 # security, destructive, or data-loss is never deferred or noted: it stays
 # open until every seat calls it RESOLVED or UNSUPPORTED.
 #
-# Tie-break. A tie is a finding with the class none that every seat ruled on,
+# Pre-dispatch quota check. Before each seat call, each seat's council call,
+# and each ak council run, bin/fm-quota-gate-lib.sh reads quota-axi for the
+# seat; only a seat proven not set up or exhausted is refused, and a read
+# that cannot answer is disclosed and never blocks.
+#
+# Tie-break (legacy rounds only). A tie is a finding with the class none that
+# every seat ruled on,
 # at one merge base, from round three, where the rulings differ and one of
 # them holds it or calls it an EDGE-CASE. With a council-config key, run puts
 # each tie once to the AgentKit council of that roster:
@@ -313,14 +327,14 @@
 #                          counts while its card is the one the stored
 #                          evidence gives
 #     scope.json, ledger.bind, evidence/F<n>.<random>/
-#                          converging review (ak=): ak's scope record, the
+#                          converging review only: ak's scope record, the
 #                          head's ledger binding, and reproduction evidence
 # and beside the head directories, for the whole pull request:
 #     rounds               "<head> TAB <epoch>", one line per reviewed head
 #     ids                  "<id> TAB <head> TAB <seat> TAB <review sha256> TAB
 #                          <finding line number>", one line per NEW finding
 #     followups/<id>       where a deferred finding was filed
-#     ledger.jsonl         converging review (ak=): append-only ak review ledger
+#     ledger.jsonl         converging review only: append-only ak review ledger
 # A seat id is <family>.<harness>.<model>, and a model name cannot hold the
 # part ".council". check counts a receipt only while config/merge-review still
 # declares that seat. A seat that is no longer declared settles nothing, but
@@ -379,6 +393,8 @@ esac
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-path-lib.sh
 . "$SCRIPT_DIR/fm-path-lib.sh"
+# shellcheck source=bin/fm-quota-gate-lib.sh
+. "$SCRIPT_DIR/fm-quota-gate-lib.sh"
 
 MR_FORMAT=fm-merge-review-receipt-v1
 MR_COUNCIL_FORMAT=fm-merge-review-council-v1
@@ -401,6 +417,7 @@ MR_SEAT_EFFORT=()
 MR_ROUND=
 MR_EXPECTED_BASE=
 MR_AK=
+MR_RULE_LEGACY=
 MR_REPRO=off
 MR_CONVERGE_MODE=
 MR_SCOPE_OUTCOME=
@@ -489,7 +506,12 @@ mr_config_load() {
     { [ -d "$FM_HOME/config" ] && [ -x "$FM_HOME/config" ]; } \
       || mr_die 'config is not a searchable directory'
   fi
-  { [ -e "$MR_CONFIG" ] || [ -L "$MR_CONFIG" ]; } || return 0
+  if ! { [ -e "$MR_CONFIG" ] || [ -L "$MR_CONFIG" ]; }; then
+    # No config still owes the ledger stop: resolve ak and select the rule.
+    mr_ak_resolve
+    mr_rule_select
+    return 0
+  fi
   { [ -f "$MR_CONFIG" ] && [ -r "$MR_CONFIG" ]; } || mr_die "config/merge-review is not a readable file"
   MR_CONFIGURED=1
   while IFS= read -r line || [ -n "$line" ]; do
@@ -548,10 +570,48 @@ mr_config_load() {
       *) mr_die "config/merge-review line $n: unknown key \"$key\"" ;;
     esac
   done < "$MR_CONFIG"
+  [ -n "$MR_AK" ] || mr_ak_resolve
+  mr_rule_select
   mr_config_ak_seats
 }
 
-# With ak= set, every seat needs its own agent-kit seat id.
+# The rule for this pull request comes from its own records: a ledger keeps
+# the converging rule; legacy receipts with no ledger keep the legacy rounds
+# at every head; with neither, an ak means converging.
+mr_rule_select() {
+  local pr head
+  pr=$(mr_pr_dir)
+  if [ -e "$pr/ledger.jsonl" ] || [ -L "$pr/ledger.jsonl" ]; then
+    [ -n "$MR_AK" ] || mr_die "$FM_PR_URL has a converging review ledger, but no ak with the review decide command resolves (config/merge-review ak=<path> or ak on PATH); refusing to judge it by the legacy rounds"
+    return 0
+  fi
+  [ -n "$MR_AK" ] || return 0
+  for head in "$pr"/*; do
+    mr_dir_has_receipt "$head" || continue
+    MR_AK=
+    MR_RULE_LEGACY=1
+    printf 'merge review: legacy rounds for this pull request: it has legacy receipts and no review ledger\n' >&2
+    return 0
+  done
+}
+
+# Without ak=, take the ak on PATH, as the watcher's gate council does, when
+# it has the ak review decide command. Otherwise MR_AK stays empty and run
+# keeps the legacy rounds.
+mr_ak_resolve() {
+  local ak usage
+  ak=$(command -v ak 2>/dev/null) || return 0
+  case "$ak" in /*) ;; *) return 0 ;; esac
+  { [ -f "$ak" ] && [ -x "$ak" ]; } || return 0
+  MR_AK=$ak
+  usage=$(mr_ak 2>&1) || true
+  case "$usage" in
+    *'ak review decide '*) ;;
+    *) MR_AK= ;;
+  esac
+}
+
+# With an ak resolved, every seat needs its own agent-kit seat id.
 mr_config_ak_seats() {
   local i=0 j seat
   [ -n "$MR_AK" ] || return 0
@@ -1667,6 +1727,8 @@ mr_call_record() {  # <format> <seat-index>
 mr_seat_call() {  # <seat-index>
   local i=$1 id review raw verdict reason tokens_in tokens_out
   id=${MR_SEAT_ID[$i]}
+  fm_quota_seat_usable "${MR_SEAT_HARNESS[$i]}" "${MR_SEAT_MODEL[$i]}" \
+    || { printf 'seat %s: refused by pre-dispatch quota check\n' "$id"; return 1; }
   mr_seat_drop_stale_approval "$id" || true
   if [ -e "$MR_STORE/$id.receipt" ] || [ -L "$MR_STORE/$id.receipt" ] ||
     [ -e "$MR_STORE/$id.review.md" ] || [ -L "$MR_STORE/$id.review.md" ]; then
@@ -2433,6 +2495,8 @@ mr_council_call() {  # <seat-index> <ids> <prompt-file>
   local i=$1 ids=$2 prompt=$3 id name n=1
   id=${MR_SEAT_ID[$i]}
   name="$id.council"
+  fm_quota_seat_usable "${MR_SEAT_HARNESS[$i]}" "${MR_SEAT_MODEL[$i]}" \
+    || { printf 'seat %s: council call refused by pre-dispatch quota check\n' "$id"; return 1; }
   mr_model_call "$i" "$prompt" "$name" \
     || { mr_seat_fail "$name" "$MR_CALL_STARTED" "$MR_CALL_RC" "$MR_CALL_REASON"; return 1; }
   mr_council_rows "$MR_CALL_TEXT" "$ids" >/dev/null \
@@ -2479,6 +2543,10 @@ mr_tiebreak() {
     printf 'tie-break: the council is not asked, because the ak tool is not installed\n'
     return 0
   fi
+  if ! fm_quota_council_usable "$MR_COUNCIL_CONFIG"; then
+    printf 'tie-break: the council is not asked, because a council seat failed the pre-dispatch quota check\n'
+    return 0
+  fi
   mkdir -p "$MR_WORK/reviews" || mr_die 'cannot stage the reviews for the tie-break'
   while IFS="$tab" read -r kind id votes; do
     [ "$kind" = K ] || continue
@@ -2505,7 +2573,15 @@ mr_tie_call() {  # <finding-id> <votes> <finding rows> <seats>
   case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
   at=$(date +%s)
   mr_tie_card "$MR_STORE" "$id" "$2" "$3" > "$card" || { printf 'finding %s: cannot write the council card\n' "$id"; return 1; }
-  cmd=(ak council run --card "$card" --council-config "$MR_COUNCIL_CONFIG" --out "$out")
+  local council_config=$MR_COUNCIL_CONFIG
+  if ! fm_quota_veto_launchable "$MR_COUNCIL_CONFIG"; then
+    # The veto is checked at launch: a proven-unusable veto is never passed
+    # to AgentKit, so the pair decides without launching it.
+    council_config="$MR_WORK/$name.roster.json"
+    jq 'del(.veto)' "$MR_COUNCIL_CONFIG" > "$council_config" 2>/dev/null || council_config=$MR_COUNCIL_CONFIG
+    printf 'quota check: veto seat is proven unusable; the council runs without launching it\n' >&2
+  fi
+  cmd=(ak council run --card "$card" --council-config "$council_config" --out "$out")
   # The council reads the seats' words on the finding: their reviews, and
   # their answers on a new edge case.
   for seat in $4; do
@@ -2732,8 +2808,8 @@ mr_write_council_prompt() {  # <file> <ids>
     "COUNCIL: DONE $MR_HEAD" > "$1"
 }
 
-# ---- Converging review through agent-kit (config/merge-review ak=) --------
-# With ak= set, each run records its round in one ledger per pull request and
+# ---- Converging review through agent-kit (ak= or ak on PATH) --------------
+# With an ak resolved, each run records its round in one ledger per pull request and
 # check reads the verdict from ak review decide. docs/configuration.md owns
 # the key; agent-kit's review-convergence reference owns the rule.
 
@@ -4055,6 +4131,7 @@ mr_run() {  # <repo> <base-ref> <intent-file>
     [ -z "$MR_COVERED" ] || mr_converge_delta "$repo"
     printf 'converging review: %s round at %s%s\n' "$MR_CONVERGE_MODE" "$MR_HEAD" "${MR_COVERED:+ over the delta since $MR_COVERED}"
   else
+    [ -n "$MR_RULE_LEGACY" ] || printf 'bounded review decision unavailable: no ak with the review decide command; running the legacy rounds\n'
     mr_round_begin "$repo"
   fi
   mr_write_prompt "$MR_WORK/prompt.md" "$intent"
@@ -4247,7 +4324,8 @@ if [ "$MR_COMMAND" = followup ] || [ "$MR_COMMAND" = respond ]; then
     exit 0
   fi
   [ -z "$MR_HEAD" ] || mr_die 'converging followup does not take --head'
-  [ -n "$MR_AK" ] || mr_die "$MR_COMMAND needs config/merge-review ak=<path>; only a converging review keeps a ledger"
+  [ -z "$MR_RULE_LEGACY" ] || mr_die "$MR_COMMAND needs a converging review, but this pull request has legacy receipts and no review ledger, so it keeps the legacy rounds"
+  [ -n "$MR_AK" ] || mr_die "$MR_COMMAND needs an ak with the review decide command (config/merge-review ak=<path> or ak on PATH); only a converging review keeps a ledger"
   if [ -z "${FM_TASK_ID:-}" ] || ! fm_pr_task_id_valid "$FM_TASK_ID"; then
     mr_die "$MR_COMMAND belongs in a background worker: FM_TASK_ID is not set"
   fi
