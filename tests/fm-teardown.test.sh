@@ -6806,7 +6806,7 @@ test_released_lane_does_not_block_the_slot_claimants_teardown() {
   printf 'task=task-x1\nhome=%s\n' "$case_dir" > "$(git -C "$case_dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
   fm_write_meta "$case_dir/state/task-a1.meta" "worktree=$case_dir/wt" "project=$case_dir/project" "kind=ship" "mode=no-mistakes"
   rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
-  [ "$rc" != 0 ] && grep -q "also task task-a1" "$case_dir/out" || fail "released-reuse: a live lane's slot was not protected: $(cat "$case_dir/out")"
+  if [ "$rc" = 0 ] || ! grep -q "also task task-a1" "$case_dir/out"; then fail "released-reuse: a live lane's slot was not protected: $(cat "$case_dir/out")"; fi
   pass "a lane released on review does not block teardown of the task now holding its slot"
 }
 
