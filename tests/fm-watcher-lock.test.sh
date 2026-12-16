@@ -2813,7 +2813,7 @@ test_pid_identity_salvages_a_signalled_ps_answer() {
     || fail "fm_pid_start_time returned '$probe_out' for an lstart followed by exit 139, want '$want_start'"
   probe_stub_ps_rejected fm_pid_start_time 1 "$start" \
     || fail "fm_pid_start_time kept an lstart from an ordinary non-zero ps exit"
-  for case_status_output in '1|' '139|' '139|not a ps line' '139|Tue Dec  8 09:2'; do
+  for case_status_output in '1|' '139|' '139|not a ps line' '139|Tue Dec  8 09:2' "139|$valid"; do
     probe_stub_ps fm_pid_start_time "${case_status_output%%|*}" "${case_status_output#*|}"
     [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] \
       || fail "fm_pid_start_time accepted status ${case_status_output%%|*} with output '${case_status_output#*|}'"
