@@ -44,6 +44,16 @@ next=$(( $(cat "$COUNT_FILE" 2>/dev/null || echo 0) + 1 ))
   for a in "$@"; do printf '\x1f%s' "$a"; done
   printf '\n'
 } >> "$LOG"
+# Orca 1.4.310 rejects an empty --text value; mirror that refusal so an
+# Enter-only send cannot regress to --text "".
+_prev=
+for _a in "$@"; do
+  if [ "$_prev" = --text ] && [ -z "$_a" ]; then
+    printf 'invalid_argument: Missing value for --text\n' >&2
+    exit 1
+  fi
+  _prev=$_a
+done
 if [ -n "${FM_ORCA_DROID_EVENT_STATE:-}" ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
   for arg in "$@"; do
     if [ "$arg" = --enter ]; then
@@ -407,7 +417,7 @@ test_send_text_submit_verifies_empty_composer_after_enter() {
   [ "$out" = empty ] || fail "send_text_submit should report empty on successful Orca send, got '$out'"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text'$'\x1f''hello captain'$'\x1f''--json' \
     "send_text_submit did not type the text literally before Enter"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text'$'\x1f\x1f''--enter'$'\x1f''--json' \
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--enter'$'\x1f''--json' \
     "send_text_submit did not send Enter after typing"
   # The composer read is ONE bounded tail read: the old backward paging
   # (--cursor follow-ups on a limited page) is deleted, because paging into
@@ -463,7 +473,7 @@ test_send_text_submit_retries_when_composer_stays_pending() {
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_text_submit term-123 "hello captain" 3 0.01 0.01' "$ROOT" )
   [ "$out" = empty ] || fail "send_text_submit should retry Enter until the composer clears, got '$out'"
   log_text=$(cat "$LOG")
-  enter_count=$(printf '%s\n' "$log_text" | grep -c $'orca\x1fterminal\x1fsend\x1f--terminal\x1fterm-123\x1f--text\x1f\x1f--enter\x1f--json')
+  enter_count=$(printf '%s\n' "$log_text" | grep -c $'orca\x1fterminal\x1fsend\x1f--terminal\x1fterm-123\x1f--enter\x1f--json')
   [ "$enter_count" -eq 2 ] || fail "send_text_submit should send Enter twice when the first read is pending, got $enter_count"
   pass "fm_backend_orca_send_text_submit: retries Enter while composer remains pending"
 }
@@ -577,7 +587,7 @@ test_send_text_submit_popup_autocomplete_requires_second_enter() {
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_text_submit term-123 "/compact" 3 0.01 1.2' "$ROOT" )
   [ "$out" = empty ] || fail "send_text_submit should eventually report empty once the SECOND Enter actually clears the composer, got '$out'"
   log_text=$(cat "$LOG")
-  enter_count=$(printf '%s\n' "$log_text" | grep -c $'orca\x1fterminal\x1fsend\x1f--terminal\x1fterm-123\x1f--text\x1f\x1f--enter\x1f--json')
+  enter_count=$(printf '%s\n' "$log_text" | grep -c $'orca\x1fterminal\x1fsend\x1f--terminal\x1fterm-123\x1f--enter\x1f--json')
   [ "$enter_count" -eq 2 ] || fail "send_text_submit must send a SECOND Enter after the popup-placeholder fill still reads pending, got $enter_count Enter(s)"
   pass "fm_backend_orca_send_text_submit: a slash-command popup's placeholder fill on Enter #1 does not short-circuit as submitted; Enter #2 is retried and lands it"
 }
@@ -632,13 +642,17 @@ test_send_helpers_reject_orca_error_json() {
 test_send_key_enter_and_interrupt() {
   orca_case send-key
   PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
-    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_key term-123 Enter; fm_backend_orca_send_key term-123 C-c' "$ROOT"
-  expect_code 0 $? "send_key Enter and C-c should succeed"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text'$'\x1f\x1f''--enter'$'\x1f''--json' \
-    "send_key Enter did not send empty text with --enter"
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_key term-123 Enter' "$ROOT"
+  expect_code 0 $? "send_key Enter should succeed when Orca refuses an empty --text"
+  assert_not_contains "$(cat "$LOG")" "--text" "send_key Enter must omit --text"
+  PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_key term-123 C-c' "$ROOT"
+  expect_code 0 $? "send_key C-c should succeed"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--enter'$'\x1f''--json' \
+    "send_key Enter did not send --enter without --text"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--interrupt'$'\x1f''--json' \
     "send_key C-c did not send --interrupt"
-  pass "fm_backend_orca_send_key: Enter maps to empty enter, C-c maps to interrupt"
+  pass "fm_backend_orca_send_key: Enter maps to enter without text, C-c maps to interrupt"
 }
 
 test_send_key_refuses_unknown_key() {
@@ -1478,7 +1492,7 @@ test_peek_send_and_crew_state_route_through_orca_meta() {
     "send typed the payload instead of recording it"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-io'$'\x1f''--text'$'\x1f'': Firstmate instruction waiting:' \
     "send did not ring the inbox doorbell through the recorded Orca terminal"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-io'$'\x1f''--text'$'\x1f\x1f''--enter'$'\x1f''--json' \
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-io'$'\x1f''--enter'$'\x1f''--json' \
     "send did not submit the doorbell through the recorded Orca terminal"
   pass "fm-peek/fm-send/fm-crew-state route through backend=orca metadata and its durable inbox"
 }

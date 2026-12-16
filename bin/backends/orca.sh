@@ -674,7 +674,7 @@ fm_backend_orca_send_key() {  # <terminal-id> <key> [expected-label]
       fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --interrupt --json
       ;;
     Enter|enter)
-      fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --text "" --enter --json
+      fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --enter --json
       ;;
     Escape|C-u)
       fm_backend_orca_recorded_droid "$terminal" "$label" || {

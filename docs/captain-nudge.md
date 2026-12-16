@@ -5,7 +5,7 @@ It runs under launchd on macOS or a systemd user timer (cron fallback) on Linux,
 
 This is not the assistant watchdog.
 [`watchdog.md`](watchdog.md) owns the per-home watchdog that can nudge, settle dialogs, or restart a session and may call a cheap model for a judgment a script cannot make.
-This tool never calls a model, never restarts a captain, and never types anything except the prompt below.
+This tool never calls a model, never restarts a captain, and only types the [fixed prompt](captain-nudge-spec.md#fixed-prompt).
 
 The JSONL object and the `NUDGE v1` beacon line are owned by [`captain-nudge-spec.md`](captain-nudge-spec.md).
 The config file schema is owned by [`configuration.md`](configuration.md#captain-self-nudge-configfirstmatecaptain-nudgejson).
@@ -16,7 +16,7 @@ The script header owns commands, flags, files, and the send/guard mechanics.
 For Orca, the terminal inventory must be complete before the tool evaluates the gates below.
 The [event specification](captain-nudge-spec.md#events) names the visible refusal, covered by [`tests/fm-enumeration-completeness.test.sh`](../tests/fm-enumeration-completeness.test.sh).
 
-For each configured captain on this host, one pass fires the prompt only when every gate holds:
+For each configured captain on this host, a normal pass types a fresh prompt and presses Enter only when every gate holds:
 
 1. Idle at least `idle_min` minutes (default 20), from the newer of Orca `lastOutputAt` and `state/heartbeat.json` `generated_epoch`.
 2. Open work is proven: GitHub open PRs via read-only `gh pr list` for configured repos, and/or a local queue file, and/or an allowlisted `gh` read command.
@@ -25,15 +25,17 @@ For each configured captain on this host, one pass fires the prompt only when ev
 5. The per-captain cooldown (default 30 minutes) has elapsed.
 6. The captain is not in the no-progress stop: after two consecutive nudges whose output, heartbeat, and commit fingerprint did not move, the tool emits `nudge_no_progress` at high severity and stops until progress resumes.
 
-If a modal is visible it logs `blocker` and types nothing.
-If the input line is not empty it logs `skipped_input_not_empty` and types nothing.
-Unknown or unproven composer state is a `blocker`: the tool never overwrites or clears typed text.
+The tool never overwrites or clears typed text.
+See the [event specification](captain-nudge-spec.md#events) for refusals.
 
-The only payload, then Enter:
+### Pending prompt recovery
 
-```
-Continue open work: pick next item, reroute quota if exhausted, never park self-servable work
-```
+Before checking idle time, open work, cooldown or progress, the tool can press Enter without retyping a previous nudge.
+This requires a recorded prior nudge, no visible dialog and one unambiguous prompt line in the current composer.
+The line must contain the exact fixed prompt with no other input.
+On Orca, the tool reads the screen and `draft` together and accepts the whole prompt in either the visible input or `draft` only when the other is empty.
+It leaves split, duplicated, nested or edited prompts untouched, even when joining the pieces would reproduce the prompt.
+A recognized Codex status footer can appear below the prompt.
 
 ## Hard limits
 
@@ -77,7 +79,8 @@ bin/fm-captain-nudge.sh status --config ~/.config/firstmate/captain-nudge.json
 `once` is one pass.
 `run` is the KeepAlive loop.
 `guard` restarts that loop when `loop.heartbeat` is older than `guard_stale_secs` (default 660).
-`test-nudge` skips idle, open-work, and cooldown gates for one captain so you can prove the send path; it still refuses a modal or a non-empty input line, and it still sends only the fixed prompt.
+`test-nudge` skips idle, open-work, and cooldown gates for one captain so you can prove the send path.
+It retains the modal and input checks, including [pending prompt recovery](#pending-prompt-recovery).
 `decide` reads one observation JSON object on stdin and prints the decision; tests use this.
 
 ## Config paths to fill on each host

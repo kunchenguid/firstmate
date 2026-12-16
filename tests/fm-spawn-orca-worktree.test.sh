@@ -1042,8 +1042,7 @@ case "$*" in
     ;;
 esac
 # The launch Enter precedes the readiness gate's first screen read.
-if [ -e "$DIR/screen-read-started" ] && [ "$1 $2 $3 $4 $5" = "terminal send --terminal term-new --text" ] \
-  && [ -z "$6" ] && [ "$7" = --enter ]; then
+if [ -e "$DIR/screen-read-started" ] && [ "$1 $2 $3 $4 $5" = "terminal send --terminal term-new --enter" ]; then
   printf 'Enter\n' >> "$DIR/trust-enter.log"
   touch "$DIR/trust-entered"
 fi

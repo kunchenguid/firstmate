@@ -3737,7 +3737,7 @@ test_inject_msg_orca_submits_into_idle_captain_terminal() {
   orca_inject || fail "inject_msg should submit into an idle, empty Orca composer: ${INJECT_LAST_FAILURE:-}"
   delivered_digest "$ORCA_DIR/sent.log" | grep -F 'orca escalation' >/dev/null \
     || fail "the digest did not reach the Orca terminal: $(cat "$ORCA_DIR/sent.log" 2>/dev/null)"
-  grep -F 'terminal send --terminal term_captain --text  --enter --json' "$ORCA_DIR/calls" >/dev/null \
+  grep -F 'terminal send --terminal term_captain --enter --json' "$ORCA_DIR/calls" >/dev/null \
     || fail "the submit did not press Enter in the captain terminal: $(cat "$ORCA_DIR/calls")"
   pass "inject_msg: an Orca supervisor terminal receives the digest through the shared composer-confirmed submit"
 }

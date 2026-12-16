@@ -441,7 +441,7 @@ test_herdr_idle_tracks_screen_change_not_heartbeat() {
 test_once_submits_own_unsent_prompt_only() {
   local home cap now=2000000000 prompt
   prompt="Continue open work: pick next item, reroute quota if exhausted, never park self-servable work"
-  cap=$(fixture_captain 25 true "" pending "› $prompt" $((now - 25 * 60)))
+  cap=$(fixture_captain 25 true "" pending "› $prompt"$'\n\n  ? for shortcuts' $((now - 25 * 60)))
   home=$(write_home own-unsent "[$cap]")
   printf '{"last_nudge_epoch":%s,"fingerprint":"x","consecutive_no_progress":0,"escalated":false}\n' $((now - 300)) > "$home/state/captains/alpha.json"
   FM_NUDGE_NOW=$now run_once "$home"
@@ -575,6 +575,106 @@ test_a_forced_pane_read_failure_never_follows_the_live_handle() {
   pass "fm-captain-nudge: an explicitly forced pane fails its own read and never follows the live captain handle"
 }
 
+make_nudge_orca() {
+  local bin=$1
+  mkdir -p "$bin"
+  cat > "$bin/orca" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "terminal list") echo '{"result":{"terminals":[{"id":"term-123","lastOutputAt":1999998500}]}}'; exit 0 ;;
+  "terminal read")
+    jq -nc --arg screen "$FAKE_SCREEN" --arg draft "$FAKE_DRAFT" \
+      '{result:{terminal:{tail:($screen | split("\n")),draft:$draft}}}'
+    exit 0 ;;
+  "terminal send") ;;
+  *) exit 1 ;;
+esac
+printf '%s\n' "$*" >> "$FAKE_ORCA_LOG"
+prev=
+for a in "$@"; do
+  if [ "$prev" = --text ] && [ -z "$a" ]; then
+    printf 'invalid_argument: Missing value for --text\n' >&2
+    exit 1
+  fi
+  prev=$a
+done
+printf '{"ok":true,"result":{}}\n'
+SH
+  chmod +x "$bin/orca"
+}
+
+test_orca_enter_only_survives_orca_14310_empty_text_refusal() {
+  local bin="$TMP_ROOT/orca14310-bin" log="$TMP_ROOT/orca14310.log" home scenario screen draft
+  make_nudge_orca "$bin" || fail "orca setup failed"
+  for scenario in edited history nested prior nested-draft continuation after-footer duplicate missing-space extra-space blank-edit split-edit \
+    missing-separator multiline screen-break blank-split blank-footer bare wrapped leading-space trailing-space matching footer; do
+    home=$(write_home "orca-$scenario" '[{"id":"alpha","backend":"orca","handle":"term-123","open_work":{"repos":[]}}]')
+    printf '{"last_nudge_epoch":1999999700}\n' > "$home/state/captains/alpha.json"
+    : > "$log"
+    screen="› $FIXED"
+    case "$scenario" in
+      edited) draft="my unfinished edit" ;;
+      history) screen+=$'\n❯ my unfinished edit'; draft='' ;;
+      nested) screen=$'› my unfinished note\n  › '"$FIXED"; draft='' ;;
+      prior) screen=$'❯ my unfinished note\n› '"$FIXED"; draft='' ;;
+      nested-draft) screen=$'› my unfinished note\n  ›'; draft=$FIXED ;;
+      continuation) screen+=$'\nContext 100% left'; draft='' ;;
+      after-footer) screen+=$'\ngpt-5.5 xhigh · Context 100% left\nmy unfinished edit'; draft='' ;;
+      duplicate) draft=$FIXED ;;
+      missing-space) screen="› ${FIXED/Continue open/Continueopen}"; draft='' ;;
+      extra-space) screen="› ${FIXED/Continue open/Continue  open}"; draft='' ;;
+      blank-edit) screen+=$'\n\nmy unfinished edit'; draft='' ;;
+      split-edit) screen='› Continueopen'; draft=${FIXED#Continue open} ;;
+      missing-separator) screen='› Continue'; draft=${FIXED#Continue } ;;
+      multiline) screen=$'› Continue\nopen work:'; draft=${FIXED#Continue open work: } ;;
+      screen-break) screen=$'› Continue\n'"${FIXED#Continue}"; draft='' ;;
+      blank-split) screen=$'› Continue\n'; draft=${FIXED#Continue} ;;
+      blank-footer) screen=$'› Continue\n\ngpt-5.5 xhigh · Context 100% left'; draft=${FIXED#Continue} ;;
+      bare) screen='›'; draft=$FIXED ;;
+      wrapped) screen="› ${FIXED:0:37}"; draft=${FIXED:37} ;;
+      leading-space) screen='› Continue'; draft=${FIXED#Continue} ;;
+      trailing-space) screen='› Continue '; draft=${FIXED#Continue } ;;
+      matching) draft='' ;;
+      footer) screen=$'›\ngpt-5.5 xhigh · Context 100% left'; draft=$FIXED ;;
+    esac
+    FAKE_SCREEN="$screen" FAKE_DRAFT="$draft" FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
+      FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG='' \
+      "$NUDGE" once --config "$home/config/captain-nudge.json" || fail "orca observation failed: $scenario"
+    if [[ $scenario = bare || $scenario = matching || $scenario = footer ]]; then
+      assert_equals nudge "$(last_event "$home")" "matching prompt should submit: $scenario"
+      assert_equals 'terminal send --terminal term-123 --enter --json' "$(cat "$log")" \
+        "orca Enter-only must send --enter without --text"
+    else
+      case "$(last_event "$home")" in
+        skipped_input_not_empty|blocker) ;;
+        *) fail "orca must skip conflicting input: $scenario" ;;
+      esac
+      [ ! -s "$log" ] || fail "orca submitted edited input: $scenario"
+    fi
+  done
+  pass "fm-captain-nudge: orca Enter-only survives Orca 1.4.310 empty --text refusal"
+}
+
+test_orca_nudges_idle_codex_0162() {
+  local bin="$TMP_ROOT/idle-orca-bin" log="$TMP_ROOT/idle-orca.log" home screen cap
+  make_nudge_orca "$bin" || fail "orca setup failed"
+  cap=$(jq -nc --arg q "$TMP_ROOT/idle-orca/queue/backlog.md" \
+    '[{id:"alpha",backend:"orca",handle:"term-123",open_work:{repos:[],queue_file:$q}}]') || fail "idle fixture failed"
+  home=$(write_home idle-orca "$cap") || fail "idle setup failed"
+  printf '%s\n' '- [ ] open item' > "$home/queue/backlog.md"
+  screen='• Worked for 14m 25s • 2:11 PM
+› Ask Codex to do anything
+  GPT-6.1-Sol medium · fm/ak-kimi-toml-bun142 · Context 77% left · 33.8M in · 37.8K out · weekly 0% left
+  ? for shortcuts                                    ⚠ 3 warnings · f2 to view'
+  FAKE_SCREEN="$screen" FAKE_DRAFT='' FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
+    FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG='' \
+    "$NUDGE" once --config "$home/config/captain-nudge.json" || fail "idle Codex nudge failed"
+  assert_equals nudge "$(last_event "$home")" "Codex 0.162.1 placeholder should allow a fresh nudge"
+  assert_equals "terminal send --terminal term-123 --text $FIXED --enter --json" "$(cat "$log")" \
+    "idle Codex should receive the fixed prompt and Enter once"
+  pass "fm-captain-nudge: idle Codex 0.162.1 receives the fixed prompt and Enter"
+}
+
 fm_test_run \
   test_help_and_usage \
   test_decide_nudge_happy_path \
@@ -602,5 +702,7 @@ fm_test_run \
   test_expand_path_literal_tilde \
   test_herdr_idle_tracks_screen_change_not_heartbeat \
   test_once_submits_own_unsent_prompt_only \
+  test_orca_nudges_idle_codex_0162 \
   test_herdr_dead_pin_follows_the_homes_live_captain_handle \
-  test_a_forced_pane_read_failure_never_follows_the_live_handle
+  test_a_forced_pane_read_failure_never_follows_the_live_handle \
+  test_orca_enter_only_survives_orca_14310_empty_text_refusal
