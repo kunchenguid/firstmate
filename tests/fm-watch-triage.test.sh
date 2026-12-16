@@ -4147,6 +4147,16 @@ lane_wakes() {  # <dir>
   wedge_stale_wakes "$1/state" test:fm-lane
 }
 
+recheck_lane_exit_after_cooldown() {  # <dir>
+  local dir=$1 probe expired
+  probe="$dir/state/.gone-probed-$(watch_window_key test:fm-lane)"
+  [ -s "$probe" ] || fail "the first exit did not record a probe"
+  expired=$(( $(date +%s) - 61 ))
+  set_mtime "$expired" "$probe" || fail "could not age the exit probe"
+  liveness_round "$dir" absorb || return 1
+  [ "$(file_mtime "$probe")" -gt "$expired" ] || fail "the watcher did not re-probe after cooldown"
+}
+
 # The endpoint shapes, as bin/backends/tmux.sh's recovery-grade classifier
 # reads them through the fake: `missing` is a capture that fails and a session
 # inventory without the window; `husk` is the window still listed with a bare
@@ -4184,7 +4194,7 @@ test_vanished_endpoint_without_status_reports_once() {
   [ ! -e "$dir/state/lane.status" ] || fail "the fixture grew a status file"
   [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the vanished endpoint queued $(lane_wakes "$dir") wakes, not one"
   ack_stopped_cycle "$dir/state" >/dev/null || fail "could not acknowledge the vanished-endpoint wake"
-  liveness_round "$dir" absorb || fail "the vanished endpoint re-alarmed: $(cat "$dir/watch.out")"
+  recheck_lane_exit_after_cooldown "$dir" || fail "the vanished endpoint re-alarmed: $(cat "$dir/watch.out")"
   [ "$(lane_wakes "$dir")" -eq 0 ] || fail "the vanished endpoint queued a repeat wake"
   endpoint_reset
   pass "a vanished endpoint with no status file wakes firstmate once and stays quiet after"
@@ -4236,12 +4246,17 @@ SH
 
 test_vanished_tmux_session_reports_beside_refreshing_neighbor() {
   (
-    local dir before after i tmux_client
+    local dir lab socket_dir before after i tmux_client
     FM_TEST_TMUX=$(command -v tmux) || { pass "watcher uses the exact tmux session # SKIP tmux not found"; exit 0; }
     dir=$(liveness_fixture tmux-prefix opencode 300)
-    FM_TEST_TMUX_SOCKET="$dir/s"
+    lab="$dir/lab"
+    "$ROOT/bin/fm-lab-home.sh" create "$lab" >/dev/null || fail "could not create the tmux lab home"
+    socket_dir=$("$ROOT/bin/fm-lab-home.sh" tmux-dir "$lab") || fail "could not allocate the private tmux socket directory"
+    FM_TEST_TMUX_SOCKET="$socket_dir/tmux-$(id -u)/watch"
     export FM_TEST_TMUX FM_TEST_TMUX_SOCKET
-    trap '"$FM_TEST_TMUX" -S "$FM_TEST_TMUX_SOCKET" kill-server >/dev/null 2>&1 || true' EXIT
+    trap '"$FM_TEST_TMUX" -S "$FM_TEST_TMUX_SOCKET" kill-server >/dev/null 2>&1 || true
+      "$ROOT/bin/fm-lab-home.sh" teardown "$lab"' EXIT
+    mkdir -m 700 "${FM_TEST_TMUX_SOCKET%/*}" || fail "could not create the private tmux socket directory"
     cat > "$dir/fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 exec "$FM_TEST_TMUX" -S "$FM_TEST_TMUX_SOCKET" "$@"
@@ -4320,7 +4335,7 @@ test_dead_agent_under_launch_seed_reports_once() {
     || fail "the dead agent's wake did not name the dead verdict: $(cat "$dir/watch.out")"
   [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the dead agent queued $(lane_wakes "$dir") wakes, not one"
   ack_stopped_cycle "$dir/state" >/dev/null || fail "could not acknowledge the dead-agent wake"
-  liveness_round "$dir" absorb || fail "the dead agent re-alarmed: $(cat "$dir/watch.out")"
+  recheck_lane_exit_after_cooldown "$dir" || fail "the dead agent re-alarmed: $(cat "$dir/watch.out")"
   endpoint_missing "$dir"
   liveness_round "$dir" absorb || fail "closing the dead agent's shell repeated its alert: $(cat "$dir/watch.out")"
   printf 'spawn_gen=sg-2\n' >> "$dir/state/lane.meta"
@@ -4391,14 +4406,34 @@ test_exempt_direct_reports_are_never_reported() {
   pass "review-parked workers, secondmates, and launches in flight are exempt"
 }
 
-test_torn_down_task_blocks_exit_publication() {
-  local dir state fakebin out pid poll_rc=0
-  dir=$(liveness_fixture exempt-torn-down opencode 900)
+assert_stale_task_blocks_exit_report() {  # <removed|retargeted|rebound|relaunched|reused>
+  local change=$1 dir state fakebin out pid poll_rc=0 backend=tmux target=test:fm-lane gen=sg-1
+  dir=$(liveness_fixture "exempt-$change" opencode 900)
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
   printf '{}\n' > "$state/home-summary.json"
+  case "$change" in
+    retargeted) target=test:fm-replacement ;;
+    rebound) backend=cmux ;;
+    relaunched) gen=sg-2 ;;
+    reused) backend=cmux; target=ws:surface; gen=sg-2 ;;
+  esac
+  fm_write_meta "$dir/replacement.meta" "window=$target" kind=ship harness=opencode "backend=$backend" "spawn_gen=$gen"
+  fm_fake_exit0 "$fakebin" cmux
   mv "$fakebin/tmux" "$fakebin/tmux-base"
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
+if [ -s "$FM_TEST_PROBE_DIR/probe-answered" ]; then
+  case "$FM_TEST_PROBE_CHANGE" in
+    retargeted|relaunched)
+      unset FM_FAKE_TMUX_CAPTURE_COUNT_FILE
+      export FM_FAKE_TMUX_WINDOWS="$FM_TEST_REPLACEMENT_WINDOW" FM_FAKE_TMUX_CURRENT_COMMAND=opencode
+      exec "${0%/*}/tmux-base" "$@"
+      ;;
+  esac
+fi
+if [ "$1" = capture-pane ] && [ "$FM_TEST_PROBE_CHANGE" = reused ] && [ -f "$FM_TEST_PROBE_DIR/replacement.meta" ]; then
+  mv "$FM_TEST_PROBE_DIR/replacement.meta" "$FM_TEST_PROBE_DIR/state/lane.meta" || exit 1
+fi
 if [ "$*" = 'list-windows -t =test -F #{window_name}' ] && [ -s "$FM_TEST_PROBE_MARKER" ]; then
   printf '1\n' > "$FM_TEST_PROBE_DIR/probe-entered"
   for ((i = 0; i < 150; i++)); do
@@ -4416,19 +4451,39 @@ SH
   endpoint_missing "$dir"
   FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config" FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_FAKE_TMUX_WINDOW=test:fm-lane FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
-    FM_TEST_PROBE_DIR="$dir" FM_TEST_PROBE_MARKER="$state/.gone-probed-$(watch_window_key test:fm-lane)" \
+    FM_TEST_PROBE_CHANGE="$change" FM_TEST_PROBE_DIR="$dir" \
+    FM_TEST_REPLACEMENT_WINDOW="${target#*:}" \
+    FM_TEST_PROBE_MARKER="$state/.gone-probed-$(watch_window_key test:fm-lane)" \
     watch_bg "$state" "$fakebin" "$out"
   pid=$!
   endpoint_reset
-  wait_numeric_file "$dir/probe-entered" 150 || { reap "$pid"; fail "the watcher did not reach the blocked liveness probe"; }
-  rm -f "$state/lane.meta" || { reap "$pid"; fail "could not remove the task record during the probe"; }
-  : > "$dir/probe-release"
+  if [ "$change" != reused ]; then
+    wait_numeric_file "$dir/probe-entered" 150 || { reap "$pid"; fail "the watcher did not reach the blocked liveness probe"; }
+    if [ "$change" = removed ]; then
+      rm -f "$state/lane.meta" || { reap "$pid"; fail "could not remove the task record during the probe"; }
+    else
+      mv "$dir/replacement.meta" "$state/lane.meta" || { reap "$pid"; fail "could not replace the task record during the probe"; }
+    fi
+    : > "$dir/probe-release"
+  fi
   wait_poll_cycle "$state" "$pid" || poll_rc=$?
   reap "$pid"
-  [ -s "$dir/probe-answered" ] || fail "the liveness probe did not return its missing endpoint response"
-  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "a torn-down task queued an exit alert: $(cat "$out")"
-  [ "$poll_rc" -eq 0 ] || fail "the watcher did not complete the poll after teardown: $(cat "$out")"
-  pass "the exit publication guard suppresses a missing endpoint after teardown during its probe"
+  [ "$poll_rc" -eq 0 ] || fail "the watcher did not complete the poll after $change: $(cat "$out")"
+  if [ "$change" = reused ]; then
+    [ ! -e "$dir/replacement.meta" ] || fail "the ordinary capture did not replace the task record"
+    [ ! -e "$state/.gone-probed-$(watch_window_key test:fm-lane)" ] || fail "the old target was probed after task ID reuse"
+  else
+    [ -s "$dir/probe-answered" ] || fail "the liveness probe did not return its missing endpoint response"
+  fi
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "a $change task queued an exit alert for its old endpoint: $(cat "$out")"
+}
+
+test_stale_task_binding_blocks_exit_reports() {
+  local change
+  for change in removed retargeted rebound relaunched reused; do
+    assert_stale_task_blocks_exit_report "$change"
+  done
+  pass "the watcher requires a current task binding before probing and publishing an exit"
 }
 
 # A declared wait explains a quiet pane, not a gone agent: a worker that wrote
@@ -4449,7 +4504,7 @@ test_declared_wait_does_not_hide_a_gone_agent() {
       || fail "the paused worker's wake ($shape) did not name the gone agent: $(cat "$dir/watch.out")"
     [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the paused worker ($shape) queued $(lane_wakes "$dir") wakes, not one"
     ack_stopped_cycle "$dir/state" >/dev/null || fail "could not acknowledge the paused worker's wake ($shape)"
-    liveness_round "$dir" absorb || fail "the paused worker ($shape) re-alarmed: $(cat "$dir/watch.out")"
+    recheck_lane_exit_after_cooldown "$dir" || fail "the paused worker ($shape) re-alarmed: $(cat "$dir/watch.out")"
     [ "$(lane_wakes "$dir")" -eq 0 ] || fail "the paused worker ($shape) queued a repeat wake"
     endpoint_reset
   done
@@ -4582,5 +4637,5 @@ fm_test_run \
   test_dead_agent_with_an_unchanged_display_is_rechecked \
   test_control_park_exempts_direct_reports_until_cleared \
   test_exempt_direct_reports_are_never_reported \
-  test_torn_down_task_blocks_exit_publication \
+  test_stale_task_binding_blocks_exit_reports \
   test_declared_wait_does_not_hide_a_gone_agent

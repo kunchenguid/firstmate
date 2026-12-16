@@ -2553,7 +2553,7 @@ fm_backend_herdr_server_running_state() {  # <session> [watch]
   }
   if [ "${2-}" = watch ]; then
     marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
-    [ -z "$marker" ] || [ ! -e "$marker" ] || { printf 'unknown'; return 0; }
+    [ -n "$marker" ] && [ ! -e "$marker" ] || { printf 'unknown'; return 0; }
   fi
   printf '%s' "$status" | jq -r '
     if .server.running == true then "running"
@@ -2584,7 +2584,7 @@ fm_backend_herdr_server_running_state() {  # <session> [watch]
 # on exactly the reads they refused on before. A server that is running, or
 # whose state cannot itself be read, still yields `unreadable` here too: absence
 # is claimed only from positive evidence of it.
-fm_backend_herdr_agent_state() {  # <target> [watch]
+fm_backend_herdr_agent_state() {  # <target>
   local target=$1
   fm_backend_herdr_parse_target "$target" || { printf 'unreadable'; return 0; }
   case "$(fm_backend_herdr_pane_agent_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" in
@@ -2592,7 +2592,7 @@ fm_backend_herdr_agent_state() {  # <target> [watch]
     no-agent|stale-agent) printf 'dead' ;;
     live) printf 'alive' ;;
     *)
-      case "$(fm_backend_herdr_server_running_state "$FM_BACKEND_HERDR_SESSION" "${2-}")" in
+      case "$(fm_backend_herdr_server_running_state "$FM_BACKEND_HERDR_SESSION")" in
         stopped) printf 'missing' ;;
         *) printf 'unreadable' ;;
       esac
@@ -2601,15 +2601,33 @@ fm_backend_herdr_agent_state() {  # <target> [watch]
 }
 
 fm_backend_herdr_watch_agent_state() {  # <target>
-  local target=$1 status marker verdict
-  fm_backend_herdr_parse_target "$target" || { printf 'unreadable'; return 0; }
+  local status marker verdict
+  fm_backend_herdr_parse_target "$1" || { printf 'unreadable'; return 0; }
   status=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" status --json 2>/dev/null) || status=''
   marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
   [ -z "$marker" ] || [ ! -e "$marker" ] || { printf 'unreadable'; return 0; }
-  verdict=$(fm_backend_herdr_agent_state "$target" watch)
-  if [ -n "$marker" ] && [ -e "$marker" ]; then
-    verdict=unreadable
+  case "$(fm_backend_herdr_pane_agent_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" in
+    dead) verdict=missing ;;
+    stale-agent) verdict=dead ;;
+    no-agent)
+      [ "$(fm_backend_herdr_pane_process_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" = shell ] \
+        || { printf 'unreadable'; return 0; }
+      verdict=dead
+      ;;
+    live) printf 'alive'; return 0 ;;
+    *)
+      case "$(fm_backend_herdr_server_running_state "$FM_BACKEND_HERDR_SESSION" watch)" in
+        stopped) printf 'missing' ;;
+        *) printf 'unreadable' ;;
+      esac
+      return 0
+      ;;
+  esac
+  if [ -z "$marker" ]; then
+    status=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" status --json 2>/dev/null) || status=''
+    marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
   fi
+  [ -n "$marker" ] && [ ! -e "$marker" ] || verdict=unreadable
   printf '%s' "$verdict"
 }
 

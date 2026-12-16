@@ -1237,12 +1237,38 @@ assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidenc
   else
     fail "the restarted watcher did not keep polling the failed thread: $(cat "$out")"
   fi
+
+  if [ "$fail_at" = 3 ]; then
+    (
+      # shellcheck source=tests/watch-triage-helpers.sh
+      . "$ROOT/tests/watch-triage-helpers.sh"
+      FM_HOME="$CASE_DIR" FM_CONFIG_OVERRIDE="$CONFIG" ack_stopped_cycle "$state"
+    ) >/dev/null || fail "could not acknowledge the first T3 exit"
+    t3_world "$(t3_thread_json "$thread" running false)" || fail "could not resume the same T3 thread"
+    "${watch[@]}" > "$out" 2>&1 &
+    WATCH_PID=$!
+    for _ in $(seq 1 150); do
+      kill -0 "$WATCH_PID" 2>/dev/null || fail "the recovered T3 thread woke firstmate: $(cat "$out")"
+      [ -e "$state/.dead-reported-$key" ] || break
+      sleep 0.1
+    done
+    assert_absent "$state/.dead-reported-$key" "the watcher must rearm after observing the original T3 thread running"
+    t3_world "$(t3_thread_json "$thread" failed false)" || fail "could not fail the resumed T3 thread"
+    for _ in $(seq 1 150); do
+      kill -0 "$WATCH_PID" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -0 "$WATCH_PID" 2>/dev/null && fail "the watcher did not report the second T3 exit: $(cat "$out")"
+    wait "$WATCH_PID" || fail "watcher failed after the second exit: $(cat "$out")"
+    WATCH_PID=
+    assert_equals 1 "$(grep -Fc 'agent dead' "$state/.wake-queue")" "the same thread's second failure must queue one new exit"
+  fi
 }
 
 test_t3_exit_during_busy_poll() {
   assert_t3_exit_during_busy_poll 3 'its pane was read and T3 Code confirmed the worker exited'
   assert_t3_exit_during_busy_poll 4 'its pane reads busy but has not changed since the last poll'
-  pass "T3 watcher reports statusless exits once, during or after the busy read"
+  pass "T3 watcher reports statusless exits once and rearms after observed recovery"
 }
 
 test_control_lib_tables() {

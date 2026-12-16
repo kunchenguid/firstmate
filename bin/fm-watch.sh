@@ -2047,7 +2047,7 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
 wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-hash> <task>
   local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state id key
   id=$(direct_report_incarnation "$task" "$hash")
-  agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
+  agent_state=$(watch_report_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
   case "$agent_state" in
     dead|missing) ;;
     alive) rm -f "$STATE/.dead-reported-$(window_key "$win")"; return 1 ;;
@@ -2081,8 +2081,8 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
 # <agent-state> must already be the recovery-grade `dead` or `missing`.
 # A shell's later disappearance is part of the same episode.
 # Returns 0 when it absorbs a repeat (the first wake exits instead).
-dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> [direct-task]
-  local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=${6-} key marker detail reason rc=0
+dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> [direct-task direct-backend]
+  local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=${6-} backend=${7-} key marker detail reason rc=0
   key=$(window_key "$win")
   marker="$STATE/.dead-reported-$key"
   case "$agent_state" in
@@ -2101,7 +2101,7 @@ dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <tri
   # absorb the retry - the one way this bound could swallow the report outright
   # rather than deliver it once.
   if [ -n "$task" ]; then
-    fm_wake_append_guarded direct_report_current stale "$win" "$reason" "$win" "$task" "$id" || rc=$?
+    fm_wake_append_guarded direct_report_current stale "$win" "$reason" "$win" "$task" "$backend" "$id" || rc=$?
     [ "$rc" -ne 3 ] || return 1
     [ "$rc" -eq 0 ] || exit 1
   else
@@ -2253,11 +2253,13 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
 # See docs/architecture.md for the direct liveness contract. The launch and
 # control locks protect an endpoint that temporarily holds a bare shell.
 # A declared pause can explain a static display after the agent has exited.
-direct_report_exempt() {  # <window> <task>
-  local win=$1 task=$2 lock pid
+direct_report_exempt() {  # <window> <task> <backend>
+  local win=$1 task=$2 backend=$3 meta="$STATE/$2.meta" lock pid
   [ -n "$task" ] || return 0
-  [ -f "$STATE/$task.meta" ] || return 0
-  [ "$(window_kind "$win")" != secondmate ] || return 0
+  [ -f "$meta" ] || return 0
+  [ "$(fm_backend_of_meta "$meta")" = "$backend" ] || return 0
+  [ "$(fm_backend_target_of_meta "$meta")" = "$win" ] || return 0
+  [ "$(fm_meta_get "$meta" kind)" != secondmate ] || return 0
   for lock in "$STATE/.spawn-$task.lock" "$STATE/.control-$task.lock"; do
     [ -e "$lock" ] || [ -L "$lock" ] || continue
     pid=$(cat "$lock/pid" 2>/dev/null || true)
@@ -2282,13 +2284,13 @@ direct_report_incarnation() {  # <task> [fallback]
 }
 
 # Recheck the record after waiting on the queue lock to publish a direct report.
-direct_report_current() {  # <window> <task> <incarnation>
-  ! direct_report_exempt "$1" "$2" && [ "$(direct_report_incarnation "$2")" = "$3" ]
+direct_report_current() {  # <window> <task> <backend> <incarnation>
+  ! direct_report_exempt "$1" "$2" "$3" && [ "$(direct_report_incarnation "$2")" = "$4" ]
 }
 
-direct_report_agent_state() {  # <backend> <window>
-  case "$1:$2" in
-    tmux:?*:*) fm_backend_agent_state tmux "=${2#=}" ;;
+watch_report_agent_state() {  # <backend> <window> [exact]
+  case "$1:${3-}:$2" in
+    tmux:exact:?*:*) fm_backend_agent_state tmux "=${2#=}" ;;
     herdr:*) fm_backend_source herdr && fm_backend_herdr_watch_agent_state "$2" ;;
     *) fm_backend_agent_state "$1" "$2" ;;
   esac
@@ -2298,10 +2300,9 @@ direct_report_agent_state() {  # <backend> <window>
 # leave it to the unchanged scan.
 # A recent marker with the same observation throttles the probe for a minute.
 # Exempt windows are not marked, so the probe runs once the exemption lapses.
-direct_report_gone_check() {  # <window> <task> <how-seen> <probe-marker> <observation>
-  local win=$1 task=$2 seen=$3 probed=$4 observation=$5 inc token backend agent_state
-  direct_report_exempt "$win" "$task" && return 1
-  backend=$(window_backend "$win")
+direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-marker> <observation>
+  local win=$1 task=$2 backend=$3 seen=$4 probed=$5 observation=$6 inc token agent_state marker
+  direct_report_exempt "$win" "$task" "$backend" && return 1
   case "$backend" in
     tern|hc) ;;
     *) fm_backend_capable "$backend" state-verified 2>/dev/null || return 1 ;;
@@ -2313,10 +2314,19 @@ direct_report_gone_check() {  # <window> <task> <how-seen> <probe-marker> <obser
     return 1
   fi
   printf '%s' "$token" > "$probed"
-  watcher_waited direct_report_agent_state "$backend" "$win" || return 1
+  watcher_waited watch_report_agent_state "$backend" "$win" exact || return 1
   agent_state=$WATCHER_CAPTURE
   case "$agent_state" in
-    dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" ;;
+    dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" "$backend" ;;
+    alive)
+      if [ "$backend" = t3code ]; then
+        marker="$STATE/.dead-reported-$(window_key "$win")"
+        if [ -e "$marker" ] && direct_report_current "$win" "$task" "$backend" "$inc"; then
+          rm -f "$marker"
+        fi
+      fi
+      return 1
+      ;;
     *) return 1 ;;
   esac
 }
@@ -2324,9 +2334,9 @@ direct_report_gone_check() {  # <window> <task> <how-seen> <probe-marker> <obser
 direct_report_tmux_capture_check() {
   local backend=$1 win=$2 task=$3 key=$4 WATCHER_CAPTURE
   case "$backend:$win" in tmux:?*:*) ;; *) return 0 ;; esac
-  direct_report_exempt "$win" "$task" && return 0
+  direct_report_exempt "$win" "$task" "$backend" && return 0
   watcher_capture tmux "=${win#=}" 40 \
-    || direct_report_gone_check "$win" "$task" "its pane could not be read" \
+    || direct_report_gone_check "$win" "$task" "$backend" "its pane could not be read" \
       "$STATE/.gone-probed-$key" capture-failed || true
 }
 
@@ -5457,7 +5467,7 @@ EOF
       continue
     fi
     watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || {
-      direct_report_gone_check "$w" "$task" "its pane could not be read" \
+      direct_report_gone_check "$w" "$task" "$(window_backend "$w")" "its pane could not be read" \
         "$STATE/.gone-probed-$key" capture-failed || true
       continue
     }
@@ -5493,7 +5503,12 @@ EOF
       case "${t3_state#* }" in
         dead|missing)
           dead_endpoint_report "$w" "${t3_state#* }" "its pane was read and T3 Code confirmed the worker exited" \
-            "$t3_inc" "direct T3 Code report" "$task" && continue
+            "$t3_inc" "direct T3 Code report" "$task" t3code && continue
+          ;;
+        alive)
+          if [ -e "$STATE/.dead-reported-$key" ] && direct_report_current "$w" "$task" t3code "$t3_inc"; then
+            rm -f "$STATE/.dead-reported-$key"
+          fi
           ;;
       esac
     elif window_is_busy "$w" "$tail40"; then
@@ -5508,10 +5523,10 @@ EOF
       # probe again even when the display stays unchanged.
       if [ "$h" = "$prev" ]; then
         if [ "$busy_now" -eq 0 ]; then
-          direct_report_gone_check "$w" "$task" "its pane reads busy but has not changed since the last poll" \
+          direct_report_gone_check "$w" "$task" "$capture_backend" "its pane reads busy but has not changed since the last poll" \
             "$STATE/.gone-probed-$key" "$h" || true
         elif status_is_paused "$last"; then
-          direct_report_gone_check "$w" "$task" "its pane has not changed since the last poll under a declared wait" \
+          direct_report_gone_check "$w" "$task" "$capture_backend" "its pane has not changed since the last poll under a declared wait" \
             "$STATE/.gone-probed-$key" "$h" || true
         fi
       fi
