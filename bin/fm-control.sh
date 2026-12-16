@@ -7,6 +7,8 @@
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
 #                                         (--note <text> | --note-file <path>)
+#        --discard-composer (exit and relaunch) deletes text proven pending
+#                           in the agent's composer before the exit command
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
 # DATA plane: conversational text for the agent to read, always routing-marked
@@ -151,6 +153,11 @@
 #     proof `exit` describes, and refuses unless that proof settles it).
 #   - A composer that visibly holds pending text refuses before an exit command
 #     is typed, so existing text is preserved instead of being concatenated.
+#     --discard-composer is the explicit way past that refusal, for text that is
+#     not work (a session that died mid-typing, a leftover doorbell): it deletes
+#     only text the composer read proves `pending`, with the adapter's verified
+#     clear key (fm_control_composer_discard_key), names the discarded text on
+#     stderr, and still requires the composer to read `empty` before typing.
 #
 # Environment knobs (all bounded waits, seconds):
 #   FM_CONTROL_POLL              poll interval for postcondition waits (0.5)
@@ -284,6 +291,7 @@ EFFORT_SET=0
 ACCOUNT_SET=0
 NOTE=
 NOTE_SET=0
+DISCARD_COMPOSER=0
 control_want_value=
 for control_arg in "$@"; do
   if [ -n "$control_want_value" ]; then
@@ -316,6 +324,7 @@ for control_arg in "$@"; do
     --account=*) NEW_ACCOUNT=${control_arg#--account=}; ACCOUNT_SET=1 ;;
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
+    --discard-composer) DISCARD_COMPOSER=1 ;;
     --note-file) control_want_value=note_file ;;
     --note-file=*)
       [ -f "${control_arg#--note-file=}" ] || die "--note-file '${control_arg#--note-file=}' is not a readable file"
@@ -335,6 +344,8 @@ if [ "$VERB" != relaunch ]; then
     || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
 fi
 [ "$ACCOUNT_SET" = 0 ] || [ -n "$NEW_ACCOUNT" ] || die "--account requires a non-empty value"
+[ "$DISCARD_COMPOSER" = 0 ] || [ "$VERB" != interrupt ] \
+  || die "--discard-composer applies to 'exit' and 'relaunch' only"
 [ "$HARNESS_SET" = 0 ] || [ -n "$NEW_HARNESS" ] || die "--harness requires a non-empty value"
 [ "$MODEL_SET" = 0 ] || [ -n "$NEW_MODEL" ] || die "--model requires a non-empty value"
 [ "$EFFORT_SET" = 0 ] || [ -n "$NEW_EFFORT" ] || die "--effort requires a non-empty value"
@@ -797,6 +808,64 @@ retire_busy_incarnation() {
   fi
 }
 
+# A stop this verb made is a park: state/<id>.control-parked tells the watcher
+# (bin/fm-watch.sh control_parked_stale_bound) that the stopped endpoint is
+# deliberate rather than stale, so its idle display is not re-alarmed. Only the
+# exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
+# teardown removes it with the task's other records.
+record_control_park() {  # <outcome>
+  local park="$STATE/$ID.control-parked" tmp
+  tmp=$(mktemp "$STATE/.$ID.control-parked.XXXXXX") || return 1
+  if printf 'parked_at=%s outcome=%s\n' "$(date +%s)" "$1" > "$tmp" && mv -f "$tmp" "$park"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# --discard-composer: delete text the composer read proved pending, one clear
+# key per press until the composer reads empty. The text is captured and named
+# on stderr before any key is sent, so the discard is on record; text that
+# cannot be named is refused untouched. After each press the composer is
+# polled for up to SETTLE_WAIT to redraw: `empty` succeeds, `pending` earns the
+# next press once the settle runs out, and any other read refuses at once. A
+# harness or backend with no verified clear, and a composer that stays
+# non-empty, refuse with the agent left running.
+DISCARD_PRESSES=${FM_CONTROL_DISCARD_PRESSES:-20}
+discard_pending_composer() {
+  local key cap held i=0 state elapsed
+  key=$(fm_control_composer_discard_key "$HARNESS") \
+    || die "task $ID's composer holds pending text, but no composer clear is verified for $HARNESS; refusing to discard it blind. Clear it by hand, then retry '$VERB'"
+  fm_control_backend_supports_key "$BACKEND" "$key" \
+    || die "task $ID's composer holds pending text, but the $BACKEND backend cannot deliver $key to clear it; clear it by hand, then retry '$VERB'"
+  held=
+  if fm_backend_source "$BACKEND" \
+    && cap=$(fm_backend_capture "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" "$LABEL" 2>/dev/null); then
+    held=$(fm_composer_extract_selected_content styled=0 "$cap" 2>/dev/null) || held=
+  fi
+  [ -n "$held" ] \
+    || die "task $ID's composer holds pending text that could not be captured to name it; refusing to discard text off the record. Clear it by hand, then retry '$VERB'"
+  echo "fm-control: discarding $ID's pending composer text: $held" >&2
+  while [ "$i" -lt "$DISCARD_PRESSES" ]; do
+    fm_backend_send_key "$BACKEND" "$T" "$key" "$LABEL" \
+      || die "the composer clear key could not be sent to task $ID on $BACKEND"
+    i=$((i + 1))
+    elapsed=0
+    while :; do
+      state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+      case "$state" in
+        empty) return 0 ;;
+        pending) ;;
+        *) die "task $ID's composer reads '$state' after $i press(es) of $key, so the clear cannot be proven; refusing to press again or type the exit command" ;;
+      esac
+      awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
+      sleep "$POLL"
+      elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+    done
+  done
+  die "task $ID's composer still reads '$state' after $i presses of $key; refusing to type the exit command onto what remains"
+}
+
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
@@ -883,7 +952,9 @@ do_exit() {
   case "$composer_state" in
     empty) ;;
     pending)
-      die "task $ID's composer visibly holds pending text; refusing to type the $cmd exit command because it would concatenate onto that text. Clear or submit the pending text, then retry '$VERB'"
+      [ "$DISCARD_COMPOSER" = 1 ] \
+        || die "task $ID's composer visibly holds pending text; refusing to type the $cmd exit command because it would concatenate onto that text. Clear or submit the pending text, or pass --discard-composer to delete it, then retry '$VERB'"
+      discard_pending_composer
       ;;
     *)
       die "task $ID's composer state is '$composer_state', not proven empty; refusing to type the $cmd exit command because it could concatenate onto existing text. Clear the composer, then retry '$VERB'"
@@ -1413,6 +1484,8 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit)
+    record_control_park "$result" \
+      || echo "fm-control: warning: $ID stopped, but its park record could not be written; the watcher may still alarm on its idle endpoint" >&2
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"
     ;;
   relaunch)
