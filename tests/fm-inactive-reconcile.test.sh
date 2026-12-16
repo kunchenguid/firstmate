@@ -715,6 +715,61 @@ test_ledger_relays_external_review_ready_report() {
   pass "an external review ready report is relayed without its readiness wording"
 }
 
+# The uploaded-review relay names the review link the record holds, paired with
+# the head recorded beside it, and never borrows a different link from note prose.
+test_ledger_relays_recorded_external_review_link() {
+  local key line expected head review other
+  make_world external-review-link; bind_secondmate local
+  review='https://review.example.test/r/123'
+  other='https://review.example.test/r/999'
+  write_child "$MATE" child "done: review $other uploaded for review"
+  head=$(git -C "$MATE/projects/child" rev-parse HEAD)
+  awk -v review="$review" -v head="$head" '
+    /^pr=/ { next }
+    /^pr_head=/ { next }
+    /^review=/ { next }
+    /^review_head=/ { next }
+    $0 ~ /^mode=/ { print "mode=direct-PR"; next }
+    { print }
+    END { print "review=" review; print "review_head=" head; print "forge=external" }
+  ' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
+  mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
+  FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+  key=$(reported_outcome_key "$MATE" child 'done') || fail "external review link receipt key missing"
+  line=$(child_report_line child done)
+  [ -n "$line" ] || fail "the external review ready report was not delivered"
+  expected="done [key=$key]: child child done: reported an uploaded review; this relays the child's own report and is not a readiness claim review=$review review_head=$head mode=direct-PR yolo=off"
+  [ "$line" = "$expected" ] || fail "the recorded review link and paired head were not relayed: $line"
+  case "$line" in
+    *"$other"*) fail "the relay took the review link from the note instead of the record: $line" ;;
+  esac
+  pass "an uploaded-review relay carries the record's review link and paired head"
+}
+
+# A Gerrit published-for-review report is a change, not a pull request, and the
+# relay says so while keeping the recorded change link and head.
+test_ledger_relays_gerrit_published_change() {
+  local key line expected head url
+  make_world gerrit-published; bind_secondmate local
+  url='https://gerrit.example/c/group/project/+/4201'
+  write_child "$MATE" child "done: PR $url published for review"
+  head=$(git -C "$MATE/projects/child" rev-parse HEAD)
+  awk -v url="$url" -v head="$head" '
+    /^pr=/ { print "pr=" url; next }
+    /^pr_head=/ { print "pr_head=" head; next }
+    $0 ~ /^mode=/ { print "mode=local-only"; next }
+    { print }
+  ' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
+  mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
+  FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+  key=$(reported_outcome_key "$MATE" child 'done') || fail "Gerrit change receipt key missing"
+  line=$(child_report_line child done)
+  [ -n "$line" ] || fail "the Gerrit published change was not delivered"
+  expected="done [key=$key]: child child done: reported a published change; this relays the child's own report and is not a readiness claim pr=$url pr_head=$head mode=local-only yolo=off"
+  [ "$line" = "$expected" ] || fail "a Gerrit change was relayed as a pull request: $line"
+  pass "a Gerrit published change is relayed as a change with its recorded link and head"
+}
+
 # If a terminal ledger line lands while the authoritative state read is in
 # flight, the ledger path remains the single owner on the next poll.
 test_terminal_line_during_state_read_yields_to_ledger_delivery() {
@@ -1586,6 +1641,8 @@ test_busy_child_does_not_starve_later_ledger_outcomes
 test_secondmate_ledger_delivery_carries_report_and_failure
 test_pr_field_requires_recorded_pr_or_ready_signal_line
 test_ledger_relays_external_review_ready_report
+test_ledger_relays_recorded_external_review_link
+test_ledger_relays_gerrit_published_change
 test_terminal_line_during_state_read_yields_to_ledger_delivery
 test_terminal_line_after_inactive_delivery_is_not_reported_twice
 test_progress_after_inactive_delivery_starts_a_new_event

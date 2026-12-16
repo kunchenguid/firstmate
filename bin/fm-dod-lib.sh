@@ -819,26 +819,13 @@ fm_dod_review_url_from_done_note() {  # <note>
   printf '%s\n' "$url"
 }
 
-# Every ready report this library recognises: the predicate that the Definition
-# of done uses for that shape, and one note that shape produces. A new ready
-# shape registers here, so fm_dod_note_reports_ready covers it and callers that
-# must not repeat readiness wording never name a subset of the shapes.
-FM_DOD_READY_REPORT_PREDICATES=(
-  'fm_dod_ready_note_url|PR https://example.test/owner/repo/pull/1'
-  'fm_dod_note_reports_ci_ready|PR https://example.test/owner/repo/pull/1 checks green'
-  'fm_dod_note_reports_published_change|PR https://review.example.test/c/project/+/1 published for review'
-  'fm_dod_note_reports_uploaded_review|review https://review.example.test/r/1 uploaded for review'
-)
-
 # 0 when <note> is any ready report this library recognises, whatever forge the
-# home ships through.
+# home ships through. Every ready-report classifier feeds this one boundary.
 fm_dod_note_reports_ready() {  # <note>
-  local entry predicate
-  for entry in "${FM_DOD_READY_REPORT_PREDICATES[@]}"; do
-    predicate=${entry%%|*}
-    "$predicate" "$1" >/dev/null 2>&1 && return 0
-  done
-  return 1
+  fm_dod_ready_note_url "$1" >/dev/null 2>&1 \
+    || fm_dod_note_reports_ci_ready "$1" \
+    || fm_dod_note_reports_published_change "$1" \
+    || fm_dod_note_reports_uploaded_review "$1"
 }
 
 # The forge=external half of the gate. The snapshot lives in a tool firstmate

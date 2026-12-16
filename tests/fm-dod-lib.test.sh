@@ -502,43 +502,61 @@ test_ci_ready_requires_pr_reference() {
   pass "CI-ready notes require checks green and an actual PR reference"
 }
 
-# The relay that must not repeat readiness wording asks this one boundary, so
-# every registered ready report - including an external review's upload - is
-# treated as a readiness claim, and an outcome note is not.
-test_every_registered_ready_report_is_a_readiness_claim() {
-  local entry predicate note
-  for entry in "${FM_DOD_READY_REPORT_PREDICATES[@]}"; do
-    predicate=${entry%%|*}
-    note=${entry#*|}
-    "$predicate" "$note" >/dev/null 2>&1 \
-      || fail "registered ready report is not accepted by its predicate $predicate: $note"
-    fm_dod_note_reports_ready "$note" \
-      || fail "registered ready report is not treated as a readiness claim: $note"
-  done
-  fm_dod_note_reports_ready 'fixed on retry' \
-    && fail "an outcome note was treated as a readiness claim"
-  pass "every registered ready report is treated as a readiness claim"
-}
-
-# A ready-report predicate added later must not escape the shared boundary. This
-# enumerates the loaded library's own predicate functions, not source text.
-test_every_ready_report_predicate_is_registered() {
-  local fn entry predicate registered
+# The relay asks one shared readiness boundary. Walk the loaded library's
+# note/ready helpers and prove the boundary accepts every ready note that a
+# helper treats as a classifier, so a classifier added later cannot silently
+# escape it. Whether a helper is a classifier is decided by calling it on
+# documented ready and non-ready notes, not by a list beside the boundary.
+test_readiness_boundary_covers_every_ready_report_classifier() {
+  local fn note i classifiers=0 found
+  local -a accepted covered
+  ready_notes=(
+    'PR https://example.test/owner/repo/pull/1'
+    'PR https://example.test/owner/repo/pull/1 checks green, risk low'
+    'PR https://gitlab.example/group/sub/project/-/merge_requests/8 checks green'
+    'PR https://gerrit.example/c/group/project/+/1 published for review'
+    'review https://review.example.test/r/1 uploaded for review'
+  )
+  nonready_notes=(
+    'fixed on retry'
+    'PR #12 checks pending'
+    'PR https://example.test/owner/repo/pull/1 checks pending'
+    'review https://review.example.test/r/1 is waiting'
+  )
+  for ((i = 0; i < ${#ready_notes[@]}; i++)); do covered[$i]=0; done
   while IFS= read -r fn; do
     case "$fn" in
       fm_dod_note_reports_ready) continue ;;
-      fm_dod_note_reports_*) ;;
+      fm_dod_*note*|fm_dod_*ready*|fm_dod_*report*) ;;
       *) continue ;;
     esac
-    registered=0
-    for entry in "${FM_DOD_READY_REPORT_PREDICATES[@]}"; do
-      predicate=${entry%%|*}
-      [ "$predicate" != "$fn" ] || registered=1
+    found=1
+    for note in "${nonready_notes[@]}"; do
+      if "$fn" "$note" >/dev/null 2>&1; then found=0; break; fi
     done
-    [ "$registered" = 1 ] \
-      || fail "$fn is a ready-report predicate missing from FM_DOD_READY_REPORT_PREDICATES"
+    [ "$found" = 1 ] || continue
+    accepted=()
+    for ((i = 0; i < ${#ready_notes[@]}; i++)); do
+      note=${ready_notes[$i]}
+      "$fn" "$note" >/dev/null 2>&1 || continue
+      accepted+=("$note")
+      covered[$i]=1
+    done
+    [ "${#accepted[@]}" -gt 0 ] || continue
+    classifiers=$((classifiers + 1))
+    for note in "${accepted[@]}"; do
+      fm_dod_note_reports_ready "$note" \
+        || fail "$fn accepts ready note '$note' but the readiness boundary does not"
+    done
   done < <(declare -F | sed 's/^declare -f //')
-  pass "every ready-report predicate is registered for the shared readiness boundary"
+  [ "$classifiers" -gt 0 ] || fail "no ready-report classifier was found in the loaded library"
+  for ((i = 0; i < ${#ready_notes[@]}; i++)); do
+    [ "${covered[$i]}" = 1 ] \
+      || fail "no library classifier accepts documented ready note '${ready_notes[$i]}'"
+  done
+  fm_dod_note_reports_ready 'fixed on retry' \
+    && fail "an outcome note was treated as a readiness claim"
+  pass "the readiness boundary covers every classifier-accepted ready report"
 }
 
 test_ci_ready_variants_are_gated() {
@@ -740,8 +758,7 @@ test_merge_marker_binds_to_the_named_pr
 test_forge_recorded_head_is_accepted_without_local_object
 test_direct_pr_recorded_head_does_not_cover_unpushed_commit
 test_ci_ready_requires_pr_reference
-test_every_registered_ready_report_is_a_readiness_claim
-test_every_ready_report_predicate_is_registered
+test_readiness_boundary_covers_every_ready_report_classifier
 test_ci_ready_variants_are_gated
 test_keyed_and_spaced_done_lines_are_gated
 test_local_only_linked_branch_is_accepted
