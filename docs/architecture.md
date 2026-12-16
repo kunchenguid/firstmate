@@ -63,13 +63,13 @@ The watcher also checks recorded ships and scouts directly when a pane capture f
 After a successful capture, the native T3 Code state read can report `dead` or `missing` immediately for a recorded ship or scout, even after a display change or without a declared wait.
 This direct check uses the recorded launch and current backend evidence, so it can report a gone worker before its first status line.
 The supplemental probe is throttled for one minute while the launch and observation stay the same, using the pane hash or capture failure as the observation.
-The direct check skips secondmates, tasks without current metadata, tasks with an active spawn or control lock, workers parked for review, and launches with a matching deliberate-stop record from `bin/fm-control.sh exit`.
+The direct check skips secondmates, tasks without current metadata, tasks with an active spawn or control lock, workers parked for review, and workers with a `.control-parked` record from `bin/fm-control.sh exit`.
 Before queuing a direct report, the watcher rechecks the launch key and these exemptions under the wake-queue lock.
 Direct reports are available on tmux, Herdr, Rex, T3 Code, Tern, and hc when the backend returns either verdict.
 See the backend owners for [tmux session targeting](tmux-backend.md#agent-liveness-probe) and the [Herdr handoff check](herdr-backend.md#agent-liveness-probe).
 The away and quiet daemon routes a direct liveness report to its escalation buffer using the watcher's verdict, even when it cannot read the pane or status file.
 The supervisor reconciles the task record and checks for unlanded work before any cleanup.
-In a home with `config/control-park-stale-bound`, an endpoint that `bin/fm-control.sh exit` stopped on purpose is the exception: its park record replaces that report, and any stale sighting of it, with a recheck once per `FM_PAUSE_RESURFACE_SECS` until a relaunch or teardown drops the record ([`agent-control.md`](agent-control.md)).
+With `config/control-park-stale-bound` enabled, the same record also moves ordinary stale sightings and wedge-path exit reports onto a recheck once per `FM_PAUSE_RESURFACE_SECS` ([`agent-control.md`](agent-control.md)).
 
 Both checks use the same report marker, keyed to the recorded launch (`spawn_gen`) or, for older records, the busy generation.
 Without either generation the wedge check uses the pane hash when available and the direct check uses the task record's modification time.

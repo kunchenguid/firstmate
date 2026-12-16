@@ -44,8 +44,6 @@
 #              every uncommitted change. Interrupts first when the task reads
 #              busy, then submits the harness's exit command. Postcondition:
 #              the backend's recovery-grade classifier reports the agent gone.
-#              See record_control_exit for the deliberate-stop marker used by
-#              the watcher's direct liveness check.
 #              Already-stopped is success (idempotent). An endpoint that reads
 #              `missing` (or, on Rex, `unreadable`, which is how a stopped Rex
 #              server reads without starting it) is put through the control
@@ -810,20 +808,6 @@ retire_busy_incarnation() {
   fi
 }
 
-# record_control_exit: publish the stopped launch's spawn_gen for the direct
-# liveness check (bin/fm-watch.sh direct_report_exempt). Only the explicit
-# exit verb writes the marker. bin/fm-teardown.sh removes it.
-record_control_exit() {
-  local tmp
-  tmp=$(mktemp "$STATE/.$ID.control-exit.XXXXXX") || return 0
-  if printf 'spawn_gen=%s\n' "$(fm_meta_get "$META" spawn_gen)" > "$tmp" \
-    && mv -f "$tmp" "$STATE/$ID.control-exit"; then
-    return 0
-  fi
-  rm -f "$tmp"
-  echo "warning: could not record that $ID was stopped on purpose; the watcher may report its endpoint once" >&2
-}
-
 # A stop this verb made is a park: state/<id>.control-parked tells the watcher
 # (bin/fm-watch.sh control_parked_stale_bound) that the stopped endpoint is
 # deliberate rather than stale, so its idle display is not re-alarmed. Only the
@@ -1500,9 +1484,6 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit)
-    case "$KIND" in
-      ship|scout) record_control_exit ;;
-    esac
     record_control_park "$result" \
       || echo "fm-control: warning: $ID stopped, but its park record could not be written; the watcher may still alarm on its idle endpoint" >&2
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"

@@ -1708,6 +1708,12 @@ fm_backend_herdr_projection_order_best_effort() {  # <session> <created-workspac
 FM_BACKEND_HERDR_SERVER_OWNER_MARKER=firstmate-server-owner
 FM_BACKEND_HERDR_SERVER_REPLACING_MARKER=firstmate-server-replacing
 
+fm_backend_herdr_replacing_marker_from_status() {  # <status-json>
+  local socket
+  socket=$(printf '%s' "$1" | jq -r '.server.socket // empty' 2>/dev/null) || return 0
+  [ -z "$socket" ] || printf '%s/%s' "$(dirname "$socket")" "$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
+}
+
 # fm_backend_herdr_server_owner_name: the owner named by <owner-marker>'s first
 # line, or a generic name when it names none.
 fm_backend_herdr_server_owner_name() {  # <owner-marker>
@@ -1761,16 +1767,14 @@ fm_backend_herdr_session_leader() {  # <command...>
 # and fails naming the replacement or the owner otherwise. A replacement marker that
 # clears with no owner marker hands back to the Firstmate-owned start below.
 fm_backend_herdr_server_ensure() {  # <session>
-  local session=$1 status running socket out i dir owner_marker replacing_marker owner polls=60
+  local session=$1 status running i owner_marker replacing_marker owner polls=60
   status=$(fm_backend_herdr_cli "$session" status --json 2>/dev/null)
   running=$(printf '%s' "$status" | jq -r '.server.running // false' 2>/dev/null)
-  socket=$(printf '%s' "$status" | jq -r '.server.socket // empty' 2>/dev/null)
-  if [ -z "$socket" ]; then
+  replacing_marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
+  if [ -z "$replacing_marker" ]; then
     [ "$running" = "true" ] && return 0
   else
-    dir=$(dirname "$socket")
-    owner_marker="$dir/$FM_BACKEND_HERDR_SERVER_OWNER_MARKER"
-    replacing_marker="$dir/$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
+    owner_marker="${replacing_marker%/*}/$FM_BACKEND_HERDR_SERVER_OWNER_MARKER"
     [ "$running" = "true" ] && [ ! -e "$replacing_marker" ] && return 0
     i=0
     while [ -e "$owner_marker" ] || [ -e "$replacing_marker" ]; do
@@ -2528,12 +2532,6 @@ fm_backend_herdr_tab_is_husk() {  # <session> <pane_id>
     dead|no-agent) return 0 ;;
     *) return 1 ;;
   esac
-}
-
-fm_backend_herdr_replacing_marker_from_status() {  # <status-json>
-  local socket
-  socket=$(printf '%s' "$1" | jq -r '.server.socket // empty' 2>/dev/null) || return 0
-  [ -z "$socket" ] || printf '%s/%s' "$(dirname "$socket")" "$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
 }
 
 # fm_backend_herdr_server_running_state: whether the named session has a running

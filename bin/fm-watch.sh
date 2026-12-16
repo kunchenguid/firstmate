@@ -2238,10 +2238,9 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
 # control locks protect an endpoint that temporarily holds a bare shell.
 # A declared pause can explain a static display after the agent has exited.
 direct_report_exempt() {  # <window> <task>
-  local win=$1 task=$2 meta lock pid gen
+  local win=$1 task=$2 lock pid
   [ -n "$task" ] || return 0
-  meta="$STATE/$task.meta"
-  [ -f "$meta" ] || return 0
+  [ -f "$STATE/$task.meta" ] || return 0
   [ "$(window_kind "$win")" != secondmate ] || return 0
   for lock in "$STATE/.spawn-$task.lock" "$STATE/.control-$task.lock"; do
     [ -e "$lock" ] || [ -L "$lock" ] || continue
@@ -2250,15 +2249,7 @@ direct_report_exempt() {  # <window> <task>
       return 0
     fi
   done
-  # Honor the existing opt-in park while it stands. The ordinary stale path
-  # owns its long-cadence recheck, and relaunch removes the record.
-  if [ -e "$CONFIG/control-park-stale-bound" ] && [ -f "$STATE/$task.control-parked" ]; then
-    return 0
-  fi
-  if [ -f "$STATE/$task.control-exit" ]; then
-    gen=$(fm_meta_get "$meta" spawn_gen)
-    [ "$(fm_meta_get "$STATE/$task.control-exit" spawn_gen)" != "$gen" ] || return 0
-  fi
+  [ ! -f "$STATE/$task.control-parked" ] || return 0
   [ -f "$STATE/$task.review-park" ] && [ "$(fm_meta_get "$STATE/$task.review-park" pending)" != 1 ]
 }
 

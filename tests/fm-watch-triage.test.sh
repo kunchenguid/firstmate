@@ -4305,18 +4305,32 @@ test_dead_agent_with_an_unchanged_display_is_rechecked() {
   pass "the watcher rechecks a previously live busy pane even when its display never changes"
 }
 
+test_control_park_exempts_direct_reports_until_cleared() {
+  local dir park
+  dir=$(liveness_fixture control-park opencode 900)
+  park="$dir/state/lane.control-parked"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+  endpoint_missing "$dir"
+  liveness_round "$dir" absorb || fail "a parked worker was reported without the cadence flag: $(cat "$dir/watch.out")"
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "a parked worker queued an exit report"
+  rm -f "$park" || fail "could not clear the park as a relaunch would"
+  liveness_round "$dir" exit || fail "the endpoint was not reported after its park was cleared"
+  [ "$(lane_wakes "$dir")" -eq 1 ] || fail "clearing the park did not restore exit reporting"
+  endpoint_reset
+  pass "the park record suppresses direct exit reports until cleared, even without the cadence flag"
+}
+
 # Each exemption against the vanished-endpoint fixture that fires without it.
 test_exempt_direct_reports_are_never_reported() {
   local dir case_name holder
   sleep 600 >/dev/null 2>&1 &
   holder=$!
-  for case_name in control-exit review-park secondmate spawn-in-flight; do
+  for case_name in review-park secondmate spawn-in-flight; do
     case "$case_name" in
       secondmate) dir=$(liveness_fixture "exempt-$case_name" opencode 900 secondmate) ;;
       *) dir=$(liveness_fixture "exempt-$case_name" opencode 900) ;;
     esac
     case "$case_name" in
-      control-exit) printf 'spawn_gen=sg-1\n' > "$dir/state/lane.control-exit" ;;
       review-park) printf 'pending=0\n' > "$dir/state/lane.review-park" ;;
       spawn-in-flight)
         mkdir -p "$dir/state/.spawn-lane.lock"
@@ -4328,15 +4342,9 @@ test_exempt_direct_reports_are_never_reported() {
     [ "$(lane_wakes "$dir")" -eq 0 ] || fail "an exempt ($case_name) record queued a wake"
     endpoint_reset
   done
-  # A stop recorded for an EARLIER incarnation does not exempt a relaunch.
-  dir=$(liveness_fixture exempt-stale-exit opencode 300)
-  printf 'spawn_gen=sg-0\n' > "$dir/state/lane.control-exit"
-  endpoint_missing "$dir"
-  liveness_round "$dir" exit || fail "a stop recorded for an earlier incarnation silenced a relaunch's death"
-  endpoint_reset
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
-  pass "deliberate stops, review-parked workers, secondmates, and launches in flight are exempt"
+  pass "review-parked workers, secondmates, and launches in flight are exempt"
 }
 
 test_torn_down_task_blocks_exit_publication() {
@@ -4527,6 +4535,7 @@ fm_test_run \
   test_herdr_handoff_does_not_report_missing_endpoint \
   test_dead_agent_under_launch_seed_reports_once \
   test_dead_agent_with_an_unchanged_display_is_rechecked \
+  test_control_park_exempts_direct_reports_until_cleared \
   test_exempt_direct_reports_are_never_reported \
   test_torn_down_task_blocks_exit_publication \
   test_declared_wait_does_not_hide_a_gone_agent
