@@ -3834,13 +3834,12 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Control park stale alarm bound (config/control-park-stale-bound)
 
-The optional local, gitignored `config/control-park-stale-bound` presence flag opts this home into a bound on the stuck-worker alarm for a worker stopped on purpose with `bin/fm-control.sh exit`.
-The flag controls the long-cadence stale recheck for the park record at `state/<id>.control-parked`.
-The [direct worker-liveness check](architecture.md#event-driven-supervision) honors the same record with the flag on or off.
-It is off by default: with the file absent, the stopped worker's shell prompt produces a new pane hash on each redraw and re-alarms, exactly as before.
+The optional local, gitignored `config/control-park-stale-bound` presence flag opts this home into long-cadence stale rechecks for a worker with an [`exit` park record](agent-control.md#verbs).
+The [direct worker exit check](architecture.md#event-driven-supervision) honors the park record with the flag on or off.
+The flag is off by default, so each redraw of a stopped worker's shell prompt can still produce an ordinary stale alert.
 With it present, while the park record stands and the endpoint reads `dead` or `missing`, the watcher absorbs that endpoint's stale sightings and wedge-path exit reports, including while an away posture is active, and logs each one to the triage log as parked.
 Once `FM_PAUSE_RESURFACE_SECS` has passed since the park, it surfaces once per that cadence with park wording, even when the pane never redraws, so a forgotten park still comes back.
-A live agent at the endpoint ignores the record, any relaunch drops it, and teardown removes it ([`agent-control.md`](agent-control.md)).
+Ordinary stale triage applies when the endpoint holds a live agent.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Heartbeat progress sweep (config/progress-sweep)
@@ -4083,7 +4082,7 @@ FM_INBOX_ASK_MODEL=     # overrides config/inbox-ask-model for fm-inbox.sh ask
 FM_INBOX_PROFILE=       # overrides config/inbox-profile; explicitly empty forces ambient credentials
 ```
 
-See [worker exit reporting](architecture.md#event-driven-supervision) for direct checks, backend coverage, and the liveness check under the wedge cap.
+See [worker exit reporting](architecture.md#event-driven-supervision) for when the watcher can report an exit before a worker writes status, which backends it covers, and how the wedge cap affects the check.
 The cap covers the wedge timer, which is where a BUSY pane whose agent is still generating output is escalated once its busy age crosses `FM_BUSY_TURN_MAX_SECS`, including the early crossing an opted-in model-stream silence causes.
 It does not cover the first-sight stale surfaces, so a pane that renders a new hash on every poll is re-classified rather than escalated and still emits one stale wake per hash.
 That re-classification is itself an episode end, so it also releases the markers: a hash-churning pane is not capped across its own churn either, because every first sight after the cap fired re-opens that window. The away-posture first sight releases the markers without ending the episode, because the away daemon owns the one-shot per stale hash and the episode it was already in resumes on that same hash once the away-posture record goes.

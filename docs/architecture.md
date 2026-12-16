@@ -56,26 +56,28 @@ That deferral re-surfaces on the same `FM_PAUSE_RESURFACE_SECS` cadence as a dec
 Every absence of write evidence, including a missing worktree record, a torn-down worktree, a walk that outlives its wall-clock bound on a hung mount, and a failed walk, leaves the existing escalation schedule untouched, so a crew that writes nothing still escalates exactly as before.
 A secondmate's recorded worktree is never probed for write activity, because it is a provisioned firstmate home whose own supervision keeps writing inside it whether or not the mate produces anything, so its endpoint keeps escalating on the unchanged schedule.
 
-The watcher queues a `stale:` wake naming `agent dead` or `agent missing` when the backend's liveness check returns the corresponding verdict.
+The watcher can queue a `stale:` wake naming `agent dead` when the backend reports no agent at the endpoint or `agent missing` when it reports the endpoint absent.
 Other verdicts leave ordinary triage in charge.
 On the wedge path, the watcher normally checks liveness at the escalation threshold after the wait and worktree-write checks let escalation proceed.
-The watcher also checks recorded ships and scouts directly when a pane capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
-After a successful capture, the native T3 Code state read can report `dead` or `missing` immediately for a recorded ship or scout, even after a display change or without a declared wait.
-This direct check uses the recorded launch and current backend evidence, so it can report a gone worker before its first status line.
-The supplemental probe is throttled for one minute while the launch and observation stay the same, using the pane hash or capture failure as the observation.
-The direct check skips secondmates, tasks without current metadata, tasks with an active spawn or control lock, workers parked for review, and workers with a `.control-parked` record from `bin/fm-control.sh exit`.
-Before queuing a direct report, the watcher rechecks the launch key and these exemptions under the wake-queue lock.
-Direct reports are available on tmux, Herdr, Rex, T3 Code, Tern, and hc when the backend returns either verdict.
-See the backend owners for [tmux session targeting](tmux-backend.md#agent-liveness-probe) and the [Herdr handoff check](herdr-backend.md#agent-liveness-probe).
+The watcher also probes recorded ships and scouts directly when ordinary capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
+The [independent tmux capture check](tmux-backend.md#agent-liveness-probe) can also trigger that probe after a successful ordinary capture.
+After a successful capture of a recorded ship or scout, the native T3 Code busy-state read also returns liveness and can report `dead` or `missing` immediately, even after a display change or without a declared wait.
+Direct exit reporting uses the recorded launch and backend evidence, so it can report a worker that exits before writing its first status line.
+Only the supplemental liveness probe has a one-minute throttle, keyed to the launch and the last observation (the pane hash or a capture failure).
+That probe skips secondmates, tasks without current metadata, tasks with an active spawn or control lock, and workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs).
+Before queuing any direct report, the watcher checks those exemptions and the launch key under the wake-queue lock.
+Direct reports cover only tmux, Herdr, Rex, T3 Code, Tern, and hc when the backend returns either verdict.
+See the Herdr backend's [handoff check](herdr-backend.md#agent-liveness-probe).
 The away and quiet daemon routes a direct liveness report to its escalation buffer using the watcher's verdict, even when it cannot read the pane or status file.
 The supervisor reconciles the task record and checks for unlanded work before any cleanup.
-With `config/control-park-stale-bound` enabled, the same record also moves ordinary stale sightings and wedge-path exit reports onto a recheck once per `FM_PAUSE_RESURFACE_SECS` ([`agent-control.md`](agent-control.md)).
+The [optional park recheck](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound) governs ordinary stale sightings for intentionally stopped workers.
 
-Both checks use the same report marker, keyed to the recorded launch (`spawn_gen`) or, for older records, the busy generation.
-Without either generation the wedge check uses the pane hash when available and the direct check uses the task record's modification time.
-Once a report is queued, another `dead` or `missing` verdict with the same key is absorbed, including a later disappearance of the pane with that key.
+The wedge and direct checks share a report marker for each endpoint, keyed to the recorded launch (`spawn_gen`) or, for older records, the busy generation.
+Without either generation, the direct check uses the task record's modification time, and the wedge check prefers the pane hash when available.
+The watcher writes the marker after appending the wake, so a failed append can be retried.
+While that marker stands, another `dead` or `missing` verdict with the same key is absorbed, including a later disappearance of the pane with that key.
 A replacement launch gets its own key, and an `alive` verdict in the wedge check clears the marker.
-The portable regressions cover the [watcher's direct probe](../tests/fm-watch-triage.test.sh) and [daemon routing](../tests/fm-daemon.test.sh).
+The regression cases cover [direct probes](../tests/fm-watch-triage.test.sh), [T3 Code's native read](../tests/fm-backend-t3code.test.sh), and [daemon routing](../tests/fm-daemon.test.sh).
 
 In a home that armed the default-off `config/wedge-defer-validating` flag, a pane whose crew's attributed no-mistakes run step is running or fixing is not a wedge candidate either: the worker is correctly idle behind its own blocking drive call while the pipeline executes the round, and the current-state reader already reports that run step as positive liveness.
 After the dead-record report in the branch that was about to escalate, one current-state read looks for the whole `validating (running)` or `validating (fixing)` component together with a `run: <id>` component, and defers the escalation on the `FM_PAUSE_RESURFACE_SECS` cadence with a reason naming that run rather than a wedge.

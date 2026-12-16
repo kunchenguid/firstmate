@@ -52,7 +52,8 @@ It classifies recognized Claude, Codex, OpenCode, Pi, pi-signed, Grok, Kimi, Cur
 An unambiguous session-name prefix can still find the worker after a session rename.
 The process-name vocabulary behind those verdicts is owned by `bin/fm-agent-process-lib.sh` and shared with the Herdr adapter, which proves a registered agent against the same names ([herdr-backend.md](herdr-backend.md) "Restart and liveness behavior").
 Only `dead` and `missing` authorize recovery because a false dead result could launch a duplicate agent.
-The watcher checks the exact session independently when looking for direct exits of recorded ships and scouts.
+The watcher's independent capture check uses exact session matching, so it can trigger direct exit reporting even when the ordinary capture succeeded through a session-name prefix.
+The direct exit probe uses exact session matching for its liveness verdict.
 Ordinary patrol uses tmux's usual target matching, including for a parked worker's long-cadence recheck.
 A direct exit alert can be followed by a separate ordinary stale alert when tmux resolves the recorded session name to a neighboring session by prefix.
 

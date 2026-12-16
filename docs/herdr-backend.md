@@ -913,7 +913,9 @@ The process-level proof only decides whether that registration is backed by a ru
 The session-start sweep and the watcher's dedicated secondmate liveness tick use this probe.
 Idle secondmates remain exempt from stale-pane escalation.
 [Secondmate endpoint recovery](architecture.md) owns the shared supervision mechanism.
-When the status response identifies the socket path, the watcher's direct worker probe returns `unreadable` if the [replacement marker](#externally-managed-servers) is present before or after the liveness read.
+When its first status response identifies the socket path, the watcher's direct worker probe returns `unreadable` if the [replacement marker](#externally-managed-servers) is present on either side of the liveness read.
+The stopped-server fallback also checks the marker using the socket path from its own status response before returning `missing`.
+The [Herdr backend regression](../tests/fm-backend-herdr.test.sh) covers this fallback when the first status read fails.
 
 ## Agent status authority and relaunch
 

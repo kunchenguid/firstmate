@@ -808,11 +808,8 @@ retire_busy_incarnation() {
   fi
 }
 
-# A stop this verb made is a park: state/<id>.control-parked tells the watcher
-# (bin/fm-watch.sh control_parked_stale_bound) that the stopped endpoint is
-# deliberate rather than stale, so its idle display is not re-alarmed. Only the
-# exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
-# teardown removes it with the task's other records.
+# Publish a complete deliberate-stop record for the watcher in one rename.
+# See docs/agent-control.md for the park record's lifecycle.
 record_control_park() {  # <outcome>
   local park="$STATE/$ID.control-parked" tmp
   tmp=$(mktemp "$STATE/.$ID.control-parked.XXXXXX") || return 1
