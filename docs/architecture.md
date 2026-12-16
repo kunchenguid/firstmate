@@ -102,15 +102,15 @@ Other verdicts leave ordinary triage in charge.
 On the wedge path, the watcher uses the shared backend liveness probe, normally at the escalation threshold after the wait and worktree-write checks let escalation proceed.
 Before ordinary stale triage, the watcher also probes recorded ships and scouts when ordinary capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
 The [independent tmux capture check](tmux-backend.md#agent-liveness-probe) can also trigger that probe after a successful ordinary capture.
-After a successful capture of a recorded ship or scout, the native T3 Code busy-state read also returns liveness and can report `dead` or `missing` immediately, even after a display change or without a declared wait.
+After a successful capture of a recorded ship or scout, the [native T3 Code status read](t3code-backend.md#restart-and-liveness-behavior) supplies both busy state and liveness and can report `dead` or `missing` immediately, even after a display change or without a declared wait.
 The watcher can therefore report an exit before the worker writes its first status line.
 Only the supplemental liveness probe has a one-minute throttle, keyed to the launch and the last observation (the pane hash or a capture failure).
 The supplemental probe requires a current task record matching the observed backend and endpoint.
 It skips secondmates, tasks with an active spawn or control lock, and workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs).
 Before queuing any direct report, the watcher rechecks the task record's backend, endpoint, and launch key, along with those exemptions, under the wake-queue lock.
 See the Herdr backend's [handoff check](herdr-backend.md#agent-liveness-probe).
-Unless [`FM_INJECT_SKIP`](configuration.md#environment-variables) routes the wake to self-handling, the away and quiet daemon buffers a direct liveness report before status-based routing, using the watcher's verdict even if the pane or status file is unreadable.
-The supervisor reconciles the task record, decides whether to retire or relaunch it, and checks for unlanded work before cleanup.
+See the daemon's [classification policy](../.agents/skills/afk/SKILL.md#classification-policy) for routing exit reports in away and quiet mode.
+The watcher only reports the exit and leaves the task and worktree in place for [supervisor reconciliation](../.agents/skills/stuck-crewmate-recovery/SKILL.md#reconciling-an-ordinary-worker-exit).
 The [optional park recheck](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound) governs ordinary stale sightings for intentionally stopped workers.
 
 The wedge and direct checks share a report marker for each endpoint, keyed to the recorded launch (`spawn_gen`) or, for older records, the busy generation.
@@ -123,7 +123,7 @@ The watcher clears the marker when the wedge check reports `alive` or when a T3 
 The regression cases cover [direct probes and deliberate parks](../tests/fm-watch-triage.test.sh), [tmux pause triage after a reported exit](../tests/fm-watch-triage-pause.test.sh), [T3 Code's native read and rearm](../tests/fm-backend-t3code.test.sh), and [daemon routing](../tests/fm-daemon.test.sh).
 
 In a home that armed the default-off `config/wedge-defer-validating` flag, a pane whose crew's attributed no-mistakes run step is running or fixing is not a wedge candidate either: the worker is correctly idle behind its own blocking drive call while the pipeline executes the round, and the current-state reader already reports that run step as positive liveness.
-After the dead-record report in the branch that was about to escalate, one current-state read looks for the whole `validating (running)` or `validating (fixing)` component together with a `run: <id>` component, and defers the escalation on the `FM_PAUSE_RESURFACE_SECS` cadence with a reason naming that run rather than a wedge.
+If the wedge-time liveness check leaves escalation pending, one current-state read looks for the whole `validating (running)` or `validating (fixing)` component together with a `run: <id>` component and defers escalation on the `FM_PAUSE_RESURFACE_SECS` cadence with a reason naming that run.
 The deferral chain is aged from a per-window marker bound to that run id, so a run record that keeps saying running with nothing executing it is still rechecked once per cadence, and a replacement run starts its own chain.
 A parked gate, a terminal run, a ci monitor, a coarse ledger row, a verdict naming no run, no attributed run, and an unreadable verdict all keep the unchanged escalation schedule, reason, and `demand-deep-inspection` wording, and a home without the flag spends no read for it.
 Only a pane that every check above lets escalate reaches the opt-in operator guards: a `CRITICAL` answer defers it for at most `FM_WEDGE_GUARD_DEFER_MAX` consecutive windows, so a dead or missing endpoint is never deferred and a guard that is wrong forever cannot silence a lane; [`configuration.md`](configuration.md#wedge-evidence-guards-configwedge-evidence-guards) owns that opt-in.

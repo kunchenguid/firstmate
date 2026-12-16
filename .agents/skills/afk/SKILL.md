@@ -172,8 +172,10 @@ The digest is byte-bounded so every transport can carry it; when it cuts an even
 The captain-relevant verb set, declared-wait vocabulary, status-span classifier, and presentation-marker contract live in shared `bin/fm-classify-lib.sh`, while each supervisor owns its routing and fleet scan as a consumer of that policy.
 While `state/.afk` exists the daemon owns the watcher, so the watcher reverts to one-shot and lets the daemon do the triage - the two never run their triage at the same time.
 
-Apply the [direct worker-liveness routing](../../../docs/architecture.md#event-driven-supervision) and the steering-inbox exception before status-based routing.
+The daemon first self-handles wake reasons that match a prefix in [`FM_INJECT_SKIP`](../../../docs/configuration.md#environment-variables).
+For other wakes, it applies the following routes in order.
 
+- A [direct worker exit report](../../../docs/architecture.md#event-driven-supervision) goes straight into the escalation buffer with the watcher's verdict, even when the pane or status file is unavailable.
 - `stale` whose detail begins `unread firstmate instruction: stuck-busy ` or `steering-inbox busy bookkeeping unwritable: ` -> buffer the explicit inbox escalation for supervision in away and quiet mode, without consuming worker status or entering transient-stale recovery.
   [`bin/fm-task-inbox-lib.sh`](../../../bin/fm-task-inbox-lib.sh) owns the busy budget and bookkeeping contract; `tests/fm-daemon.test.sh` covers this consumer boundary.
 - `signal` whose newly classified status span contains captain-relevant events -> escalate every event in source order.
@@ -255,6 +257,4 @@ These properties must hold:
   a pane-gone guard, and a signal-trapped shutdown that flushes buffered
   escalations before exit.
 
-`FM_INJECT_SKIP` (default `heartbeat`) force-self-handles matching kinds,
-overriding classification.
-Use it sparingly.
+Use `FM_INJECT_SKIP` sparingly.

@@ -51,7 +51,7 @@ The shared tmux agent-liveness probe verifies exact window membership in the ses
 It classifies recognized Claude, Codex, OpenCode, Pi, pi-signed, Grok, Kimi, Cursor, Muse, Rovo, and AGY process identities as `alive`, common shells as `dead`, an authoritatively absent window, session, or server as `missing`, unreadable state as `unreadable`, and every other process as `ambiguous`.
 An unambiguous session-name prefix can still find the worker after a session rename.
 The process-name vocabulary behind those verdicts is owned by `bin/fm-agent-process-lib.sh` and shared with the Herdr adapter, which proves a registered agent against the same names ([herdr-backend.md](herdr-backend.md) "Restart and liveness behavior").
-Only `dead` and `missing` authorize recovery because a false dead result could launch a duplicate agent.
+See the [control-plane postconditions](agent-control.md#verbs) for the additional checks required before stopping or replacing a worker.
 The watcher's independent capture check uses exact session matching, so it can trigger direct exit reporting even when the ordinary capture succeeded through a session-name prefix.
 The direct exit probe uses exact session matching for its liveness verdict.
 Ordinary patrol uses tmux's usual target matching, including for a parked worker's long-cadence recheck.
