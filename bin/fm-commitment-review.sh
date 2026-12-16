@@ -52,7 +52,9 @@
 # changes the cycle; quiet scans are not logged. `audit` prunes those logs past
 # 30 days, summarizes the last 7 into data/commitment-audit/, and files findings
 # only for anomalies. A failed audit leaves its weekly stamp unadvanced, so the
-# watcher retries it within an hour.
+# watcher retries it within an hour. A manual backlog backend (whose definition
+# docs/configuration.md owns) makes scan, ready, and audit inert, makes needed
+# exit nonzero, and refuses show-target and intake.
 set -eu
 export LC_ALL=C
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

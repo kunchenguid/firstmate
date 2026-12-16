@@ -190,6 +190,21 @@
 #   check: inactive-outcome bounded poll-loop reconciliation found a suspicious
 #                          inactive terminal outcome that still lacks its durable
 #                          upstream receipt
+#   check: commitment-review
+#                          the commitment scan found an enrolled native
+#                          commitment due for review; bin/fm-commitment-review.sh's
+#                          header owns the scan cadence and evidence rules
+#   check: commitment-review unavailable (status <n>)
+#                          the commitment scan failed, queued once per failure
+#                          episode, with a durable-publication-unavailable suffix
+#                          when report-failure itself could not queue its row
+#   check: commitment-audit: <summary>
+#                          the weekly commitment audit found an anomaly and
+#                          filed it as ordinary work; the summary is its first
+#                          anomaly line
+#   check: commitment audit unavailable (status <n>); retrying within an hour
+#                          the weekly commitment audit failed or timed out and
+#                          its stamp was left unadvanced for the retry
 #   check: secondmate wake-loop stalled: mate=<id> row=<seq> idle=<seconds>s
 #                          an actionable row in an endpoint-recorded local
 #                          secondmate home's durable wake queue did not advance
