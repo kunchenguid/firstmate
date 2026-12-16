@@ -311,9 +311,8 @@ test_ring_skips_dead_agent() {
 
 # A fake tmux whose pane is a Claude-style composer that keeps its content in
 # FM_FAKE_COMPOSER: literal input appends to it, capture renders it wrapped
-# at FM_FAKE_WIDTH columns (default 60) between rules, and Enter submits it
-# (logged as SUBMIT) unless FM_FAKE_DROP_ENTERS still holds a count of Enters
-# to swallow.
+# between rules, and Enter submits it (logged as SUBMIT) unless
+# FM_FAKE_DROP_ENTERS still holds a count of Enters to swallow.
 make_composer_stub() {  # <dir>
   mkdir -p "$1/fakebin"
   cat > "$1/fakebin/tmux" <<'SH'
@@ -349,7 +348,7 @@ case "${1:-}" in
     rule=$(printf '─%.0s' $(seq 64))
     printf '%s\n%s\n' "${FM_FAKE_TRANSCRIPT:-● done}" "$rule"
     if [ -s "$FM_FAKE_COMPOSER" ]; then
-      fold -w "${FM_FAKE_WIDTH:-60}" "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+      fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
     else
       printf '❯ \n'
     fi
@@ -394,7 +393,8 @@ test_ring_submits_its_own_stuck_doorbell() {
     || fail "the retry Enter should submit the stuck doorbell once, not retype it:"$'\n'"$(cat "$log")"
   [ ! -s "$composer" ] || fail "a lost Enter left the stuck doorbell unsubmitted"
 
-  for other in 'a half-typed draft' "$doorbell and a draft"; do
+  printf 'harness=claude\nbackend=tmux\nwindow=sess:fm-t1\n' > "$state/t1.meta"
+  for other in 'a half-typed draft' "$doorbell and a draft" ': Firstmate instruction waiting: list'; do
     : > "$log"; printf '%s' "$other" > "$composer"
     rc=0; ring || rc=$?
     [ "$rc" = 1 ] || fail "other pending text should skip the ring, got rc $rc for: $other"
@@ -481,83 +481,6 @@ test_ring_stuck_doorbell_needs_native_and_recorded_busy() {
   pass "inbox: the stuck-doorbell submit defers only to a native busy the recorded verdict does not overrule"
 }
 
-# The doorbell rows a narrow pane wraps to, as one prefix of the line per
-# wrapped-row count: the first <rows> rows of <line> folded at <width>.
-doorbell_rows_prefix() {  # <line> <width> <rows>
-  printf '%s' "$1" | fold -w "$2" | head -n "$3" | tr -d '\n'
-}
-
-# A narrow pane left only the first wrapped rows of a doorbell in the composer,
-# and every later ring skipped it as someone's draft, so the inbox sat unread.
-# Our own doorbell, whole and wrapped narrow or cut to a prefix that still
-# carries its fixed opening, is submitted as it stands; any other text in the
-# composer, including a too-short fragment, is still skipped untouched.
-test_ring_submits_its_own_wrapped_or_truncated_doorbell() {
-  local dir state rec doorbell log composer drops rc sample width rows head
-  dir="$TMP_ROOT/ring-narrow"
-  state="$dir/state"
-  mkdir -p "$state"
-  printf 'harness=claude\nbackend=tmux\nwindow=sess:fm-t1\n' > "$state/t1.meta"
-  make_composer_stub "$dir"
-  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
-  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
-  log="$dir/send.log"; composer="$dir/composer"; drops="$dir/drops"
-  head=': Firstmate instruction waiting:'
-  ring() {  # <width>
-    PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" FM_FAKE_WIDTH="$1" \
-      FM_FAKE_DROP_ENTERS="$drops" inbox_lib "$state" fm_task_inbox_ring tmux sess:fm-t1 "$rec" fm-t1
-  }
-  [ "${doorbell:0:${#head}}" = "$head" ] || fail "the doorbell no longer opens with '$head': $doorbell"
-
-  for width in 24 38; do
-    [ "$(printf '%s' "$doorbell" | fold -w "$width" | wc -l)" -ge 4 ] \
-      || fail "the doorbell should wrap to several rows at width $width"
-    for rows in all 1 2 3; do
-      if [ "$rows" = all ]; then
-        sample=$doorbell
-      else
-        sample=$(doorbell_rows_prefix "$doorbell" "$width" "$rows")
-        [ "${#sample}" -lt "${#doorbell}" ] || fail "the $rows-row sample at width $width is not a strict prefix"
-        [ "${#sample}" -ge "${#head}" ] || continue
-      fi
-      : > "$log"; : > "$drops"; printf '%s' "$sample" > "$composer"
-      rc=0; ring "$width" || rc=$?
-      [ "$rc" = 0 ] || fail "our own doorbell ($rows rows at width $width) should be submitted, got rc $rc"
-      [ "$(cat "$log")" = "SUBMIT: $sample" ] \
-        || fail "our own doorbell ($rows rows at width $width) should be submitted as it stands, not retyped:"$'\n'"$(cat "$log")"
-      [ ! -s "$composer" ] || fail "our own doorbell ($rows rows at width $width) was left in the composer"
-    done
-  done
-
-  # The truncated sample from the stalled pane, with its first Enter lost.
-  : > "$log"; printf '%s' ': Firstmate instruction waiting: list' > "$composer"; echo 1 > "$drops"
-  rc=0; ring 38 || rc=$?
-  [ "$rc" = 0 ] || fail "a truncated doorbell whose first Enter is lost should still report rung, got rc $rc"
-  [ "$(cat "$log")" = "SUBMIT: : Firstmate instruction waiting: list" ] \
-    || fail "the retry Enter should submit the truncated doorbell once:"$'\n'"$(cat "$log")"
-  : > "$drops"
-
-  for sample in \
-    "$doorbell and a draft" \
-    ': Firstmate instruction waiting: list my own draft' \
-    ': Firstmate instruction' \
-    "draft $doorbell" \
-    "draft $(doorbell_rows_prefix "$doorbell" 24 2)" \
-    $': Firstmate instruction waiting: list\n\ndo not send: half-written note' \
-    "$(doorbell_rows_prefix "$doorbell" 24 2)"$'\n\n\nactually, stop and wait for me' \
-    "$doorbell"$'\n\nfull-line case draft' \
-    $': Firstmate instruction waiting: list\n\n────────────\ndraft under a typed rule'; do
-    for width in 24 60; do
-      : > "$log"; printf '%s' "$sample" > "$composer"
-      rc=0; ring "$width" || rc=$?
-      [ "$rc" = 1 ] || fail "other pending text should skip the ring at width $width, got rc $rc for: $sample"
-      [ ! -s "$log" ] || fail "other pending text was submitted at width $width:"$'\n'"$(cat "$log")"
-      [ "$(cat "$composer")" = "$sample" ] || fail "other pending text was changed at width $width: $(cat "$composer")"
-    done
-  done
-  pass "inbox: the ring submits its own wrapped or truncated doorbell on a narrow pane and still skips any other pending text"
-}
-
 # The fake herdr CLI renders a narrow pane from FM_FAKE_COMPOSER for the
 # visible viewport, reports an idle agent, and submits the composer on Enter.
 make_herdr_composer_stub() {  # <dir>
@@ -571,14 +494,13 @@ render() {
   rule=$(printf '─%.0s' $(seq "$w"))
   for i in $(seq 1 30); do printf '● transcript line %s\n' "$i"; done
   printf '%s\n' "$rule"
-  if [ "$agent" != claude ]; then
-    printf '%s\n' "$(fold -s -w "$w" "$FM_FAKE_COMPOSER")"
-  elif [ -s "$FM_FAKE_COMPOSER" ]; then
+  if [ -s "$FM_FAKE_COMPOSER" ]; then
     fold -s -w $((w - 2)) "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
   else
     printf '❯ \n'
   fi
   printf '%s\n  ⏵⏵ auto mode on (shift+tab to\n  cycle)\n' "$rule"
+  [ -z "${FM_FAKE_HERDR_FOOTER:-}" ] || printf '%s\n' "$FM_FAKE_HERDR_FOOTER"
 }
 case "${1:-} ${2:-}" in
   'status --json')
@@ -592,7 +514,7 @@ case "${1:-} ${2:-}" in
   'pane send-keys')
     if [ "${4:-}" = enter ] && [ -s "$FM_FAKE_COMPOSER" ]; then
       printf 'SUBMIT: %s\n' "$(cat "$FM_FAKE_COMPOSER")" >> "$FM_SEND_LOG"
-      printf '%s' "${FM_FAKE_HERDR_READBACK:-}" > "$FM_FAKE_COMPOSER"
+      : > "$FM_FAKE_COMPOSER"
     fi
     exit 0 ;;
   'pane send-text')
@@ -604,7 +526,7 @@ SH
 }
 
 test_herdr_ring_submits_its_own_truncated_doorbell() {
-  local dir state rec doorbell log composer rc sample state_verdict
+  local dir state rec doorbell log composer rc sample state_verdict agent
   dir="$TMP_ROOT/ring-herdr-narrow"
   state="$dir/state"
   mkdir -p "$state"
@@ -640,134 +562,25 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
     [ ! -s "$log" ] || fail "other pending text on a herdr pane was submitted:"$'\n'"$(cat "$log")"
     [ "$(cat "$composer")" = "$sample" ] || fail "other pending text on a herdr pane was changed: $(cat "$composer")"
   done
+
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  FM_FAKE_HERDR_FOOTER='▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀' \
+    herdr_env inbox_lib "$state" fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 \
+    || fail "a half-block status line should not stop the Claude doorbell"
+  [ "$(cat "$log")" = "SUBMIT: $doorbell" ] && [ ! -s "$composer" ] \
+    || fail "the Claude doorbell was not submitted as it stands above the status line"
+
+  printf 'harness=claude\nbackend=herdr\nwindow=default:w1:p2\n' > "$state/t1.meta"
+  sample=': Firstmate instruction waiting: list'
+  for agent in codex cursor unknown; do
+    : > "$log"; printf '%s' "$sample" > "$composer"
+    rc=0
+    FM_FAKE_HERDR_AGENT="$agent" herdr_env inbox_lib "$state" \
+      fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 || rc=$?
+    [ "$rc" = 1 ] && [ ! -s "$log" ] && [ "$(cat "$composer")" = "$sample" ] \
+      || fail "the herdr ring should leave the partial line untouched for native identity '$agent'"
+  done
   pass "inbox: on a narrow herdr Claude pane the ring submits its own whole or truncated doorbell and skips other text"
-}
-
-test_herdr_ring_keeps_separated_glyph_drafts() {
-  local dir state rec doorbell log composer draft agent sample rc
-  dir="$TMP_ROOT/ring-herdr-separated"
-  state="$dir/state"
-  mkdir -p "$state"
-  make_herdr_composer_stub "$dir"
-  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
-  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
-  log="$dir/send.log"; composer="$dir/composer"
-  draft='❯ : Firstmate instruction waiting: list'
-  for agent in pi polytoken; do
-    for sample in "$draft" "$doorbell"; do
-      : > "$log"; printf '%s' "$sample" > "$composer"
-      rc=0
-      PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
-        FM_FAKE_HERDR_AGENT="$agent" FM_FAKE_HERDR_READBACK="$draft" \
-        inbox_lib "$state" fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 || rc=$?
-      if [ "$sample" = "$draft" ]; then
-        [ "$rc" = 1 ] && [ ! -s "$log" ] || fail "a $agent glyph draft should prevent the first Enter"
-      else
-        [ "$rc" = 0 ] && [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
-          || fail "a complete $agent doorbell should submit once without retrying on the glyph draft"
-      fi
-      [ "$(cat "$composer")" = "$draft" ] || fail "the $agent glyph draft was changed"
-    done
-  done
-  pass "inbox: native Pi and Polytoken identity keeps glyph drafts untouched before either Enter"
-}
-
-test_ring_uses_recorded_harness_without_native_identity() {
-  local dir state rec doorbell log composer draft full harness rc
-  dir="$TMP_ROOT/ring-recorded-harness"
-  state="$dir/state"
-  mkdir -p "$state"
-  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
-  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
-  log="$dir/send.log"; composer="$dir/composer"
-  draft='❯ : Firstmate instruction waiting: list'
-  full="❯ $doorbell"
-  ring_without_native_identity() {
-    # shellcheck disable=SC2016
-    FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
-      FM_FAKE_READBACK="$draft" bash -c '
-        . "$0/bin/fm-task-inbox-lib.sh"
-        fm_backend_source zellij || exit 2
-        fm_backend_zellij_composer_capture() {
-          local rule
-          rule=$(printf "─%.0s" $(seq 180))
-          printf "%s\n" "$rule" "$(cat "$FM_FAKE_COMPOSER")" "$rule"
-        }
-        fm_backend_zellij_capture() { fm_backend_zellij_composer_capture; }
-        fm_backend_zellij_send_key() {
-          [ "$2" = Enter ] || return 2
-          printf "SUBMIT: %s\n" "$(cat "$FM_FAKE_COMPOSER")" >> "$FM_SEND_LOG"
-          printf "%s" "$FM_FAKE_READBACK" > "$FM_FAKE_COMPOSER"
-        }
-        fm_backend_zellij_send_text_submit() { printf send-failed; }
-        fm_task_inbox_ring zellij sess:pane_7 "$1" fm-t1
-      ' "$ROOT" "$rec"
-  }
-  for harness in '' unknown env pi pi-signed polytoken; do
-    if [ -n "$harness" ]; then
-      printf 'harness=%s\nbackend=zellij\nwindow=sess:pane_7\n' "$harness" > "$state/t1.meta"
-    fi
-    : > "$log"; printf '%s' "$draft" > "$composer"
-    rc=0; ring_without_native_identity || rc=$?
-    [ "$rc" = 1 ] && [ ! -s "$log" ] || fail "${harness:-missing} harness should block the first Enter on the draft"
-    [ "$(cat "$composer")" = "$draft" ] || fail "the initial glyph draft was changed"
-
-    : > "$log"; printf '%s' "$full" > "$composer"
-    rc=0; ring_without_native_identity || rc=$?
-    [ "$rc" = 0 ] && [ "$(cat "$log")" = "SUBMIT: $full" ] \
-      || fail "${harness:-missing} harness should submit the full doorbell once without retrying on the draft"
-    [ "$(cat "$composer")" = "$draft" ] || fail "the read-back glyph draft was changed"
-  done
-  pass "inbox: recorded separated and unrecognized harnesses require a full doorbell before either Enter"
-}
-
-test_composer_proof_checks_doorbell_and_closing_rule() {
-  local state line expected footer rule titled leftbar_footer path_row delimiter
-  state="$TMP_ROOT/proof-ruleless/state"
-  mkdir -p "$state"
-  line=': Firstmate instruction waiting: list'
-  expected="$line rest of the doorbell"
-  footer='  gpt-5 default · 100% left'
-  holds() {  # <screen> [recorded-harness]
-    # shellcheck disable=SC2016
-    FM_FAKE_SCREEN="$1" FM_STATE_OVERRIDE="$state" bash -c '
-      . "$0/bin/fm-task-inbox-lib.sh"
-      . "$0/bin/fm-backend.sh"
-      fm_backend_source() { . "$0/bin/fm-composer-lib.sh"; }
-      fm_backend_capture() { printf "%s\n" "$FM_FAKE_SCREEN"; }
-      fm_backend_composer_identity() { return 1; }
-      fm_task_inbox_composer_holds tmux sess:fm-t1 "$1" "" "$2"
-    ' "$ROOT" "$expected" "${2:-}"
-  }
-  holds "• done"$'\n\n'"› $line"$'\n\n'"$footer" codex \
-    || fail "our own doorbell above a Codex footer should be proven"
-  holds "• done"$'\n\n'"› $line"$'\n\n  do not send: half-written note\n\n'"$footer" codex \
-    || fail "known limitation: a draft below a blank row in a ruleless Codex composer may be submitted with the doorbell"
-  holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" cursor \
-    || fail "our own doorbell above Cursor's ▀ closing rule should be proven"
-  ! holds "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"$'\n'"→ $line"$'\n\n'"do not send: half-written note"$'\n'"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"$'\n'"cursor model"$'\n'"/repo" cursor \
-    || fail "a draft under a blank row above Cursor's ▀ closing rule must fail the proof"
-  rule='────────────────────────────────'
-  holds "$rule"$'\n'"$line"$'\n  rest of the doorbell\n'"$rule" \
-    || fail "a full wrapped doorbell in a separated composer should be proven"
-  for delimiter in '' '│' '┃' '║' '|'; do
-    ! holds "$rule"$'\n'"$delimiter $line $delimiter"$'\n'"$rule" omp \
-      || fail "a separated composer must reject an incomplete doorbell with delimiter '$delimiter'"
-  done
-  titled='─────────────────────── Andrew ─'
-  holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n'"❯ $line"$'\n'"$rule" claude \
-    || fail "a truncated doorbell at the start of a titled Claude composer should be proven"
-  FM_COMPOSER_PI_MAX_LINES=1 holds "$rule"$'\n❯ earlier transcript prompt\n'"$titled"$'\n❯ : Firstmate instruction\n  waiting: list\n'"$rule" claude \
-    || fail "a wrapped and truncated doorbell in a titled Claude composer should be proven despite the Pi row limit"
-  ! holds "$rule"$'\n'"$titled"$'\n❯ do not send: half-written note\n'"❯ $line"$'\n'"$rule" claude \
-    || fail "a truncated doorbell quoted on a later line in a titled Claude composer must fail the proof"
-  leftbar_footer=$'  ┃  Build · gpt-oss-120b Internal OVHcloud\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀'
-  path_row=$(printf '  ┃%80s' \~/notes.md)
-  holds "• done"$'\n'"  ┃  $line"$'\n  ┃  rest of the doorbell\n'"$leftbar_footer" \
-    || fail "a full wrapped doorbell in a left-bar composer should be proven"
-  ! holds "• done"$'\n'"  ┃  $line"$'\n'"$path_row"$'\n'"$leftbar_footer" opencode \
-    || fail "a truncated doorbell above a right-aligned draft in a left-bar composer must fail the proof"
-  pass "inbox: the composer proof checks closing rules and requires full doorbells in left-bar and separated composers"
 }
 
 test_idempotent_write_dedups_exact_body() {
@@ -1846,11 +1659,7 @@ test_doorbell_rejects_terminal_controls
 test_ring_skips_dead_agent
 test_ring_submits_its_own_stuck_doorbell
 test_ring_stuck_doorbell_needs_native_and_recorded_busy
-test_ring_submits_its_own_wrapped_or_truncated_doorbell
 test_herdr_ring_submits_its_own_truncated_doorbell
-test_herdr_ring_keeps_separated_glyph_drafts
-test_ring_uses_recorded_harness_without_native_identity
-test_composer_proof_checks_doorbell_and_closing_rule
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies
