@@ -502,6 +502,45 @@ test_ci_ready_requires_pr_reference() {
   pass "CI-ready notes require checks green and an actual PR reference"
 }
 
+# The relay that must not repeat readiness wording asks this one boundary, so
+# every registered ready report - including an external review's upload - is
+# treated as a readiness claim, and an outcome note is not.
+test_every_registered_ready_report_is_a_readiness_claim() {
+  local entry predicate note
+  for entry in "${FM_DOD_READY_REPORT_PREDICATES[@]}"; do
+    predicate=${entry%%|*}
+    note=${entry#*|}
+    "$predicate" "$note" >/dev/null 2>&1 \
+      || fail "registered ready report is not accepted by its predicate $predicate: $note"
+    fm_dod_note_reports_ready "$note" \
+      || fail "registered ready report is not treated as a readiness claim: $note"
+  done
+  fm_dod_note_reports_ready 'fixed on retry' \
+    && fail "an outcome note was treated as a readiness claim"
+  pass "every registered ready report is treated as a readiness claim"
+}
+
+# A ready-report predicate added later must not escape the shared boundary. This
+# enumerates the loaded library's own predicate functions, not source text.
+test_every_ready_report_predicate_is_registered() {
+  local fn entry predicate registered
+  while IFS= read -r fn; do
+    case "$fn" in
+      fm_dod_note_reports_ready) continue ;;
+      fm_dod_note_reports_*) ;;
+      *) continue ;;
+    esac
+    registered=0
+    for entry in "${FM_DOD_READY_REPORT_PREDICATES[@]}"; do
+      predicate=${entry%%|*}
+      [ "$predicate" != "$fn" ] || registered=1
+    done
+    [ "$registered" = 1 ] \
+      || fail "$fn is a ready-report predicate missing from FM_DOD_READY_REPORT_PREDICATES"
+  done < <(declare -F | sed 's/^declare -f //')
+  pass "every ready-report predicate is registered for the shared readiness boundary"
+}
+
 test_ci_ready_variants_are_gated() {
   local repo wt line rc
   repo="$TMP_ROOT/variant-repo"
@@ -701,6 +740,8 @@ test_merge_marker_binds_to_the_named_pr
 test_forge_recorded_head_is_accepted_without_local_object
 test_direct_pr_recorded_head_does_not_cover_unpushed_commit
 test_ci_ready_requires_pr_reference
+test_every_registered_ready_report_is_a_readiness_claim
+test_every_ready_report_predicate_is_registered
 test_ci_ready_variants_are_gated
 test_keyed_and_spaced_done_lines_are_gated
 test_local_only_linked_branch_is_accepted

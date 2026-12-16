@@ -691,6 +691,30 @@ test_pr_field_requires_recorded_pr_or_ready_signal_line() {
   pass "pr= requires the recorded PR or a ready-signal terminal line, whatever its stamp, and never a scout"
 }
 
+# A forge=external child's uploaded-review report is the same class of readiness
+# wording: the ledger relays it as an uploaded-review report, so the parent
+# never receives the child's own readiness sentence.
+test_ledger_relays_external_review_ready_report() {
+  local key line expected
+  make_world external-ready; bind_secondmate local
+  write_child "$MATE" child 'done: review https://review.example.test/r/123 uploaded for review'
+  awk '
+    /^pr=/ { next }
+    /^pr_head=/ { next }
+    $0 ~ /^mode=/ { print "mode=direct-PR"; next }
+    { print }
+    END { print "forge=external" }
+  ' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
+  mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
+  FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+  key=$(reported_outcome_key "$MATE" child 'done') || fail "external review receipt key missing"
+  line=$(child_report_line child done)
+  [ -n "$line" ] || fail "the external review ready report was not delivered"
+  expected="done [key=$key]: child child done: reported an uploaded review; this relays the child's own report and is not a readiness claim mode=direct-PR yolo=off"
+  [ "$line" = "$expected" ] || fail "the external review readiness sentence was not replaced: $line"
+  pass "an external review ready report is relayed without its readiness wording"
+}
+
 # If a terminal ledger line lands while the authoritative state read is in
 # flight, the ledger path remains the single owner on the next poll.
 test_terminal_line_during_state_read_yields_to_ledger_delivery() {
@@ -1561,6 +1585,7 @@ test_inactive_receipt_ignores_later_status_prose
 test_busy_child_does_not_starve_later_ledger_outcomes
 test_secondmate_ledger_delivery_carries_report_and_failure
 test_pr_field_requires_recorded_pr_or_ready_signal_line
+test_ledger_relays_external_review_ready_report
 test_terminal_line_during_state_read_yields_to_ledger_delivery
 test_terminal_line_after_inactive_delivery_is_not_reported_twice
 test_progress_after_inactive_delivery_starts_a_new_event
