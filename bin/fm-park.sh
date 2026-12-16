@@ -958,13 +958,16 @@ reacquire_slot() {  # <id>
   elif ! git -C "$wt" checkout -q "$branch"; then
     echo "cannot check out the recorded branch" >&2
   elif [ "$forge" != "$head" ] && {
-    record_write "$id" "pr=$(record_get "$id" pr)" "head=$(record_get "$id" head)" "parked_at=$(record_get "$id" parked_at)" \
-      "slot_leased=no" "branch=$branch" "endpoint_closed=1" "closed_backend=$(record_get "$id" closed_backend)" \
-      "closed_target=$(record_get "$id" closed_target)" "released_at=$(record_get "$id" released_at)" "advance_to=$forge" || return 1
     fm_pr_url_parse "$(record_get "$id" pr)" || return 1
     case "$FM_PR_PROVIDER" in github) ref="refs/pull/$FM_PR_NUMBER/head" ;; gitlab) ref="refs/merge-requests/$FM_PR_NUMBER/head" ;; *) ref= ;; esac
     [ -z "$ref" ] || ! git -C "$wt" fetch -q origin "$ref" ||
-      [ "$(git -C "$wt" rev-parse FETCH_HEAD)" != "$forge" ] || ! git -C "$wt" merge --ff-only -q FETCH_HEAD
+      [ "$(git -C "$wt" rev-parse FETCH_HEAD)" != "$forge" ] ||
+      ! git -C "$wt" merge-base --is-ancestor HEAD "$forge" || {
+      record_write "$id" "pr=$(record_get "$id" pr)" "head=$head" "parked_at=$(record_get "$id" parked_at)" \
+        "slot_leased=no" "branch=$branch" "endpoint_closed=1" "closed_backend=$(record_get "$id" closed_backend)" \
+        "closed_target=$(record_get "$id" closed_target)" "released_at=$(record_get "$id" released_at)" "advance_to=$forge" || return 1
+      ! git -C "$wt" merge --ff-only -q "$forge"
+    }
   }; then
     echo "cannot fast-forward to the forge head" >&2
   elif [ "$(git -C "$wt" rev-parse HEAD)" != "$forge" ]; then
