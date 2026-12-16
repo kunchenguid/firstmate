@@ -16,7 +16,7 @@
 # state/.commitment-review-acks; the 300-second follow-up interval starts from
 # that receipt. A pending, unconsumed queue row remains one pending notice.
 # The watcher publishes a deduplicated check wake for a scan failure episode;
-# the next healthy scan clears that episode. The scan subprocess has one
+# the next healthy scan clears its failure marker. The scan subprocess has one
 # cumulative deadline, capped at 180 seconds.
 # Optional Linux scan evidence: an owner-only regular
 # state/.commitment-review-diagnostic-enable of at most 4096 bytes with exactly
@@ -30,7 +30,10 @@
 # re-review after 300 seconds, not guaranteed delivery at 300 seconds.
 # On a non-markdown backend the change snapshot cannot track the backing
 # store, so scans are bounded by that same 180-second review interval:
-# reopen detection can lag up to one interval past the previous scan.
+# reopen detection can lag up to one interval past the previous scan. `needed`
+# stays conservative there: with no trackable snapshot, an enrollment keeps
+# counting as supervision need until it is cancelled or the backend becomes
+# trackable, even after a scan observed its task done.
 # tests/fm-commitment-followup.test.sh exercises those scan decisions.
 # `accept-intake` is the supported enrollment command for this home's owner:
 # it proves the caller owns the session lock exactly as intake/cancel do,
@@ -44,13 +47,15 @@
 # enforce the same role and owner checks, and `cancel` retires an enrollment
 # under the same owner proof.
 # Reminder back-off is per commitment and evidence-driven. Strong evidence (repo
-# HEAD or a declared artifact sha256 changed) and action evidence (an outbound
-# delivery naming the task after the last reminder, a spawn record, or a native
-# state, held, blocked, blockers or priority change) reset the cycle to 300
-# seconds. Native changes are action rather than a smaller step because a task
-# update or a decision raised after a reminder is what the cadence must answer
-# quickly. A reminder that fires with neither triples the cycle, up to 86400
-# seconds; back-off happens only at firing, so scan cadence cannot drive it.
+# HEAD changed, or the content of an already-declared artifact changed; adding
+# or renaming a declaration is a new baseline, not progress) and action
+# evidence (an outbound delivery naming the task after the last reminder, a
+# spawn record, or a native state, held, blocked, blockers or priority change)
+# reset the cycle to 300 seconds. Native changes are action rather than a
+# smaller step because a task update or a decision raised after a reminder is
+# what the cadence must answer quickly. A reminder that fires with neither
+# triples the cycle, up to 86400 seconds; back-off happens only at firing, so
+# scan cadence cannot drive it.
 # Status lines, progress and heartbeat and turn markers, mtimes, and free-text
 # bodies are never evidence. A commitment that is done, held, blocked, or
 # otherwise ineligible loses its cycle state and restarts at 300 seconds when it
@@ -63,10 +68,11 @@
 # state/.commitment-reminder/decisions.log when a reminder fires or evidence
 # changes the cycle; quiet scans are not logged. `audit` prunes those logs past
 # 30 days, summarizes the last 7 into data/commitment-audit/, and files findings
-# only for anomalies. A failed audit leaves its weekly stamp unadvanced, so the
-# watcher retries it within an hour. A manual backlog backend (whose definition
+# only for anomalies. A failed audit records no success, so the watcher retries
+# it within an hour. A manual backlog backend (whose definition
 # docs/configuration.md owns) makes scan, ready, and audit inert, makes needed
-# exit nonzero, and refuses show-target, intake, and validate-intake.
+# exit nonzero, and refuses show-target, accept-intake, intake, and
+# validate-intake.
 set -eu
 export LC_ALL=C
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -204,7 +204,7 @@
 #                          anomaly line
 #   check: commitment audit unavailable (status <n>); retrying within an hour
 #                          the weekly commitment audit failed or timed out and
-#                          its stamp was left unadvanced for the retry
+#                          its stamp records no success
 #   check: secondmate wake-loop stalled: mate=<id> row=<seq> idle=<seconds>s
 #                          an actionable row in an endpoint-recorded local
 #                          secondmate home's durable wake queue did not advance
