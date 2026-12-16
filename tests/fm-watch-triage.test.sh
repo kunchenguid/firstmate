@@ -26,6 +26,8 @@ set -u
 
 # shellcheck source=tests/watch-triage-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/watch-triage-helpers.sh"
+# shellcheck source=tests/rex-fake-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/rex-fake-fixture.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-watch-triage-tests)
 
@@ -4302,6 +4304,47 @@ SH
   ) || exit 1
 }
 
+test_rex_direct_exit_requires_matching_server() {
+  local scenario dir mode server key
+  local window=00000001-0000-7000-8000-000000000001:00000002-0000-7000-8000-000000000002
+  local recorded=unix:///fake/recorded.sock
+  command -v jq >/dev/null || { pass "Rex direct exit attribution # SKIP jq not found"; return 0; }
+  key=$(watch_window_key "$window")
+  for scenario in other-server matching-server no-metadata no-endpoint unreadable stopped; do
+    dir=$(liveness_fixture "rex-$scenario" agy 300)
+    make_rex_fake "$dir" && [ -x "$dir/bin/rex" ] || fail "could not install the Rex fixture CLI"
+    fm_write_meta "$dir/state/lane.meta" "window=$window" kind=ship harness=agy backend=rex \
+      "worktree=$dir/wt" spawn_gen=sg-1
+    if [ "$scenario" != no-metadata ]; then
+      printf 'rex_server=%s\n' "$recorded" >> "$dir/state/lane.meta"
+    fi
+    printf '{}\n' > "$dir/state/home-summary.json"
+    mode='absorb'; server=$recorded
+    case "$scenario" in
+      other-server) server=unix:///fake/other.sock ;;
+      matching-server) mode='exit' ;;
+      no-endpoint) printf '{}\n' > "$dir/fake/whoami.json" ;;
+      unreadable) touch "$dir/fake/whoami-fail" ;;
+      stopped) touch "$dir/fake/down" ;;
+    esac
+    printf '%s\n' "$server" > "$dir/fake/endpoint"
+    liveness_round "$dir" "$mode" FM_HOME="$dir" FM_BACKEND=rex FM_BACKEND_REX_EVENTS_FORCE=0 \
+      FM_REX_FAKE_DIR="$dir/fake" REX_BIN_DIR="$dir/bin" FM_BACKEND_REX_NO_AUTOSTART=0 \
+      || fail "Rex $scenario watcher should $mode: $(cat "$dir/watch.out")"
+    [ -s "$dir/state/.gone-probed-$key" ] || fail "Rex $scenario did not reach the direct exit probe"
+    if [ "$mode" = exit ]; then
+      grep -F "stale: $window (its pane could not be read, agent missing" "$dir/watch.out" >/dev/null \
+        || fail "the matching Rex server did not report the missing worker: $(cat "$dir/watch.out")"
+      assert_equals 1 "$(wedge_stale_wakes "$dir/state" "$window")" "Rex matching server queues one wake"
+    else
+      assert_equals 0 "$(wedge_stale_wakes "$dir/state" "$window")" "Rex $scenario queues no wake"
+    fi
+    assert_no_regex '^rex (whoami |block call .* process$)' "$dir/fake/log" "Rex attribution and state reads disable autostart"
+    [ "$scenario" != stopped ] || [ -f "$dir/fake/down" ] || fail "the watcher started the stopped Rex server"
+  done
+  pass "a missing Rex worker is reported only when its recorded server answers"
+}
+
 test_herdr_handoff_does_not_report_missing_endpoint() {
   local dir window=handoff:w1:p2 key real_sleep
   command -v jq >/dev/null || { pass "watcher respects Herdr handoff # SKIP jq not found"; return 0; }
@@ -4690,6 +4733,7 @@ fm_test_run \
   test_vanished_endpoint_without_status_reports_once \
   test_unsupported_backend_skips_exit_probes \
   test_vanished_tmux_session_reports_beside_refreshing_neighbor \
+  test_rex_direct_exit_requires_matching_server \
   test_herdr_handoff_does_not_report_missing_endpoint \
   test_herdr_park_rechecks_without_a_socket_in_status \
   test_dead_agent_under_launch_seed_reports_once \

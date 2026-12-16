@@ -2284,10 +2284,17 @@ direct_report_current() {  # <window> <task> <backend> <incarnation>
   ! direct_report_exempt "$1" "$2" "$3" && [ "$(direct_report_incarnation "$2")" = "$4" ]
 }
 
-direct_report_agent_state() {  # <backend> <window>
+direct_report_agent_state() {  # <backend> <window> <task>
+  local recorded_server current_server
   case "$1:$2" in
     tmux:?*:*) fm_backend_agent_state tmux "=${2#=}" ;;
     herdr:*) fm_backend_source herdr && fm_backend_herdr_watch_agent_state "$2" ;;
+    rex:*)
+      recorded_server=$(fm_backend_meta_exact_value "$STATE/$3.meta" rex_server) || return 1
+      fm_backend_source rex || return 1
+      current_server=$(FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_server_endpoint) || return 1
+      [ "$current_server" = "$recorded_server" ] || return 1
+      fm_backend_rex_agent_state "$2" ;;
     *) fm_backend_agent_state "$1" "$2" ;;
   esac
 }
@@ -2310,7 +2317,7 @@ direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-mark
     return 1
   fi
   printf '%s' "$token" > "$probed"
-  watcher_waited direct_report_agent_state "$backend" "$win" || return 1
+  watcher_waited direct_report_agent_state "$backend" "$win" "$task" || return 1
   agent_state=$WATCHER_CAPTURE
   case "$agent_state" in
     dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" "$backend" ;;
