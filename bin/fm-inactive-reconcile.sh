@@ -17,15 +17,17 @@
 # carrying the child's recorded PR, delivery mode, merge posture, and scout
 # report pointer, without consulting fm-crew-state.sh. A ship `done:` is
 # published only when bin/fm-dod-lib.sh accepts the named head, so an
-# unpushed copy is not reported upstream as ready. A GitHub-shaped no-mistakes
-# readiness note (`PR <github pull url>` or `PR <github pull url> checks green`)
-# replaces that note with the fixed relay sentence `reported a pull request;
-# this relays the child's own report and is not a readiness claim`, and names
-# `pr_head=` beside `pr=` only when that head belongs to the same pull request,
-# recorded beside the record's own `pr=`, because this path reads the child's
-# record and not the live forge body. A readiness note from another forge or an
-# external review hand-off is relayed as the child wrote it; a note that is not
-# a readiness claim is relayed as the child wrote it too.
+# unpushed copy is not reported upstream as ready. A no-mistakes note is
+# replaced with the fixed relay sentence `reported a pull request; this relays
+# the child's own report and is not a readiness claim` when its ready URL is
+# GitHub-shaped (for example `PR <github pull url>` or `PR <github pull url>
+# checks green`), or when it is a check-result note carrying a GitHub-shaped
+# `/pull/<n>` token, even if the readiness claim is about another forge's change
+# or is not about that pull request. It names `pr_head=` beside `pr=` only when
+# that head belongs to the same pull request, recorded beside the record's own
+# `pr=`, because this path reads the child's record and not the live forge body.
+# Other notes, and every scout line, keep their own text when neither condition
+# applies.
 # Readiness is decided at the child's own registration (bin/fm-pr-check.sh,
 # bin/fm-review-check.sh), never here. The
 # cadence path uses fm-crew-state.sh, which applies the same gate: a no-mistakes
@@ -605,14 +607,16 @@ report_child_ledger_locked() { # <id> <meta>
   mode=$(clean_field "$(meta_field "$meta" mode)")
   yolo=$(clean_field "$(meta_field "$meta" yolo)")
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
-  # A ship done: whose note is a GitHub-shaped no-mistakes ready report is
+  # A ship done: whose note matches a GitHub-shaped no-mistakes ready report is
   # relayed as what this home can actually see without reading the forge: the
   # child reported a pull request and, when that is the pull request the record
   # itself names, the head recorded beside it. It is never a readiness claim,
   # because readiness is decided at the child's own registration from the live
-  # forge state (bin/fm-pr-check.sh), not from this record. A readiness note from
-  # another forge or an external review hand-off, a note that states an outcome,
-  # and every scout line still carry their own note.
+  # forge state (bin/fm-pr-check.sh), not from this record. The note is replaced
+  # when its ready URL is GitHub-shaped or when it is a check-result note carrying
+  # a GitHub-shaped `/pull/<n>` token; a readiness note from another forge or an
+  # external review hand-off, a note that states an outcome, and every scout line
+  # keep their own text only when neither condition applies.
   if [ "$state" = "done" ] && [ "$(meta_field "$meta" kind)" != scout ] \
     && { [ -z "$mode" ] || [ "$mode" = no-mistakes ]; } \
     && relay_note_is_github_ready "$note"; then
