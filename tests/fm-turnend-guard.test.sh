@@ -174,6 +174,30 @@ test_predicate_relay_shim_is_not_a_custom_check() {
   pass "fm_supervision_status: the relay shim is not counted as a registered custom check"
 }
 
+test_predicate_commitment_probe_is_short_circuited() {
+  local home="$TMP_ROOT/pred-commitment" state="$TMP_ROOT/pred-commitment/state" digest
+  mkdir -p "$state" "$home/data"
+  if command -v sha256sum >/dev/null 2>&1; then digest=$(printf '%s' "$home|$state" | sha256sum); else digest=$(printf '%s' "$home|$state" | shasum -a 256); fi
+  digest=${digest%% *}
+  digest=${digest:0:32}
+  printf '<!-- fm-commitment-intake:v2 id=task1 home=%s request=11111111-1111-1111-1111-111111111111 digest=%064d -->\n' \
+    "$digest" 0 > "$home/data/commitments.md"
+  : > "$state/task1.meta"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data" fm_supervision_status "$state" 300
+  [ "$FM_SUP_NEEDED" = true ] || fail "in-flight work did not need supervision"
+  [ "$FM_SUP_COMMITMENT_NEEDED" = false ] || fail "the commitment probe ran although in-flight work already decided the need"
+  rm -f "$state/task1.meta"
+  : > "$state/x-watch.check.sh"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data" fm_supervision_status "$state" 300
+  [ "$FM_SUP_NEEDED" = true ] || fail "the relay poll did not need supervision"
+  [ "$FM_SUP_COMMITMENT_NEEDED" = false ] || fail "the commitment probe ran although the relay poll already decided the need"
+  rm -f "$state/x-watch.check.sh"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data" fm_supervision_status "$state" 300
+  [ "$FM_SUP_NEEDED" = true ] || fail "the active commitment did not need supervision when it was the only source"
+  [ "$FM_SUP_COMMITMENT_NEEDED" = true ] || fail "the commitment probe did not decide the need when it was the only source"
+  pass "fm_supervision_status: the commitment probe runs only when no other need source decides"
+}
+
 # --- HOOK: bin/fm-turnend-guard.sh ------------------------------------------
 #
 # Each scenario gets its own directory carrying a copy of the two guard scripts
@@ -2689,6 +2713,7 @@ test_predicate_registered_check_survives_rebinding_drift
 test_predicate_unregistered_check_needs_nothing
 test_predicate_task_pr_poll_is_not_a_custom_check
 test_predicate_relay_shim_is_not_a_custom_check
+test_predicate_commitment_probe_is_short_circuited
 test_hook_silent_when_no_work_in_flight
 test_hook_blocks_when_fresh_beacon_has_no_live_lock
 test_hook_blocks_source_only_home

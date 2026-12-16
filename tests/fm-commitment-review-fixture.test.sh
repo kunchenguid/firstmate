@@ -83,6 +83,13 @@ expect_unknown_scan
 [ ! -s "$home/state/.wake-queue" ] || fail 'unchanged unknown rows were re-queued'
 grep -E '^notified=(unreadable|urgent):[a-f0-9]{32}:[0-9]+$' "$home/state/.commitment-review" > "$fixture/receipts" || fail 'notification receipts missing'
 [ "$(wc -l < "$fixture/receipts")" -eq 2 ] || fail 'expected one receipt per notified commitment'
+# A retired enrollment must not keep its notification receipt: the marker is
+# rewritten from the current enrollment set, not from stale previous lines.
+printf '<!-- fm-commitment-cancel:v1 id=urgent home=%s -->\n' "$digest" >> "$home/data/commitments.md"
+fm_touch_epoch "$(( $(date +%s) - 181 ))" "$home/state/.commitment-review"
+expect_unknown_scan
+! grep -F 'notified=urgent:' "$home/state/.commitment-review" >/dev/null || fail 'a retired enrollment kept its notification receipt'
+grep -F 'notified=unreadable:' "$home/state/.commitment-review" >/dev/null || fail 'pruning removed an active enrollment receipt'
 # --- owner path: a Pi- and an OMP-named primary session authenticates --------
 # state/.lock line 1 is the owning harness pid and the extension marker names
 # that same owner, so drive the real tool from a child of a harness-shaped
@@ -114,7 +121,7 @@ if FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
 fi
 SH
   chmod +x "$fixture/owner-$harness.sh"
-  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$fixture/bin/$harness" "$fixture/owner-$harness.sh" \
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_TASK_ID "$fixture/bin/$harness" "$fixture/owner-$harness.sh" \
     || fail "owner path failed for $harness"
 }
 owner_case .pi-watch-extension-loaded pi
@@ -146,7 +153,7 @@ if FM_HOME="$claude_home" FM_STATE_OVERRIDE="$claude_state" \\
 fi
 SH
 chmod +x "$fixture/owner-claude.sh"
-env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$fixture/bin/claude" "$fixture/owner-claude.sh" \
+env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_TASK_ID "$fixture/bin/claude" "$fixture/owner-claude.sh" \
   || fail 'Claude owner path failed'
 
 # --- owner path: a Windows Claude session whose lock anchor is win:<pid> ---
@@ -197,8 +204,10 @@ printf 'v1\twin-owned\t$win_request\t$win_digest\twin-session\twin:%s\n' "\$\$" 
 bash "$root/bin/fm-commitment-review.sh" intake win-owned $win_request $win_digest
 grep -Fq '<!-- fm-commitment-intake:v2 id=win-owned ' "$win_home/data/commitments.md" || exit 1
 bash "$root/bin/fm-commitment-review.sh" validate-intake win-owned $win_request $win_digest
+printf 'snapshot_hash=stale\nactive=1\nnative_failure=0\nnotified=win-owned:00000000000000000000000000000000:0\n' > "$win_state/.commitment-review"
 bash "$root/bin/fm-commitment-review.sh" cancel win-owned win-session "win:\$\$" $win_request
 grep -Fq '<!-- fm-commitment-cancel:v1 id=win-owned ' "$win_home/data/commitments.md" || exit 1
+if grep -q '^notified=win-owned:' "$win_state/.commitment-review"; then exit 1; fi
 SH
 chmod +x "$fixture/owner-win.sh"
 PATH="$fixture/winbin:$PATH" FM_TEST_REAL_PS="$real_ps" FM_TEST_REAL_UNAME="$real_uname" \
@@ -266,6 +275,23 @@ set -eu
 printf '%s\n' "\$\$" > "$enroll_state/.lock"
 printf 'sha256:fixture\n%s\ngeneration=%s phase=active\n' "\$\$" "\$\$" > "$enroll_state/.pi-watch-extension-loaded"
 export FM_HOME="$enroll_home" FM_STATE_OVERRIDE="$enroll_state" TASKS_AXI_BACKEND=markdown
+unset FM_TASK_ID
+worker_rc=0
+FM_TASK_ID=worker bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-task $enroll_request >/dev/null 2>&1 || worker_rc=\$?
+[ "\$worker_rc" -eq 3 ] || exit 1
+[ ! -e "$enroll_state/.commitment-intake-acceptance" ] || exit 1
+touch "$enroll_home/.fm-secondmate-home"
+mate_rc=0
+bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-task $enroll_request >/dev/null 2>&1 || mate_rc=\$?
+[ "\$mate_rc" -eq 3 ] || exit 1
+[ ! -e "$enroll_state/.commitment-intake-acceptance" ] || exit 1
+rm -f "$enroll_home/.fm-secondmate-home"
+ln -s "$enroll_home/absent-secondmate-target" "$enroll_home/.fm-secondmate-home"
+link_rc=0
+bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-task $enroll_request >/dev/null 2>&1 || link_rc=\$?
+[ "\$link_rc" -eq 3 ] || exit 1
+[ ! -e "$enroll_state/.commitment-intake-acceptance" ] || exit 1
+rm -f "$enroll_home/.fm-secondmate-home"
 bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-task $enroll_request
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
 digest=\$(bash "$root/bin/fm-commitment-review.sh" show-target enroll-task | sha | cut -d' ' -f1)
@@ -276,7 +302,7 @@ fi
 SH
 chmod +x "$fixture/owner-enroll.sh"
 ln -sf "$(command -v bash)" "$fixture/bin/pi"
-env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$fixture/bin/pi" "$fixture/owner-enroll.sh" \
+env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_TASK_ID "$fixture/bin/pi" "$fixture/owner-enroll.sh" \
   || fail 'owner enrollment path failed'
 grep -F 'id=enroll-task' "$enroll_home/data/commitments.md" >/dev/null || fail 'accept-intake did not record the enrollment'
 ! grep -F 'id=enroll-manual' "$enroll_home/data/commitments.md" >/dev/null || fail 'manual-backend accept-intake still enrolled'

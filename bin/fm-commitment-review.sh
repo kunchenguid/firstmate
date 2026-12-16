@@ -38,9 +38,11 @@
 # a v4 request reference unless one is supplied, hashes the exact target row
 # show-target prints (the row text including its final newline), writes the
 # one-line v1 acceptance tuple owner-only and atomically, and immediately runs
-# `intake`. Run it only on the captain's explicit instruction; a worker, a
-# secondmate, or any process that does not own this home's lock is refused,
-# and `cancel` retires an enrollment under the same owner proof.
+# `intake`. Run it only on the captain's explicit instruction: a task worker
+# (FM_TASK_ID set), a secondmate home (a .fm-secondmate-home marker), and any
+# process that does not own this home's lock are refused. `intake` and `cancel`
+# enforce the same role and owner checks, and `cancel` retires an enrollment
+# under the same owner proof.
 # Reminder back-off is per commitment and evidence-driven. Strong evidence (repo
 # HEAD or a declared artifact sha256 changed) and action evidence (an outbound
 # delivery naming the task after the last reminder, a spawn record, or a native
@@ -628,6 +630,30 @@ set_observation() {
   done <<< "$observations"
   observations="${retained}${retained:+${receipt:+$'\n'}}$receipt"
 }
+prune_observations() {  # <enrolled-ids>
+  local ids=$1 line id retained=''
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    id=${line#notified=}
+    id=${id%%:*}
+    case $'\n'"$ids"$'\n' in *$'\n'"$id"$'\n'*) ;; *) continue ;; esac
+    retained="${retained:+$retained$'\n'}$line"
+  done <<< "$observations"
+  observations=$retained
+}
+prune_marker_receipt() {  # <id>
+  local id=$1 tmp line
+  [ -f "$MARKER" ] && [ ! -L "$MARKER" ] || return 0
+  grep -q "^notified=$id:" "$MARKER" || return 0
+  tmp=$(mktemp "$STATE/.commitment-review.prune.XXXXXX") || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "notified=$id:"*) ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done < "$MARKER" > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp" && mv -f "$tmp" "$MARKER" || { rm -f "$tmp"; return 1; }
+}
 quick_evidence() {
   local ids=$1 id evidence digest backlog_struct meta_struct
   evidence=$ids
@@ -854,6 +880,7 @@ scan() {
     previous=$(grep '^notified=' "$MARKER" || true)
   fi
   observations=$previous
+  prune_observations "$ids"
   now=$(date +%s)
   [[ "$now" =~ ^[0-9]+$ ]] || return 1
   diagnostic_select "$ids"
@@ -1266,6 +1293,17 @@ owner_marker_path() {
 owner_identity_valid() {  # <session-or-generation>
   [[ "$1" =~ ^([A-Za-z0-9._-]+|win:[0-9]+)$ ]]
 }
+enrollment_role_refused() {
+  if [ -n "${FM_TASK_ID:-}" ]; then
+    printf 'commitment enrollment refused: a task worker cannot manage commitments\n' >&2
+    return 0
+  fi
+  if [ -e "$FM_HOME/.fm-secondmate-home" ] || [ -L "$FM_HOME/.fm-secondmate-home" ]; then
+    printf 'commitment enrollment refused: a secondmate home cannot manage commitments\n' >&2
+    return 0
+  fi
+  return 1
+}
 owner_matches() {
   local session=$1 generation=$2 marker lock_pid
   marker=$(owner_marker_path) || return 1
@@ -1306,6 +1344,7 @@ remove_review_wakes_locked() {
 cancel() {
   local id=$1 session=$2 generation=$3 expected_request=$4 home record ids line binding='' status=0
   [[ "$id" =~ ^[A-Za-z0-9._-]+$ && "$expected_request" =~ ^[a-f0-9-]{36}$ ]] || return 3
+  if enrollment_role_refused; then return 3; fi
   owner_identity_valid "$session" || return 3
   owner_identity_valid "$generation" || return 3
   owner_matches "$session" "$generation" || return 3
@@ -1340,12 +1379,14 @@ cancel() {
   # A cancelled enrollment is gone, so its cycle state must not delay a later
   # fresh opt-in for the same task id.
   if [ "$status" -eq 0 ]; then forget_cadence "$id" || status=2; fi
+  if [ "$status" -eq 0 ]; then prune_marker_receipt "$id" || status=2; fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   fm_lock_release "$LOCK"
   return "$status"
 }
 revoke() {
   local expected=$1
+  if enrollment_role_refused; then return 3; fi
   mkdir -p "$DATA" && store_valid || return 2
   fm_lock_acquire_wait "$LOCK" || return 2
   if [ -f "$ACCEPTANCE" ] && [ ! -L "$ACCEPTANCE" ] &&
@@ -1377,6 +1418,7 @@ intake() {
   local id=$1 request=$2 supplied_digest=${3:-} version accepted_id accepted_request digest session generation extra
   local expected record home_digest tmp='' status=0 result line last_record='' historical_match=0
   [[ "$id" =~ ^[A-Za-z0-9._-]+$ && "$request" =~ ^[a-f0-9-]{36}$ ]] || { refuse; return 3; }
+  if enrollment_role_refused; then return 3; fi
   [ -f "$ACCEPTANCE" ] && [ ! -L "$ACCEPTANCE" ] && [ -r "$ACCEPTANCE" ] &&
     [ "$(wc -l < "$ACCEPTANCE")" -eq 1 ] || { refuse; return 3; }
   IFS=$'\t' read -r version accepted_id accepted_request digest session generation extra < "$ACCEPTANCE" || { refuse; return 3; }
@@ -1481,6 +1523,7 @@ intake() {
 accept_intake() {  # <task-id> [request-ref]
   local id=$1 request=${2:-} row digest marker session generation expected tmp
   [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || { refuse; return 3; }
+  if enrollment_role_refused; then return 3; fi
   marker=$(owner_marker_path) || { refuse; return 3; }
   session=$(owner_session) || { refuse; return 3; }
   generation=$(owner_generation "$marker") || { refuse; return 3; }
