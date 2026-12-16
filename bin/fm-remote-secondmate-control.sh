@@ -407,7 +407,9 @@ cmd_send_body() {
       return 0
       ;;
   esac
+  FM_TASK_INBOX_RING_NOTE=
   fm_task_inbox_ring "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$rec" "fm-$id" || ring_rc=$?
+  [ -z "$FM_TASK_INBOX_RING_NOTE" ] || printf 'notice: %s\n' "$FM_TASK_INBOX_RING_NOTE" >&2
   case "$ring_rc" in
     1) printf 'notice: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at %s\n' "$rec" >&2 ;;
     2) printf 'notice: doorbell did not reach %s; the steer is durably recorded at %s\n' "$REMOTE_ENDPOINT_TARGET" "$rec" >&2 ;;
