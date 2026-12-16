@@ -101,6 +101,70 @@ SH
 # `codex sandbox` this shape was verified in - used to be invisible: the walk
 # stopped as soon as the NEXT pid was 1, so the one process that identifies the
 # session was never examined and the session could not recognize its own lock.
+# The Claude desktop app launches Code sessions through its own version-named
+# executable under ~/.claude/remote/ccd-cli/: a bare version (2.1.275) or a
+# version plus a build hash (2.1.346-eefd72e12a7e). No path component is a
+# harness name, so before this an app-started primary refused the fleet lock.
+test_desktop_app_ccd_cli_session_is_identified() {
+  local dir fakebin shape got decoy
+  dir="$TMP_ROOT/ccd-cli"
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/state"
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field:${FM_TEST_CCD_SHAPE:-hashed}" in
+  750:comm=:hashed) printf '%s\n' '2.1.346-eefd72e12a7e' ;;
+  750:args=:hashed) printf '%s\n' '/home/u/.claude/remote/ccd-cli/2.1.346-eefd72e12a7e --output-format stream-json' ;;
+  750:comm=:bare) printf '%s\n' '/Users/u/.claude/remote/ccd-cli/2.1.275' ;;
+  750:args=:bare) printf '%s\n' '/Users/u/.claude/remote/ccd-cli/2.1.275 --output-format stream-json' ;;
+  750:ppid=:*) printf '%s\n' 1 ;;
+  *:comm=:*) printf '%s\n' bash ;;
+  *:args=:*) printf '%s\n' 'bash /repo/bin/fm-claude-stop-autoarm.sh' ;;
+  *:ppid=:*) printf '%s\n' 750 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+  printf '750\n' > "$dir/state/.lock"
+
+  for shape in hashed bare; do
+    got=$(FM_TEST_CCD_SHAPE="$shape" lib_eval "$fakebin" 'fm_harness_ancestry_pid') \
+      || fail "$shape: the desktop-app session was not found in the ancestry at all"
+    [ "$got" = 750 ] || fail "$shape: ancestry resolved '$got', expected the app session pid 750"
+    FM_TEST_CCD_SHAPE="$shape" lib_eval "$fakebin" 'fm_harness_pid_alive 750' \
+      || fail "$shape: a live desktop-app session was not recognized as a harness"
+    FM_TEST_CCD_SHAPE="$shape" lib_eval "$fakebin" "fm_session_lock_owned_by_self '$dir/state'" \
+      || fail "$shape: the app session holding the lock did not recognize itself as the owner"
+  done
+
+  for decoy in \
+      /tmp/ccd-cli/1.2 \
+      /tmp/x/ccd-cli/1.2/other \
+      /home/u/remote/ccd-cli/2.1.275 \
+      /home/u/.claude/remote/ccd-cli/2.1.275/extra \
+      /home/u/.claude/remote/ccd-cli/2.1.275-beta \
+      /home/u/.claude/remote/ccd-cli/2.1.275- \
+      /home/u/.claude/remote/ccd-cli/2.1.275-ab-cd \
+      /home/u/.claude/remote/ccd-cli/2.1. \
+      /home/u/.claude/remote/ccd-cli/.2.1 \
+      /home/u/.claude/remote/ccd-cli/server \
+      /home/u/.claude/remote/ccd-cli/-eefd72e \
+      /home/u/.claude/hooks/notify.sh; do
+    if lib_eval "$fakebin" "fm_harness_path_name '$decoy' >/dev/null"; then
+      fail "ccd-cli: '$decoy' was wrongly identified as a harness"
+    fi
+  done
+  pass "session-lock: a Claude desktop-app session is identified from its ccd-cli install path"
+}
+
 test_harness_at_namespace_pid1_is_examined() {
   local dir fakebin got
   dir="$TMP_ROOT/namespace-pid1"
@@ -1868,6 +1932,7 @@ test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
 test_capitalized_claude_launch_is_identified
 test_bun_run_omp_is_identified_on_both_platforms
+test_desktop_app_ccd_cli_session_is_identified
 test_ordinary_paths_are_never_harness_processes
 test_harness_beyond_a_gap_never_owns_the_lock
 test_competing_version_named_session_is_seen_as_live
