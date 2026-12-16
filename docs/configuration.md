@@ -910,11 +910,16 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Steering-inbox doorbell recovery
 
-When a pane reports `pending`, Firstmate first checks for the complete doorbell, ignoring whitespace from line wrapping.
-On a pane Herdr identifies as Claude, Firstmate can also recover a truncated doorbell from the standard input area between two unambiguous solid horizontal rules.
-The entire input, including text after any blank row, must match a prefix of the generated doorbell through at least `: Firstmate instruction waiting:`.
-The existing busy check still applies, and Firstmate presses Enter without typing another copy.
-If Enter is lost, Firstmate checks the input again before retrying.
+When a pane reports `pending`, Firstmate first checks for the complete doorbell, ignoring whitespace in the comparison.
+On a pane Herdr identifies as Claude, Firstmate can also recover a truncated doorbell from an unboxed input area.
+The solid opening rule must start at the left edge and sit directly above the selected `❯` prompt.
+The last visible solid horizontal rule must close the input area and match the opening rule's width.
+Firstmate compares the entire input between the rules, including text after any blank row, after removing the prompt glyph and ignoring whitespace.
+The result must be a shorter prefix of the generated doorbell that includes at least `: Firstmate instruction waiting:`.
+
+If the busy check allows recovery, Firstmate presses Enter without typing another copy.
+It retries Enter once only if a fresh read still matches the generated doorbell.
+The [portable steering-inbox regression](../tests/fm-task-inbox.test.sh) exercises recovery and draft preservation with stubbed Herdr captures.
 
 ## Explicit PR follows (config/pr-follow)
 
