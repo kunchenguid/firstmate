@@ -201,6 +201,20 @@ test_long_config_relocates_and_cleans_up() {
   pass "fm-herdr-lab: long config uses and removes a private short directory"
 }
 
+test_symlinked_config_root_keeps_other_config() {
+  local name="fm-lab-link-$$" real link dir
+  real="$TMP_ROOT/real-config"
+  link="$TMP_ROOT/$(printf 'y%.0s' $(seq 1 90))"
+  mkdir -p "$real/herdr/sessions" "$real/other"
+  printf 'x\n' > "$real/other/config.yaml"
+  ln -s "$real" "$link"
+  XDG_CONFIG_HOME="$link" FM_FAKE_HERDR_REAL_SESSION_DIR=1 run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" || fail "symlinked config provision failed"
+  dir=$(cat "$TRIPWIRES/$name.socket-dir")
+  [ -f "$dir/other/config.yaml" ] || fail "symlinked config root hid the caller's other configuration"
+  XDG_CONFIG_HOME="$link" run_with_fake "$ROOT/bin/fm-herdr-lab.sh" teardown "$name" || fail "symlinked config teardown failed"
+  pass "fm-herdr-lab: symlinked config root keeps other configuration reachable"
+}
+
 test_noisy_server_log_is_bounded() {
   local name="fm-lab-server-noisy-$$" size
   FM_FAKE_HERDR_SERVER_NOISE=300000 \
@@ -769,6 +783,7 @@ test_viewer_launcher_refuses_unsafe_arguments() {
 test_refuses_unsafe_names
 test_refuses_names_over_the_socket_path_limit
 test_long_config_relocates_and_cleans_up
+test_symlinked_config_root_keeps_other_config
 test_failed_server_start_reports_its_error_quickly
 test_noisy_server_log_is_bounded
 test_captured_provision_returns_promptly

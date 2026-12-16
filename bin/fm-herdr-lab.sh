@@ -158,7 +158,7 @@ fm_herdr_lab_short_prepare() { # <session>
     base=${entry##*/}
     [ ! -e "$dir/$base" ] && [ ! -L "$dir/$base" ] || continue
     ln -s "$entry" "$dir/$base" 2>/dev/null || true
-  done < <(find "${config%/herdr}" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  done < <(find -H "${config%/herdr}" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
 }
 
 fm_herdr_lab_short_cleanup() { # <session>
