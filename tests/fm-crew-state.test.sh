@@ -2769,6 +2769,88 @@ test_other_unclassified_harnesses_keep_unknown_done() {
   pass "other harnesses without an idle verdict keep their unknown reading"
 }
 
+# An AGY pane reads busy only from its `esc to cancel` marker, so an idle AGY
+# pane is agy-regex unknown and the no-run fallback used to stop there, leaving
+# a finished local-only AGY worker with no latched head for
+# bin/fm-merge-local.sh. Under config/done-head-latch it takes the Codex path:
+# a proven done reads done, latches its head, and lands.
+agy_local_only_case() {  # <name> <id> -> echoes case dir; project on main, worker on fm/<id>
+  local d
+  d=$(new_case "$1")
+  mkdir -p "$d/config" "$d/bin" "$d/data"
+  : > "$d/config/done-head-latch"
+  printf '#!/bin/sh\nexit 0\n' > "$d/bin/fm-guard.sh"
+  chmod +x "$d/bin/fm-guard.sh"
+  fm_git_worktree "$d/proj" "$d/wt" "fm/$2" >/dev/null
+  printf 'agy fix\n' > "$d/wt/agy-fix.txt"
+  git -C "$d/wt" add agy-fix.txt
+  git -C "$d/wt" commit -q -m 'agy fix'
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/$2.meta" "window=fm:fm-$2" "worktree=$d/wt" "project=$d/proj" \
+    "kind=ship" "mode=local-only" "branch=fm/$2" "harness=agy"
+  printf 'done [at=1790000000]: ready in branch fm/%s (%s)\n' "$2" "$(git -C "$d/wt" rev-parse HEAD)" \
+    > "$d/state/$2.status"
+  printf '%s\n' "$d"
+}
+
+test_agy_local_only_done_latches_head_and_lands() {
+  reset_fakes
+  local d sha base out rc=0
+  d=$(agy_local_only_case agy-done agydone)
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  base=$(git -C "$d/proj" rev-parse HEAD)
+  out=$(run_crew_state "$d" agydone)
+  assert_contains "$out" "state: done" "a proven AGY local-only done must read done"
+  assert_contains "$out" "source: status-log" "the AGY done verdict comes from the status log"
+  assert_contains "$out" "harness state unavailable (unknown agy-regex)" \
+    "the idle AGY pane must still be named unverified"
+  [ "$(grep '^local_done_head=' "$d/state/agydone.meta")" = "local_done_head=$sha" ] \
+    || fail "a proven AGY local-only done must latch its head: $(cat "$d/state/agydone.meta")"
+  out=$(FM_ROOT_OVERRIDE="$d" FM_HOME="$d" FM_STATE_OVERRIDE="$d/state" FM_CONFIG_OVERRIDE="$d/config" \
+    bash "$ROOT/bin/fm-merge-local.sh" agydone 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "the latched AGY head must land: $out"
+  [ "$(git -C "$d/proj" rev-parse HEAD)" = "$sha" ] \
+    || fail "landing must fast-forward main from $base to the latched head $sha"
+  [ "$(cat "$d/proj/agy-fix.txt")" = "agy fix" ] || fail "landing must update the project checkout"
+  pass "a proven AGY local-only done reads done, latches its head, and lands"
+}
+
+test_agy_unproven_done_latches_nothing() {
+  reset_fakes
+  local d out rc=0
+  d=$(agy_local_only_case agy-unproven agyunproven)
+  # The named head lives only on a detached worker copy: the branch the
+  # project shares is moved back, so the head is reachable nowhere it lands.
+  git -C "$d/wt" checkout -q --detach
+  git -C "$d/proj" branch -f fm/agyunproven main
+  out=$(run_crew_state "$d" agyunproven)
+  assert_contains "$out" "state: unknown" "an unproven AGY done must not read done"
+  assert_contains "$out" "source: pane" "an unproven AGY done keeps the pane source"
+  assert_contains "$out" "done claim refused: named head" "the AGY refusal reason is named"
+  ! grep -q '^local_done_head=' "$d/state/agyunproven.meta" \
+    || fail "an unproven AGY done must not latch a head"
+  out=$(FM_ROOT_OVERRIDE="$d" FM_HOME="$d" FM_STATE_OVERRIDE="$d/state" FM_CONFIG_OVERRIDE="$d/config" \
+    bash "$ROOT/bin/fm-merge-local.sh" agyunproven 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "an unlatched AGY lane must not land: $out"
+  assert_contains "$out" "missing or malformed local done head" "landing names the missing head"
+  pass "an unproven AGY done stays unknown, latches nothing, and does not land"
+}
+
+test_agy_busy_pane_reads_working_over_done() {
+  reset_fakes
+  local d out
+  d=$(agy_local_only_case agy-busy agybusy)
+  FM_FAKE_BUSY=1
+  FM_FAKE_BUSY_TEXT='Generating...  esc to cancel'
+  export FM_FAKE_BUSY_TEXT
+  out=$(run_crew_state "$d" agybusy)
+  assert_contains "$out" "state: working" "a busy AGY pane must read working over a stale done:"
+  assert_contains "$out" "harness busy (agy-regex)" "the working verdict names the AGY busy marker"
+  ! grep -q '^local_done_head=' "$d/state/agybusy.meta" \
+    || fail "a busy AGY pane must not latch a head"
+  pass "a busy AGY pane reads working and latches nothing"
+}
+
 # Fleet snapshot hands crew-state a captured meta copy outside state/. The
 # poll's merge marker stays in the live state dir, so a squash-merged PR whose
 # branch fleet sync pruned still reads done there.
@@ -7073,6 +7155,9 @@ test_codex_unfinished_records_no_head
 test_codex_unproven_done_stays_unknown
 test_codex_resumed_after_done_stays_unknown
 test_codex_unreadable_pane_still_reports_unreachable
+test_agy_local_only_done_latches_head_and_lands
+test_agy_unproven_done_latches_nothing
+test_agy_busy_pane_reads_working_over_done
 test_other_unclassified_harnesses_keep_unknown_done
 test_merged_pr_reads_done_under_captured_meta
 test_no_mistakes_prevalidation_done_stays_done

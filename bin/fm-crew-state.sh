@@ -212,9 +212,9 @@
 #      backend's pane busy state, then the resolved status declaration
 #      when its verb maps to a recognized run-state. Decision-only events such as
 #      `resolved` never become current state or detail. With config/done-head-latch
-#      set, a Codex pane, which is unverified by design, stays unknown except
-#      that a ship `done:` the named-head gate accepts reads done from the
-#      status log and latches a local-only head.
+#      set, a Codex or not-busy AGY pane, which cannot read idle by design, stays
+#      unknown except that a ship `done:` the named-head gate accepts reads done
+#      from the status log and latches a local-only head.
 #   5. Missing meta or torn-down worktree: report unknown · none. If no run is
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
 #      than trusting a stale status log. On tmux, herdr, and rex, which own a
@@ -226,7 +226,7 @@
 #      capture as gone. The fallback's own comment owns the per-verdict rules.
 #
 # Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch, which
-# runs only for a Codex pane when config/done-head-latch is set. Always
+# runs only for a Codex or AGY pane when config/done-head-latch is set. Always
 # exits 0 on a successful read regardless of state; exit 2 only on a usage
 # error (no id).
 set -u
@@ -1642,14 +1642,16 @@ if [ "$KIND" != secondmate ]; then
       # unknown pane verdict stops here, exactly as before.
       if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then
         # Codex is unclassified by design (bin/fm-busy-lib.sh's Codex
-        # negotiation), so its pane can never read idle. A ship done: needs no
-        # pane verdict: the named-head gate proves it on its own and latches a
-        # local-only head. Only a claim that gate proves reads done, naming the
-        # unverified pane; any other line keeps the unknown pane reading.
+        # negotiation), and AGY's rendered-tail fallback only ever proves busy
+        # (its absence is agy-regex unknown), so neither pane can read idle. A
+        # ship done: needs no pane verdict: the named-head gate proves it on
+        # its own and latches a local-only head. Only a claim that gate proves
+        # reads done, naming the unverified pane; any other line keeps the
+        # unknown pane reading. A busy AGY pane already read working above.
         # The pane cannot show a worker that resumed after done:, so the claim
         # is judged only while the worktree is clean and the done: line is
         # still the log's last line; otherwise nothing is gated or latched.
-        if [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
+        if { [ "$BUSY_VERDICT" = "unknown codex-unverified" ] || [ "$BUSY_VERDICT" = "unknown agy-regex" ]; } \
           && fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
           if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
             || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
