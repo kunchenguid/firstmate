@@ -507,7 +507,7 @@ root, lab, version = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 lab.mkdir()
 hooks = json.loads((root / '.codex/hooks.json').read_text())['hooks']
 primary = lab / 'primary'
-primary.mkdir()
+subprocess.run([str(root / 'bin/fm-lab-home.sh'), 'create', str(primary)], check=True, capture_output=True)
 tracked = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'], check=True,
                          capture_output=True).stdout.decode().split('\0')
 for name in filter(None, tracked):
@@ -517,10 +517,8 @@ for name in filter(None, tracked):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
 subprocess.run(['git', 'init', '-q', str(primary)], check=True)
-(primary / 'config').mkdir()
 (primary / 'config/codex-stop-park').touch()
 state = primary / 'state'
-state.mkdir()
 check = state / 'labwake.check.sh'
 check.write_text('#!/usr/bin/env bash\n[ -e "${0%/*}/lab-trigger" ] || exit 0\n'
                  'rm -f "${0%/*}/lab-trigger"\necho LAB_REAL_EVENT\n')
@@ -609,11 +607,11 @@ enabled=false
 # Firstmate variables enter the app-servers or their hooks. The watcher polls
 # every second, sweeps checks every two, and never heartbeats.
 env = {key: os.environ[key] for key in ['PATH', 'LANG', 'LC_ALL', 'DISABLE_AUTOUPDATER'] if key in os.environ}
-env.update({'HOME': str(fixture_home), 'CODEX_HOME': str(codex_data), 'SHELL': '/bin/sh', 'TMPDIR': str(lab),
+env.update({'HOME': str(fixture_home), 'FM_HOME': str(primary), 'CODEX_HOME': str(codex_data),
+            'SHELL': '/bin/sh', 'TMPDIR': str(lab),
             'OTEL_SDK_DISABLED': 'true', 'FM_POLL': '1', 'FM_SIGNAL_GRACE': '1', 'FM_CHECK_INTERVAL': '2',
             'FM_HEARTBEAT': '999999'})
-home_env = {**env, 'FM_HOME': str(primary)}
-subprocess.run([str(primary / 'bin/fm-check-register.sh'), 'labwake'], env=home_env, check=True, capture_output=True)
+subprocess.run([str(primary / 'bin/fm-check-register.sh'), 'labwake'], env=env, check=True, capture_output=True)
 
 class AppServer:
     def __init__(self, name):
@@ -692,7 +690,7 @@ def park():
 
 def registration():
     path = state / '.codex-park-session'
-    return path.read_text().split() if path.exists() else []
+    return path.read_text().splitlines()[:2] if path.exists() else []
 
 def lock():
     return (state / '.lock').read_text().strip()
@@ -778,16 +776,46 @@ try:
     wakes = [request for request in requests
              if any(part.startswith('Firstmate watcher wake:') and 'LAB_REAL_EVENT' in part for part in request['parts'])]
     assert len(wakes) == 1, ('the real wake did not reach the session exactly once', len(wakes))
+    message = next(part for part in wakes[0]['parts']
+                   if part.startswith('Firstmate watcher wake:') and 'LAB_REAL_EVENT' in part)
+    assert message.splitlines()[-1].startswith('Wake ID: '), 'the wake input is missing its delivery tag'
+    transcript = Path((state / '.codex-park-session').read_text().splitlines()[2])
+    entries = [json.loads(line) for line in transcript.read_text().splitlines()]
+    assert entries[0]['payload']['id'] == session, 'the receipt names a different thread'
+    receipts = [part for entry in entries if entry['type'] == 'response_item'
+                and entry['payload'].get('type') == 'message' and entry['payload'].get('role') == 'user'
+                for part in entry['payload']['content'] if part.get('type') == 'input_text' and part.get('text') == message]
+    assert len(receipts) == 1, ('expected one exact tagged user input in the registered transcript', receipts)
     assert not (state / '.codex-park-fallback').exists(), 'the real wake latched foreground fallback'
     print(f'ok - codex {version}: a session resumed in a replaced app-server re-registers its park, '
           f'receives a decision written while no watcher ran exactly once, '
           f'polls {quiet}s with no model call, and receives one real wake')
+
+    # Freeze only this private app-server. Its hook and queue CLI still run,
+    # but the thread cannot consume the next wake before the deadline.
+    os.kill(second.process.pid, signal.SIGSTOP)
+    try:
+        (state / 'lab-trigger').touch()
+        deadline = time.monotonic() + 75
+        while True:
+            receipt = json.loads((state / '.codex-park.json').read_text())
+            assert receipt['outcome'] != 'delivered', 'the suspended thread cannot consume a wake'
+            if receipt['outcome'] == 'delivery-failed' and (state / '.codex-park-fallback').exists():
+                break
+            assert time.monotonic() < deadline, ('missing delivery failure', receipt)
+            time.sleep(0.2)
+        assert receipt['reason'] == 'unconfirmed', ('the queued wake should time out awaiting input', receipt)
+        assert (state / '.codex-park-fallback').read_text().strip() == session
+        assert 'LAB_REAL_EVENT' in (state / '.wake-queue').read_text()
+        print(f"ok - codex {version}: suspended consumer left the wake pending ({receipt['reason']})")
+    finally:
+        os.kill(second.process.pid, signal.SIGCONT)
 except Exception as error:
     held = (state / '.lock').read_text().strip() if (state / '.lock').exists() else None
     raise SystemExit(f'not ok - codex {version}: resumed Stop park failed: {error!r} '
                      f'(registration={registration()}, lock={held})') from error
 finally:
-    subprocess.run([str(primary / 'bin/fm-check-unregister.sh'), 'labwake'], env=home_env, capture_output=True)
+    subprocess.run([str(primary / 'bin/fm-check-unregister.sh'), 'labwake'], env=env, capture_output=True)
     settle = time.monotonic() + 15
     while park() and time.monotonic() < settle:
         time.sleep(0.2)
