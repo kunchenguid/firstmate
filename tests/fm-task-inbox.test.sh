@@ -487,6 +487,10 @@ make_herdr_composer_stub() {  # <dir>
 set -u
 render() {
   local rule prompt='❯ '
+  if [ -n "$FM_FAKE_HERDR_SCREEN" ] && [ -s "$FM_FAKE_COMPOSER" ]; then
+    printf '%s\n' "$FM_FAKE_HERDR_SCREEN"
+    return
+  fi
   rule=$(printf '─%.0s' $(seq 40))
   printf '● transcript line\n%s\n' "$rule"
   [ "$FM_FAKE_HERDR_AGENT" != pi ] || prompt=
@@ -527,7 +531,7 @@ SH
 }
 
 test_herdr_ring_submits_its_own_truncated_doorbell() {
-  local dir state rec doorbell log composer rc sample scenario
+  local dir state rec doorbell log composer rc expected_rc sample scenario rule draft_rule transcript_screen screen=
   local prefix=': Firstmate instruction waiting: list' agent=claude lower_rule=1 drop_enter=
   dir="$TMP_ROOT/ring-herdr-narrow"
   state="$dir/state"
@@ -539,6 +543,7 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
   ring_herdr() {
     PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
       FM_FAKE_HERDR_AGENT="$agent" FM_FAKE_HERDR_LOWER_RULE="$lower_rule" FM_FAKE_DROP_ENTER="$drop_enter" \
+      FM_FAKE_HERDR_SCREEN="$screen" \
       inbox_lib "$state" fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1
   }
 
@@ -551,22 +556,37 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
       || fail "the Herdr doorbell should get one Enter without typing: $(cat "$log")"
   done
 
-  for scenario in unreadable missing-rule blank-draft quoted-draft pi-quote; do
-    agent=claude; lower_rule=1; sample=$prefix
+  rule=$(printf '─%.0s' $(seq 44))
+  transcript_screen=$(printf '%s\n' '● transcript line' '──────────' "$rule" "❯"$'\302\240'"$prefix" "$rule")
+  screen=$transcript_screen
+  : > "$log"; printf '%s' "$prefix" > "$composer"
+  ring_herdr || fail "an older transcript rule should not block the clipped Claude doorbell"
+  [ "$(sed '/^READ$/d' "$log")" = "ENTER"$'\n'"SUBMIT: $prefix" ] && [ ! -s "$composer" ] \
+    || fail "the clipped doorbell below the transcript rule should get one Enter without typing: $(cat "$log")"
+
+  for scenario in unreadable missing-rule blank-draft quoted-draft indented-rule pi-quote; do
+    agent=claude; lower_rule=1; sample=$prefix; screen=; expected_rc=1
     case "$scenario" in
       unreadable) agent= ;;
       missing-rule) lower_rule=0 ;;
       blank-draft) sample+=$'\n\ndo not send: half-written note' ;;
       quoted-draft) sample=$'do not send this\n──────────\n❯ '"$prefix" ;;
+      indented-rule)
+        draft_rule=$(printf '─%.0s' $(seq 40))
+        sample=$'first line of draft\n\n'"${draft_rule}────"$'\n'"$prefix"
+        screen=$(printf '%s\n' "$rule" $'❯\302\240first line of draft' '' \
+          "  $draft_rule" '  ────' "  $prefix" "$rule")
+        expected_rc=2
+        ;;
       pi-quote) agent=pi; sample="❯ $prefix" ;;
     esac
     : > "$log"; printf '%s' "$sample" > "$composer"
     rc=0; ring_herdr || rc=$?
-    [ "$rc" = 1 ] && [ -z "$(sed '/^READ$/d' "$log")" ] && [ "$(cat "$composer")" = "$sample" ] \
+    [ "$rc" = "$expected_rc" ] && [ -z "$(sed '/^READ$/d' "$log")" ] && [ "$(cat "$composer")" = "$sample" ] \
       || fail "the ring must leave $scenario untouched (rc=$rc): $(cat "$log")"
   done
 
-  agent=claude; lower_rule=1; drop_enter="$dir/dropped-enter"
+  agent=claude; lower_rule=1; screen=$transcript_screen; drop_enter="$dir/dropped-enter"
   : > "$log"; printf '%s' "$prefix" > "$composer"
   ring_herdr || fail "a lost Enter should trigger a confirmed retry"
   [ "$(sed -n '/^ENTER$/,$p' "$log")" = $'ENTER\nREAD\nENTER\n'"SUBMIT: $prefix" ] \

@@ -1059,7 +1059,6 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_PI_PAIR_VALID=0
   FM_COMPOSER_SCAN_PI_OPEN=-1
   FM_COMPOSER_SCAN_PI_CLOSE=-1
-  FM_COMPOSER_SCAN_PI_FIRST_SEPARATOR=-1
   FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=-1
   # The glyph PROOF of each envelope: the first row strictly inside it whose
   # content leads with an agent prompt glyph once its side borders are
@@ -1119,7 +1118,6 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
     # closes the preceding candidate and immediately opens the next, so an
     # earlier transcript rule can never outrank the live bottom composer pair.
     if _fm_composer_pi_separator_row "$trimmed"; then
-      [ "$FM_COMPOSER_SCAN_PI_FIRST_SEPARATOR" -ge 0 ] || FM_COMPOSER_SCAN_PI_FIRST_SEPARATOR=$row
       FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=$row
       if [ "$pi_open" -ge 0 ]; then
         FM_COMPOSER_SCAN_PI_PAIR_FOUND=1
@@ -2278,13 +2276,14 @@ EOF
 }
 
 fm_composer_selected_claude_input() {  # <plain-screen>
-  local open=$FM_COMPOSER_SCAN_PI_OPEN close=$FM_COMPOSER_SCAN_PI_CLOSE upper lower
+  local open=$FM_COMPOSER_SCAN_PI_OPEN close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR upper lower
   [ "$FM_COMPOSER_SELECTED_KIND" = bare ] \
-    && [ "$open" -ge 0 ] && [ "$open" -eq "$FM_COMPOSER_SCAN_PI_FIRST_SEPARATOR" ] \
+    && [ "$open" -ge 0 ] \
     && [ "$close" -gt "$FM_COMPOSER_SELECTED_LAST" ] \
     && [ "$FM_COMPOSER_SELECTED_FIRST" -eq "$((open + 1))" ] \
     && [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] || return 1
   upper=$(_fm_composer_screen_row "$open" "$1")
+  [[ $upper == ─* ]] || return 1
   lower=$(_fm_composer_screen_row "$close" "$1")
   fm_composer_normalize_trim_var upper
   fm_composer_normalize_trim_var lower
