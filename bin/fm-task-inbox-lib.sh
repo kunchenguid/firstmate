@@ -468,6 +468,7 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
 # Whether the composer holds the doorbell described by <line>.
 fm_task_inbox_composer_holds() (  # <backend> <target> <line> [expected-label]
   local cap held want input head identity
+  local blank_row=$'[^[:space:]][[:space:]]*\n[[:space:]]*\n[[:space:]]*[^[:space:]]'
   fm_backend_source "$1" || return 1
   cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
   fm_composer_extract_selected_content styled=0 "$cap" held || return 1
@@ -478,6 +479,7 @@ fm_task_inbox_composer_holds() (  # <backend> <target> <line> [expected-label]
   [ "$1" = herdr ] || return 1
   input=$(fm_composer_selected_claude_input "$cap") || return 1
   fm_composer_normalize_spaces_var input
+  [[ ! ${input#*❯} =~ $blank_row ]] || return 1
   input=$(printf '%s' "$input" | tr -d '[:space:]')
   input=${input#❯}
   head=${FM_TASK_INBOX_DOORBELL_HEAD//[[:space:]]/}

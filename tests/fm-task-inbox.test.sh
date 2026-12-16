@@ -564,12 +564,16 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
   [ "$(sed '/^READ$/d' "$log")" = "ENTER"$'\n'"SUBMIT: $prefix" ] && [ ! -s "$composer" ] \
     || fail "the clipped doorbell below the transcript rule should get one Enter without typing: $(cat "$log")"
 
-  for scenario in unreadable missing-rule blank-draft quoted-draft indented-rule pi-quote; do
+  for scenario in unreadable missing-rule blank-draft blank-prefix-draft quoted-draft indented-rule pi-quote; do
     agent=claude; lower_rule=1; sample=$prefix; screen=; expected_rc=1
     case "$scenario" in
       unreadable) agent= ;;
       missing-rule) lower_rule=0 ;;
       blank-draft) sample+=$'\n\ndo not send: half-written note' ;;
+      blank-prefix-draft)
+        sample+=$'\n\n"$FM_TASK_INBOX"/*.msg'
+        screen=$(printf '%s\n' "$rule" "❯"$'\302\240'"$prefix" '' "  ${sample##*$'\n'}" "$rule")
+        ;;
       quoted-draft) sample=$'do not send this\n──────────\n❯ '"$prefix" ;;
       indented-rule)
         draft_rule=$(printf '─%.0s' $(seq 40))
