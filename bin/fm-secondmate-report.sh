@@ -147,3 +147,8 @@ else
   printf -v line '%s [%s]: %s (via-helper%s)' "$VERB" "$token" "$NOTE" "$CHILD_MARKER"
 fi
 printf '%s\n' "$(status_stamp_line "$line")" >> "$DESTINATION"
+dest_state=${DESTINATION%/*}
+dest_cfg="${dest_state%/*}/config"
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
+fm_watcher_ring_doorbell "$dest_state" "$dest_cfg" >/dev/null 2>&1 || true

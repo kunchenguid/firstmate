@@ -103,6 +103,7 @@ The watcher applies the same skips as [Herdr's push path](herdr-backend.md#push-
 
 When a watched block's program exits or the block closes, the wait ends at once so the watcher's next poll reconciles that task immediately.
 That never wakes the supervisor by itself, because a routine cleanup closes blocks too.
+See [fast watcher wake](configuration.md#fast-watcher-wake-configwatch-fast-wake) for early rescans from completion edges.
 
 The push path only shortens latency, and polling stays the fallback.
 Supervision polls when the CLI or server is below API revision 5 or unreachable (the reader never starts a server), when the reader cannot start or ends before its deadline, and after the watcher's consecutive-reader-failure threshold is reached (three by default).
