@@ -4241,11 +4241,18 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
       rc=0
       break
     fi
+    if [ "${FM_WAIT_ALLOW_DOORBELL:-0}" = 1 ]; then
+      case "$status" in
+        idle|done)
+          if command -v scan_signals >/dev/null 2>&1 && [ -n "$(scan_signals)" ]; then
+            rc=3
+            break
+          fi
+          ;;
+      esac
+    fi
   done
-  if [ "$rc" -eq 0 ]; then
-    kill "$reader_pid" 2>/dev/null || true
-  fi
-  if [ "$rc" -eq 2 ]; then
+  if [ "$rc" -ne 1 ]; then
     kill "$reader_pid" 2>/dev/null || true
   fi
   # No actionable edge: distinguish a clean full-budget wait (reader exit 0 ->
@@ -4257,6 +4264,7 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
   rm -rf "$fifo_dir" 2>/dev/null || true
   [ "$rc" -eq 0 ] && return 0
   [ "$rc" -eq 2 ] && return 2
+  [ "$rc" -eq 3 ] && return 1
   [ "$reader_rc" -eq 0 ] && return 1
   return 2
 }

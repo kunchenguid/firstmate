@@ -42,12 +42,18 @@ fm_backend_hometag() {
     prefix="firstmate"
   fi
   root=$(cd "$FM_ROOT" 2>/dev/null && pwd -P) || root=$FM_ROOT
-  if command -v shasum >/dev/null 2>&1; then
-    hash=$(printf '%s' "$root" | shasum -a 256 | awk '{print substr($1,1,8)}')
-  elif command -v sha256sum >/dev/null 2>&1; then
-    hash=$(printf '%s' "$root" | sha256sum | awk '{print substr($1,1,8)}')
-  else
-    hash=$(printf '%s' "$root" | cksum | awk '{printf "%08x", $1}')
-  fi
+  hash=$(fm_backend_short_hash "$root")
   printf '%s-%s' "$prefix" "$hash"
+}
+
+# fm_backend_short_hash: eight lowercase hex digits identifying <text>; the
+# leading SHA-256 digits where a SHA-256 tool exists, else the cksum CRC.
+fm_backend_short_hash() {  # <text>
+  if command -v shasum >/dev/null 2>&1; then
+    printf '%s' "$1" | shasum -a 256 | awk '{print substr($1,1,8)}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$1" | sha256sum | awk '{print substr($1,1,8)}'
+  else
+    printf '%s' "$1" | cksum | awk '{printf "%08x", $1}'
+  fi
 }

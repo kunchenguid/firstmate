@@ -44,6 +44,19 @@ _fm_wake_require_session_lock() {
   . "$FM_WAKE_LIB_DIR/fm-session-lock-lib.sh"
 }
 
+# Ring the opt-in fast-wake doorbell after a durable wake row is committed.
+# Lazy-loaded so minimal recovery or remote fixtures that stage only wake-queue
+# primitives pay nothing and need no extra file when fast-wake is off.
+_fm_wake_ring_doorbell() {
+  local cfg=${CONFIG:-${FM_CONFIG_OVERRIDE:-${FM_HOME:+$FM_HOME/config}}}
+  if ! declare -F fm_watcher_ring_doorbell >/dev/null 2>&1; then
+    [ -f "$FM_WAKE_LIB_DIR/fm-watch-doorbell.sh" ] || return 0
+    # shellcheck source=bin/fm-watch-doorbell.sh
+    . "$FM_WAKE_LIB_DIR/fm-watch-doorbell.sh" || return 0
+  fi
+  fm_watcher_ring_doorbell "$STATE" "$cfg" || true
+}
+
 # `rm -f <path>...` that skips the exec when no path exists, for per-poll
 # clean-ups of markers that are normally absent. Same status as rm -f: 0 when
 # nothing exists, otherwise rm's own. A dangling symlink still counts as present.
@@ -573,6 +586,7 @@ fm_lock_clean_known_files() {
     "$lockdir/pid".tmp.* \
     "$lockdir/fm-home" \
     "$lockdir/pid-identity" \
+    "$lockdir/doorbell-identity" \
     "$lockdir/pid-start" \
     "$lockdir/role" \
     "$lockdir/watcher-path" \
@@ -2934,6 +2948,7 @@ fm_wake_append_locked() {
   else
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
     FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
+    _fm_wake_ring_doorbell
   fi
   return "$status"
 }
