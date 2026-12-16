@@ -1107,7 +1107,7 @@ test_housekeeping_preserves_unknown_stale_recheck() {
 test_t3_stale_watcher() {  # <thread-status> <absorb|surface|dead> [harness] [fresh] [turn]
   local session=$1 expected=$2 harness=${3:-codex} state fb hash out _
   local fresh=${4:-} turn=${5:-} busy_bound=3600 turn_at
-  local thread=mcp:6a0e1f2b-3c4d-4a5b-8c6d-0123456789ab key
+  local thread=mcp:6a0e1f2b-3c4d-4a5b-8c6d-0123456789ab key i
   # The watcher's per-window marker key turns `:` into `_` (window_key in bin/fm-classify-lib.sh).
   key=${thread//:/_}
   t3_case "watch-$session-$harness-$fresh-$turn" "$session"
@@ -1172,6 +1172,29 @@ SH
     # A stopped or failed session is a dead agent: the shared dead-record probe
     # reports it once instead of aging it on the wedge ladder.
     assert_contains "$(cat "$out")" 'agent dead' "a stopped or failed T3 session must be reported as a dead agent"
+    # The report was delivered. Stop this fixture the way the absorb branch
+    # does. A watcher that ignores that stop fails here, inside 10s, instead
+    # of holding the script. On that failure the recorded pid is cleared so
+    # the exit trap cannot wait on the same watcher with no bound.
+    kill "$WATCH_PID" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 100 ]; do
+      kill -0 "$WATCH_PID" 2>/dev/null || break
+      case "$(ps -p "$WATCH_PID" -o stat= 2>/dev/null || true)" in
+        Z*) break ;;
+      esac
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if kill -0 "$WATCH_PID" 2>/dev/null; then
+      case "$(ps -p "$WATCH_PID" -o stat= 2>/dev/null || true)" in
+        Z*) ;;
+        *)
+          WATCH_PID=
+          fail "the fixture watcher ignored the stop after the dead-agent report"
+          ;;
+      esac
+    fi
   else
     assert_contains "$(cat "$out")" 'demand-deep-inspection' "a T3 thread that is not running must still escalate"
   fi

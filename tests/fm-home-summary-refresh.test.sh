@@ -749,6 +749,25 @@ printf 'blocked [key=fixture-dependency]: waiting for the fixture dependency\n' 
   >> "$HOME_DIR/state/ledger-task.status"
 wait_for_ledger_generation "$NOW_TWO" \
   || fail "a status append did not refresh the ledger within the watcher cadence"
+# The ledger check passed. Stop this fixture the way the other watcher waits
+# in this file do, and bound that wait: a watcher that ignores the stop fails
+# here, inside 10s, instead of holding the script.
+kill "$WATCH_PID" >/dev/null 2>&1 || true
+i=0
+while [ "$i" -lt 100 ]; do
+  kill -0 "$WATCH_PID" 2>/dev/null || break
+  case "$(ps -p "$WATCH_PID" -o stat= 2>/dev/null || true)" in
+    Z*) break ;;
+  esac
+  sleep 0.1
+  i=$((i + 1))
+done
+if kill -0 "$WATCH_PID" 2>/dev/null; then
+  case "$(ps -p "$WATCH_PID" -o stat= 2>/dev/null || true)" in
+    Z*) ;;
+    *) fail "the fixture watcher ignored the stop after the ledger refresh" ;;
+  esac
+fi
 wait "$WATCH_PID" >/dev/null 2>&1 || true
 WATCH_PID=
 

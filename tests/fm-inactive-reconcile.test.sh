@@ -965,10 +965,28 @@ test_watcher_hook_and_idle_secondmate_exemption() {
   i=0
   while [ "$i" -lt 40 ]; do
     kill -0 "$pid" 2>/dev/null || break
-    [ "$(wake_count "$MAIN" 'inactive-outcome:')" = 1 ] && break
+    grep -Fq 'check: inactive-outcome' "$out" 2>/dev/null && break
     sleep 0.1
     i=$((i + 1))
   done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 100 ]; do
+      kill -0 "$pid" 2>/dev/null || break
+      case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in
+        Z*) break ;;
+      esac
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in
+        Z*) ;;
+        *) fail "the fixture watcher ignored the stop after the reconciliation poll" ;;
+      esac
+    fi
+  fi
   wait "$pid" 2>/dev/null || true
   grep -Fq 'check: inactive-outcome' "$out" || fail "watcher did not surface its reconciliation result"
 
