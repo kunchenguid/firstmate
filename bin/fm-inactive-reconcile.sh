@@ -479,8 +479,8 @@ trim_ready_url() { # <url>
   printf '%s\n' "$1" | sed -E 's/^[^[:alnum:]]+//; s/[^[:alnum:]]+$//'
 }
 
-# 0 when <note> is the GitHub-shaped no-mistakes ready report this relay replaces.
-# A ready note from another forge or an external review hand-off keeps its note.
+# 0 when <note> is a no-mistakes ready report whose ready URL, or whose
+# check-result note token, is GitHub-shaped.
 relay_note_is_github_ready() { # <note>
   local note=$1 url token
   local -a tokens
