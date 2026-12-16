@@ -1239,11 +1239,11 @@ assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidenc
   fi
 
   if [ "$fail_at" = 3 ]; then
-    (
-      # shellcheck source=tests/watch-triage-helpers.sh
-      . "$ROOT/tests/watch-triage-helpers.sh"
-      FM_HOME="$CASE_DIR" FM_CONFIG_OVERRIDE="$CONFIG" ack_stopped_cycle "$state"
-    ) >/dev/null || fail "could not acknowledge the first T3 exit"
+    bash -c '
+      ROOT=$1
+      . "$ROOT/tests/watch-triage-helpers.sh" &&
+        FM_HOME="$3" FM_CONFIG_OVERRIDE="$4" ack_stopped_cycle "$2"
+    ' _ "$ROOT" "$state" "$CASE_DIR" "$CONFIG" >/dev/null || fail "could not acknowledge the first T3 exit"
     t3_world "$(t3_thread_json "$thread" running false)" || fail "could not resume the same T3 thread"
     "${watch[@]}" > "$out" 2>&1 &
     WATCH_PID=$!

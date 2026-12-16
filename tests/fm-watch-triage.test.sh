@@ -3938,8 +3938,19 @@ working [at=2]: still parked' armed)
 }
 
 test_parked_gate_wake_skips_running_crewmate_owed_and_scout() {
-  local dir r
+  local dir r tmux_fixture
   dir=$(gate_wake_case gate-wake-running 'paused [at=1]: waiting on CI' armed)
+  tmux_fixture="$dir/fakebin/tmux"
+  # Exercise gate wakeups against a live, updating pane.
+  cat > "$tmux_fixture" <<'SH'
+#!/usr/bin/env bash
+case "${1-}" in
+  list-windows) printf 'fm-gate-task\n' ;;
+  capture-pane) printf 'render %s\n' "$$" ;;
+  display-message) printf 'opencode\n' ;;
+  *) exit 1 ;;
+esac
+SH
   r=$(gate_wake_round "$dir" 'state: working · source: run-step · ci running · run: 01RUNA')
   [ "$r" = quiet ] || fail "a running step woke as a parked gate: $(cat "$dir/watch.out")"
   r=$(gate_wake_round "$dir" 'state: parked · source: run-step · parked at review: 1 finding(s) · run: 01RUNA')
@@ -3947,6 +3958,7 @@ test_parked_gate_wake_skips_running_crewmate_owed_and_scout() {
   r=$(gate_wake_round "$dir" 'state: parked · source: run-step · parked at review: 1 finding(s) · ask-user: authority decision · run: 01RUNA')
   [ "$r" = quiet ] || fail "a human-owed gate with no findings checksum woke: $(cat "$dir/watch.out")"
   dir=$(gate_wake_case gate-wake-scout 'working [at=1]: investigating' armed scout)
+  cp "$tmux_fixture" "$dir/fakebin/tmux"
   r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
   [ "$r" = quiet ] || fail "a scout woke as a parked ship gate: $(cat "$dir/watch.out")"
   pass "a running step, a crewmate-owed gate, an unkeyable verdict and a scout do not wake"
