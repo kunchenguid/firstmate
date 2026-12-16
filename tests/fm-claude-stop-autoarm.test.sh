@@ -230,7 +230,6 @@ SH
 #!/usr/bin/env bash
 echo "$$" >> "$FM_HOME/state/arm-ran"
 while [ ! -e "$FM_HOME/state/arm-release" ]; do sleep 0.02; done
-printf 'pending:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
 touch "$FM_HOME/state/.last-watcher-beat"
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
 printf 'signal: %s/state/tfmut-116.turn-ended\n' "$FM_HOME"
@@ -1673,6 +1672,7 @@ test_orphaned_claim_from_dead_session_is_superseded_by_replacement() {
     sleep 0.02
   done
   lock_pid=$(sed -n 1p "$dir/state/.lock")
+  printf 'pending:downtime:fixture-generation\n' > "$dir/state/.watcher-down"
   : > "$dir/state/arm-release"
   wait "$RUN_AUTOARM_BG_PID"; status=$?
   out=$(cat "$dir/state/replacement-out")
@@ -1744,6 +1744,7 @@ test_resumed_same_id_session_supersedes_the_orphan() {
     sleep 0.02
   done
   lock_pid=$(sed -n 1p "$dir/state/.lock")
+  printf 'pending:downtime:fixture-generation\n' > "$dir/state/.watcher-down"
   : > "$dir/state/arm-release"
   wait "$RUN_AUTOARM_BG_PID"; status=$?
   out=$(cat "$dir/state/replacement-out")
@@ -1760,6 +1761,311 @@ test_resumed_same_id_session_supersedes_the_orphan() {
   [ "$lock_pid" != "$dead_lock_pid" ] || fail "fm-lock.sh recovery left the dead session's pid on lock line 1: $lock_pid"
   ! grep -q 'firstmate watcher wake' "$orphan_out" || fail "the superseded orphan still delivered a banner: $(cat "$orphan_out")"
   pass "auto-arm: a resumed session with the dead session's id still supersedes its orphaned claim"
+}
+
+# Claude Code's /restart replaces the session IN PLACE: the lock-holding process
+# re-execs under the same pid, start time, and conversation id, and on a repeat
+# restart under the same command line, so its pid-identity does not change.
+# The pre-restart image's async Stop hook survives as that pid's child, but the
+# new image never delivers its exit 2 (docs/verification/supervision.md). The
+# orphan still descends from the lock pid, so only the new image's SessionStart
+# takes the next generation itself, attaches to the same cycle, and delivers the
+# actionable close, while the orphan goes silent.
+test_restart_in_place_supersedes_the_pre_restart_claim() {
+  local dir image out orphan_pid image_pid identity_before identity_after i
+  dir=$(make_primary_dir "$TMP_ROOT/restart-in-place-orphan")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" gated-actionable
+  image="$dir/session-image.sh"
+  # One script for both images, so the re-exec keeps an identical command line.
+  cat > "$image" <<'SH'
+if [ "${FM_TEST_IMAGE:-}" != restarted ]; then
+  printf '%s\n' "$$" > "$FM_HOME/state/.lock"
+  printf '%s\n' '{"session_id":"sess-restart","hook_event_name":"Stop","stop_hook_active":false}' \
+    | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/orphan-out" 2>&1 &
+  printf '%s\n' "$!" > "$FM_HOME/state/orphan-hook-pid"
+  for _ in $(seq 1 250); do [ -e "$FM_HOME/state/arm-ran" ] && break; sleep 0.02; done
+  [ -s "$FM_HOME/state/arm-ran" ] || exit 90
+  . "$FM_HOME/bin/fm-wake-lib.sh"
+  fm_autoarm_claim_open "$FM_HOME/state" 300 sess-restart || exit 91
+  [ "$FM_AUTOARM_OWNER" = "$(cat "$FM_HOME/state/orphan-hook-pid")" ] || exit 92
+  export FM_TEST_ORIGINAL_GEN=$FM_AUTOARM_GEN
+  fm_pid_identity "$$" > "$FM_HOME/state/identity-before"
+  export FM_TEST_IMAGE=restarted
+  exec "$FAKE_CLAUDE" "$0"
+fi
+. "$FM_HOME/bin/fm-wake-lib.sh"
+fm_pid_identity "$$" > "$FM_HOME/state/identity-after"
+printf '%s\n' '{"session_id":"sess-restart","hook_event_name":"SessionStart","source":"resume"}' \
+  | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start > "$FM_HOME/state/replacement-out" 2>&1 &
+resume_pid=$!
+for _ in $(seq 1 250); do
+  kill -0 "$resume_pid" 2>/dev/null || break
+  [ "$(wc -l < "$FM_HOME/state/arm-ran")" -ge 2 ] && break
+  sleep 0.02
+done
+[ "$(wc -l < "$FM_HOME/state/arm-ran")" -ge 2 ] || exit 93
+fm_autoarm_claim_open "$FM_HOME/state" 300 sess-restart || exit 94
+[ "$FM_AUTOARM_OWNER" = "$resume_pid" ] || exit 95
+[ "$FM_AUTOARM_GEN" -gt "$FM_TEST_ORIGINAL_GEN" ] || exit 96
+printf 'pending:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
+: > "$FM_HOME/state/arm-release"
+wait "$resume_pid"
+printf '%s\n' "$?" > "$FM_HOME/state/replacement-rc"
+for _ in $(seq 1 250); do [ -e "$FM_HOME/state/orphan-done" ] && break; sleep 0.02; done
+SH
+  FM_HOME="$dir" "$FAKE_CLAUDE" "$image" &
+  image_pid=$!
+  for i in $(seq 1 500); do
+    [ -e "$dir/state/replacement-rc" ] && break
+    kill -0 "$image_pid" 2>/dev/null || break
+    sleep 0.02
+  done
+  orphan_pid=$(cat "$dir/state/orphan-hook-pid" 2>/dev/null || true)
+  if [ ! -e "$dir/state/replacement-rc" ]; then
+    kill "$orphan_pid" "$image_pid" 2>/dev/null || true
+    fail "restart setup did not prove an original open claim and its live replacement"
+  fi
+  for i in $(seq 1 250); do kill -0 "$orphan_pid" 2>/dev/null || break; sleep 0.02; done
+  kill -0 "$orphan_pid" 2>/dev/null && { kill "$orphan_pid" 2>/dev/null; fail "the pre-restart hook never finished after its cycle closed"; }
+  : > "$dir/state/orphan-done"
+  wait "$image_pid" 2>/dev/null || true
+
+  identity_before=$(cat "$dir/state/identity-before" 2>/dev/null || true)
+  identity_after=$(cat "$dir/state/identity-after" 2>/dev/null || true)
+  [ -n "$identity_before" ] || fail "the pre-restart image recorded no pid identity"
+  [ "$identity_before" = "$identity_after" ] \
+    || fail "the in-place re-exec changed the lock holder's pid identity, so this case no longer reproduces a repeat /restart"
+  out=$(cat "$dir/state/replacement-out")
+  expect_code 2 "$(cat "$dir/state/replacement-rc")" "the restarted image's resume SessionStart must supersede the pre-restart claim and rewake, not defer to it: $out"
+  assert_contains "$out" "firstmate watcher wake" "the restarted image's rewake must carry the wake banner"
+  assert_contains "$out" "signal: $dir/state/tfmut-116.turn-ended" "the restarted image's rewake must carry the cycle's reason line"
+  [ "$(epoch_outcome "$dir")" = rewake ] || fail "the ledger must record the restarted image's rewake, got: $(cat "$dir/state/.claude-autoarm-epoch")"
+  [ "$(epoch_field "$dir" owner_pid)" != "$orphan_pid" ] || fail "the pre-restart hook still owns the ledger"
+  ! grep -q 'firstmate watcher wake' "$dir/state/orphan-out" || fail "the superseded pre-restart hook still delivered a banner: $(cat "$dir/state/orphan-out")"
+  pass "auto-arm: after an in-place /restart resume SessionStart delivers the idle wake without a Stop"
+}
+
+test_resume_waits_for_a_contended_ledger() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/resume-contended-ledger")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    . "$FM_HOME/bin/fm-wake-lib.sh"
+    fm_autoarm_mark_session_open "$FM_HOME/state" || exit 90
+    old_mark=$(fm_autoarm_session_open_mark "$FM_HOME/state")
+    fm_lock_try_acquire "$FM_HOME/state/.claude-autoarm.lock" || exit 91
+    printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start > "$FM_HOME/state/resume-out" 2>&1 &
+    resume=$!
+    sleep 0.3
+    [ "$old_mark" = "$(fm_autoarm_session_open_mark "$FM_HOME/state")" ] || exit 92
+    kill -0 "$resume" || exit 93
+    fm_lock_release "$FM_HOME/state/.claude-autoarm.lock"
+    wait "$resume"
+    [ "$?" -eq 2 ] || exit 94
+    grep -q "firstmate watcher wake" "$FM_HOME/state/resume-out" || exit 95
+  ' 2>&1); status=$?
+  expect_code 0 "$status" "resume must serialize its mark and takeover with the ledger holder: $out"
+  pass "auto-arm: resume waits for the ledger mutex before publishing its mark and delivering"
+}
+
+test_routine_turn_end_does_not_wait_for_the_ledger() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/routine-claim-contention")
+  : > "$dir/state/task.meta"
+  out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    . "$FM_HOME/bin/fm-wake-lib.sh"
+    for event in Stop StopFailure; do
+      fm_lock_try_acquire "$FM_HOME/state/.claude-autoarm.lock" || exit 90
+      (
+        printf "{\"hook_event_name\":\"%s\"}\n" "$event" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
+        printf "%s\n" "$?" > "$FM_HOME/state/$event.rc"
+      ) &
+      child=$!
+      for _ in $(seq 1 100); do [ -s "$FM_HOME/state/$event.rc" ] && break; sleep 0.02; done
+      [ -s "$FM_HOME/state/$event.rc" ] || exit 91
+      [ "$(cat "$FM_HOME/state/$event.rc")" = 0 ] || exit 92
+      fm_lock_release "$FM_HOME/state/.claude-autoarm.lock"
+      wait "$child" || exit 93
+    done
+    [ ! -e "$FM_HOME/state/.claude-autoarm-epoch" ] || exit 94
+  ' 2>&1); status=$?
+  expect_code 0 "$status" "routine Stop and StopFailure must exit while the bare ledger mutex remains held: $out"
+  pass "auto-arm: routine turn ends try the ledger once while resume retains its bounded wait"
+}
+
+test_resume_restarts_only_an_unacknowledged_queued_close() {
+  local dir mode out status expected
+  for mode in clean marker-only pending announced acked handling routine; do
+    dir=$(make_primary_dir "$TMP_ROOT/restart-selection-$mode")
+    : > "$dir/state/task.meta"
+    write_arm_fixture "$dir" actionable
+    mv "$dir/bin/fm-watch-arm.sh" "$dir/bin/fixture-arm.sh"
+    cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+if [ -z "${FM_WATCH_PREDECESSOR_ARM_PID:-}" ]; then
+  printf '%s\n' "$*" > "$FM_HOME/state/arm-arguments"
+fi
+exec "$FM_HOME/bin/fixture-arm.sh" "$@"
+SH
+    chmod +x "$dir/bin/fm-watch-arm.sh"
+    case "$mode" in
+      pending|announced|acked|handling|routine)
+        FM_HOME="$dir" bash -c '. "$1"; fm_wake_append check fixture "check: fixture"' _ "$ROOT/bin/fm-wake-lib.sh" || fail "could not queue recovery fixture"
+        ;;
+    esac
+    case "$mode" in
+      marker-only|pending|routine) printf 'pending:downtime:previous-image\n' > "$dir/state/.watcher-down" ;;
+      announced) printf 'announced:downtime:previous-image\n' > "$dir/state/.watcher-down" ;;
+      acked) printf 'acked:downtime:previous-image\n' > "$dir/state/.watcher-down" ;;
+      handling) printf 'pending:handling:previous-image\n' > "$dir/state/.watcher-down" ;;
+    esac
+    out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+      if [ "$1" = routine ]; then
+        "$FM_HOME/bin/fm-claude-stop-autoarm.sh" </dev/null
+      else
+        "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null
+      fi
+    ' _ "$mode" 2>&1); status=$?
+    expect_code 2 "$status" "the $mode fixture must reach the arm and deliver its actionable close: $out"
+    expected=
+    case "$mode" in pending|announced) expected=--restart ;; esac
+    [ -f "$dir/state/arm-arguments" ] || fail "$mode did not invoke the arm"
+    [ "$(cat "$dir/state/arm-arguments")" = "$expected" ] || fail "$mode selected the wrong arm mode"
+  done
+  pass "auto-arm: only resume with a queued unacknowledged downtime close restarts the watcher"
+}
+
+test_resume_delivers_retired_when_result() {
+  local dir mode retirement entry out status queued
+  for mode in plain host; do
+    for retirement in before during; do
+      dir=$(make_primary_dir "$TMP_ROOT/resume-retired-when-$mode-$retirement")
+      mkdir -p "$dir/state/procevent"
+      : > "$dir/state/procevent/when-fixture.source"
+      FM_HOME="$dir" bash -c '. "$1"; fm_wake_append check procevent:when-fixture:1 "check: when fixture fired"' _ "$ROOT/bin/fm-wake-lib.sh" \
+        || fail "could not queue the terminal when result"
+      queued=$(cat "$dir/state/.wake-queue")
+      entry=fm-watch-arm.sh
+      if [ "$mode" = host ]; then
+        rm -f "$dir/config/supervision-host-off"
+        entry=fm-supervision-host.sh
+      fi
+      cat > "$dir/bin/$entry" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${FM_WATCH_PREDECESSOR_ARM_PID:-}" ]; then
+  printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+  exit 0
+fi
+rm -f "$FM_HOME/state/procevent/when-fixture.source"
+printf 'pending:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
+awk -F '\t' '{ print $5 }' "$FM_HOME/state/.wake-queue"
+SH
+      chmod +x "$dir/bin/$entry"
+      if [ "$retirement" = before ]; then
+        rm -f "$dir/state/procevent/when-fixture.source"
+        out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+        expect_code 0 "$status" "ordinary Stop must retain its idle-home behavior: $out"
+        [ ! -e "$dir/state/.claude-autoarm-epoch" ] || fail "ordinary Stop claimed an idle home"
+      fi
+      out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+        printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+        "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null
+      ' 2>&1); status=$?
+      expect_code 2 "$status" "$mode resume must deliver a queued when result retired $retirement arming: $out"
+      assert_contains "$out" "check: when fixture fired" "resume must deliver the terminal result"
+      [ "$(epoch_outcome "$dir")" = rewake ] || fail "resume did not commit its rewake"
+      [ "$queued" = "$(cat "$dir/state/.wake-queue")" ] || fail "resume consumed the result before handling"
+      FM_HOME="$dir" bash -c '. "$1"; fm_supervision_needed "$FM_HOME/state"' _ "$ROOT/bin/fm-supervision-lib.sh" \
+        && fail "the retired source must leave no monitoring demand"
+    done
+  done
+  pass "auto-arm: resume delivers retired when results through plain and host paths without monitoring demand"
+}
+
+test_replaced_mark_invalidates_every_owned_operation() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/replaced-mark-operations")
+  out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    . "$FM_HOME/bin/fm-wake-lib.sh"
+    fm_autoarm_mark_session_open "$FM_HOME/state" || exit 90
+    old_mark=$(fm_autoarm_session_open_mark "$FM_HOME/state")
+    fm_autoarm_claim_next "$FM_HOME/state" || exit 91
+    gen=$FM_AUTOARM_MY_GEN
+    touch "$FM_HOME/state/.last-watcher-beat"
+    printf "pending:downtime:fixture-epoch\n" > "$FM_HOME/state/.watcher-down"
+    fm_autoarm_write_owned "$FM_HOME/state" "$gen" rewake "" "$$" fixture-epoch || exit 92
+    fm_autoarm_ledger_read "$FM_HOME/state" || exit 93
+    [ "$FM_AUTOARM_SESSION_OPEN" = "$old_mark" ] || exit 94
+    fm_autoarm_midturn_healthy "$FM_HOME/state" || exit 95
+    "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null || exit 96
+    [ "$old_mark" != "$(fm_autoarm_session_open_mark "$FM_HOME/state")" ] || exit 97
+    fm_autoarm_midturn_healthy "$FM_HOME/state" && exit 98
+    fm_autoarm_still_owner "$FM_HOME/state" "$gen" && exit 99
+    fm_autoarm_write_owned "$FM_HOME/state" "$gen" failed
+    [ "$?" -eq 2 ] || exit 100
+    : > "$FM_HOME/state/.claude-autoarm-failure-notified"
+    fm_autoarm_reset_owned "$FM_HOME/state" "$gen"
+    [ "$?" -eq 2 ] || exit 101
+    [ -e "$FM_HOME/state/.claude-autoarm-failure-notified" ] || exit 102
+  ' 2>&1); status=$?
+  expect_code 0 "$status" "a replaced mark must invalidate writes, resets, ownership, and midturn health: $out"
+  pass "auto-arm: terminal writes retain the mark and replaced owners cannot mutate or claim health"
+}
+
+test_resume_registration_marks_only_eligible_claude() {
+  local dir cmd mode out status
+  dir=$(make_primary_dir "$TMP_ROOT/resume-registration")
+  cmd=$(jq -r '.hooks.SessionStart[] | select(.matcher == "resume") | .hooks[] | select(.asyncRewake == true and .timeout == 28800) | .command' "$ROOT/.claude/settings.json")
+  [ -n "$cmd" ] || fail "resume must have a SessionStart registration"
+  mkdir -p "$dir/no-jq"
+  printf '#!/usr/bin/env bash\nexit 127\n' > "$dir/no-jq/jq"
+  chmod +x "$dir/no-jq/jq"
+  for mode in native no-jq; do
+    rm -f "$dir/state/.claude-autoarm-session-open"
+    out=$(FM_HOME="$dir" CLAUDE_PROJECT_DIR="$dir" "$FAKE_CLAUDE" -c '
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+      if [ "$2" = no-jq ]; then export PATH="$FM_HOME/no-jq:$PATH"; fi
+      printf "%s\n" "{}" | GROK_HOOK_EVENT=session_start bash -c "$1"
+      [ ! -e "$FM_HOME/state/.claude-autoarm-session-open" ] || exit 90
+      printf "%s\n" "{}" | bash -c "$1"
+    ' _ "$cmd" "$mode" 2>&1); status=$?
+    expect_code 0 "$status" "the resume registration must remain bounded and exclude Grok ($mode): $out"
+    [ -s "$dir/state/.claude-autoarm-session-open" ] || fail "Claude resume did not write the mark ($mode)"
+    [ -z "$out" ] || fail "the resume registration must stay silent: $out"
+    [ ! -e "$dir/state/.claude-autoarm-epoch" ] || fail "resume claimed a Stop generation"
+  done
+  pass "auto-arm: resume registration marks Claude with or without jq and excludes Grok"
+}
+
+test_delayed_pre_restart_claim_cannot_adopt_new_mark() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/delayed-restart-claim")
+  out=$(FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    . "$FM_HOME/bin/fm-wake-lib.sh"
+    "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null || exit 90
+    old_mark=$(fm_autoarm_session_open_mark "$FM_HOME/state")
+    "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null || exit 91
+    new_mark=$(fm_autoarm_session_open_mark "$FM_HOME/state")
+    [ "$old_mark" != "$new_mark" ] || exit 92
+    fm_autoarm_claim_next "$FM_HOME/state" 300 sess-restart "$old_mark"
+    [ "$?" -eq 1 ] || exit 93
+    [ ! -e "$FM_HOME/state/.claude-autoarm-epoch" ] || exit 94
+    fm_autoarm_claim_next "$FM_HOME/state" 300 sess-restart "$new_mark" || exit 95
+    fm_autoarm_claim_open "$FM_HOME/state" 300 sess-restart || exit 96
+    fm_autoarm_claim_next "$FM_HOME/state" 300 sess-restart "$old_mark"
+    [ "$?" -eq 1 ] || exit 98
+    fm_autoarm_ledger_read "$FM_HOME/state" || exit 99
+    [ "$FM_AUTOARM_GEN" = 1 ] && [ "$FM_AUTOARM_SESSION_OPEN" = "$new_mark" ]
+  ' 2>&1); status=$?
+  expect_code 0 "$status" "a delayed pre-restart claimant must neither adopt nor replace the new image claim: $out"
+  pass "auto-arm: delayed pre-restart claim cannot adopt the replacement mark"
 }
 
 # A background session whose bridge is recycled mid-cycle loses the contiguous
@@ -2483,6 +2789,14 @@ test_open_generation_claim_defers_without_any_lock
 test_stuck_generation_claim_is_superseded_and_rearms
 test_orphaned_claim_from_dead_session_is_superseded_by_replacement
 test_resumed_same_id_session_supersedes_the_orphan
+test_restart_in_place_supersedes_the_pre_restart_claim
+test_resume_waits_for_a_contended_ledger
+test_routine_turn_end_does_not_wait_for_the_ledger
+test_resume_restarts_only_an_unacknowledged_queued_close
+test_resume_delivers_retired_when_result
+test_replaced_mark_invalidates_every_owned_operation
+test_resume_registration_marks_only_eligible_claude
+test_delayed_pre_restart_claim_cannot_adopt_new_mark
 test_claim_without_numeric_session_lock_is_not_open
 test_recycled_bridge_claim_stays_open_on_session_id_match
 test_identityless_ledger_never_defers

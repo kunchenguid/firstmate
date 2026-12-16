@@ -28,7 +28,7 @@ Codex and Grok keep their own protocols; see [Manual recovery and other harnesse
 | omp | `.omp/extensions/fm-primary-omp-watch.ts` |
 | OpenCode | `.opencode/plugins/fm-primary-watch-arm.js` |
 | Cursor | `.cursor/hooks.json` `stop` hook (`bin/fm-turnend-guard-cursor.sh`) |
-| Claude | `.claude/settings.json` Stop/StopFailure `asyncRewake` hook (`bin/fm-claude-stop-autoarm.sh`) |
+| Claude | [Claude watcher auto-arm](#claude-stop-hook) |
 
 On a non-Pi primary, a home that runs the supervision host also changes what the owner runs; see [Supervision host](#supervision-host).
 
@@ -86,12 +86,16 @@ It re-arms by parking that awaited hook on `bin/fm-watch-arm.sh` and returning a
 
 ### Claude Stop hook
 
-Claude's `.claude/settings.json` Stop/StopFailure `asyncRewake` hook (`bin/fm-claude-stop-autoarm.sh`) owns routine tokenless re-arm.
+Claude's `.claude/settings.json` `asyncRewake` hook (`bin/fm-claude-stop-autoarm.sh`) owns routine tokenless re-arm.
 Do not run the hook as a manual arm from a tool turn: a short-lived tool process cannot own its park; its header and help own the invocation contract.
-The hook fires on every Stop and StopFailure, covering API-error turn ends that skip Stop entirely, except when `FM_TASK_ID` marks the pane a task worker.
-On either event, an eligible primary with supervision need admits one home-scoped owner, which foregrounds `bin/fm-watch-arm.sh` inside the hook-owned process tree.
-If a session exits mid-cycle and leaves an orphaned auto-arm hook, the replacement session's first eligible Stop or StopFailure supersedes its claim, attaches to the running watcher through `bin/fm-watch-arm.sh`, and delivers the cycle's close.
-[`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition.
+The hook fires on every Stop and StopFailure and on resume SessionStart, covering API-error turn ends and session replacement, except when `FM_TASK_ID` marks the pane a task worker.
+On each event, an eligible primary with supervision need admits one home-scoped owner, which foregrounds `bin/fm-watch-arm.sh` inside the hook-owned process tree.
+If `/restart` re-execs the session in place, the replacement image's async resume SessionStart supersedes the orphaned claim and delivers an actionable close while the session is idle.
+The first eligible Stop or StopFailure remains the backstop for an orphaned claim after session replacement.
+The default supervision host replaces the previous host and starts a fresh cycle against the durable wake queue.
+Plain-arm resume selects watcher restart recovery when the wake queue is nonempty and the recovery marker is pending or announced downtime; otherwise it can attach to the existing watcher.
+Ordinary Stop arms can attach to a running watcher through `bin/fm-watch-arm.sh`.
+[`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition and session-open mark, including the accepted setup-race residual.
 While supervision is still needed, or the [supervision host](supervision-host.md#captain-outcomes) hands back captain outcomes, and away mode remains inactive, an actionable close wakes the idle session through exit 2.
 StopFailure-driven continuations are paced rather than dropped during persistent API errors; after waiting, the hook stands down silently if away mode appeared or neither supervision nor such a hand-back still needs main.
 The script header owns the storm-bound mechanics, [configuration](configuration.md#environment-variables) lists the cooldown override, and [StopFailure verification](verification/supervision.md#stopfailure-auto-arm) records the Herdr-hosted evidence and deterministic regression entry point.
@@ -554,7 +558,8 @@ It checks that a newly appended keyed decision is classified without rereading e
 - Stale and live session owners.
 - Unchanged AFK and need boundaries.
 - Single-flight.
-- Supersession of a dead session's orphaned claim by the replacement session's first Stop, including a resumed session that carries the dead one's conversation id, and a claim with no readable session lock.
+- Supersession of a dead session's orphaned claim by the replacement session's first Stop, including a resumed session that carries the dead one's conversation id and a claim with no readable session lock.
+- Idle delivery by resume SessionStart after an in-place `/restart` that keeps the same pid and pid-identity, without another Stop firing.
 - A recycled background bridge keeping its live claim on the trusted session id pinned to the lock holder's recorded session-lock identity.
 - The Windows/Git Bash session-lock readers for the supervision-host key, claim read-back, and mid-turn health, plus untagged-value parity with the numeric helpers, in `tests/fm-session-lock-windows-consumers.test.sh`.
 - The ps-free identity route and its fail-closed refusals when the `ps` binary cannot execute, in `tests/fm-session-lock-ps-denied.test.sh`.
@@ -575,6 +580,8 @@ It also covers generation-claim single-flight, stuck-claim and earlier-session s
 2. Receives session start through the tracked SessionStart hook.
 3. Completes two tokenless cycles.
 4. Checks the competing-live-owner negative control.
+
+`FM_CLAUDE_RESTART_LIVE_E2E=1 tests/fm-claude-restart-autoarm-live-e2e.test.sh` drives the interactive Claude TUI through an in-place `/restart` while a cycle is open, and proves that the idle restarted session still receives the cycle's actionable close ([verification](verification/supervision.md#claude-restart-in-place)).
 
 `tests/fm-turnend-guard.test.sh` covers the cooperative `--claude` guard, including:
 

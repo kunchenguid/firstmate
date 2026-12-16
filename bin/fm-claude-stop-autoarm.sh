@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Claude Stop/StopFailure-owned watcher auto-arm (asyncRewake hook).
+# Claude watcher auto-arm (asyncRewake hook).
 #
-# Registered in tracked .claude/settings.json as a Stop command hook AND as a
-# StopFailure command hook, each with "asyncRewake": true and an explicit
+# Registered in tracked .claude/settings.json as Stop, StopFailure, and resume
+# SessionStart command hooks, each with "asyncRewake": true and an explicit
 # multi-hour timeout. Claude Code fires it in the background on EVERY Stop of
 # a Claude primary session, and on EVERY StopFailure (the API-error turn end
 # that skips the entire Stop phase), with no deduplication across firings. The
@@ -126,6 +126,12 @@
 #     delayed, never dropped, because after an error end it is the only thing
 #     that guarantees another hook firing; a newer generation that supersedes
 #     the waiting claim owns continuity instead.
+#   - Session replacement: the resume SessionStart asyncRewake firing writes
+#     a session-open mark (fm_autoarm_mark_session_open) while owning the lock,
+#     then takes over through the same admission and arm path as Stop. Its
+#     exit 2 delivers the close to the idle replacement image; the first Stop
+#     remains a backstop. A pre-restart hook still in setup can read the new
+#     mark before capturing its firing snapshot; that bounded race is accepted.
 #
 # The epoch ledger state/.claude-autoarm-epoch records the latest claim
 # generation and outcome, and binds rewake outcomes to the session-lock pid and
@@ -139,29 +145,33 @@
 #
 # In hook mode it never blocks the Stop decision itself or prints to stdout:
 # exit 0 is silent, and exit 2 carries the rewake banner on stderr.
-# On any uncertainty such as unresolvable ancestry, malformed lock state, or
-# lock contention, it exits 0 and leaves continuity to the synchronous guard and
-# the model.
+# On unresolvable ancestry, malformed lock state, or unsuccessful mutex
+# acquisition, it exits 0 and leaves continuity to the synchronous guard and
+# the model. fm_autoarm_claim_next owns the resume-only bounded claim wait.
 #
-# The Stop hook passes no arguments, so any argument means a manual run: -h or
-# --help prints usage and an unknown argument is refused, both before anything
+# Stop passes no arguments; resume SessionStart passes --session-start. The -h
+# or --help argument prints usage and an unknown argument is refused before anything
 # is sourced, read, or armed. A park started from a model's tool call would be
 # owned by that short-lived process and leave supervision down once it exits.
 set -u
 
 usage() {
   cat <<'EOF'
-Usage: fm-claude-stop-autoarm.sh
+Usage: fm-claude-stop-autoarm.sh [--session-start]
 
-Claude Stop and StopFailure hook registered in .claude/settings.json; not
-for manual use. It reads the hook payload on stdin and, in a primary home
-that needs supervision, arms the watcher or supervision host for this
-session. Exit 0 is silent; exit 2 carries a rewake banner on stderr.
+Claude Stop, StopFailure, and SessionStart hook registered in
+.claude/settings.json; not for manual use. It reads the hook payload on
+stdin. Stop, StopFailure, and resume SessionStart arm the watcher or
+supervision host in a primary home that needs supervision. SessionStart
+first records a session-open mark to supersede the replaced image's claim.
+Exit 0 is silent; exit 2 carries a rewake banner on stderr.
 EOF
 }
 
+SESSION_START=0
 if [ "$#" -gt 0 ]; then
   case "$1" in
+    --session-start) [ "$#" -eq 1 ] || exit 2; SESSION_START=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -222,6 +232,7 @@ GRACE=${FM_GUARD_GRACE:-$(fm_poll_derived_grace)}
 # is inspected before anything else runs. The hook event name distinguishes a
 # StopFailure firing (the API-error turn end) from an ordinary Stop; an absent
 # or unreadable name behaves as Stop everywhere below.
+HOOK_SESSION_OPEN=$(fm_autoarm_session_open_mark "$STATE")
 PAYLOAD=$(cat 2>/dev/null || true)
 HOOK_EVENT_NAME=$(printf '%s' "$PAYLOAD" | jq -r '.hook_event_name // empty' 2>/dev/null || true)
 
@@ -250,6 +261,13 @@ fi
 # --- scope: genuine primary checkout only -----------------------------------
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
+# --- session open: mark a possibly replaced process image (header) ------------
+if [ "${SESSION_START:-0}" = 1 ]; then
+  fm_session_lock_owned_by_self "$STATE" || exit 0
+  fm_autoarm_mark_session_open "$STATE" || exit 0
+  HOOK_SESSION_OPEN=$(fm_autoarm_session_open_mark "$STATE")
+fi
+
 # --- identity: only the lock-owning session's hooks may arm ------------------
 # A prior session may have died after leaving its harness identity in .lock.
 # Use the shared fm_session_lock_pid_blocks_reclaim verdict to recognize only
@@ -274,15 +292,16 @@ fi
 need_supervision() {
   fm_supervision_needed "$STATE" "$GRACE"
 }
-need_supervision || exit 0
 
 # After the arm: main is needed while supervision is, or when the host handed
 # back captain outcomes (header "Supervision host").
 need_main() {
   need_supervision && return 0
+  [ "$SESSION_START" -eq 1 ] && [ -s "$STATE/.wake-queue" ] && return 0
   [ "${HOST_MODE:-0}" -eq 1 ] && [ -n "${OUT:-}" ] \
     && grep -q '^supervision-host: branch-outcome:' "$OUT" 2>/dev/null
 }
+need_main || exit 0
 
 # --- stale session-lock recovery ---------------------------------------------
 # Delegate the claim to fm-lock.sh so its live-owner refusal and write semantics
@@ -321,14 +340,14 @@ case "$HOOK_SESSION" in
   *[!A-Za-z0-9._-]*) HOOK_SESSION= ;;
 esac
 fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" && exit 0
-fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION"
+fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN" "$SESSION_START"
 CLAIM_RC=$?
 if [ "$CLAIM_RC" -ne 0 ]; then
   [ "$CLAIM_RC" -eq 2 ] && exit 0
   ROLE=$(fm_lock_role "$OWNER_LOCK" 2>/dev/null || true)
   [ -n "$ROLE" ] || exit 0
   fm_autoarm_release_abandoned "$STATE" "$GRACE" || exit 0
-  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" || exit 0
+  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$HOOK_SESSION_OPEN" "$SESSION_START" || exit 0
 fi
 MY_GEN=$FM_AUTOARM_MY_GEN
 [ -n "$MY_GEN" ] || exit 0
@@ -427,9 +446,7 @@ autoarm_commit_attended_alarm() {
     sleep 0.02
     i=$((i + 1))
   done
-  if fm_autoarm_ledger_read "$STATE" \
-    && [ "$FM_AUTOARM_GEN" = "$MY_GEN" ] \
-    && [ "$FM_AUTOARM_OWNER" = "${BASHPID:-$$}" ] \
+  if fm_autoarm_still_owner "$STATE" "$MY_GEN" \
     && [ -e "$FAILURE_NOTICE" ] \
     && [ ! -e "$FAILURE_ALARM" ] \
     && [ ! -e "$STATE/.afk" ]; then
@@ -585,10 +602,17 @@ trap 'handle_autoarm_signal INT' INT
 ARM_PID=
 CLOSED_ARM_PID=
 run_arm() {  # <output file, or empty for none>
+  local -a args=()
+  if [ "$SESSION_START" -eq 1 ] && [ -s "$STATE/.wake-queue" ] \
+    && fm_recovery_marker_snapshot "$STATE/.watcher-down"; then
+    case "$FM_RECOVERY_MARKER_TOKEN" in
+      pending:downtime:*|announced:downtime:*) args=(--restart) ;;
+    esac
+  fi
   if [ -n "$1" ]; then
-    FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" >"$1" 2>&1 &
+    FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" ${args[@]+"${args[@]}"} >"$1" 2>&1 &
   else
-    FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" >/dev/null 2>&1 &
+    FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" ${args[@]+"${args[@]}"} >/dev/null 2>&1 &
   fi
   ARM_PID=$!
   wait "$ARM_PID" || true
@@ -756,7 +780,7 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     exit 0
   fi
   # The host owns its own successors and stops its cycle before handing back.
-  if [ "$HOST_MODE" -eq 0 ]; then
+  if [ "$HOST_MODE" -eq 0 ] && need_supervision; then
     start_handling_successor "$CLOSED_ARM_PID" || true
   fi
   {

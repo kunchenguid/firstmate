@@ -95,7 +95,10 @@ result() {
 }
 if [ "$mode" = hang ]; then
   perl -e 'setpgrp(0, 0); exec "sleep", $ARGV[0]' "$FM_TEST_STUB_MAX_BLOCK_SECONDS" &
-  printf '%s\n' "$!" > "$FM_HOME/orphan-pid"
+  orphan=$!
+  . "$FM_REPO/bin/fm-wake-lib.sh"
+  orphan_identity=$(fm_pid_start_time "$orphan") || exit 1
+  printf '%s\t%s\n' "$orphan" "$orphan_identity" >> "$FM_HOME/orphan-pid"
   sleep "$FM_TEST_STUB_MAX_BLOCK_SECONDS"
   exit 0
 fi
@@ -193,8 +196,26 @@ unset FM_SUPERVISION_ACTOR FM_BRANCH_REPORT_TURN FM_LEASE_HOLDER_PID PI_CODING_A
 # whose variables never reach this shell.
 HOMES_FILE="$TMP_ROOT/homes"
 # Stop whatever a case left running, by the exact pids its home recorded.
+orphan_pid_identity() {
+  bash -c '. "$1"; fm_pid_start_time "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$1"
+}
+
+record_orphan_pid() {
+  local identity
+  identity=$(orphan_pid_identity "$2") || fail "cannot record orphan process $2"
+  printf '%s\t%s\n' "$2" "$identity" >> "$1/orphan-pid"
+}
+
 stop_home_processes() {  # <home>
-  local home=$1 pid arms='' i=0
+  local home=$1 pid identity arms='' i=0
+  while IFS="$(printf '\t')" read -r pid identity; do
+    [ -n "$identity" ] || continue
+    [ "$identity" = "$(orphan_pid_identity "$pid" 2>/dev/null)" ] || continue
+    kill -TERM "$pid" 2>/dev/null || true
+    [ "$identity" = "$(orphan_pid_identity "$pid" 2>/dev/null)" ] || continue
+    kill -CONT "$pid" 2>/dev/null || true
+  done < <(cat "$home/orphan-pid" 2>/dev/null)
+  [ ! -f "$home/orphan-pid" ] || : > "$home/orphan-pid"
   pid=$(cut -f1 "$home/state/.supervision-handoff-owner" 2>/dev/null || true)
   [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
   if [ -f "$home/state/.supervision-host" ]; then
@@ -218,9 +239,6 @@ stop_home_processes() {  # <home>
       kill -TERM "$pid" 2>/dev/null || true
     fi
   done < <(cat "$home/claude-pids" 2>/dev/null)
-  while IFS= read -r pid; do
-    kill -TERM "$pid" 2>/dev/null || true
-  done < <(cat "$home/orphan-pid" 2>/dev/null)
 }
 suite_cleanup() {
   local home

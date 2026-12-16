@@ -742,6 +742,7 @@ test_acknowledgement_between_arms_leaves_a_verified_replacement() {
   owner=$(cut -f1 "$home/state/.supervision-handoff-owner")
   arm=$(cut -f1 "$home/state/.supervision-host-left")
   watcher=$(cat "$home/state/.watch.lock/pid")
+  record_orphan_pid "$home" "$owner"
   kill -STOP "$owner"
   printf 'working [at=%s]: another event\n' "$(date +%s)" >> "$home/state/other.status"
   wait_until 250 bash -c '! kill -0 "$1" 2>/dev/null' _ "$watcher" || { kill -CONT "$owner"; fail "ack between arms: the arm's watcher did not close"; }
@@ -865,7 +866,150 @@ test_unrecorded_successor_is_stopped_rather_than_left_for_main() {
   pass "host+hook: a successor that cannot be recorded is stopped, and main's next turn end arms a fresh cycle"
 }
 
+test_restart_takeover_keeps_a_queued_wake_on_the_default_host() {
+  local home old_host old_watcher
+  home=$(make_primary_home restart-default-host)
+  rm -f "$home/config/supervision-host"
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+    PATH="$home/fakebin:$PATH" "$FAKE_CLAUDE" -c '
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+      printf "%s\n" "$$" >> "$FM_HOME/claude-pids"
+      printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/old.out" 2> "$FM_HOME/old.err" &
+      old=$!
+      while [ ! -e "$FM_HOME/restart.go" ]; do sleep 0.1; done
+      printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start > "$FM_HOME/hook.out" 2> "$FM_HOME/hook.err"
+      printf "%s\n" "$?" > "$FM_HOME/hook.rc"
+      wait "$old"
+      printf "%s\n" "$?" > "$FM_HOME/old.rc"
+    ' 2>> "$home/claude.err" &
+  wait_until 150 watcher_live "$home" || fail "restart default: the original host never armed"
+  old_host=$(awk -F '\t' '$1 == "host" {print $2; exit}' "$home/state/.supervision-host")
+  old_watcher=$(cat "$home/state/.watch.lock/pid")
+  record_orphan_pid "$home" "$old_host"
+  kill -STOP "$old_host" || fail "restart default: could not pause the old host"
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append check restart-default "check: restart-default queued before replacement"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    || fail "restart default: could not queue the wake"
+  : > "$home/restart.go"
+  wait_until_deadline 60 hook_exited "$home" || fail "restart default: replacement did not deliver the queued close: $(cat "$home/hook.err" 2>/dev/null)"
+  assert_rewoke_main "$home" "restart default"
+  assert_grep 'restart-default' "$home/state/.wake-queue" "restart default: queued wake was lost during host replacement"
+  wait_until 100 bash -c '! kill -0 "$1" 2>/dev/null && ! kill -0 "$2" 2>/dev/null' _ "$old_host" "$old_watcher" \
+    || fail "restart default: the predecessor host and watcher were not retired"
+  wait_until 100 test -s "$home/old.rc" || fail "restart default: old hook did not finish"
+  expect_code 0 "$(cat "$home/old.rc")" "restart default: superseded hook must stay silent"
+  assert_no_re 'firstmate watcher wake' "$home/old.err" "restart default: old hook emitted a duplicate wake"
+  stop_home_processes "$home"
+  pass "host+hook: resume SessionStart replaces the default host and delivers a queued wake for main"
+}
+
+test_queue_only_resume_leaves_no_successor() {
+  local home mode status
+  for mode in plain host acknowledged sweep; do
+    home=$(make_primary_home "queue-only-resume-$mode")
+    rm -f "$home/state/demo.meta"
+    case "$mode" in
+      plain) : > "$home/config/supervision-host-off" ;;
+      acknowledged) : > "$home/config/supervision-handoff-ack" ;;
+      sweep) : > "$home/config/supervision-midturn-sweep" ;;
+    esac
+    FM_HOME="$home" bash -c '. "$1"; fm_wake_append check procevent:when-fixture:1 "check: when fixture fired"' _ "$ROOT/bin/fm-wake-lib.sh" \
+      || fail "$mode: could not queue the terminal result"
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+      PATH="$home/fakebin:$PATH" "$FAKE_CLAUDE" -c '
+        printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+        printf "%s\n" "$$" >> "$FM_HOME/claude-pids"
+        "$FM_HOME/bin/fm-host-mirror.sh" hook claude < "$FM_HOME/mirror-seed.0"
+        "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start </dev/null > "$FM_HOME/hook.out" 2> "$FM_HOME/hook.err"
+        printf "%s\n" "$?" > "$FM_HOME/hook.rc"
+        if [ -r "$FM_HOME/state/.watch.lock/pid" ] \
+          && kill -0 "$(cat "$FM_HOME/state/.watch.lock/pid")" 2>/dev/null; then
+          exit 91
+        fi
+        "$FM_HOME/bin/fm-wake-drain.sh" > "$FM_HOME/main-drain" 2>&1 || exit 92
+        ack=$(sed -n "s/^WAKE_ACK_REQUIRED: after handling completes run bin\/fm-wake-drain.sh //p" "$FM_HOME/main-drain" | tail -1)
+        [ -n "$ack" ] || exit 93
+        read -r -a args <<< "$ack"
+        "$FM_HOME/bin/fm-wake-drain.sh" "${args[@]}" > "$FM_HOME/main-ack" 2>&1 || exit 94
+      ' 2>> "$home/claude.err"
+    status=$?
+    expect_code 0 "$status" "$mode: queue-only delivery must leave no watcher and allow acknowledgement: $(cat "$home/hook.err" "$home/claude.err")"
+    assert_rewoke_main "$home" "$mode queue-only resume"
+    assert_grep 'when fixture fired' "$home/main-drain" "$mode: the original result must reach the handling turn"
+    wait_until 100 no_home_arms "$home" || fail "$mode: queue-only delivery left a detached arm"
+    [ ! -e "$home/state/.supervision-host-left" ] || fail "$mode: queue-only delivery recorded a successor"
+    [ ! -e "$home/state/.supervision-handoff-owner" ] || fail "$mode: queue-only delivery left a handoff owner"
+    [ ! -e "$home/engine-call.1" ] || fail "$mode: queue-only delivery launched an engine turn"
+    stop_home_processes "$home"
+  done
+  pass "host+hook: queue-only resume delivers and acknowledges once without a successor on either path"
+}
+
+test_cleanup_reaps_a_paused_predecessor() {
+  local home pid
+  home=$(make_primary_home restart-cleanup)
+  bash -c 'trap "exit 0" TERM; printf ready > "$1/paused-ready"; while :; do sleep 0.1; done' _ "$home" &
+  pid=$!
+  record_orphan_pid "$home" "$pid"
+  wait_until 100 test -s "$home/paused-ready" || fail "cleanup: predecessor did not start"
+  kill -STOP "$pid" || fail "cleanup: predecessor could not be paused"
+  wait_until 100 bash -c 'case "$(ps -o stat= -p "$1")" in *T*) exit 0 ;; *) exit 1 ;; esac' _ "$pid" \
+    || fail "cleanup: predecessor never stopped"
+  stop_home_processes "$home"
+  wait_until 100 bash -c '! kill -0 "$1" 2>/dev/null' _ "$pid" || fail "cleanup: paused predecessor survived teardown"
+  wait "$pid" || fail "cleanup: predecessor did not handle TERM"
+  pass "host+hook: teardown resumes and reaps a paused predecessor"
+}
+
+test_resume_plain_arm_resurfaces_an_undelivered_close() {
+  local home
+  home=$(make_primary_home restart-plain-closed)
+  : > "$home/config/supervision-host-off"
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+    PATH="$home/fakebin:$PATH" "$FAKE_CLAUDE" -c '
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+      printf "%s\n" "$$" >> "$FM_HOME/claude-pids"
+      printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/old.out" 2> "$FM_HOME/old.err"
+      printf "%s\n" "$?" > "$FM_HOME/old.rc"
+      while [ ! -e "$FM_HOME/restart.go" ]; do sleep 0.1; done
+      printf "%s\n" "{}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" --session-start > "$FM_HOME/hook.out" 2> "$FM_HOME/hook.err"
+      printf "%s\n" "$?" > "$FM_HOME/hook.rc"
+    ' 2>> "$home/claude.err" &
+  wait_until 150 watcher_live "$home" || fail "plain resume: original watcher never armed"
+  append_status "$home" 'unhandled before resume' needs-decision
+  wait_until_deadline 60 test -s "$home/old.rc" || fail "plain resume: original hook never closed"
+  expect_code 2 "$(cat "$home/old.rc")" "plain resume: original hook must have an undelivered rewake"
+  wait_until 150 watcher_live "$home" || fail "plain resume: original hook left no handling successor"
+  assert_grep 'demo.status' "$home/state/.wake-queue" "plain resume: original close was not durable"
+  : > "$home/restart.go"
+  wait_until_deadline 60 hook_exited "$home" || fail "plain resume: replacement attached past the unhandled close"
+  assert_rewoke_main "$home" "plain resume"
+  assert_grep 'check: rearm-resurface' "$home/hook.err" "plain resume: replacement did not resurface the unacknowledged close"
+  assert_grep 'demo.status' "$home/state/.wake-queue" "plain resume: takeover discarded the original wake"
+  stop_home_processes "$home"
+  pass "host+hook: plain-arm resume resurfaces a close left behind by the old image"
+}
+
+test_cleanup_rejects_a_reused_or_identityless_pid() {
+  local home pid
+  home=$(make_primary_home restart-cleanup-reused)
+  bash -c 'trap "exit 0" TERM; while :; do sleep 0.1; done' &
+  pid=$!
+  printf '%s\twrong-process-identity\n%s\n' "$pid" "$pid" > "$home/orphan-pid"
+  stop_home_processes "$home"
+  kill -0 "$pid" 2>/dev/null || fail "cleanup: signaled a process without a matching identity"
+  [ ! -s "$home/orphan-pid" ] || fail "cleanup: did not retire stale records"
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null || true
+  stop_home_processes "$home"
+  pass "host+hook: cleanup rejects reused and identityless pids and retires their records"
+}
+
 fm_test_run \
+  test_queue_only_resume_leaves_no_successor \
+  test_resume_plain_arm_resurfaces_an_undelivered_close \
+  test_cleanup_rejects_a_reused_or_identityless_pid \
+  test_cleanup_reaps_a_paused_predecessor \
+  test_restart_takeover_keeps_a_queued_wake_on_the_default_host \
   test_main_only_close_after_handled_turn_restores_inherited_handling \
   test_main_only_close_after_handled_turn_delivers_restore_failure \
   test_returned_driver_is_caught_attended \

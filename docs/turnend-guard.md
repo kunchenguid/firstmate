@@ -277,6 +277,7 @@ The registrations in detail:
 
 - Claude registers two `Stop` hooks in `.claude/settings.json`, both anchored through `CLAUDE_PROJECT_DIR`: `bin/fm-turnend-guard.sh --claude`, and `bin/fm-claude-stop-autoarm.sh` with `asyncRewake: true` and `timeout: 28800`.
   The auto-arm also handles `StopFailure`, without this guard; [watcher continuity](watcher-continuity.md#claude-stop-hook) owns error-ended turn coverage.
+  Its resume `SessionStart` registration uses the same async-rewake timeout and takes over through the [session-open mark](#auto-arm-generation-claim).
   In a Claude secondmate home, `bin/fm-spawn.sh` writes a `.fm-busy-stop` pointer and gives the mate no `Stop` busy hook, so `--claude` is the only Stop writer of the parent home's busy record for that generation.
   It records idle when it allows the Stop and busy when its exit 2 blocks it into a continuation, because Claude runs Stop hooks in parallel and that continuation fires no `UserPromptSubmit`.
   A home whose guard predates `.fm-busy-stop` cannot close the turn, so that launch keeps the ordinary `Stop` idle hook instead.
@@ -295,7 +296,7 @@ The registrations in detail:
   Cursor also loads `<project>/.claude/settings.json`, so every tracked Claude-shaped entrypoint whose event Cursor covers stands down on a Cursor-delivered payload through `bin/fm-hook-host-lib.sh`.
   That predicate reads the delivered payload's own `cursor_version`, never the environment.
   Cursor exports `CURSOR_INVOKED_AS`, `CURSOR_PROJECT_DIR`, and `CURSOR_VERSION` into every child process, so an environment guard would also disable the hooks of a Claude session started by hand from a Cursor pane, which is the hazard the `GROK_SESSION_ID` exclusion below records.
-  The guarded set is the `SessionStart` entry, the two `PreToolUse` Bash entries, both `Stop` entries, and the `StopFailure` auto-arm entry.
+  The guarded set includes both `SessionStart` entries, the two `PreToolUse` Bash entries, the turn-end guard and auto-arm `Stop` entries, and the `StopFailure` auto-arm entry.
   Cursor 2026.08.11-e8db854 does not fire the Claude-shaped `Stop` entry at all, but it is guarded anyway because Cursor has no `asyncRewake`.
   If a later build did fire it, `bin/fm-claude-stop-autoarm.sh` would run synchronously inside Cursor's stop step and hold that turn open for its declared multi-hour timeout, exactly the wedge grok 1.0.0 produced.
 - Grok registers a `Stop` hook in `.grok/hooks/fm-primary-turnend-guard.json` and delegates capability selection to `bin/fm-turnend-guard-grok.sh`.
@@ -305,9 +306,9 @@ The registrations in detail:
   A guard keyed on `GROK_AGENT` alone therefore stopped firing on grok 1.0.0, and the resulting Claude-only auto-arm ran synchronously under Grok.
   Grok has no `asyncRewake`, so it waited on the foregrounded watcher for the declared 28800-second timeout and the Grok turn never ended.
   Do NOT widen this guard to `GROK_SESSION_ID`: Grok injects that into every child process, so it can survive into a Claude session that Grok launched and would silently disable Claude's own continuity.
-  The same marker guard carries both `Stop` entries, the `StopFailure` auto-arm entry, the `SessionStart` entry, and the two `PreToolUse` Bash entries in tracked `.claude/settings.json`.
+  The same marker guard covers the session-open, Bash pre-tool, and turn-end entries in tracked `.claude/settings.json`.
   `bin/fm-subagent-pretool-check.sh` is the one deliberate unguarded exception because no Grok registration covers the subagent-spawn event, recorded in [`subagent-guard.md`](subagent-guard.md) "Known residual gap".
-  `tests/fm-turnend-guard.test.sh` pins that inventory so neither the guarded set nor the exception can change silently.
+  `tests/fm-turnend-guard.test.sh` checks that the registered commands stand down under Grok and run under Claude, retaining exactly one unguarded subagent exception.
 - pi-code, Pi's Claude-hook compatibility extension, also loads `<project>/.claude/settings.json` and has no `asyncRewake`, so it awaits every Stop hook it delivers.
   `bin/fm-claude-stop-autoarm.sh` therefore stands down on a pi-code-delivered payload.
   Otherwise its foreground arm would run synchronously and hold Pi's turn open for the declared multi-hour timeout, exactly the wedge Cursor and grok 1.0.0 would produce (issue #3343).
@@ -379,12 +380,18 @@ The auto-arm also records the Stop payload's `session_id` on line 1 as `claude_s
 Claude delivers a hook's exit-2 rewake to the session that launched the hook, so a claim taken before Claude continued the conversation under a new session id, as a backgrounded session's `--fork-session` resume does, can only wake a conversation that no longer runs, even while its owner still descends from the lock-holding front end.
 A claim or a payload with no session id is judged as before, and so is every check the guard itself makes, because it names no session.
 
-Anything else lets the next Stop-owned firing take the next generation and arm.
-That covers a finished outcome, a dead or identity-mismatched owner, an owner orphaned by its session's exit, a stuck owner, an identityless entry, an earlier session's claim, or no entry.
+The auto-arm also records the current session-open mark on line 1 as `session_open`, and a claim taken under an earlier mark is not open.
+The mark is `state/.claude-autoarm-session-open`, which the auto-arm's `SessionStart` firing rewrites on `resume` whenever this session holds the lock.
+The mark distinguishes process images that pid-identity and conversation id cannot distinguish; [restart verification](verification/supervision.md#claude-restart-in-place) records the harness behavior, and [watcher continuity](watcher-continuity.md#claude-stop-hook) owns resume takeover and its turn-end backstop.
+A pre-restart Stop hook still in setup across the restart can capture the replacement's mark before taking its claim; this bounded residual is accepted without launch-identity tracking.
+An entry or a home with no mark compares as empty and is judged as before.
+
+Anything else lets the next eligible auto-arm firing take the next generation and arm.
+That covers a finished outcome, a dead or identity-mismatched owner, an owner orphaned by its session's exit or by an in-place `/restart`, a stuck owner, an identityless entry, an earlier session's claim, or no entry.
 Taking a newer generation is the reclaim, and a steady-state predecessor is never signalled or revoked.
 
 No mutex is held across arming or output.
-`state/.claude-autoarm.lock` survives only as a micro-mutex serializing individual ledger writes.
+`state/.claude-autoarm.lock` serializes individual ledger and session-open mark writes.
 A superseded owner goes completely silent.
 Ownership is re-verified before every arm invocation, episode-state mutation, ledger write, and continuation.
 
