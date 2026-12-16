@@ -240,6 +240,12 @@
 # deleted stops itself instead of running on as an orphan. That check is scoped
 # to this process alone and never signals another watcher.
 set -u
+# Ignore SIGUSR1 outside explicit doorbell wait windows (doorbell_sleep and
+# event_wait_or_sleep's watcher_waited). Installing SIG_IGN before claiming
+# state/.watch.lock ensures an opt-in fm-watch-doorbell.sh ring can never hit
+# the default fatal SIGUSR1 disposition or fire a trap inside a Bash 5.2
+# command-substitution parse.
+trap '' USR1
 
 SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -320,6 +326,9 @@ WATCH_HOME_EXISTED=0
 # below).
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# Opt-in sub-second watcher doorbell (config/watch-fast-wake).
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
 # Persistent-secondmate endpoint liveness: the shared probe/relaunch library is
 # the same one bin/fm-bootstrap.sh's session-start sweep drives, so ordinary
 # supervision recovers a positively dead or missing mate through the identical
@@ -402,6 +411,13 @@ esac
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
+SIGNAL_SETTLE_SECS=0.15               # fast-wake micro-settle window
+                                      # covering hook ordering between .turn-ended
+                                      # and .busy-state=idle
+FAST_WAKE_ENABLED=0
+! fm_watcher_fast_wake_enabled "$CONFIG" || FAST_WAKE_ENABLED=1
+WATCH_DOORBELL_SEEN=
+FM_DOORBELL_RUNG=0
 CLEANUP_LOCK_BOUND=${FM_WATCHER_CLEANUP_LOCK_BOUND:-2}  # seconds EXIT cleanup may
                                       # wait on the downtime-marker lock; a live
                                       # foreign holder must not strand a TERM'd
@@ -3790,6 +3806,58 @@ fm_capture_output_cleanup() {
   FM_CAPTURE_OUTPUT=
 }
 
+FM_SLEEP_PID=
+_FM_DOORBELL_TRAP_FIRED=0
+
+# Sleep up to <seconds>, returning early with FM_DOORBELL_RUNG=1 when
+# config/watch-fast-wake is enabled and state/.watch-doorbell advances or
+# SIGUSR1 interrupts `wait`. Sleep is forked before the USR1 trap and second
+# token check, and the trap terminates FM_SLEEP_PID directly so a signal between
+# the second check and `wait` cannot strand `wait` for the full interval. Zero
+# command substitutions run while the USR1 trap is armed so Bash 5.2 cannot
+# parse a substitution with a pending trap.
+doorbell_sleep() {  # <seconds>
+  local secs=$1 cur
+  if [ "${FAST_WAKE_ENABLED:-0}" != 1 ]; then
+    sleep "$secs"
+    return 0
+  fi
+  cur=
+  { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
+  if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ]; then
+    WATCH_DOORBELL_SEEN=$cur
+    FM_DOORBELL_RUNG=1
+    return 0
+  fi
+  { sleep "$secs" >/dev/null 2>&1 & } 2>/dev/null
+  FM_SLEEP_PID=$!
+  _FM_DOORBELL_TRAP_FIRED=0
+  trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_SLEEP_PID:-}" ] || kill "$FM_SLEEP_PID" 2>/dev/null || true' USR1
+  cur=
+  { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
+  if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ] || [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ]; then
+    trap '' USR1
+    [ "$cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$cur
+    FM_DOORBELL_RUNG=1
+    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+    FM_SLEEP_PID=
+    return 0
+  fi
+  wait "$FM_SLEEP_PID" 2>/dev/null || true
+  trap '' USR1
+  kill "$FM_SLEEP_PID" 2>/dev/null || true
+  wait "$FM_SLEEP_PID" 2>/dev/null || true
+  FM_SLEEP_PID=
+  cur=
+  { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
+  if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ]; then
+    WATCH_DOORBELL_SEEN=$cur
+    FM_DOORBELL_RUNG=1
+  fi
+  return 0
+}
+
 # watcher_waited: <command...> into WATCHER_CAPTURE with its exit status. The
 # command runs as a waited background process group rather than inside $(...),
 # so a stop is not held for a blocked read (watcher_stop_signals): pane reads
@@ -3798,7 +3866,7 @@ fm_capture_output_cleanup() {
 # watcher_cleanup stops one still in flight. Its own setup failures return 2,
 # which the event wait reads as an unusable event path (sleep the budget).
 watcher_waited() {  # <command...>
-  local rc pgid
+  local rc pgid doorbell_interrupted=0 doorbell_cur=
   fm_capture_output_cleanup
   WATCHER_CAPTURE=
   FM_CAPTURE_OUTPUT=$(mktemp "$STATE/.fm-capture-output.XXXXXX") || return 2
@@ -3823,8 +3891,32 @@ watcher_waited() {  # <command...>
     fm_capture_output_cleanup
     return 2
   fi
-  wait "$FM_ACTIVE_CHECK_PID"
-  rc=$?
+  if [ "${FM_WAIT_ALLOW_DOORBELL:-0}" = 1 ] && [ "${FAST_WAKE_ENABLED:-0}" = 1 ]; then
+    _FM_DOORBELL_TRAP_FIRED=0
+    trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_ACTIVE_CHECK_PGID:-}" ] || kill -TERM -- "-$FM_ACTIVE_CHECK_PGID" 2>/dev/null || true; [ -z "${FM_ACTIVE_CHECK_PID:-}" ] || kill -TERM "$FM_ACTIVE_CHECK_PID" 2>/dev/null || true' USR1
+    { IFS= read -r doorbell_cur < "$STATE/.watch-doorbell"; } 2>/dev/null || doorbell_cur=
+    if [ "$doorbell_cur" != "${WATCH_DOORBELL_SEEN:-}" ] || [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ]; then
+      [ "$doorbell_cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$doorbell_cur
+      FM_DOORBELL_RUNG=1
+      doorbell_interrupted=1
+      rc=1
+    else
+      wait "$FM_ACTIVE_CHECK_PID" 2>/dev/null
+      rc=$?
+      [ "$_FM_DOORBELL_TRAP_FIRED" -ne 1 ] || doorbell_interrupted=1
+    fi
+    trap '' USR1
+    if [ "$doorbell_interrupted" -eq 1 ]; then
+      { IFS= read -r doorbell_cur < "$STATE/.watch-doorbell"; } 2>/dev/null || doorbell_cur=
+      [ "$doorbell_cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$doorbell_cur
+      fm_active_check_stop 2>/dev/null || { fm_capture_output_cleanup; return 2; }
+      fm_capture_output_cleanup
+      return 1
+    fi
+  else
+    wait "$FM_ACTIVE_CHECK_PID"
+    rc=$?
+  fi
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
   { WATCHER_CAPTURE=$(< "$FM_CAPTURE_OUTPUT"); } 2>/dev/null || WATCHER_CAPTURE=
@@ -4051,7 +4143,7 @@ event_wait_or_sleep() {
   fi
 
   if [ "${#windows[@]}" -eq 0 ]; then
-    sleep "$POLL"
+    doorbell_sleep "$POLL"
     return
   fi
 
@@ -4067,7 +4159,7 @@ event_wait_or_sleep() {
     _event_cap_fails=0
   fi
   if [ "$_event_cap_ok" != 1 ]; then
-    sleep "$POLL"
+    doorbell_sleep "$POLL"
     return
   fi
 
@@ -4075,7 +4167,8 @@ event_wait_or_sleep() {
   # signal for all of it (watcher_waited).
   fm_wait_tmp_cleanup
   WATCHER_WAIT_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-watch-wait.XXXXXX") || WATCHER_WAIT_TMP=
-  TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
+  TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_WAIT_ALLOW_DOORBELL=${FAST_WAKE_ENABLED:-0} \
+    FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
     fm_backend_wait_transition "$first_backend" "$first_session" "$POLL" "$STATE" "${windows[@]}"
   rc=$?
   rec=$WATCHER_CAPTURE
@@ -4091,7 +4184,7 @@ event_wait_or_sleep() {
       # pure polling for the rest of this watcher process.
       _event_cap_fails=$((_event_cap_fails + 1))
       [ "$_event_cap_fails" -ge "$EVENT_CAP_FAIL_MAX" ] && _event_cap_ok=0
-      sleep "$POLL"
+      doorbell_sleep "$POLL"
       ;;
     *)
       # 1: a clean full-budget wait with no actionable edge - the reader already
@@ -4099,6 +4192,201 @@ event_wait_or_sleep() {
       _event_cap_fails=0
       ;;
   esac
+}
+
+# Merge two scan_signals snapshots, keeping each file's first-seen order and
+# its newest <seen-file>\t<sig>\t<file> row so multi-step grace re-scans
+# commit the latest signature without queueing duplicate wake rows per file.
+merge_pending_signals() {  # <older> <newer>
+  local combined="$1"$'\n'"$2"
+  local tab=$'\t' sf sig f i count=0 found
+  local -a m_files=() m_rows=()
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    found=-1
+    i=0
+    while [ "$i" -lt "$count" ]; do
+      if [ "${m_files[i]}" = "$f" ]; then
+        found=$i
+        break
+      fi
+      i=$((i + 1))
+    done
+    if [ "$found" -ge 0 ]; then
+      m_rows[found]="${sf}${tab}${sig}${tab}${f}"
+    else
+      m_files[count]=$f
+      m_rows[count]="${sf}${tab}${sig}${tab}${f}"
+      count=$((count + 1))
+    fi
+  done <<EOF
+$combined
+EOF
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    printf '%s\n' "${m_rows[i]}"
+    i=$((i + 1))
+  done
+}
+
+pending_task_is_busy() {  # <task-id>
+  local task=$1 rec meta verdict
+  rec=$(fm_busy_record_read "$STATE" "$task" 2>/dev/null) || rec=
+  case "$rec" in
+    'busy '*) return 0 ;;
+    ?*) return 1 ;;
+  esac
+  meta="$STATE/$task.meta"
+  [ -f "$meta" ] || return 1
+  [ "$(fm_meta_get "$meta" kind)" != secondmate ] || return 1
+  verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" 2>/dev/null) || verdict=
+  case "$verdict" in
+    'busy '*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+pending_any_task_busy() {  # <pending-rows>
+  local tab=$'\t' sf sig f base task seen=""
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    base=${f##*/}
+    case "$base" in
+      *.status) task=${base%.status} ;;
+      *.turn-ended) task=${base%.turn-ended} ;;
+      *) continue ;;
+    esac
+    case " $seen " in *" $task "*) continue ;; esac
+    seen="$seen $task"
+    pending_task_is_busy "$task" && return 0
+  done <<EOF
+$1
+EOF
+  return 1
+}
+
+pending_awaits_turnend_pair() {  # <pending-rows>
+  local tab=$'\t' sf sig f base task meta harness status_tasks="" turnend_tasks=""
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    base=${f##*/}
+    case "$base" in
+      *.status) status_tasks="$status_tasks ${base%.status}" ;;
+      *.turn-ended) turnend_tasks="$turnend_tasks ${base%.turn-ended}" ;;
+    esac
+  done <<EOF
+$1
+EOF
+  for task in $status_tasks; do
+    case " $turnend_tasks " in *" $task "*) continue ;; esac
+    meta="$STATE/$task.meta"
+    [ -f "$meta" ] || continue
+    [ "$(fm_meta_get "$meta" kind)" != secondmate ] || continue
+    if [ -f "$STATE/$task.busy-gen" ]; then
+      return 0
+    fi
+    harness=$(fm_meta_get "$meta" harness)
+    case "$harness" in
+      codex*|grok*|kimi*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+pending_signals_settled() {  # <pending-rows>
+  local tab=$'\t' sf sig f base task meta harness status_files="" status_tasks="" turnend_tasks=""
+  local blocked="" ready="" actionable=0
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    base=${f##*/}
+    case "$base" in
+      *.status)
+        status_files="$status_files $f"
+        status_tasks="$status_tasks ${base%.status}"
+        ;;
+      *.turn-ended)
+        turnend_tasks="$turnend_tasks ${base%.turn-ended}"
+        ;;
+    esac
+  done <<EOF
+$1
+EOF
+  for task in $status_tasks; do
+    case " $turnend_tasks " in *" $task "*) continue ;; esac
+    meta="$STATE/$task.meta"
+    [ -f "$meta" ] || continue
+    [ "$(fm_meta_get "$meta" kind)" != secondmate ] || continue
+    harness=$(fm_meta_get "$meta" harness)
+    case "$harness" in
+      codex*|grok*|kimi*) blocked="$blocked $task" ;;
+    esac
+  done
+  for task in $turnend_tasks; do
+    if pending_task_is_busy "$task"; then
+      blocked="$blocked $task"
+    fi
+  done
+  for f in $status_files; do
+    task=${f##*/}
+    task=${task%.status}
+    case " $turnend_tasks " in *" $task "*) continue ;; esac
+    case " $blocked " in *" $task "*) continue ;; esac
+    if signal_files_actionable "$f" && pending_task_is_busy "$task"; then
+      blocked="$blocked $task"
+    fi
+  done
+  if [ -z "$blocked" ]; then
+    printf '%s' "$1"
+    return 0
+  fi
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    base=${f##*/}
+    case "$base" in
+      *.turn-ended) task=${base%.turn-ended} ;;
+      *.status) task=${base%.status} ;;
+      *) continue ;;
+    esac
+    case " $blocked " in *" $task "*) continue ;; esac
+    ready="$ready$sf$tab$sig$tab$f"$'\n'
+    if [ "$actionable" -eq 0 ]; then
+      case "$base" in
+        *.turn-ended) actionable=1 ;;
+        *.status) if signal_files_actionable "$f"; then actionable=1; fi ;;
+      esac
+    fi
+  done <<EOF
+$1
+EOF
+  [ "$actionable" -eq 1 ] || return 1
+  printf '%s' "$ready"
+}
+
+settled_signal_rows() {  # <pending-rows>
+  local tab=$'\t' sf sig f task status
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    case "$f" in
+      *.turn-ended)
+        task=${f##*/}
+        task=${task%.turn-ended}
+        case "$(fm_meta_get "$STATE/$task.meta" harness)" in
+          pi|pi-signed|omp)
+            if pending_task_is_busy "$task"; then
+              status="$STATE/$task.status"
+              case $'\n'$1$'\n' in
+                *"$tab$status"$'\n'*) signal_files_actionable "$status" || continue ;;
+                *) continue ;;
+              esac
+            fi
+            ;;
+        esac
+        ;;
+    esac
+    printf '%s\t%s\t%s\n' "$sf" "$sig" "$f"
+  done <<EOF
+$1
+EOF
 }
 
 # --- Main entry: the runtime below runs only when this file is executed as a
@@ -4270,6 +4558,11 @@ watcher_cleanup() {
   fi
   # Quietly: a stop usually lands inside the waited event wait, and bash would
   # report the group it kills here as a "Terminated" job line on stderr.
+  if [ -n "${FM_SLEEP_PID:-}" ]; then
+    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+    FM_SLEEP_PID=
+  fi
   fm_active_check_stop 2>/dev/null || cleanup_status=1
   fm_check_output_cleanup
   fm_capture_output_cleanup
@@ -4314,7 +4607,6 @@ if [ -z "$FM_WATCH_DELIVERY_IDENTITY" ] \
   echo "watcher: FAILED - could not publish watcher identity in $WATCH_LOCK"
   exit 1
 fi
-
 # A bounded startup recovery-lock failure reports the typed line the arm relays; a
 # transient or dead holder keeps the legacy stderr diagnostic.
 startup_lock_failed() {
@@ -4460,9 +4752,29 @@ resurface_after_downtime() {
   wake "check: rearm-resurface"
 }
 
+signal_settle_wait() {  # <seconds>
+  doorbell_sleep "$1"
+  if [ -s "$FM_WAKE_QUEUE" ]; then
+    procevent_surface_queued
+    resurface_after_downtime
+  fi
+  reconcile_overdue_pauses
+  pending=$(merge_pending_signals "$pending" "$(scan_signals)")
+  ready_pending=$(pending_signals_settled "$pending") || ready_pending=
+}
+
+LAST_INACTIVE_RECONCILE_AT=
+
 while :; do
   PR_DEGRADED_WATCH_ENABLED=0
   [ ! -e "$CONFIG/pr-degraded-watch" ] || PR_DEGRADED_WATCH_ENABLED=1
+  FAST_WAKE_ENABLED=0
+  ! fm_watcher_fast_wake_enabled "$CONFIG" || FAST_WAKE_ENABLED=1
+  cycle_from_doorbell=$FM_DOORBELL_RUNG
+  FM_DOORBELL_RUNG=0
+  if [ "$FAST_WAKE_ENABLED" -eq 1 ]; then
+    { IFS= read -r WATCH_DOORBELL_SEEN < "$STATE/.watch-doorbell"; } 2>/dev/null || WATCH_DOORBELL_SEEN=
+  fi
   # Native Codex may tear down the async hook and its watchdog together.
   # fm-codex-stop-park.sh owns this optional identity binding. Self-expiry
   # closes the normal recovery generation and lets the arm/host exit too.
@@ -4509,6 +4821,9 @@ while :; do
   # and doubling every wake.
   if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" != "$WATCHER_PID" ]; then
     exit 0
+  fi
+  if [ "$FAST_WAKE_ENABLED" -eq 1 ] && [ ! -s "$WATCH_LOCK/doorbell-identity" ]; then
+    { printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/doorbell-identity"; } 2>/dev/null || true
   fi
 
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
@@ -4612,16 +4927,34 @@ while :; do
   # The existing poll loop also owns the bounded inactive-outcome cadence.
   # This is mechanical and silent unless a durable terminal-outcome obligation
   # was created, so quiet cycles never wake firstmate or consume model tokens.
-  inactive_out=
-  if inactive_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-    "$SCRIPT_DIR/fm-inactive-reconcile.sh" scan 2>/dev/null); then
-    if [ -n "$inactive_out" ]; then
-      wake "check: inactive-outcome"
+  # When fast-wake is enabled, a doorbell-interrupted mid-poll cycle in a main
+  # home skips this scan only while fewer than POLL seconds have elapsed since
+  # the last scan, avoiding startup overhead on isolated wakes without letting
+  # frequent progress doorbells starve inactive reconciliation. The default path
+  # (FAST_WAKE_ENABLED=0) never skips.
+  skip_inactive_reconcile=0
+  if [ "$FAST_WAKE_ENABLED" -eq 1 ] && [ "$cycle_from_doorbell" -eq 1 ] \
+    && [ -n "$LAST_INACTIVE_RECONCILE_AT" ] \
+    && [ ! -e "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ]; then
+    elapsed_ticks=$((SECONDS - LAST_INACTIVE_RECONCILE_AT))
+    if LC_ALL=C awk -v elapsed="$elapsed_ticks" -v poll="$POLL" \
+      'BEGIN { exit !(elapsed >= 0 && elapsed + 1 <= poll + 0) }'; then
+      skip_inactive_reconcile=1
     fi
-  else
-    triage_log "inactive-outcome reconciliation unavailable"
   fi
-  watcher_checkpoint
+  if [ "$skip_inactive_reconcile" -ne 1 ]; then
+    inactive_out=
+    if inactive_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-inactive-reconcile.sh" scan 2>/dev/null); then
+      LAST_INACTIVE_RECONCILE_AT=$SECONDS
+      if [ -n "$inactive_out" ]; then
+        wake "check: inactive-outcome"
+      fi
+    else
+      triage_log "inactive-outcome reconciliation unavailable"
+    fi
+    watcher_checkpoint
+  fi
 
   # Slow per-task checks (firstmate writes these, e.g. a merged-PR poll).
   # Time-based via .last-check mtime so the cadence survives watcher restarts.
@@ -4870,9 +5203,39 @@ EOF
   reconcile_overdue_pauses
   pending=$(scan_signals)
   if [ -n "$pending" ]; then
-    sleep "$SIGNAL_GRACE"
-    reconcile_overdue_pauses
-    pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
+    if [ "$FAST_WAKE_ENABLED" -eq 1 ]; then
+      ready_pending=$(pending_signals_settled "$pending") || ready_pending=
+      if [ -z "$ready_pending" ] && pending_any_task_busy "$pending"; then
+        signal_settle_wait "$SIGNAL_SETTLE_SECS"
+      fi
+      grace_int=${SIGNAL_GRACE%%.*}
+      case "$grace_int" in ''|*[!0-9]*) grace_int=0 ;; esac
+      if [ "$grace_int" -eq 0 ] && [ "$SIGNAL_GRACE" != 0 ]; then
+        if [ -z "$ready_pending" ]; then
+          signal_settle_wait "$SIGNAL_GRACE"
+        fi
+      else
+        grace_started=$SECONDS
+        while [ -z "$ready_pending" ] && [ $((SECONDS - grace_started)) -lt "$grace_int" ]; do
+          FM_DOORBELL_RUNG=0
+          signal_settle_wait 1
+          if [ "$FM_DOORBELL_RUNG" -eq 1 ] && [ -z "$ready_pending" ]; then
+            signal_settle_wait 0.05
+          fi
+        done
+      fi
+      if pending_awaits_turnend_pair "$ready_pending" && ! pending_any_task_busy "$ready_pending"; then
+        signal_settle_wait "$SIGNAL_SETTLE_SECS"
+      fi
+      reconcile_overdue_pauses
+      pending=$(settled_signal_rows "${ready_pending:-$pending}")
+    else
+      sleep "$SIGNAL_GRACE"
+      reconcile_overdue_pauses
+      pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
+    fi
+  fi
+  if [ -n "$pending" ]; then
     # The final coalesced signal set is the watcher-carried status-change
     # trigger for this home's published summary. Start it before either
     # surfacing or absorbing the signal, but never wait on it: see

@@ -205,6 +205,9 @@ case "$cmd" in
     ;;
   appended)
     capture_task "$APPENDED_TASK" || rc=1
+    # shellcheck source=bin/fm-watch-doorbell.sh
+    . "$SCRIPT_DIR/fm-watch-doorbell.sh"
+    fm_watcher_ring_doorbell "$STATE" "$CONFIG" >/dev/null 2>&1 || true
     ;;
   dispatched)
     rm -f -- "$(offset_path "$2")"

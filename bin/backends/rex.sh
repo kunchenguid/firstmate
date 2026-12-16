@@ -1358,6 +1358,17 @@ fm_backend_rex_wait_transition() {  # <session> <timeout_secs> <state_dir> <wind
     case "$apply_rc" in
       0) printf '%s' "$hit"; rc=0 ;;
       3) rc=3 ;;
+      *)
+        if [ "${FM_WAIT_ALLOW_DOORBELL:-0}" = 1 ]; then
+          case "$to" in
+            idle|done)
+              if command -v scan_signals >/dev/null 2>&1 && [ -n "$(scan_signals)" ]; then
+                rc=3
+              fi
+              ;;
+          esac
+        fi
+        ;;
     esac
   done
   [ "$rc" -eq 1 ] || kill "$reader_pid" 2>/dev/null || true
