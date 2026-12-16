@@ -18,7 +18,9 @@
 # Provision, but not the standalone prepare command, relocates socket paths
 # exceeding the 103-byte sun_path limit to an
 # owned mode-0700 /tmp/fmh.XXXXXX directory with a herdr symlink to the same
-# configuration, so fleet discovery continues to see the live sessions.
+# configuration, so fleet discovery continues to see the live sessions. The
+# alias also links the other entries of the original config root, so they stay
+# reachable.
 # The helper routes lab calls and the viewer through that alias; callers keep
 # the original configuration environment unchanged through teardown.
 # Names that cannot fit even through the short alias are refused.
