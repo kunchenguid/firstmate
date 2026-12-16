@@ -5081,13 +5081,14 @@ EOF
       continue
     fi
     capture_backend=$(window_backend "$w")
+    capture_label=$(window_label "$w")
     capture_target=$w
     if [ -n "$task" ] && [ "$kind" != secondmate ]; then
       case "$capture_backend:$w" in
         tmux:?*:*) capture_target="=${w#=}" ;;
       esac
     fi
-    if ! watcher_capture "$capture_backend" "$capture_target" 40 "$(window_label "$w")"; then
+    if ! watcher_capture "$capture_backend" "$capture_target" 40 "$capture_label"; then
       # An unreadable pane used to drop the window from the scan entirely, so a
       # vanished endpoint never woke anyone (direct_report_gone_check). Probed
       # at most once a minute: the window stays unreadable on every poll.
@@ -5095,7 +5096,8 @@ EOF
         direct_report_gone_check "$w" "$task" "its pane could not be read" \
           "$STATE/.gone-probed-$key" capture-failed || true
       fi
-      continue
+      [ "$capture_target" != "$w" ] || continue
+      watcher_capture "$capture_backend" "$w" 40 "$capture_label" || continue
     fi
     tail40=$WATCHER_CAPTURE
     # The matcher is already defined in this shell. It reads the capture this

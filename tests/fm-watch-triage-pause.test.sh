@@ -2182,12 +2182,13 @@ test_control_parked_quiet_pane_still_rechecks() {
   [ "$(hold_stale_wakes "$state")" -eq 0 ] || fail "a fresh park alarmed"
 
   set_mtime "$(( $(date +%s) - 5000 ))" "$park"
-  FM_STALE_ESCALATE_SECS=1 hold_watch_surface "$dir" "$out" "$capture" 'quiet prompt 1' \
-    || fail "a park past the recheck cadence on an unchanged pane never re-surfaced"
+  FM_FAKE_TMUX_FORBIDDEN_TARGET='=test:fm-held-merge' FM_STALE_ESCALATE_SECS=1 \
+    hold_watch_surface "$dir" "$out" "$capture" 'quiet prompt 1' \
+    || fail "a park past the recheck cadence never re-surfaced after the session rename"
   [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "the quiet park recheck did not queue exactly one wake"
-  grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
+  grep -q 'parked .* by fm-control exit, agent dead' "$state/.wake-queue" \
     || fail "the quiet park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
-  pass "a parked worker whose pane never redraws still rechecks on the park cadence"
+  pass "a quiet parked worker still rechecks on the park cadence after a session rename"
 }
 
 # While .afk exists the daemon owns stale triage, but a control park is still
@@ -2227,10 +2228,11 @@ control_parked_away_quiet_recheck() {  # <name> <keep-afk: 0|1>
 
   [ "$keep_afk" -eq 1 ] || rm -f "$state/.afk"
   set_mtime "$(( $(date +%s) - 5000 ))" "$park"
-  FM_STALE_ESCALATE_SECS=1 hold_watch_surface "$dir" "$out" "$capture" 'quiet prompt 1' \
-    || fail "[$name] a park past the recheck cadence on an unchanged pane never re-surfaced"
+  FM_FAKE_TMUX_FORBIDDEN_TARGET='=test:fm-held-merge' FM_STALE_ESCALATE_SECS=1 \
+    hold_watch_surface "$dir" "$out" "$capture" 'quiet prompt 1' \
+    || fail "[$name] a park past the recheck cadence never re-surfaced after the session rename"
   [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "[$name] the quiet park recheck did not queue exactly one wake"
-  grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
+  grep -q 'parked .* by fm-control exit, agent dead' "$state/.wake-queue" \
     || fail "[$name] the quiet park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
 }
 
