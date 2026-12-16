@@ -283,6 +283,8 @@ test_remote_steer_lands_in_remote_inbox() {
   assert_contains "$err" "durably recorded" \
     "a failed doorbell must be reported as a notice on a durably sent steer"
   assert_not_contains "$err" "error:" "a durably recorded steer must not carry an error report"
+  assert_contains "$err" "fm-send: steer recorded in the remote inbox for" \
+    "a recorded remote steer must end with its one success line"
   pend=$(pending_record "$home")
   [ -n "$pend" ] || fail "the marked remote steer must keep its pending-reply expectation"
   [ -n "$(grep '^delivered_epoch=' "$pend" | cut -d= -f2-)" ] \

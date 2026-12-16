@@ -330,6 +330,28 @@ test_explicit_target_stays_typed() {
   pass "fm-send planes: an explicit backend target keeps the typed plane"
 }
 
+# Contract: a successful text steer prints exactly one stderr line saying
+# where it landed, on the inbox and typed planes alike, while --key stays quiet.
+test_success_prints_one_line() {
+  local dir err
+  dir=$(setup_case okline)
+  err="$dir/send.err"
+  run_send "$dir" "$err" -- t1 "inbox steer" || fail "an inbox send should succeed"
+  [ "$(grep -c '^fm-send:' "$err")" = 1 ] || fail "an inbox success should print one line:"$'\n'"$(cat "$err")"
+  assert_contains "$(cat "$err")" "fm-send: steer recorded at $dir/home/state/t1.inbox/001.msg and doorbell rung in" \
+    "the inbox success line should name the record"
+  dir=$(setup_case oklinetyped)
+  err="$dir/send.err"
+  run_send "$dir" "$err" -- sess:win "typed steer" || fail "a typed send should succeed"
+  [ "$(grep '^fm-send:' "$err")" = "fm-send: text delivered to sess:win (submit confirmed)" ] ||
+    fail "a typed success should print one confirmation line:"$'\n'"$(cat "$err")"
+  dir=$(setup_case oklinekey)
+  err="$dir/send.err"
+  run_send "$dir" "$err" -- t1 --key Enter || fail "a --key send should succeed"
+  ! grep -q '^fm-send:' "$err" || fail "the --key path should stay quiet:"$'\n'"$(cat "$err")"
+  pass "fm-send: a successful text steer prints one line saying where it landed"
+}
+
 test_key_path_never_touches_inbox() {
   local dir err
   dir=$(setup_case keypath)
@@ -552,6 +574,7 @@ test_fire_and_forget_unlanded_ring_owes_one_retry
 test_fire_and_forget_retry_stays_off_without_the_flag
 test_harness_invocations_stay_typed
 test_explicit_target_stays_typed
+test_success_prints_one_line
 test_key_path_never_touches_inbox
 test_secondmate_marker_and_enqueue_delivery
 test_post_enqueue_bookkeeping_failure_is_not_retryable
