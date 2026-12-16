@@ -57,6 +57,7 @@ Every absence of write evidence, including a missing worktree record, a torn-dow
 A secondmate's recorded worktree is never probed for write activity, because it is a provisioned firstmate home whose own supervision keeps writing inside it whether or not the mate produces anything, so its endpoint keeps escalating on the unchanged schedule.
 
 The watcher can queue a `stale:` wake carrying the backend's `dead` or `missing` verdict as `agent dead` or `agent missing`.
+Direct exit reporting covers only tmux, Herdr, Rex, T3 Code, Tern, and hc.
 Other verdicts leave ordinary triage in charge.
 On the wedge path, the watcher uses the shared backend liveness probe, normally at the escalation threshold after the wait and worktree-write checks let escalation proceed.
 Before ordinary stale triage, the watcher also probes recorded ships and scouts when ordinary capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
@@ -67,7 +68,6 @@ Only the supplemental liveness probe has a one-minute throttle, keyed to the lau
 The supplemental probe requires a current task record matching the observed backend and endpoint.
 It skips secondmates, tasks with an active spawn or control lock, and workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs).
 Before queuing any direct report, the watcher rechecks the task record's backend, endpoint, and launch key, along with those exemptions, under the wake-queue lock.
-Direct reports cover only tmux, Herdr, Rex, T3 Code, Tern, and hc when the backend returns either verdict.
 See the Herdr backend's [handoff check](herdr-backend.md#agent-liveness-probe).
 Unless [`FM_INJECT_SKIP`](configuration.md#environment-variables) routes the wake to self-handling, the away and quiet daemon buffers a direct liveness report before status-based routing, using the watcher's verdict even if the pane or status file is unreadable.
 The supervisor reconciles the task record, decides whether to retire or relaunch it, and checks for unlanded work before cleanup.
@@ -77,9 +77,10 @@ The wedge and direct checks share a report marker for each endpoint, keyed to th
 Without either generation, the direct check uses the task record's modification time, and the wedge check prefers the pane hash when available.
 The watcher writes the marker after appending the wake, so a failed append can be retried.
 While that marker stands, another `dead` or `missing` verdict with the same key is absorbed, including a later disappearance of the pane with that key.
+When the native T3 Code busy-state read yields a repeat exit, that poll ends for the thread before ordinary stale triage.
 A replacement launch gets its own key.
 The watcher clears the marker when the wedge check reports `alive` or when a T3 Code direct liveness read reports `alive` for the current launch.
-The regression cases cover [direct probes](../tests/fm-watch-triage.test.sh), [ordinary pause triage after a reported exit](../tests/fm-watch-triage-pause.test.sh), [T3 Code's native read](../tests/fm-backend-t3code.test.sh), and [daemon routing](../tests/fm-daemon.test.sh).
+The regression cases cover [direct probes and deliberate parks](../tests/fm-watch-triage.test.sh), [tmux pause triage after a reported exit](../tests/fm-watch-triage-pause.test.sh), [T3 Code's native read and rearm](../tests/fm-backend-t3code.test.sh), and [daemon routing](../tests/fm-daemon.test.sh).
 
 In a home that armed the default-off `config/wedge-defer-validating` flag, a pane whose crew's attributed no-mistakes run step is running or fixing is not a wedge candidate either: the worker is correctly idle behind its own blocking drive call while the pipeline executes the round, and the current-state reader already reports that run step as positive liveness.
 After the dead-record report in the branch that was about to escalate, one current-state read looks for the whole `validating (running)` or `validating (fixing)` component together with a `run: <id>` component, and defers the escalation on the `FM_PAUSE_RESURFACE_SECS` cadence with a reason naming that run rather than a wedge.
