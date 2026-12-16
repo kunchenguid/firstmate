@@ -319,6 +319,30 @@ cleanup_extension_source_invocations() {  # <source-id>
   run_extension_invocation_cleanup --source-id "$1"
 }
 
+# Read an extension runner record through the pinned registry descriptor 9.
+# Prints "record:<first line>" for one small regular file and nothing when no
+# record exists. Fails for a symlink, FIFO, or other unsafe record without
+# following or blocking on it, because the caller holds the source lock.
+extension_runner_record_read() {  # <record-name>
+  perl -e '
+    use strict;
+    use warnings;
+    use Errno qw(ENOENT);
+    use Fcntl qw(O_NOFOLLOW O_NONBLOCK O_RDONLY);
+    my $name = shift;
+    open(my $registry, "<&=9") or exit 2;
+    chdir($registry) or exit 2;
+    sysopen(my $record, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit($! == ENOENT ? 0 : 2);
+    my @st = stat($record);
+    exit 2 unless @st && -f _ && $st[3] == 1 && $st[4] == $< && $st[7] <= 64;
+    my $bytes = "";
+    my $read = sysread($record, $bytes, 65);
+    exit 2 unless defined $read && $read <= 64;
+    my ($line) = split(/\n/, $bytes, 2);
+    print "record:", (defined $line ? $line : ""), "\n";
+  ' "$1"
+}
+
 cleanup_extension_registration_invocations_locked() {  # <source-id>
   local owner_state
   fm_procevent_extension_registration_load_locked "$STATE" "$1"
@@ -1286,18 +1310,32 @@ cmd_start() {
     # The capture helper creates the record exclusively and would refuse every
     # launch. A recorded pid that is still alive may be a reused pid or a
     # deliberately reclaimed generation, so refuse rather than remove it.
-    local stale_runner_pid=''
-    IFS= read -r stale_runner_pid 2>/dev/null < "$REG/$runner" || :
-    case "$stale_runner_pid" in
-      ''|*[!0-9]*|"$$") ;;
-      *)
-        if kill -0 "$stale_runner_pid" 2>/dev/null; then
-          fm_procevent_source_lock_release "$id"
-          die "a live process holds the runner record: $id (pid $stale_runner_pid)"
-        fi
-        ;;
-    esac
-    rm -f -- "$REG/$runner"
+    local stale_runner_record='' stale_runner_pid=''
+    stale_runner_record=$(extension_runner_record_read "$runner") || {
+      fm_procevent_source_lock_release "$id"
+      die "the runner record is not one small regular file: $id"
+    }
+    if [ -n "$stale_runner_record" ]; then
+      stale_runner_pid=${stale_runner_record#record:}
+      case "$stale_runner_pid" in
+        ''|*[!0-9]*) ;;
+        *)
+          if [ "$stale_runner_pid" != "$$" ] && kill -0 "$stale_runner_pid" 2>/dev/null; then
+            fm_procevent_source_lock_release "$id"
+            die "a live process holds the runner record: $id (pid $stale_runner_pid)"
+          fi
+          ;;
+      esac
+      # The dead runner's extension invocation runs in its own detached
+      # process group and can outlive it mid-poll. Reclaim that source's
+      # invocations, as reconcile does before a launch, so a second poll never
+      # runs beside the first.
+      if [ "$stale_runner_pid" != "$$" ] && ! cleanup_extension_source_invocations "$id"; then
+        fm_procevent_source_lock_release "$id"
+        die "cannot prove external adapter cleanup for the dead runner: $id"
+      fi
+      rm -f -- "$REG/$runner"
+    fi
     launch_ready=".$id.$CLAIM_TOKEN.launch-ready"
     launch_reply="$REG/.$id.$CLAIM_TOKEN.launch-reply"
     (umask 077; : > "$REG/$launch_ready" && : > "$launch_reply") || {

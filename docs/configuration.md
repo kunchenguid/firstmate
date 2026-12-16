@@ -3639,6 +3639,7 @@ In this case, `bin/fm-procevent.sh start <source-id>` reclaims the claim only if
 Otherwise it refuses with `cannot claim source`.
 For an extension source, `start` also refuses with `a live process holds the runner record` while the recorded pid is alive.
 Confirm that pid is not a feed runner, then remove `state/procevent/<source-id>.runner` and run `start` again.
+Before it replaces a dead runner's record, `start` reclaims that source's surviving extension invocations, and it refuses a record that is not one small regular file, such as a FIFO or a symlink, with `the runner record is not one small regular file`.
 
 Tidy-up is waived only for a generation proved gone.
 This generation does not meet that condition.

@@ -1786,6 +1786,136 @@ active_runner_release=
 wait "$active_runner_pid" || fail "sibling extension runner did not complete"
 active_runner_pid=
 pass "retiring one extension source does not wait on a sibling's live poll"
+
+# A process that exists and is not a zombie.
+pid_running() {  # <pid>
+  local status
+  status=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+  case "$status" in ''|Z*) return 1 ;; esac
+}
+
+# Kill one feed's runner process group the way a crash or an operator would,
+# leaving any detached extension invocation group behind.
+kill_runner_group() {  # <source-id>
+  local runner_pid
+  runner_pid=$(sed -n 2p "$FM_PROCEVENT_CLAIM_ROOT/$1.claim")
+  case "$runner_pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -KILL -- "-$runner_pid"
+}
+
+# Run one command under its own bound, so a command that blocks reads as a
+# failure (status 124) rather than hanging the suite.
+run_bounded() {  # <seconds> <output-file> <command...>
+  local limit=$1 output=$2 pid deadline rc=0
+  shift 2
+  "$@" > "$output" 2>&1 &
+  pid=$!
+  deadline=$((SECONDS + limit))
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 0.05
+  done
+  wait "$pid" || rc=$?
+  return "$rc"
+}
+
+H_ORPHAN_POLL="$HOMES/orphan-poll"; new_home "$H_ORPHAN_POLL"
+bind_package "$H_ORPHAN_POLL" "$P_FLOW" ext-flow >/dev/null
+orphan_poll_marker="$TMP_ROOT/orphan-poll.marker"
+orphan_poll_release="$TMP_ROOT/orphan-poll.release"
+FM_HOME="$H_ORPHAN_POLL" "$PROCEVENT" register-extension ext-flow orphan-poll-source \
+  --config-ref "no-result-block|$orphan_poll_marker|$orphan_poll_release" >/dev/null
+FM_HOME="$H_ORPHAN_POLL" "$PROCEVENT" start orphan-poll-source > "$TMP_ROOT/orphan-poll-first.out" 2>&1 &
+active_runner_pid=$!
+active_runner_release=$orphan_poll_release
+wait_for_runner_marker "$orphan_poll_marker" "$active_runner_pid" || fail "orphan-poll runner never entered its poll"
+orphan_poll_pid=$(cat "$orphan_poll_marker")
+kill_runner_group orphan-poll-source || fail "cannot read the orphan-poll runner's claim"
+wait "$active_runner_pid" 2>/dev/null || true
+active_runner_pid=
+pid_running "$orphan_poll_pid" || fail "the extension poll did not outlive its killed runner, so this case proves nothing"
+assert_present "$H_ORPHAN_POLL/state/procevent/orphan-poll-source.runner" "the killed runner left no record to replace"
+rm -f -- "$orphan_poll_marker"
+FM_HOME="$H_ORPHAN_POLL" "$PROCEVENT" start orphan-poll-source > "$TMP_ROOT/orphan-poll-second.out" 2>&1 &
+active_runner_pid=$!
+wait_for_runner_marker "$orphan_poll_marker" "$active_runner_pid" \
+  || fail "the replacement runner never entered its poll: $(cat "$TMP_ROOT/orphan-poll-second.out")"
+if pid_running "$orphan_poll_pid"; then
+  kill -KILL "$orphan_poll_pid" 2>/dev/null || true
+  fail "start launched a second poll while the dead runner's poll was still running"
+fi
+touch "$orphan_poll_release"
+wait "$active_runner_pid" || fail "the replacement extension runner did not complete"
+active_runner_pid=
+active_runner_release=
+pass "an extension launch stops the dead runner's surviving poll before it polls again"
+
+P_HANDSHAKE_STRAND="$PACKAGES/handshake-strand"
+handshake_strand_marker="$TMP_ROOT/handshake-strand.marker"
+handshake_strand_release="$TMP_ROOT/handshake-strand.release"
+make_package "$P_HANDSHAKE_STRAND" org.example.handshake-strand ext-handshake-strand \
+  "$(printf 'handshake-block\n%s\n%s' "$handshake_strand_marker" "$handshake_strand_release")"
+H_HANDSHAKE_STRAND="$HOMES/handshake-strand"; new_home "$H_HANDSHAKE_STRAND"
+touch "$handshake_strand_release"
+bind_package "$H_HANDSHAKE_STRAND" "$P_HANDSHAKE_STRAND" ext-handshake-strand >/dev/null
+handshake_strand_registration=$(FM_HOME="$H_HANDSHAKE_STRAND" "$PROCEVENT" register-extension ext-handshake-strand handshake-strand-source --config-ref no-result)
+handshake_strand_owner_token=$(printf '%s\n' "$handshake_strand_registration" | sed -n 's/^owner-token: //p')
+rm -f -- "$handshake_strand_marker" "$handshake_strand_release"
+FM_HOME="$H_HANDSHAKE_STRAND" "$PROCEVENT" start handshake-strand-source > "$TMP_ROOT/handshake-strand-start.out" 2>&1 &
+active_runner_pid=$!
+active_runner_release=$handshake_strand_release
+wait_for_runner_marker "$handshake_strand_marker" "$active_runner_pid" || fail "handshake-strand runner never entered its handshake"
+handshake_strand_pid=$(cat "$handshake_strand_marker")
+kill_runner_group handshake-strand-source || fail "cannot read the handshake-strand runner's claim"
+wait "$active_runner_pid" 2>/dev/null || true
+active_runner_pid=
+pid_running "$handshake_strand_pid" || fail "the handshake did not outlive its killed runner, so this case proves nothing"
+FM_HOME="$H_HANDSHAKE_STRAND" "$PROCEVENT" retire handshake-strand-source --if-owner "$handshake_strand_owner_token" > "$TMP_ROOT/handshake-strand-retire.out" 2>&1 \
+  || fail "retirement refused after its runner died mid-handshake: $(cat "$TMP_ROOT/handshake-strand-retire.out")"
+if pid_running "$handshake_strand_pid"; then
+  kill -KILL "$handshake_strand_pid" 2>/dev/null || true
+  fail "retiring the source left its dead runner's handshake running"
+fi
+for handshake_strand_owner in "$H_HANDSHAKE_STRAND"/state/extension-invocations/*.owner.json; do
+  [ ! -e "$handshake_strand_owner" ] || fail "retiring the source left its handshake ownership record: $handshake_strand_owner"
+done
+touch "$handshake_strand_release"
+active_runner_release=
+pass "retiring an extension source reclaims a handshake its dead runner left behind"
+
+H_UNSAFE_RECORD="$HOMES/unsafe-runner-record"; new_home "$H_UNSAFE_RECORD"
+bind_package "$H_UNSAFE_RECORD" "$P_FLOW" ext-flow >/dev/null
+FM_HOME="$H_UNSAFE_RECORD" "$PROCEVENT" register-extension ext-flow unsafe-record-source --config-ref no-result >/dev/null
+unsafe_record="$H_UNSAFE_RECORD/state/procevent/unsafe-record-source.runner"
+mkfifo -m 600 "$unsafe_record"
+unsafe_record_rc=0
+run_bounded 60 "$TMP_ROOT/fifo-record.out" env FM_HOME="$H_UNSAFE_RECORD" "$PROCEVENT" start unsafe-record-source \
+  || unsafe_record_rc=$?
+if [ "$unsafe_record_rc" -eq 124 ]; then
+  { : <> "$unsafe_record"; } 2>/dev/null || true
+  fail "start blocked opening a FIFO runner record"
+fi
+[ "$unsafe_record_rc" -ne 0 ] || fail "start accepted a FIFO runner record"
+assert_contains "$(cat "$TMP_ROOT/fifo-record.out")" "the runner record is not one small regular file" "the FIFO-record refusal did not name its cause"
+[ -p "$unsafe_record" ] || fail "start removed a FIFO runner record instead of refusing it"
+rm -f -- "$unsafe_record"
+sh -c 'exit 0' & unsafe_dead_pid=$!
+wait "$unsafe_dead_pid" || true
+printf '%s\n' "$unsafe_dead_pid" > "$TMP_ROOT/symlinked-record.target"
+ln -s "$TMP_ROOT/symlinked-record.target" "$unsafe_record"
+unsafe_record_rc=0
+run_bounded 60 "$TMP_ROOT/symlinked-record.out" env FM_HOME="$H_UNSAFE_RECORD" "$PROCEVENT" start unsafe-record-source \
+  || unsafe_record_rc=$?
+[ "$unsafe_record_rc" -ne 124 ] || fail "start blocked opening a symlinked runner record"
+[ "$unsafe_record_rc" -ne 0 ] || fail "start followed a symlinked runner record"
+assert_contains "$(cat "$TMP_ROOT/symlinked-record.out")" "the runner record is not one small regular file" "the symlinked-record refusal did not name its cause"
+[ -L "$unsafe_record" ] || fail "start removed a symlinked runner record instead of refusing it"
+rm -f -- "$unsafe_record"
+pass "an extension launch refuses a runner record that is not one small regular file"
 fi
 
 # --- owner tokens, overridden state, sweep, and legacy compatibility --------
