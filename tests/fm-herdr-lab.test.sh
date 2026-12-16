@@ -201,6 +201,19 @@ test_long_config_relocates_and_cleans_up() {
   pass "fm-herdr-lab: long config uses and removes a private short directory"
 }
 
+test_lab_pane_can_call_the_helper() {
+  local name="fm-lab-pane-$$" long dir
+  long="$TMP_ROOT/$(printf 'p%.0s' $(seq 1 90))"
+  mkdir -p "$long/herdr/sessions"
+  XDG_CONFIG_HOME="$long" FM_FAKE_HERDR_REAL_SESSION_DIR=1 run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" || fail "pane provision failed"
+  dir=$(cat "$TRIPWIRES/$name.socket-dir")
+  # Inside a lab pane XDG_CONFIG_HOME is the short directory itself.
+  XDG_CONFIG_HOME="$dir" FM_FAKE_HERDR_REAL_SESSION_DIR=1 run_with_fake "$ROOT/bin/fm-herdr-lab.sh" run "$name" status --json >/dev/null || fail "helper run from inside a lab pane was rejected"
+  XDG_CONFIG_HOME="$dir" run_with_fake "$ROOT/bin/fm-herdr-lab.sh" teardown "$name" || fail "helper teardown from inside a lab pane was rejected"
+  [ ! -e "$dir" ] || fail "pane teardown left the short directory"
+  pass "fm-herdr-lab: a lab pane can call the helper through the inherited short root"
+}
+
 test_symlinked_config_root_keeps_other_config() {
   local name="fm-lab-link-$$" real link dir
   real="$TMP_ROOT/real-config"
@@ -784,6 +797,7 @@ test_refuses_unsafe_names
 test_refuses_names_over_the_socket_path_limit
 test_long_config_relocates_and_cleans_up
 test_symlinked_config_root_keeps_other_config
+test_lab_pane_can_call_the_helper
 test_failed_server_start_reports_its_error_quickly
 test_noisy_server_log_is_bounded
 test_captured_provision_returns_promptly

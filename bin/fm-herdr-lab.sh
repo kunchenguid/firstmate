@@ -131,7 +131,10 @@ fm_herdr_lab_short_owned_dir() { # <session>
 fm_herdr_lab_short_dir() { # <session>
   local dir
   dir=$(fm_herdr_lab_short_owned_dir "$1") || return 1
-  [ -L "$dir/herdr" ] && [ "$(readlink "$dir/herdr")" = "$(fm_herdr_lab_config_dir)" ] || return 1
+  # A lab pane inherits the short root as XDG_CONFIG_HOME, so its config
+  # directory is the validated link itself rather than the link's target.
+  [ -L "$dir/herdr" ] || return 1
+  [ "$(readlink "$dir/herdr")" = "$(fm_herdr_lab_config_dir)" ] || [ "$(fm_herdr_lab_config_dir)" = "$dir/herdr" ] || return 1
   printf '%s' "$dir"
 }
 
