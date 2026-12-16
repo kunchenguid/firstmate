@@ -601,7 +601,7 @@ report_child_ledger_locked() { # <id> <meta>
   elif [ "$?" -eq 2 ]; then
     return 1
   fi
-  note=$(clean_field "$(status_line_note "$last")")
+  note=$(status_line_note "$last")
   record_pr=$(clean_field "$(meta_field "$meta" pr)")
   pr_head=$(clean_field "$(meta_field "$meta" pr_head)")
   mode=$(clean_field "$(meta_field "$meta" mode)")
@@ -616,13 +616,15 @@ report_child_ledger_locked() { # <id> <meta>
   # when its ready URL is GitHub-shaped or when it is a check-result note carrying
   # a GitHub-shaped `/pull/<n>` token; a readiness note from another forge or an
   # external review hand-off, a note that states an outcome, and every scout line
-  # keep their own text only when neither condition applies.
+  # keep their own text only when neither condition applies. The whole note is
+  # classified before the relayed text is shortened, so a ready claim or pull URL
+  # beyond the relay field's 1,200-character cut still takes this sentence.
   if [ "$state" = "done" ] && [ "$(meta_field "$meta" kind)" != scout ] \
     && { [ -z "$mode" ] || [ "$mode" = no-mistakes ]; } \
     && relay_note_is_github_ready "$note"; then
     line="$state [key=$outcome_key]: child $id $state: reported a pull request; this relays the child's own report and is not a readiness claim"
   else
-    line="$state [key=$outcome_key]: child $id $state: $note"
+    line="$state [key=$outcome_key]: child $id $state: $(clean_field "$note")"
   fi
   [ -z "$pr" ] || line="$line pr=$pr"
   # The recorded head is named only beside the pull request it was recorded for:

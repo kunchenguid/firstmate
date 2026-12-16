@@ -417,6 +417,20 @@ test_ledger_replaces_punctuated_github_ready_note() {
   pass "a punctuated GitHub-shaped ready note is relayed from the record"
 }
 
+# The relay classifies the whole note before it shortens the text it publishes:
+# a note whose checks-green wording sits at the start and whose GitHub pull URL
+# falls beyond the 1,200-character relay field cut still takes the relay sentence.
+test_ledger_replaces_long_github_ready_note() {
+  local padding
+  make_world github-ready-long; bind_secondmate local
+  padding=$(printf 'x%.0s' {1..1300})
+  write_child "$MATE" child "done: checks green $padding PR https://github.com/owner/repo/pull/55"
+  FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+  assert_child_report child "pr=https://example.test/owner/repo/pull/1 pr_head=$(child_pr_head child) mode=no-mistakes yolo=off" \
+    "a long GitHub-shaped ready note kept its readiness wording"
+  pass "a long GitHub-shaped ready note is classified before its relayed text is shortened"
+}
+
 # A terminal record written as a multi-line block belongs to the ledger path
 # whether the block lands before or during the state read: it is delivered once,
 # under the ledger's own outcome key, and the inactive fallback stays out of it.
@@ -1663,6 +1677,7 @@ test_delivered_ledger_done_skips_git_gate
 test_local_secondmate_delivers_terminal_ledger_line
 test_ledger_replaces_github_ready_note_with_surrounding_text
 test_ledger_replaces_punctuated_github_ready_note
+test_ledger_replaces_long_github_ready_note
 test_secondmate_multiline_terminal_outcome_is_delivered_once
 test_secondmate_unterminated_prose_reports_run_outcome
 test_inactive_receipt_ignores_later_status_prose
