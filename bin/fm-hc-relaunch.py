@@ -34,6 +34,9 @@ def linux_process(pid, command=False):
 
 
 def is_shell(exe, argv):
+    # A binary replaced by a package upgrade reads back as "<path> (deleted)".
+    if exe.endswith(b" (deleted)"):
+        exe = exe[:-len(b" (deleted)")]
     return (argv and os.path.basename(exe) in SHELLS
             and os.path.basename(argv[0]).lstrip(b"-") in SHELLS
             and all(arg in {b"-i", b"-l", b"-il", b"-li", b"--login"} for arg in argv[1:]))

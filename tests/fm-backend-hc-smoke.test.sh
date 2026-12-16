@@ -376,8 +376,9 @@ if "$relaunch_supported"; then
   fm_backend_hc_send_text_line "$T" "export FM_HOME=/stale/home FM_TASK_ID=stale-task" "fm-$ID" || fail "could not seed the pane environment"
   out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
   prove_replacement
+  # The stand-in reads the exit sentinel after writing its proof, so keep it until the worker is gone.
+  wait_for 10 idle_shell || fail "the worker did not exit back to the pane shell"
   rm -f "$TMP_ROOT/codex-exit" "$FM_HOME_DIR/config/launch-env-allowlist" "$TMP_ROOT/pane-env"
-  sleep 1
   fm_backend_hc_send_text_line "$T" "printf '%s\\n' \"\$FM_HOME\" \"\$FM_TASK_ID\" > '$TMP_ROOT/pane-env'" "fm-$ID" || fail "could not query the pane environment"
   wait_for 10 test -s "$TMP_ROOT/pane-env" || fail "the pane did not report its environment"
   assert_equals "$(cat "$TMP_ROOT/pane-env")" "$FM_HOME_DIR"$'\n'"$ID" "the pane shell keeps this home and task with the launch allowlist on"

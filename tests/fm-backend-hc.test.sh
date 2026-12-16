@@ -660,7 +660,7 @@ def framed(number, result):
     return frame.pack(0, 0, len(payload)) + payload
 
 
-def run(shell, *, submit=False, scan_seconds=0):
+def run(shell, *, submit=False, scan_seconds=0, exe=None):
     clock = [0.0]
 
     def ps(cmd, **_):
@@ -691,7 +691,7 @@ def run(shell, *, submit=False, scan_seconds=0):
          patch.object(subprocess, "check_output", side_effect=ps), patch.object(time, "monotonic", lambda: clock[0]), \
          patch("socket.socket", return_value=client), patch.object(Path, "read_bytes", read_proc), \
          patch.object(os, "getsid", side_effect=lambda pid: pid), patch.object(os, "getpgid", side_effect=lambda pid: pid), \
-         patch.object(os, "readlink", return_value=shell.encode()), \
+         patch.object(os, "readlink", return_value=(exe or shell).encode()), \
          contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
         runpy.run_path(probe, run_name="__main__")
     sent = b"".join(call.args[0] for call in client.sendall.call_args_list)
@@ -706,6 +706,14 @@ for shell in ("/bin/csh", "/usr/bin/tcsh", "/usr/bin/fish"):
     verdict = run(shell)[0]
     if verdict != "occupied":
         raise SystemExit(f"non-POSIX shell {shell}: expected occupied, got {verdict}")
+# A package upgrade leaves the running shell's executable reading "<path> (deleted)".
+verdict = run("/usr/bin/bash", exe="/usr/bin/bash (deleted)")[0]
+if verdict != "idle":
+    raise SystemExit(f"upgraded bash: expected idle, got {verdict}")
+for exe in ("/usr/bin/fish (deleted)", "/usr/bin/bash(deleted)"):
+    verdict = run("/usr/bin/bash", exe=exe)[0]
+    if verdict != "occupied":
+        raise SystemExit(f"executable {exe}: expected occupied, got {verdict}")
 
 verdict, sent = run("/bin/sh", submit=True)
 if (verdict, sent) != ("submitted", True):
