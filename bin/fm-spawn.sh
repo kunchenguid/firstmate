@@ -5245,7 +5245,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
       exit 1
     fi
     if ! relaunch_slot_claim_is_mine; then
-      echo "error: task $ID's recorded Treehouse slot $WT was claimed by another task or home while it was being leased (owner: $FM_TREEHOUSE_SLOT_OWNER${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch. The lease stays held; check the slot's claim and contents before anyone releases it" >&2
+      echo "error: task $ID's recorded Treehouse slot $WT's claim could no longer be verified as this task's and home's after the lease (owner: ${FM_TREEHOUSE_SLOT_OWNER:-unknown}${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch. Relaunch released nothing; check the slot's claim and contents before anyone releases it" >&2
       exit 1
     fi
   fi

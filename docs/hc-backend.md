@@ -175,7 +175,8 @@ It then leases the slot durably in Treehouse's own state, which every home shari
 A slot already leased to this task counts.
 Treehouse grants a lease over another home's `treehouse get` shell, so after leasing, Treehouse must show the slot leased to this task with no processes inside, and the slot's claim must still name this task.
 That catches a home that entered between the check and the lease, and it also applies to a retry that finds the lease already held.
-When that check fails, exclusive ownership of the slot could not be verified (the lease may be gone or held by another holder, or the slot may be occupied or unreadable), and replacement stops. Relaunch releases nothing, so nothing inside the slot is stopped or reset; check the slot's claim and contents before anyone releases it.
+When that check fails, exclusive ownership of the slot could not be verified (the lease may be gone or held by another holder, or the slot may be occupied or unreadable), and replacement stops.
+Relaunch releases nothing, so nothing inside the slot is stopped or reset; check the slot's claim and contents before anyone releases it.
 If a pooled rebind stops after creating its replacement terminal, a retry sees that terminal in the slot and refuses; close the leftover replacement terminal for the task, then retry.
 A `treehouse get` still preparing the slot when the lease is taken is not covered by this check, and a durable lease held by another home under the same task ID still counts as this task's.
 A retry can reuse an idle replacement terminal left by an earlier attempt.

@@ -436,7 +436,7 @@ if "$relaunch_supported"; then
   if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
     fail "relaunch rebound a pool slot another home entered before the lease"
   fi
-  assert_contains "$out" "with no processes inside" "relaunch names the slot another holder entered"
+  assert_contains "$out" "could not be verified as exclusively held" "relaunch names the slot another holder entered"
   assert_equals "$(cat "$META")" "$before" "a slot entered before the lease preserves the task record"
   assert_equals "$(cat "$TMP_ROOT/treehouse.state")" "leased:$ID" "the lease taken over another holder stays held"
   [ ! -e "$WT/launch-proof" ] || fail "a slot entered before the lease launched a new worker"
@@ -444,14 +444,14 @@ if "$relaunch_supported"; then
   if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
     fail "a retry rebound a pool slot another holder is still using"
   fi
-  assert_contains "$out" "with no processes inside" "a retry still names the slot another holder is using"
+  assert_contains "$out" "could not be verified as exclusively held" "a retry still names the slot another holder is using"
   [ ! -e "$WT/launch-proof" ] || fail "a retry launched into a slot another holder is using"
   rm -f "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log" "$TMP_ROOT/treehouse.procs"
   : > "$TMP_ROOT/treehouse.scanwarn"
   if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
     fail "relaunch trusted a lease check whose Treehouse process scan warned"
   fi
-  assert_contains "$out" "with no processes inside" "an unverified process scan refuses the slot"
+  assert_contains "$out" "could not be verified as exclusively held" "an unverified process scan refuses the slot"
   assert_equals "$(cat "$META")" "$before" "an unverified process scan preserves the task record"
   [ ! -e "$WT/launch-proof" ] || fail "an unverified process scan launched a new worker"
   rm -f "$TMP_ROOT/treehouse.scanwarn" "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
@@ -461,7 +461,7 @@ if "$relaunch_supported"; then
   if out=$(run_relaunch fm-spawn.sh --relaunch 2>&1); then
     fail "relaunch rebound a slot claimed for the same task by another home during the lease"
   fi
-  assert_contains "$out" "claimed by another task or home" "a claim moved to another home during the lease is refused"
+  assert_contains "$out" "could no longer be verified as this task's and home's" "a claim moved to another home during the lease is refused"
   assert_equals "$(cat "$META")" "$before" "a claim moved to another home preserves the task record"
   [ ! -e "$WT/launch-proof" ] || fail "a claim moved to another home launched a new worker"
   rm -f "$TMP_ROOT/treehouse.rehome" "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
