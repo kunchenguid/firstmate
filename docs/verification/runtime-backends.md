@@ -3906,7 +3906,7 @@ With no record, the latter produced `busy hc-native` and `state: working · sour
 | Claude Code 2.1.346 (`claude --setting-sources '' --model sonnet`, local simulated API response) | During `working`, inserting an idle record with `fm-busy-event.sh` changed the verdict to `idle claude-hook`. With the record removed, `done` produced `idle hc-native`. |
 | Codex CLI 0.177.3 (`codex --no-alt-screen -s read-only`) | A text reply ended with `done` and `idle hc-native`. During a second turn, inserting a Codex hook record produced `unknown codex-unverified`. With that record removed, an approval prompt reported `blocked` and the verdict remained `unknown codex-unverified`. |
 
-`tests/fm-backend-hc.test.sh` covers ownership, report freshness, bridge exclusion, and record precedence.
+`tests/fm-backend-hc.test.sh` covers ownership, rejection of reports timestamped before terminal creation, bridge exclusion, and record precedence.
 `tests/fm-crew-state.test.sh` covers the no-run pane verdict and checks that an active pipeline still takes precedence.
 
 ### CLI facts the adapter depends on

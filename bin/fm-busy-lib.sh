@@ -81,6 +81,9 @@
 #      (the provider reports it for claude and codex alike, and no
 #      shell sits in front of the agent)
 #   3. standalone Kimi before verification       -> unknown kimi-unverified
+#      Codex before verification                 -> unknown codex-unverified
+#      (an hc task without a record can continue to the native fallback)
+#      Cursor                                   -> bound transcript verdict
 #   4. a valid, gen-matching, source-trusted record -> its state and source,
 #      UNLESS the record is still the untouched seed fm-spawn wrote at arm
 #      time (state=busy source=fm-spawn - no adapter hook has posted since
@@ -93,13 +96,12 @@
 #      before agent_start likewise reads unknown launch-auth. Neither rule
 #      changes a real hook verdict: a record that has advanced past fm-spawn
 #      is never reclassified this way, however its rendered tail looks.
-#   5. no record at all: hc can report busy or idle from the task's own
-#      native terminal status, including for Codex without verified hooks.
+#   5. no record at all: see docs/hc-backend.md#worker-activity for hc.
 #      A native busy verdict from herdr, rex, or tern is trusted as busy
-#      (generation state is sufficient for busy, not for idle), then the
-#      muse session-log and cursor transcript pull sources, then the
-#      Grok/Rovo/AGY temporary regex fallbacks classify a grok, rovo, or agy
-#      task from its rendered tail, then unknown missing
+#      (generation state is sufficient for busy, not for idle), then use
+#      the Muse session log or the harness-specific Grok/Rovo/AGY rendered
+#      fallback when applicable. Otherwise return unknown missing, or
+#      unknown codex-unverified for Codex before verification.
 #   6. malformed, stale, or untrusted records -> unknown, never a fallback
 #
 # fm_busy_launch_prompt_parked (the launch-prompt classifier-only source): a
