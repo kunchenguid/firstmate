@@ -398,6 +398,25 @@ test_ledger_replaces_github_ready_note_with_surrounding_text() {
   pass "a GitHub-shaped ready note with surrounding text is relayed from the record"
 }
 
+# A GitHub-shaped ready note whose pull URL is wrapped in punctuation is the
+# same readiness claim, in both the exact-ready and note-token branches.
+test_ledger_replaces_punctuated_github_ready_note() {
+  local i note
+  for i in 1 2 3; do
+    case "$i" in
+      1) note='PR (https://example.test/owner/repo/pull/55) checks green' ;;
+      2) note='PR https://example.test/owner/repo/pull/55, checks green' ;;
+      3) note='PR <https://example.test/owner/repo/pull/55> checks green, risk low' ;;
+    esac
+    make_world "github-ready-punctuation-$i"; bind_secondmate local
+    write_child "$MATE" child "done: $note"
+    FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+    assert_child_report child "pr=https://example.test/owner/repo/pull/1 pr_head=$(child_pr_head child) mode=no-mistakes yolo=off" \
+      "a punctuated GitHub-shaped ready note kept its readiness wording: $note"
+  done
+  pass "a punctuated GitHub-shaped ready note is relayed from the record"
+}
+
 # A terminal record written as a multi-line block belongs to the ledger path
 # whether the block lands before or during the state read: it is delivered once,
 # under the ledger's own outcome key, and the inactive fallback stays out of it.
@@ -1643,6 +1662,7 @@ test_local_done_head_is_pinned_before_parent_delivery
 test_delivered_ledger_done_skips_git_gate
 test_local_secondmate_delivers_terminal_ledger_line
 test_ledger_replaces_github_ready_note_with_surrounding_text
+test_ledger_replaces_punctuated_github_ready_note
 test_secondmate_multiline_terminal_outcome_is_delivered_once
 test_secondmate_unterminated_prose_reports_run_outcome
 test_inactive_receipt_ignores_later_status_prose

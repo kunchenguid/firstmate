@@ -475,6 +475,10 @@ pr_for_task() { # <meta> <terminal-line> <status-file>
   clean_field "$value"
 }
 
+trim_ready_url() { # <url>
+  printf '%s\n' "$1" | sed -E 's/^[^[:alnum:]]+//; s/[^[:alnum:]]+$//'
+}
+
 # 0 when <note> is the GitHub-shaped no-mistakes ready report this relay replaces.
 # A ready note from another forge or an external review hand-off keeps its note.
 relay_note_is_github_ready() { # <note>
@@ -482,12 +486,14 @@ relay_note_is_github_ready() { # <note>
   local -a tokens
   local github_shape='^https?://[^[:space:]]+/pull/[0-9]+$'
   if url=$(fm_dod_ready_note_url "$note"); then
+    url=$(trim_ready_url "$url")
     [[ "$url" =~ $github_shape ]] && return 0
     return 1
   fi
   fm_dod_note_reports_ci_ready "$note" || return 1
   read -r -a tokens <<< "$note"
   for token in "${tokens[@]}"; do
+    token=$(trim_ready_url "$token")
     [[ "$token" =~ $github_shape ]] && return 0
   done
   return 1
