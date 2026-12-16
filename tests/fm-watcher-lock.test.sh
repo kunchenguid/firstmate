@@ -2766,11 +2766,12 @@ probe_stub_ps_rejected() {  # <function> <ps-status> <ps-output>
 }
 
 test_pid_identity_salvages_a_signalled_ps_answer() {
-  # macOS ps intermittently dies of a signal (status 139) right after printing a
+  # macOS ps intermittently reports a signal status (139) right after printing a
   # complete answer for a just-started process (issue #9056). The whole answer
-  # is real, so an exit status alone must not discard it, but only a signal death
-  # carrying one well-formed line may be kept: an ordinary non-zero exit means the
-  # process is gone, and a garbage line or one cut off before its command proves
+  # is real, so an exit status alone must not discard it, but only a reported
+  # signal status (above 128) carrying one well-formed line may be kept. An
+  # ordinary non-zero exit is rejected because real ps prints no line for a
+  # missing pid, and a garbage line or one cut off before its command proves
   # nothing.
   local valid='  Tue Dec  8 09:24:01 2026 bash /x/fm-watch.sh --flag'
   local want='Tue Dec  8 09:24:01 2026 bash /x/fm-watch.sh --flag'
@@ -2783,7 +2784,7 @@ test_pid_identity_salvages_a_signalled_ps_answer() {
   probe_stub_ps fm_pid_identity 139 "$valid"
   [ "$probe_out" = "$want" ] \
     || fail "fm_pid_identity returned '$probe_out' for a ps line followed by exit 139, want '$want'"
-  pass "fm_pid_identity keeps a well-formed ps line when ps was killed by a signal"
+  pass "fm_pid_identity keeps a well-formed ps line when ps reports a signal status (above 128)"
 
   probe_stub_ps fm_pid_identity 1 ''
   [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity accepted a ps that exited 1 with no output"
@@ -2792,8 +2793,8 @@ test_pid_identity_salvages_a_signalled_ps_answer() {
   probe_stub_ps_rejected fm_pid_identity 1 "$valid" \
     || fail "fm_pid_identity kept a line from an ordinary non-zero ps exit"
   probe_stub_ps_rejected fm_pid_identity 128 "$valid" \
-    || fail "fm_pid_identity treated status 128 as a signal death"
-  pass "fm_pid_identity still fails when ps exits non-zero without being signalled"
+    || fail "fm_pid_identity treated status 128 as a reported signal status"
+  pass "fm_pid_identity still fails when ps exits non-zero without a reported signal status"
 
   probe_stub_ps fm_pid_identity 139 'not a ps line'
   [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity kept a garbage line from a signalled ps"
