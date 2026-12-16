@@ -58,25 +58,27 @@ A secondmate's recorded worktree is never probed for write activity, because it 
 
 The watcher can queue a `stale:` wake naming `agent dead` when the backend reports no agent at the endpoint or `agent missing` when it reports the endpoint absent.
 Other verdicts leave ordinary triage in charge.
-On the wedge path, the watcher normally checks liveness at the escalation threshold after the wait and worktree-write checks let escalation proceed.
+On the wedge path, the watcher uses the shared backend liveness probe, normally at the escalation threshold after the wait and worktree-write checks let escalation proceed.
 The watcher also probes recorded ships and scouts directly when ordinary capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
 The [independent tmux capture check](tmux-backend.md#agent-liveness-probe) can also trigger that probe after a successful ordinary capture.
 After a successful capture of a recorded ship or scout, the native T3 Code busy-state read also returns liveness and can report `dead` or `missing` immediately, even after a display change or without a declared wait.
-Direct exit reporting uses the recorded launch and backend evidence, so it can report a worker that exits before writing its first status line.
+The watcher can therefore report an exit before the worker writes its first status line.
 Only the supplemental liveness probe has a one-minute throttle, keyed to the launch and the last observation (the pane hash or a capture failure).
-That probe skips secondmates, tasks without current metadata, tasks with an active spawn or control lock, and workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs).
-Before queuing any direct report, the watcher checks those exemptions and the launch key under the wake-queue lock.
+The supplemental probe requires a current task record matching the observed backend and endpoint.
+It skips secondmates, tasks with an active spawn or control lock, and workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs).
+Before queuing any direct report, the watcher rechecks the task record's backend, endpoint, and launch key, along with those exemptions, under the wake-queue lock.
 Direct reports cover only tmux, Herdr, Rex, T3 Code, Tern, and hc when the backend returns either verdict.
 See the Herdr backend's [handoff check](herdr-backend.md#agent-liveness-probe).
 The away and quiet daemon routes a direct liveness report to its escalation buffer using the watcher's verdict, even when it cannot read the pane or status file.
-The supervisor reconciles the task record and checks for unlanded work before any cleanup.
+The supervisor reconciles the task record, decides whether to retire or relaunch it, and checks for unlanded work before cleanup.
 The [optional park recheck](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound) governs ordinary stale sightings for intentionally stopped workers.
 
 The wedge and direct checks share a report marker for each endpoint, keyed to the recorded launch (`spawn_gen`) or, for older records, the busy generation.
 Without either generation, the direct check uses the task record's modification time, and the wedge check prefers the pane hash when available.
 The watcher writes the marker after appending the wake, so a failed append can be retried.
 While that marker stands, another `dead` or `missing` verdict with the same key is absorbed, including a later disappearance of the pane with that key.
-A replacement launch gets its own key, and an `alive` verdict in the wedge check clears the marker.
+A replacement launch gets its own key.
+The watcher clears the marker when the wedge check reports `alive` or when a T3 Code direct liveness read reports `alive` for the current launch.
 The regression cases cover [direct probes](../tests/fm-watch-triage.test.sh), [T3 Code's native read](../tests/fm-backend-t3code.test.sh), and [daemon routing](../tests/fm-daemon.test.sh).
 
 In a home that armed the default-off `config/wedge-defer-validating` flag, a pane whose crew's attributed no-mistakes run step is running or fixing is not a wedge candidate either: the worker is correctly idle behind its own blocking drive call while the pipeline executes the round, and the current-state reader already reports that run step as positive liveness.
