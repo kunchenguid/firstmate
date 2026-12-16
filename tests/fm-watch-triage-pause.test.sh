@@ -2140,6 +2140,8 @@ test_control_parked_worker_churn_stays_quiet() {
     [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "[$name] the park recheck did not queue exactly one wake"
     grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
       || fail "[$name] the park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
+    grep -qF '(task=held-merge, parked ' "$state/.wake-queue" \
+      || fail "[$name] the park recheck does not name the task id: $(cat "$state/.wake-queue")"
     ack_stopped_cycle "$state" || fail "[$name] could not acknowledge the park recheck"
 
     hold_watch_churn "$dir" "$out" "$capture" 'prompt clock again' 2 \
@@ -2173,6 +2175,8 @@ test_control_parked_quiet_pane_still_rechecks() {
   [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "the quiet park recheck did not queue exactly one wake"
   grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
     || fail "the quiet park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
+  grep -qF '(task=held-merge, parked ' "$state/.wake-queue" \
+    || fail "the park recheck does not name the task id: $(cat "$state/.wake-queue")"
   pass "a parked worker whose pane never redraws still rechecks on the park cadence"
 }
 
@@ -2218,6 +2222,8 @@ control_parked_away_quiet_recheck() {  # <name> <keep-afk: 0|1>
   [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "[$name] the quiet park recheck did not queue exactly one wake"
   grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
     || fail "[$name] the quiet park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
+  grep -qF '(task=held-merge, parked ' "$state/.wake-queue" \
+    || fail "[$name] the park recheck does not name the task id: $(cat "$state/.wake-queue")"
 }
 
 test_control_parked_quiet_pane_rechecks_in_away_mode() {

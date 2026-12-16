@@ -3584,7 +3584,7 @@ control_parked_stale_bound() {  # <window> <task> [agent-state]
   record=$(cat "$park" 2>/dev/null) || return 1
   age=$(age_of "$park")
   STALE_WAIT_DECLARATION="control-parked:$record|$(fm_wake_signal_sig "$STATE/$task.status" || true)"
-  STALE_PARK_REASON="stale: $win (parked ${age}s ago by fm-control exit, agent $agent_state - rechecked on a long cadence not a wedge; relaunch it, or clean it up once its work has landed)"
+  STALE_PARK_REASON="stale: $win (task=$task, parked ${age}s ago by fm-control exit, agent $agent_state - rechecked on a long cadence not a wedge; relaunch it, or clean it up once its work has landed)"
   [ "$age" -lt "$PAUSE_RESURFACE_SECS" ] && return 0
   stale_wait_throttled "$(window_key "$win")" "$STALE_WAIT_DECLARATION"
 }
