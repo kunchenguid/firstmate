@@ -4190,6 +4190,50 @@ test_vanished_endpoint_without_status_reports_once() {
   pass "a vanished endpoint with no status file wakes firstmate once and stays quiet after"
 }
 
+test_unsupported_backend_skips_exit_probes() {
+  local dir state shape harness title window=ws:surface key
+  command -v jq >/dev/null || { pass "watcher skips cmux exit probes # SKIP jq not found"; return 0; }
+  key=$(watch_window_key "$window")
+  for shape in missing busy paused; do
+    harness=agy
+    [ "$shape" != busy ] || harness=opencode
+    dir=$(liveness_fixture "cmux-$shape" "$harness" 300)
+    state="$dir/state"
+    fm_write_meta "$state/lane.meta" "window=$window" kind=ship "harness=$harness" backend=cmux "worktree=$dir/wt" spawn_gen=sg-1
+    title=$(FM_HOME="$dir" bash -c '. "$1/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-lane' _ "$ROOT") \
+      || fail "could not build the cmux fixture title"
+    if [ "$shape" = paused ]; then
+      printf 'paused: waiting for review\n' > "$state/lane.status"
+      prime_status_seen "$state" "$state/lane.status" || fail "could not mark the pause as seen"
+    fi
+    cat > "$dir/fakebin/cmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  workspace) printf '{"workspaces":[{"id":"ws","title":"%s"}]}\n' "$FM_TEST_CMUX_TITLE" ;;
+  list-panes) printf '{"panes":[{"surface_ids":["surface"]}]}\n' ;;
+  read-screen)
+    : > "$FM_TEST_CMUX_CAPTURED"
+    [ "$FM_TEST_CMUX_SHAPE" != missing ] || exit 1
+    printf '{"text":"idle prompt"}\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$dir/fakebin/cmux"
+    liveness_round "$dir" absorb FM_HOME="$dir" FM_TEST_CMUX_TITLE="$title" \
+      FM_TEST_CMUX_SHAPE="$shape" FM_TEST_CMUX_CAPTURED="$dir/captured" \
+      || fail "cmux $shape woke firstmate: $(cat "$dir/watch.out")"
+    [ -f "$dir/captured" ] || fail "ordinary capture did not run for cmux $shape"
+    if [ "$shape" != missing ]; then
+      [ "$(cat "$state/.count-$key" 2>/dev/null)" -ge 2 ] \
+        || fail "ordinary patrol did not track the stable cmux $shape pane"
+    fi
+    [ ! -e "$state/.gone-probed-$key" ] || fail "cmux $shape recorded an unsupported exit probe"
+    [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] || fail "cmux $shape queued a stale wake"
+  done
+  pass "cmux retains ordinary capture and patrol without scheduling exit probes"
+}
+
 test_vanished_tmux_session_reports_beside_refreshing_neighbor() {
   (
     local dir before after i tmux_client
@@ -4531,6 +4575,7 @@ fm_test_run \
   test_parked_human_gate_with_a_decision_record_does_not_wake \
   test_parked_gate_wake_skips_running_crewmate_owed_and_scout \
   test_vanished_endpoint_without_status_reports_once \
+  test_unsupported_backend_skips_exit_probes \
   test_vanished_tmux_session_reports_beside_refreshing_neighbor \
   test_herdr_handoff_does_not_report_missing_endpoint \
   test_dead_agent_under_launch_seed_reports_once \

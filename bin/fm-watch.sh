@@ -2301,6 +2301,11 @@ direct_report_agent_state() {  # <backend> <window>
 direct_report_gone_check() {  # <window> <task> <how-seen> <probe-marker> <observation>
   local win=$1 task=$2 seen=$3 probed=$4 observation=$5 inc token backend agent_state
   direct_report_exempt "$win" "$task" && return 1
+  backend=$(window_backend "$win")
+  case "$backend" in
+    tern|hc) ;;
+    *) fm_backend_capable "$backend" state-verified 2>/dev/null || return 1 ;;
+  esac
   inc=$(direct_report_incarnation "$task")
   token="$inc $observation"
   if [ "$(cat "$probed" 2>/dev/null || true)" = "$token" ] \
@@ -2308,7 +2313,6 @@ direct_report_gone_check() {  # <window> <task> <how-seen> <probe-marker> <obser
     return 1
   fi
   printf '%s' "$token" > "$probed"
-  backend=$(window_backend "$win")
   watcher_waited direct_report_agent_state "$backend" "$win" || return 1
   agent_state=$WATCHER_CAPTURE
   case "$agent_state" in
