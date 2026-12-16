@@ -42,7 +42,7 @@ git clone https://github.com/kunchenguid/firstmate && cd firstmate && claude
 
 若要使用其他代理程式，請在同一個資料夾中執行 `grok --trust`、`pi` 或 `omp`。
 Pi 會詢問一次是否信任這個資料夾，請選擇同意。
-Codex、OpenCode、Cursor 和 Antigravity 各有一項[設定說明](docs/configuration.md)。
+Codex、OpenCode、Cursor 和 Antigravity 各有一項[設定說明](docs/configuration.md#recommended-harnesses)。
 
 你也可以把設定工作交給已經在用的代理程式：
 
@@ -107,7 +107,7 @@ firstmate 換了一種做法。
 | `/updatefirstmate` | 更新 firstmate 及其二副 |
 
 Codex 使用 `$`，而不是 `/`。
-[所有選項](docs/configuration.md)。
+[所有選項](docs/configuration.md#built-in-skills)。
 
 ## 文件
 

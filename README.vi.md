@@ -42,7 +42,7 @@ Thuyền phó kiểm tra các yêu cầu còn lại và đề nghị cài đặt
 
 Để dùng một tác nhân khác, hãy khởi chạy trong cùng thư mục: `grok --trust`, `pi` hoặc `omp`.
 Pi sẽ hỏi một lần bạn có tin cậy thư mục hay không; hãy đồng ý.
-Codex, OpenCode, Cursor và Antigravity đều có [lưu ý thiết lập riêng](docs/configuration.md).
+Codex, OpenCode, Cursor và Antigravity đều có [lưu ý thiết lập riêng](docs/configuration.md#recommended-harnesses).
 
 Hoặc giao việc thiết lập cho một tác nhân bạn đang dùng:
 
@@ -107,7 +107,7 @@ Tài liệu [kiến trúc](docs/architecture.md) trình bày về giám sát, c�
 | `/updatefirstmate` | Cập nhật firstmate và các thuyền phó cấp hai |
 
 Codex dùng `$` thay cho `/`.
-[Tất cả tùy chọn](docs/configuration.md).
+[Tất cả tùy chọn](docs/configuration.md#built-in-skills).
 
 ## Tài liệu
 

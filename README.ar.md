@@ -48,7 +48,7 @@ git clone https://github.com/kunchenguid/firstmate && cd firstmate && claude
 
 شغّل وكيلاً آخر في المجلد نفسه باستخدام `grok --trust` أو `pi` أو `omp`.
 يسألك Pi مرة واحدة إن كنت تثق بالمجلد؛ أجب بنعم.
-لكل من Codex وOpenCode وCursor وAntigravity [ملاحظة إعداد](docs/configuration.md).
+لكل من Codex وOpenCode وCursor وAntigravity [ملاحظة إعداد](docs/configuration.md#recommended-harnesses).
 
 أو كلّف وكيلاً تستخدمه بالفعل بالإعداد:
 
@@ -94,7 +94,8 @@ git clone https://github.com/kunchenguid/firstmate && cd firstmate && claude
                 └─────┬─────┘
        ┌──────────────┴──────────────┐
        ▼              ▼              ▼
-عضو في الفريق  عضو في الفريق  عضو في الفريق   │  نافذة وشجرة عمل لكل عضو
+عضو في الفريق  عضو في الفريق  عضو في الفريق
+        نافذة وشجرة عمل لكل عضو
        │              │              │
        ▼              ▼              ▼
 طلبات سحب أو عمليات دمج محلية أو تقارير مكتوبة
@@ -117,7 +118,7 @@ git clone https://github.com/kunchenguid/firstmate && cd firstmate && claude
 | `/updatefirstmate` | يحدّث firstmate والمساعدين الثانويين |
 
 يستخدم Codex الرمز `$` بدلاً من `/`.
-[جميع الخيارات](docs/configuration.md).
+[جميع الخيارات](docs/configuration.md#built-in-skills).
 
 ## الوثائق
 

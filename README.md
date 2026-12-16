@@ -42,7 +42,7 @@ The first mate checks for everything else and offers to install it, after you ap
 
 Start a different agent in the same folder: `grok --trust`, `pi` or `omp`.
 Pi asks once to trust the folder; say yes.
-Codex, OpenCode, Cursor and Antigravity each need [one setup note](docs/configuration.md).
+Codex, OpenCode, Cursor and Antigravity each need [one setup note](docs/configuration.md#recommended-harnesses).
 
 Or hand the setup to an agent you already run:
 
@@ -106,7 +106,7 @@ There is no app to install: this repository is the product, a folder of instruct
 | `/updatefirstmate` | Updates firstmate and its second mates |
 
 Codex uses `$` in place of `/`.
-[All options](docs/configuration.md).
+[All options](docs/configuration.md#built-in-skills).
 
 ## Docs
 

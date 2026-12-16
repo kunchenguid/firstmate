@@ -42,7 +42,7 @@ Der First Mate prüft die übrigen Voraussetzungen und bietet an, Fehlendes nach
 
 Starte einen anderen Agenten im selben Ordner: `grok --trust`, `pi` oder `omp`.
 Pi fragt einmal, ob du dem Ordner vertraust; bestätige die Frage.
-Für Codex, OpenCode, Cursor und Antigravity gibt es jeweils [einen Einrichtungshinweis](docs/configuration.md).
+Für Codex, OpenCode, Cursor und Antigravity gibt es jeweils [einen Einrichtungshinweis](docs/configuration.md#recommended-harnesses).
 
 Oder übergib die Einrichtung einem Agenten, den du bereits verwendest:
 
@@ -107,7 +107,7 @@ Die [Architektur](docs/architecture.md) behandelt Überwachung, Worktrees, Proje
 | `/updatefirstmate` | Aktualisiert firstmate und seine Second Mates |
 
 Codex verwendet `$` anstelle von `/`.
-[Alle Optionen](docs/configuration.md).
+[Alle Optionen](docs/configuration.md#built-in-skills).
 
 ## Dokumentation
 

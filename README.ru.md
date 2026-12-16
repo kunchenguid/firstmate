@@ -42,7 +42,7 @@ git clone https://github.com/kunchenguid/firstmate && cd firstmate && claude
 
 Чтобы использовать другого агента, запустите его в той же папке: `grok --trust`, `pi` или `omp`.
 Pi один раз спросит, доверяете ли вы этой папке; ответьте «да».
-У Codex, OpenCode, Cursor и Antigravity есть свои [примечания по настройке](docs/configuration.md).
+У Codex, OpenCode, Cursor и Antigravity есть свои [примечания по настройке](docs/configuration.md#recommended-harnesses).
 
 Или поручите настройку агенту, которым уже пользуетесь:
 
@@ -107,7 +107,7 @@ firstmate меняет подход.
 | `/updatefirstmate` | Обновляет firstmate и его вторых помощников |
 
 Codex использует `$` вместо `/`.
-[Все параметры](docs/configuration.md).
+[Все параметры](docs/configuration.md#built-in-skills).
 
 ## Документация
 

@@ -42,7 +42,7 @@ Git、サインイン済みの GitHub CLI（`gh auth login`）、上記のいず
 
 別のエージェントを使うには、同じフォルダーで `grok --trust`、`pi`、`omp` のいずれかを実行します。
 Pi はフォルダーを信頼するか一度だけ尋ねるので、承認してください。
-Codex、OpenCode、Cursor、Antigravity にはそれぞれ[セットアップ上の注意点](docs/configuration.md)があります。
+Codex、OpenCode、Cursor、Antigravity にはそれぞれ[セットアップ上の注意点](docs/configuration.md#recommended-harnesses)があります。
 
 すでに使っているエージェントにセットアップを任せることもできます。
 
@@ -107,7 +107,7 @@ firstmate はこのやり方を逆転させます。
 | `/updatefirstmate` | firstmate とセカンドメイトを更新する |
 
 Codex では `/` の代わりに `$` を使います。
-[すべてのオプション](docs/configuration.md)。
+[すべてのオプション](docs/configuration.md#built-in-skills)。
 
 ## ドキュメント
 

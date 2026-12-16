@@ -42,7 +42,7 @@ Git, 로그인한 GitHub CLI(`gh auth login`), 위에 나열된 에이전트 중
 
 다른 에이전트를 쓰려면 같은 폴더에서 `grok --trust`, `pi`, `omp` 중 하나를 실행하세요.
 Pi는 이 폴더를 신뢰할지 한 번 물으면 승인하세요.
-Codex, OpenCode, Cursor, Antigravity는 각각 [설정 안내](docs/configuration.md)를 참고하세요.
+Codex, OpenCode, Cursor, Antigravity는 각각 [설정 안내](docs/configuration.md#recommended-harnesses)를 참고하세요.
 
 이미 사용 중인 에이전트에게 설정을 맡겨도 됩니다.
 
@@ -107,7 +107,7 @@ firstmate는 이 방식을 뒤집습니다.
 | `/updatefirstmate` | firstmate와 세컨드메이트를 업데이트합니다 |
 
 Codex에서는 `/` 대신 `$`를 사용합니다.
-[모든 옵션](docs/configuration.md).
+[모든 옵션](docs/configuration.md#built-in-skills).
 
 ## 문서
 

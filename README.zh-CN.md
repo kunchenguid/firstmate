@@ -42,7 +42,7 @@ git clone https://github.com/kunchenguid/firstmate && cd firstmate && claude
 
 要使用其他智能体，在同一个目录中运行 `grok --trust`、`pi` 或 `omp`。
 Pi 会询问一次是否信任此目录，请选择同意。
-Codex、OpenCode、Cursor 和 Antigravity 各有一项[设置说明](docs/configuration.md)。
+Codex、OpenCode、Cursor 和 Antigravity 各有一项[设置说明](docs/configuration.md#recommended-harnesses)。
 
 你也可以让已有的智能体帮你完成设置：
 
@@ -107,7 +107,7 @@ firstmate 换了一种做法。
 | `/updatefirstmate` | 更新 firstmate 及其二副 |
 
 Codex 使用 `$`，而不是 `/`。
-[所有选项](docs/configuration.md)。
+[所有选项](docs/configuration.md#built-in-skills)。
 
 ## 文档
 

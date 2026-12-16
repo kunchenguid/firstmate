@@ -252,7 +252,7 @@ This is a repetition detector, not command authorization or comprehensive loop d
 History contains bounded hashes, labels and timestamps rather than read arguments or output; the stopped latch survives reload and compaction.
 SDK-generated temporary paths in truncated Bash footers are normalized only when matching truncation metadata identifies them.
 
-The extension uses the existing tracked-file distribution and trusted Pi project auto-discovery described in the [setup guide](../README.md).
+The extension uses the existing tracked-file distribution and trusted Pi project auto-discovery described in [Install and launch](#install-and-launch).
 The supported interception surface is Pi's own session event pipeline, including RPC sessions; its tool-call, result, input, session and compaction-veto hooks must all execute.
 Other primary harnesses, worker interruption and tool execution in a separate native adapter are outside this extension's protection.
 An adapter's `firstmate:native-tools` registration does not forward this interception or abort contract.

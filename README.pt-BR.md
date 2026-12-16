@@ -42,7 +42,7 @@ O imediato verifica o restante e se oferece para instalar o que faltar, com sua 
 
 Para usar outro agente, inicie-o na mesma pasta: `grok --trust`, `pi` ou `omp`.
 O Pi pergunta uma vez se você confia na pasta; responda que sim.
-Codex, OpenCode, Cursor e Antigravity têm cada um [uma nota de configuração](docs/configuration.md).
+Codex, OpenCode, Cursor e Antigravity têm cada um [uma nota de configuração](docs/configuration.md#recommended-harnesses).
 
 Você também pode pedir a um agente que já usa para fazer a configuração:
 
@@ -107,7 +107,7 @@ A [arquitetura](docs/architecture.md) aborda supervisão, árvores de trabalho, 
 | `/updatefirstmate` | Atualiza o firstmate e seus segundos imediatos |
 
 O Codex usa `$` no lugar de `/`.
-[Todas as opções](docs/configuration.md).
+[Todas as opções](docs/configuration.md#built-in-skills).
 
 ## Documentação
 
