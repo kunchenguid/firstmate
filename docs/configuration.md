@@ -2582,9 +2582,9 @@ Every outcome that exits 0, including off, then attempts to write one JSON objec
 On `clear`, `profile` holds the chosen `harness`, `model`, and `effort`, with unset values recorded as `null`.
 For other outcomes, `profile` is `null`.
 `confidence` is the resolver's answer confidence, kept when a later step fails, and `null` when no valid answer arrived.
-On `ambiguous` or `escalate`, `suggested` holds the sole profile from the list the resolver used to produce that outcome, with the same fields as `profile`.
-For a confidence-based `ambiguous` outcome, the list comes from the original answer's option.
-If a runner-up clears its confidence floor and its rule then falls through to the configured default on a quota-floor shortfall, an ensuing `escalate` uses the default list.
+On `ambiguous` or `escalate`, `suggested` holds the sole profile from the list offered for that outcome, with the same fields as `profile`.
+Confidence-based `ambiguous` outcomes use the original answer's option.
+An `escalate` uses the option reached after any confidence fallback, or the configured default if that option's rule falls through on a quota-floor shortfall.
 The resolver counts this list before expanding profiles into account candidates or filtering by eligibility and provider, so one profile expanded across several accounts still counts once.
 `suggested` is `null` for other outcomes or when the list has zero or multiple profiles.
 A chosen declared account is passed on the `profile:` line, and the task record stores only the harness, model, and effort for either profile.

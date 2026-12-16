@@ -36,7 +36,7 @@ Readers must ignore members and events they do not recognize, so later versions 
 | `task.cleaned_up`  | none                                           | The task's worker and local copy were removed. |
 
 `task.dispatched` members: `kind` is `ship`, `scout`, or `secondmate`; `project` is the project directory name, or `null` for a remote second mate; `harness` names the agent tool; `model` is the requested model, or `null` for the tool's default.
-`effort` is the effort level selected at launch, including a configured pin for a local second mate, or `null` when unset.
+`effort` records the requested launch effort, including a configured pin for a local second mate, or `null` when neither supplies a value.
 `resolution` contains `status`, `confidence`, and `profile` from the task's saved [typed dispatch resolution](configuration.md#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) as read at launch.
 When dispatch policy is enforced, the ledger uses the same snapshot as the launch check.
 The ledger uses the saved `suggested` profile when the saved `profile` is `null`.
