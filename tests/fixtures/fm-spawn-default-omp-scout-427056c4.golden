@@ -36,7 +36,7 @@ const busyEvent = (state: string, event: string) =>
     execFile("<root>/bin/fm-busy-event.sh", [
       "apply", "<case>/home/state", "sbx-same-a1", state,
       "--gen", "<gen>", "--source", "omp-ext", "--event", event,
-    ], () => resolve());
+    ], { env: { ...process.env, FM_CONFIG_OVERRIDE: "<case>/home/config" } }, () => resolve());
   });
 export default function (pi: any) {
   pi.on("agent_start", () => busyEvent("busy", "agent-start"));
@@ -44,5 +44,5 @@ export default function (pi: any) {
     if (event && event.willContinue === true) return;
     return busyEvent("idle", "agent-end");
   });
-  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("touch", ["<case>/home/state/sbx-same-a1.turn-ended"]); });
+  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("/bin/sh", ["-c", "if [ \"${FM_WATCH_FAST_WAKE:-}\" = 1 ] || { [ -z \"${FM_WATCH_FAST_WAKE:-}\" ] && [ -e '<case>/home/config/watch-fast-wake' ]; }; then touch '<case>/home/state/sbx-same-a1.turn-ended' && { '<root>/bin/fm-watch-doorbell.sh' '<case>/home/state' '<case>/home/config' >/dev/null 2>&1 || true; }; else exec touch '<case>/home/state/sbx-same-a1.turn-ended'; fi"]); });
 }
