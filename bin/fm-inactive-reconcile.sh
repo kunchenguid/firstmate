@@ -478,13 +478,19 @@ pr_for_task() { # <meta> <terminal-line> <status-file>
 # 0 when <note> is the GitHub-shaped no-mistakes ready report this relay replaces.
 # A ready note from another forge or an external review hand-off keeps its note.
 relay_note_is_github_ready() { # <note>
-  local note=$1 url
-  local github_shape='https?://[^[:space:]]+/pull/[0-9]+'
+  local note=$1 url token
+  local -a tokens
+  local github_shape='^https?://[^[:space:]]+/pull/[0-9]+$'
   if url=$(fm_dod_ready_note_url "$note"); then
     [[ "$url" =~ $github_shape ]] && return 0
+    return 1
   fi
   fm_dod_note_reports_ci_ready "$note" || return 1
-  printf '%s\n' "$note" | grep -Eq "$github_shape"
+  read -r -a tokens <<< "$note"
+  for token in "${tokens[@]}"; do
+    [[ "$token" =~ $github_shape ]] && return 0
+  done
+  return 1
 }
 
 home_secondmate_id() {

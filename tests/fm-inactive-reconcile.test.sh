@@ -759,6 +759,25 @@ test_ledger_keeps_gerrit_published_change_note() {
   pass "a Gerrit published change keeps the child's own sentence and recorded link"
 }
 
+# A non-GitHub URL whose path merely contains /pull/<n> is not GitHub-shaped.
+test_ledger_keeps_non_github_pull_segment_notes() {
+  local world url note
+  for world in gitlab-pull-segment forgejo-pull-segment; do
+    make_world "$world"; bind_secondmate local
+    case "$world" in
+      gitlab*) url='https://gitlab.example/group/pull/123/-/merge_requests/8' ;;
+      forgejo*) url='https://forgejo.example/group/repo/pull/123/files' ;;
+    esac
+    note="PR $url checks green"
+    write_child "$MATE" child "done: $note"
+    FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+    assert_child_note child "$note" \
+      "pr=https://example.test/owner/repo/pull/1 pr_head=$(child_pr_head child) mode=no-mistakes yolo=off" \
+      "a non-GitHub URL with an embedded pull segment was relayed as a GitHub pull request: $url"
+  done
+  pass "non-GitHub URLs with embedded pull segments keep the child's own sentence"
+}
+
 # If a terminal ledger line lands while the authoritative state read is in
 # flight, the ledger path remains the single owner on the next poll.
 test_terminal_line_during_state_read_yields_to_ledger_delivery() {
@@ -1632,6 +1651,7 @@ test_secondmate_ledger_delivery_carries_report_and_failure
 test_pr_field_requires_recorded_pr_or_ready_signal_line
 test_ledger_keeps_external_review_note
 test_ledger_keeps_gerrit_published_change_note
+test_ledger_keeps_non_github_pull_segment_notes
 test_terminal_line_during_state_read_yields_to_ledger_delivery
 test_terminal_line_after_inactive_delivery_is_not_reported_twice
 test_progress_after_inactive_delivery_starts_a_new_event

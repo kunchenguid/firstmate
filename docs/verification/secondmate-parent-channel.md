@@ -4,7 +4,7 @@ Maintainer-verification record for the guarantee in [`secondmate-parent-channel.
 Refresh it by rerunning the fixture below after changing any publisher named in `bin/fm-parent-channel-lib.sh`.
 This run predates emission-time stamping, so each published line below is the payload without its stamp: a rerun now writes the same bytes with an `[at=<epoch>]` tag closing the head, as in `done [key=child-outcome-child-done-05b032a1] [at=<epoch>]: child ...`.
 [`bin/fm-classify-lib.sh`](../../bin/fm-classify-lib.sh) owns that tag's syntax; nothing this record proves about delivery depends on it.
-This run predates the ledger relay wording too: an unchanged rerun publishes Step 1's ship `done:` and the same line in the final channel as `child child done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off`, with `pr_head=` beside `pr=` once the child's record names that same pull request and the head it registered. The guarantee covers a GitHub-shaped no-mistakes ready note: such a note is relayed as that report sentence, never as readiness, and the line keeps the `pr=` the record holds and stays link-free when the record holds none. A ready note from another forge (GitLab, Gerrit, Forgejo) or an external review hand-off is still relayed as the child's own sentence until that is addressed separately. The `done [key=child-pr-child]` registration line below is the only readiness signal the parent gets.
+This run predates the ledger relay wording too: an unchanged rerun publishes Step 1's ship `done:` and the same line in the final channel as `child child done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off`, with `pr_head=` beside `pr=` once the child's record names that same pull request and the head it registered. The guarantee covers a GitHub-shaped no-mistakes ready note: such a note is relayed as that report sentence, never as readiness, and the line keeps the `pr=` the record holds; when the record holds none, it carries only a link scraped from a GitHub-shaped ready line, never one taken from any other prose. A ready note from another forge (GitLab, Gerrit, Forgejo) or an external review hand-off is still relayed as the child's own sentence until that is addressed separately. The `done [key=child-pr-child]` registration line below is the only readiness signal the parent gets.
 
 ## What was run
 
@@ -34,7 +34,7 @@ done: PR https://github.com/kunchenguid/firstmate/pull/9999 checks green
 
 $ cat $P/state/mate.status   (the parent channel)
 working: delegated scope
-done [key=child-outcome-child-done-05b032a1]: child child done: PR https://github.com/kunchenguid/firstmate/pull/9999 checks green pr=https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off   (pre-relay payload as this run recorded it; a rerun publishes the relay sentence in its place, and never a readiness claim)
+done [key=child-outcome-child-done-05b032a1]: child child done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off
 
 $ mate watcher wakes so far
 signal: $M/state/child.status
@@ -49,7 +49,7 @@ armed: state/child.check.sh
 
 $ cat $P/state/mate.status
 working: delegated scope
-done [key=child-outcome-child-done-05b032a1]: child child done: PR https://github.com/kunchenguid/firstmate/pull/9999 checks green pr=https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off
+done [key=child-outcome-child-done-05b032a1]: child child done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off
 done [key=child-pr-child]: child child PR ready: https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off
 
 $ parent watcher wakes so far (2 signals)
@@ -68,7 +68,7 @@ answered: child-call
 
 $ cat $P/state/mate.status   (final parent channel)
 working: delegated scope
-done [key=child-outcome-child-done-05b032a1]: child child done: PR https://github.com/kunchenguid/firstmate/pull/9999 checks green pr=https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off   (pre-relay payload as this run recorded it; the ledger line relays the child's report and is not a readiness claim)
+done [key=child-outcome-child-done-05b032a1]: child child done: reported a pull request; this relays the child's own report and is not a readiness claim pr=https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off
 done [key=child-pr-child]: child child PR ready: https://github.com/kunchenguid/firstmate/pull/9999 mode=no-mistakes yolo=off
 needs-decision [key=captain-hold-child-call-1]: captain hold child-call: rollout window choice pending
 resolved [key=captain-hold-child-call-1]: captain hold child-call: answered
