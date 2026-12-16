@@ -152,11 +152,12 @@ Every transient or self-contradicting read stays `unreadable` or `ambiguous` and
 The live absence check shared by `exit` and `relaunch` is owned by `fm_control_endpoint_absence_verdict` in `bin/fm-control-lib.sh`.
 `exit` reports what the proof established and nothing more - see its row in the verb table above.
 
-What a reclaim is not:
+### Reclaim scope
 
-- It is **not a teardown**. The worktree is reused exactly as the previous agent left it; nothing unlanded is ever discarded, and the ordinary `--note` requirement still applies.
-- It does **not** change the task's identity. The task id, its armed poll and registration, and its status log are untouched; only the endpoint binding in the record moves.
-  Its instructions are the one exception, and only in the way an ordinary relaunch already changes them: a ship or scout reclaim appends the required `--note` under a `## Progress note (<timestamp>)` heading in `data/<id>/brief.md`, so re-read that brief rather than assuming it is byte-identical - a reclaim that failed and was retried leaves one block per attempt.
+- Ordinary endpoint reclaim reuses the existing worktree and preserves its local changes.
+  For worktree reacquisition, see [Release on review](configuration.md#park-on-review).
+- Reclaim preserves the task ID, its armed poll and registration, and its status log while rebinding the endpoint.
+  A ship or scout reclaim appends the required `--note` under a `## Progress note (<timestamp>)` heading in `data/<id>/brief.md`, with one block per attempt.
   A secondmate's standing charter is never rewritten.
 - It is **not** a peer seat's operation. `fm-control` resolves an exact task id against **this** home's `state/`, so only the home that owns the task can reclaim it.
 - It does **not** cover a secondmate. A secondmate whose endpoint is gone already has one recovery path - `bin/fm-spawn.sh <id> --secondmate`, driven by the session-start sweep or the watcher's liveness tick - so control-plane reclaim refuses and names it rather than becoming a second path to the same outcome.

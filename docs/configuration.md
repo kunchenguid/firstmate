@@ -1053,14 +1053,17 @@ This never touches a secondmate home's own pool, a slot leased by another task, 
 ## Park on review
 
 The optional local, gitignored `config/park-on-review` presence flag opts this home into stopping the idle agent of a ship lane whose GitHub PR or GitLab merge request only awaits human review.
-The optional `config/release-on-review` presence flag also enables parking and returns eligible leased Treehouse worktrees on tmux, Herdr, and Rex.
+Create an empty `config/release-on-review` file to enable automatic parking and release in this home.
+Release requires a confirmed park and an owned Treehouse lease on tmux, Herdr, or Rex.
 Before returning a worktree, Firstmate verifies that the agent has stopped, the steering inbox is empty, and the owned checkout is clean on the recorded branch at the current, review-ready forge head.
 Release closes the worker's endpoint and keeps the task record, branch, PR or merge request, and brief, so the backlog item stays open.
+The returned slot keeps its number and becomes available to another lane.
 The same events that wake a parked lane, such as new comments, requested changes, a conflict, or a new push, wake a released lane.
-Firstmate reacquires a free worktree, verifies the checkout against the current forge head, and includes the trigger in the replacement worker's instructions.
-If no worktree is available when the watcher detects a trigger, it retries while the trigger still applies.
+Firstmate can reacquire a different slot, checks out the retained branch, verifies it against the current forge head, and includes the trigger in the replacement worker's instructions.
+If allocation is blocked by the project lock or Treehouse fails to supply a slot, crew state reports that review activity is waiting for a free copy and the watcher retries while the trigger still applies.
 If the branch moved locally or the new forge head cannot be fast-forwarded, Firstmate preserves the branch and waits for an operator to resolve the mismatch and resume the lane.
-Use the `resume` command in [`bin/fm-park.sh --help`](../bin/fm-park.sh) to provide a manual trigger.
+Use the `release` command to release an eligible parked lane manually, including with the flag absent, and `resume` to supply a manual trigger.
+[`bin/fm-park.sh --help`](../bin/fm-park.sh) lists the command arguments.
 On merge, the watcher runs normal teardown without touching the released worktree.
 `config/auto-land` opts into merge-time cleanup of unparked ship lanes.
 These flags also let `bin/fm-teardown.sh` accept a merged GitLab merge request, including a squash or merge-train merge, as landed work when the merge request's head contains the lane's work; without them, teardown does not read GitLab merge requests.
@@ -1068,7 +1071,7 @@ These flags are home-local and not inherited by secondmate homes.
 Parking never stops a worker whose newest declared wait is `paused [wait=job]` (the tag counts before the first colon or at the start of the note), the tag the generated instructions tell a worker to put on a wait for its own background job; a `paused:` line without the tag, and a `done: PR <url>` line, stay parkable.
 A worker started with instructions from before the tag writes no tag, so its own-job wait can still park.
 While a park record is still pending, the watcher applies the usual declared-wait rechecks to the lane; a confirmed park stays quiet.
-The full behavior contract and command details are owned by [`bin/fm-park.sh`](../bin/fm-park.sh); the watcher calls its `tick` command on each check sweep.
+The implementation and detailed gate conditions are in [`bin/fm-park.sh`](../bin/fm-park.sh), whose `tick` command runs on each watcher check sweep.
 
 ## PR registration scan (config/pr-register-scan)
 
