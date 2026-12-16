@@ -913,9 +913,11 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 When a pane reports `pending`, a ring attempt compares the selected input with the doorbell for that inbox.
 The same check runs on send and on the watcher's re-ring for a local inbox.
 The comparison ignores whitespace so the doorbell can wrap across rows.
-A pane that reports `pending-unproven` or `unknown` follows the usual ring path.
+A pane that reports `pending-unproven` or `unknown` normally follows the usual ring path.
+If Herdr cannot identify the agent, Firstmate skips the ring unless it can confirm that the whole input area contains only the full doorbell.
 
 When Herdr identifies the pane as Claude, Firstmate can recover a truncated doorbell from its prompt if the selected text matches a prefix that includes the complete opening `: Firstmate instruction waiting:`.
+For a rounded box, prefix recovery requires a complete border and reads all rows inside it.
 All other composers require the full doorbell.
 
 When a pair of horizontal rules contains an earlier `❯` prompt, recovering a truncated doorbell from a later selected row requires a matching titled top rule and an unbroken run of input to the closing rule.

@@ -488,24 +488,32 @@ make_herdr_composer_stub() {  # <dir>
   cat > "$1/fakebin/herdr" <<'SH'
 #!/usr/bin/env bash
 set -u
-agent=${FM_FAKE_HERDR_AGENT:-claude}
+agent=${FM_FAKE_HERDR_AGENT-claude}
 render() {
   local w=40 rule i
   rule=$(printf '─%.0s' $(seq "$w"))
   for i in $(seq 1 30); do printf '● transcript line %s\n' "$i"; done
-  printf '%s\n' "$rule"
-  if [ -s "$FM_FAKE_COMPOSER" ]; then
-    fold -s -w $((w - 2)) "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+  if [ "${FM_FAKE_HERDR_BOX:-0}" = 1 ]; then
+    printf '╭%s╮\n' "$rule"
+    { if [ -s "$FM_FAKE_COMPOSER" ]; then fold -s -w $((w - 4)) "$FM_FAKE_COMPOSER"; else printf '\n'; fi; } \
+      | awk -v width="$((w - 4))" '{ printf "│ %s %-*s │\n", (NR == 1 ? "❯" : " "), width, $0 }'
+    printf '╰%s╯\n  → repo git:(main) | Opus 5\n  ⏵⏵ bypass permissions on\n' "$rule"
   else
-    printf '❯ \n'
+    printf '%s\n' "$rule"
+    if [ -s "$FM_FAKE_COMPOSER" ]; then
+      fold -s -w $((w - 2)) "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+    else
+      printf '❯ \n'
+    fi
+    printf '%s\n  ⏵⏵ auto mode on (shift+tab to\n  cycle)\n' "$rule"
   fi
-  printf '%s\n  ⏵⏵ auto mode on (shift+tab to\n  cycle)\n' "$rule"
   [ -z "${FM_FAKE_HERDR_FOOTER:-}" ] || printf '%s\n' "$FM_FAKE_HERDR_FOOTER"
 }
 case "${1:-} ${2:-}" in
   'status --json')
     printf '{"client":{"version":"0.8.0","protocol":19},"server":{"running":true}}\n'; exit 0 ;;
   'agent get')
+    [ -n "$agent" ] || exit 1
     printf '{"result":{"agent":{"agent":"%s","agent_status":"idle"}}}\n' "$agent"; exit 0 ;;
   'pane read')
     case " $* " in
@@ -518,7 +526,9 @@ case "${1:-} ${2:-}" in
     fi
     exit 0 ;;
   'pane send-text')
-    printf 'TYPED: %s\n' "${4:-}" >> "$FM_SEND_LOG"; exit 0 ;;
+    printf 'TYPED: %s\n' "$4" >> "$FM_SEND_LOG"
+    printf '%s' "$4" >> "$FM_FAKE_COMPOSER"
+    exit 0 ;;
 esac
 exit 1
 SH
@@ -580,7 +590,47 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
     [ "$rc" = 1 ] && [ ! -s "$log" ] && [ "$(cat "$composer")" = "$sample" ] \
       || fail "the herdr ring should leave the partial line untouched for native identity '$agent'"
   done
-  pass "inbox: on a narrow herdr Claude pane the ring submits its own whole or truncated doorbell and skips other text"
+
+  sample="$doorbell"$'\n\ndo not send: private note'
+  : > "$log"; printf '%s' "$sample" > "$composer"
+  rc=0
+  FM_FAKE_HERDR_AGENT= herdr_env inbox_lib "$state" \
+    fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 || rc=$?
+  [ "$rc" = 1 ] && [ ! -s "$log" ] && [ "$(cat "$composer")" = "$sample" ] \
+    || fail "an unreadable herdr identity must preserve the draft after the full doorbell"
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  FM_FAKE_HERDR_AGENT= herdr_env inbox_lib "$state" \
+    fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 \
+    || fail "a complete doorbell alone in a proven input region should still ring without an identity"
+  [ "$(cat "$log")" = "SUBMIT: $doorbell" ] && [ ! -s "$composer" ] \
+    || fail "the proven full doorbell was not submitted as it stands"
+
+  sample=': Firstmate instruction waiting:'
+  : > "$log"; printf '%s' "$sample" > "$composer"
+  FM_FAKE_HERDR_BOX=1 herdr_env inbox_lib "$state" \
+    fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 \
+    || fail "a matching prefix in a complete Claude box should ring"
+  [ "$(cat "$log")" = "SUBMIT: $sample" ] && [ ! -s "$composer" ] \
+    || fail "the boxed doorbell was not submitted as it stands"
+  sample+=$'\n\ndo not send: private note'
+  : > "$log"; printf '%s' "$sample" > "$composer"
+  rc=0
+  FM_FAKE_HERDR_BOX=1 herdr_env inbox_lib "$state" \
+    fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 || rc=$?
+  [ "$rc" = 1 ] && [ ! -s "$log" ] && [ "$(cat "$composer")" = "$sample" ] \
+    || fail "a draft inside the Claude box should prevent submission"
+
+  : > "$log"; : > "$composer"
+  rc=0
+  FM_FAKE_HERDR_AGENT= herdr_env inbox_lib "$state" \
+    fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 || rc=$?
+  [ "$rc" = 1 ] && [ ! -s "$log" ] && [ ! -s "$composer" ] \
+    || fail "a Herdr ring without an identity should not type a new doorbell"
+  herdr_env inbox_lib "$state" fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1 \
+    || fail "an identified idle Claude pane should accept a new doorbell"
+  [ "$(cat "$log")" = "TYPED: $doorbell"$'\n'"SUBMIT: $doorbell" ] && [ ! -s "$composer" ] \
+    || fail "a new doorbell should be typed and submitted on an identified idle Claude pane"
+  pass "inbox: Herdr recovers proven doorbells and preserves drafts in bare and boxed composers"
 }
 
 test_idempotent_write_dedups_exact_body() {

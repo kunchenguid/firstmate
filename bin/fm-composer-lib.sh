@@ -2272,18 +2272,40 @@ EOF
   printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
 }
 
-# fm_composer_claude_doorbell_selection_ok: check the bare composer for extra input.
+# fm_composer_herdr_doorbell_selection_ok: check the composer for extra input.
 # The rule is a heuristic boundary between extra input and the status footer.
 # See docs/configuration.md, "Steering-inbox doorbell recovery", for the
 # operator-facing draft limitations.
-fm_composer_claude_doorbell_selection_ok() {  # <screen> <full-match>
-  local full_match=$2 plain row total trimmed first=-1 rule=-1
+fm_composer_herdr_doorbell_selection_ok() {  # <screen> <full-match> <claude-or-empty>
+  local full_match=$2 identity=$3 plain row trimmed close
   plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$1" 0 || return 1
-  if [ "$FM_COMPOSER_SELECTED_KIND" != bare ]; then
-    [ "$full_match" = 1 ]
-    return
+  case "$FM_COMPOSER_SELECTED_KIND" in
+    box)
+      [ "$identity:$full_match" != claude:1 ] || return 0
+      [ "$FM_COMPOSER_SELECTED_AMBIG" = 0 ] \
+        && [ "$FM_COMPOSER_SCAN_BOX_GLYPH" = '❯' ] \
+        && [ "$FM_COMPOSER_SCAN_BOX_GLYPH_ROW" -eq "$FM_COMPOSER_SELECTED_FIRST" ] || return 1
+      [ "$full_match" != 1 ] || return 0
+      trimmed=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_BOX_TOP" "$plain")
+      fm_composer_normalize_trim_var trimmed
+      [[ $trimmed == '╭'*'╮' ]]
+      return
+      ;;
+    bare) ;;
+    *)
+      [ "$identity:$full_match" = claude:1 ]
+      return
+      ;;
+  esac
+  close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
+  if [ "$identity" != claude ]; then
+    [ "$close" -gt "$FM_COMPOSER_SELECTED_LAST" ] \
+      && [ "$FM_COMPOSER_SCAN_PI_CLOSE" -eq "$close" ] \
+      && [ "$FM_COMPOSER_SCAN_PI_OPEN" -eq "$((FM_COMPOSER_SELECTED_FIRST - 1))" ] \
+      && [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] \
+      && [ "$FM_COMPOSER_SCAN_PI_GLYPH_ROW" -eq "$FM_COMPOSER_SELECTED_FIRST" ] || return 1
   fi
   if [ "$full_match" = 0 ] && [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] \
      && [ "$FM_COMPOSER_SELECTED_FIRST" -gt "$FM_COMPOSER_SCAN_PI_GLYPH_ROW" ] \
@@ -2291,18 +2313,13 @@ fm_composer_claude_doorbell_selection_ok() {  # <screen> <full-match>
      && ! _fm_composer_bare_rule_sandwich "$plain" "$FM_COMPOSER_SELECTED_FIRST"; then
     return 1
   fi
-  total=$(printf '%s\n' "$plain" | wc -l)
   row=$((FM_COMPOSER_SELECTED_LAST + 1))
-  while [ "$row" -lt "$total" ]; do
+  while [ "$row" -lt "$close" ]; do
     trimmed=$(_fm_composer_screen_row "$row" "$plain")
     fm_composer_normalize_trim_var trimmed
-    if [ -n "$trimmed" ]; then
-      [ "$first" -ge 0 ] || first=$row
-      ! _fm_composer_pi_separator_row "$trimmed" || rule=$row
-    fi
+    [ -z "$trimmed" ] || return 1
     row=$((row + 1))
   done
-  [ "$rule" -lt 0 ] || [ "$first" -eq "$rule" ]
 }
 
 # Skip the extra scan on ordinary panes without starting a subshell.
