@@ -122,15 +122,17 @@ _fm_proc_starttime_to() {  # <output-variable> <proc-root> <pid>
   printf -v "$1" '%s' "$_fm_pst_value"
 }
 
-# macOS ps intermittently dies of a signal (status 139) right after printing a
-# complete answer for a just-started process (issue #9056), so its exit status
-# alone must not discard that answer.
-# Succeeds only when ps was killed by a signal (status above 128) and its
-# output is exactly one line that starts with a well-formed lstart, followed by
-# a command when the caller asked for one. Any ordinary non-zero exit (the
-# process is gone), a garbage line, and a line cut off before its command still
-# fail. A command cut off partway through cannot be told from a shorter one, so
-# it would be read as a different identity.
+# On macOS ps intermittently reports a signal status (139) right after printing
+# a complete answer for a just-started process (issue #9056), so its exit status
+# alone must not discard that answer. fm_pid_start_time shares the rule because
+# the lock records read it on the same watcher-start path.
+# Succeeds only when the reported status is above 128 and the output is exactly
+# one well-formed line: an lstart, followed by a command when the caller asked
+# for one. The helper cannot prove how ps ended, only what status it reported.
+# A real ps exits non-zero with no output for a missing pid, so that case still
+# fails because there is no line to keep. A garbage line and a line cut off
+# before its command also fail. A command cut off partway through cannot be told
+# from a shorter one, so it would be read as a different identity.
 _fm_ps_signal_salvage() {  # <ps-status> <output> <lstart|lstart-command>
   local re='^[[:space:]]*[[:upper:]][[:lower:]]{2} [[:upper:]][[:lower:]]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}'
   [ "$1" -gt 128 ] 2>/dev/null || return 1
@@ -189,7 +191,8 @@ fm_pid_identity() {
     _fm_ps_signal_salvage "$ps_rc" "$out" lstart-command || return 1
   fi
   [ -n "$out" ] || return 1
-  printf '%s\n' "$out" | sed 's/^[[:space:]]*//'
+  out=${out#"${out%%[![:space:]]*}"}
+  printf '%s\n' "$out"
 }
 
 # fm_pid_start_time <pid>
