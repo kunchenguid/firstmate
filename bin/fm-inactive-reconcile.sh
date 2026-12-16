@@ -17,13 +17,15 @@
 # carrying the child's recorded PR, delivery mode, merge posture, and scout
 # report pointer, without consulting fm-crew-state.sh. A ship `done:` is
 # published only when bin/fm-dod-lib.sh accepts the named head, so an
-# unpushed copy is not reported upstream as ready. A ship `done:` that carries a
-# pull request replaces the child's note with the fixed relay sentence `reported
-# a pull request; this relays the child's own report and is not a readiness
-# claim` and names `pr_head=` beside `pr=` only when that head belongs to the
-# same pull request, recorded beside the record's own `pr=`, because this path
-# reads the child's record and not the live pull request body; readiness is
-# decided at the child's own registration (bin/fm-pr-check.sh), never here. The
+# unpushed copy is not reported upstream as ready. A ship `done:` whose terminal
+# note is a readiness claim, on any forge, replaces that note with the fixed relay
+# sentence `reported a pull request; this relays the child's own report and is
+# not a readiness claim`, and names `pr_head=` beside `pr=` only when that head
+# belongs to the same pull request, recorded beside the record's own `pr=`,
+# because this path reads the child's record and not the live pull request body;
+# a note that is not a readiness claim is relayed as the child wrote it.
+# Readiness is decided at the child's own registration (bin/fm-pr-check.sh),
+# never here. The
 # cadence path uses fm-crew-state.sh, which applies the same gate: a no-mistakes
 # pre-validation `done: {summary}` still reads done (the pipeline handoff),
 # while a CI-ready or direct-PR/local-only done whose head lives only in the
@@ -471,6 +473,15 @@ pr_for_task() { # <meta> <terminal-line> <status-file>
   clean_field "$value"
 }
 
+# 0 when a note states readiness rather than an outcome: any forge's ready
+# report (`PR <url>`, `PR <url> checks green`, or `PR <url> published for
+# review`), including readiness wording surrounded by prose.
+relay_note_is_readiness_claim() { # <note>
+  fm_dod_ready_note_url "$1" >/dev/null 2>&1 \
+    || fm_dod_note_reports_ci_ready "$1" \
+    || fm_dod_note_reports_published_change "$1"
+}
+
 home_secondmate_id() {
   fm_parent_channel_home_id "$FM_HOME"
 }
@@ -577,14 +588,15 @@ report_child_ledger_locked() { # <id> <meta>
   mode=$(clean_field "$(meta_field "$meta" mode)")
   yolo=$(clean_field "$(meta_field "$meta" yolo)")
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
-  # A ship that reported a pull request is relayed as what this home can actually
-  # see without reading the forge: the child reported a pull request, and, when
-  # that is the pull request the record itself names, the head recorded beside
-  # it. It is never a readiness claim, because readiness is decided at the
-  # child's own registration from the live pull request body
-  # (bin/fm-pr-check.sh), not from this record. Only a line with no pull request
-  # still carries the child's own note.
-  if [ "$state" = "done" ] && [ -n "$pr" ]; then
+  # A ship done: whose note states readiness is relayed as what this home can
+  # actually see without reading the forge: the child reported a pull request,
+  # and, when that is the pull request the record itself names, the head
+  # recorded beside it. It is never a readiness claim, because readiness is
+  # decided at the child's own registration from the live pull request body
+  # (bin/fm-pr-check.sh), not from this record. A note that states an outcome
+  # rather than readiness, and every scout line, still carries its own note.
+  if [ "$state" = "done" ] && [ "$(meta_field "$meta" kind)" != scout ] \
+    && relay_note_is_readiness_claim "$note"; then
     line="$state [key=$outcome_key]: child $id $state: reported a pull request; this relays the child's own report and is not a readiness claim"
   else
     line="$state [key=$outcome_key]: child $id $state: $note"
