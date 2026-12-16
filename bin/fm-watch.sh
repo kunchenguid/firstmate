@@ -2271,11 +2271,11 @@ direct_report_current() {  # <window> <task> <incarnation>
 }
 
 direct_report_agent_state() {  # <backend> <window>
-  if [ "$1" = herdr ]; then
-    fm_backend_source herdr && fm_backend_herdr_watch_agent_state "$2"
-  else
-    fm_backend_agent_state "$1" "$2"
-  fi
+  case "$1:$2" in
+    tmux:?*:*) fm_backend_agent_state tmux "=${2#=}" ;;
+    herdr:*) fm_backend_source herdr && fm_backend_herdr_watch_agent_state "$2" ;;
+    *) fm_backend_agent_state "$1" "$2" ;;
+  esac
 }
 
 # Returns 0 when it handled the window (reported, or absorbed a repeat), 1 to
