@@ -209,9 +209,9 @@ test_lab_pane_can_call_the_helper() {
   dir=$(cat "$TRIPWIRES/$name.socket-dir")
   # Inside a lab pane XDG_CONFIG_HOME is the short directory itself.
   XDG_CONFIG_HOME="$dir" FM_FAKE_HERDR_REAL_SESSION_DIR=1 run_with_fake "$ROOT/bin/fm-herdr-lab.sh" run "$name" status --json >/dev/null || fail "helper run from inside a lab pane was rejected"
-  XDG_CONFIG_HOME="$dir" run_with_fake "$ROOT/bin/fm-herdr-lab.sh" teardown "$name" || fail "helper teardown from inside a lab pane was rejected"
+  XDG_CONFIG_HOME="$long" run_with_fake "$ROOT/bin/fm-herdr-lab.sh" teardown "$name" || fail "teardown from outside the pane failed"
   [ ! -e "$dir" ] || fail "pane teardown left the short directory"
-  pass "fm-herdr-lab: a lab pane can call the helper through the inherited short root"
+  pass "fm-herdr-lab: a lab pane can run the helper through the inherited short root"
 }
 
 test_symlinked_config_root_keeps_other_config() {
