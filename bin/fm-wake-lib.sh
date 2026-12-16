@@ -2211,8 +2211,10 @@ fm_treehouse_slot_owner_release() {  # <worktree> <task-id>
 # whose treehouse get entered the slot between the status read and the lease
 # still runs in it, because Treehouse leases a slot an interactive get holds.
 # Status must then show the slot leased to <holder> with no processes in it, or
-# this returns 2. The lease stays held, since treehouse return would stop those
-# processes and reset their copy.
+# this returns 2: exclusive ownership could not be verified (the lease may be
+# gone or held by another holder, or the slot may be occupied or unreadable).
+# This releases nothing, since treehouse return would stop those processes and
+# reset their copy.
 # treehouse lease names a slot, resolved against the pool of the repository it
 # runs in, so a pool under a non-default root (<root>/.treehouse/<pool>) is
 # addressed through that root; the printed path is verified either way.

@@ -5238,7 +5238,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
     slot_lease_rc=0
     fm_treehouse_slot_lease "$PROJ_ABS" "$WT" "$ID" 1 echo 60 || slot_lease_rc=$?
     if [ "$slot_lease_rc" -eq 2 ]; then
-      echo "error: task $ID's recorded Treehouse slot $WT is leased to it, but Treehouse does not show it leased to $ID with no processes inside; another holder may be using it; refusing to relaunch. The lease stays held so nothing in the slot is stopped or reset; check the slot's claim and contents before anyone releases it" >&2
+      echo "error: task $ID's recorded Treehouse slot $WT could not be verified as exclusively held by $ID after the lease (the lease may be gone or held by another holder, or the slot may be occupied or unreadable); refusing to relaunch. Relaunch released nothing, so nothing in the slot is stopped or reset; check the slot's claim and contents before anyone releases it" >&2
       exit 1
     elif [ "$slot_lease_rc" -ne 0 ]; then
       echo "error: task $ID's recorded Treehouse slot $WT could not be leased durably to it; another holder may have taken it; refusing to relaunch" >&2

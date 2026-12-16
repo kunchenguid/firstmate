@@ -175,7 +175,7 @@ It then leases the slot durably in Treehouse's own state, which every home shari
 A slot already leased to this task counts.
 Treehouse grants a lease over another home's `treehouse get` shell, so after leasing, Treehouse must show the slot leased to this task with no processes inside, and the slot's claim must still name this task.
 That catches a home that entered between the check and the lease, and it also applies to a retry that finds the lease already held.
-When that check fails, replacement stops and the lease stays held, so nothing inside the slot is stopped or reset; check the slot's claim and contents before anyone releases it.
+When that check fails, exclusive ownership of the slot could not be verified (the lease may be gone or held by another holder, or the slot may be occupied or unreadable), and replacement stops. Relaunch releases nothing, so nothing inside the slot is stopped or reset; check the slot's claim and contents before anyone releases it.
 If a pooled rebind stops after creating its replacement terminal, a retry sees that terminal in the slot and refuses; close the leftover replacement terminal for the task, then retry.
 A `treehouse get` still preparing the slot when the lease is taken is not covered by this check, and a durable lease held by another home under the same task ID still counts as this task's.
 A retry can reuse an idle replacement terminal left by an earlier attempt.
@@ -201,6 +201,7 @@ A pending readline command, such as a quoted insert started with Ctrl+V, is also
 Relaunch succeeds only once the shell runs that line, which removes the staged launch file as it is sourced.
 A line the shell does not run, such as one taken as data by a command waiting in `read`, fails relaunch with no worker started, and relaunch removes the staged file so a late run starts nothing.
 Relaunch also removes the staged file when the input cannot be confirmed or the command is interrupted, and it says a worker may still start only when it cannot remove the file or the shell already took it.
+A process that takes the terminal's foreground in the brief gap between the last process snapshot and the write could still receive the clear keys and the launch line. Closing that gap needs hc to check the foreground atomically with the write, which hc does not offer, so it is a known residual.
 The wait for the shell to run the line has a fixed 30-second deadline.
 If submission cannot be confirmed, inspect the terminal named in the error before retrying.
 See the [relaunch verification record](verification/runtime-backends.md#relaunch) for real-core smoke and task-boundary regression results.

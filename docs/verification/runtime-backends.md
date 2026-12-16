@@ -3993,13 +3993,13 @@ FM_HC_BIN="$scratch/bin/herdr-core" bin/fm-test-run.sh tests/fm-backend-hc-smoke
 ```text
 ok - hc smoke: relaunch input executes with stale TUI keyboard modes
 ok - hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place
-ok - hc smoke: relaunch with the launch allowlist leaves the pane shell on this home and task
 ok - hc smoke: relaunch refuses a launch line a shell in read took as data, and a retry then launches
 ok - hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout
-ok - hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took or entered before the lease
+ok - hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took
 ok - hc smoke: relaunch of an ordinary task ignores the ambient keep variable
 ```
 
+The smoke test also has a case that relaunches with the launch allowlist enabled and checks the pane shell keeps this home and task, and its pooled case also covers a slot another holder entered before the lease; neither case is part of the dated run's output above.
 The smoke test uses detached processes to check that a worker with the same steering inbox blocks both relaunch entry points and that a worker in another home with the same task ID permits relaunch.
 A shell waiting in `read` still reads as idle, so the smoke test checks that relaunch fails when that shell takes the launch line as data.
 The pooled case uses a stand-in `treehouse` that reports the slot already leased to another holder, then free.
