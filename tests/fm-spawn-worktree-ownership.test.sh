@@ -199,9 +199,12 @@ test_sibling_owner_probes_the_backend_endpoint() {
   calls=$(
     # shellcheck source=bin/fm-backend.sh
     . "$ROOT/bin/fm-backend.sh"
+    # shellcheck disable=SC2329 # invoked by the eval'd function under test
     real_path_or_raw() { printf '%s' "$1"; }
+    # shellcheck disable=SC2329 # invoked by the eval'd function under test
     fm_backend_agent_alive() { printf '%s %s\n' "$1" "$2" >> "$dir/probes"; printf alive; }
     eval "$fn"
+    # shellcheck disable=SC2034 # read by the eval'd function under test
     STATE="$dir/state" ID=new-task
     spawn_worktree_sibling_owner "$dir/wt"
   ) || fail "a live T3 sibling did not read as owning its worktree"
