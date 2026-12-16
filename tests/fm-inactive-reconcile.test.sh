@@ -387,6 +387,17 @@ test_local_secondmate_delivers_terminal_ledger_line() {
   pass "secondmate delivers a child's terminal ledger line once, on the next poll, from the ledger alone"
 }
 
+# A GitHub-shaped ready note with surrounding text is the same readiness claim,
+# and the relay still uses the record's pull request rather than the note's.
+test_ledger_replaces_github_ready_note_with_surrounding_text() {
+  make_world github-ready-surrounding; bind_secondmate local
+  write_child "$MATE" child 'done: PR https://example.test/owner/repo/pull/55 checks green, risk low'
+  FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+  assert_child_report child "pr=https://example.test/owner/repo/pull/1 pr_head=$(child_pr_head child) mode=no-mistakes yolo=off" \
+    "a GitHub-shaped ready note with surrounding text kept its readiness wording"
+  pass "a GitHub-shaped ready note with surrounding text is relayed from the record"
+}
+
 # A terminal record written as a multi-line block belongs to the ledger path
 # whether the block lands before or during the state read: it is delivered once,
 # under the ledger's own outcome key, and the inactive fallback stays out of it.
@@ -599,6 +610,17 @@ assert_child_report() { # <child> <expected fields after the relay sentence> <fa
     || fail "$3: unexpected delivered line: $line"
 }
 
+assert_child_note() { # <child> <expected note> <expected fields after the note> <failure>
+  local line key expected
+  line=$(child_report_line "$1" 'done')
+  [ -n "$line" ] || fail "$4: no delivered line for $1: $(cat "$MAIN/state/mate.status")"
+  key=$(reported_outcome_key "$MATE" "$1" 'done') || fail "$1 receipt key missing"
+  expected="done [key=$key]: child $1 done: $2"
+  [ -z "$3" ] || expected="$expected $3"
+  [ "$line" = "$expected" ] \
+    || fail "$4: unexpected delivered line: $line"
+}
+
 # With config/pr-register-scan, the child's report names the PR its newest
 # ready line delivered once the log shows that line replacing the recorded PR,
 # including a GitLab ready line; a recorded PR the log never named is the
@@ -612,9 +634,11 @@ test_ledger_report_names_a_replacement_pr() {
     "the report kept the replaced PR"
   assert_child_report kept "pr=https://example.test/owner/repo/pull/1 pr_head=$(child_pr_head kept) mode=no-mistakes yolo=off" \
     "the report overrode a PR the log never named"
-  assert_child_report gitlab "pr=https://gitlab.example/group/sub/project/-/merge_requests/8 mode=no-mistakes yolo=off" \
+  assert_child_note gitlab 'PR https://gitlab.example/group/sub/project/-/merge_requests/8 checks green' \
+    "pr=https://gitlab.example/group/sub/project/-/merge_requests/8 mode=no-mistakes yolo=off" \
     "the report kept the recorded PR instead of the GitLab replacement"
-  assert_child_report unrecorded "pr=https://gitlab.example/group/sub/project/-/merge_requests/9 mode=no-mistakes yolo=off" \
+  assert_child_note unrecorded 'PR https://gitlab.example/group/sub/project/-/merge_requests/9 checks green' \
+    "pr=https://gitlab.example/group/sub/project/-/merge_requests/9 mode=no-mistakes yolo=off" \
     "the report dropped an unrecorded GitLab ready PR"
   assert_child_report_head kept 'done' present \
     "a report that keeps the recorded PR lost the head recorded for it"
@@ -638,9 +662,11 @@ test_ledger_report_without_scan_opt_in_keeps_recorded_pr() {
     "a newer ready line replaced the recorded PR without the opt-in"
   assert_child_report kept "pr=https://example.test/owner/repo/pull/1 pr_head=$(child_pr_head kept) mode=no-mistakes yolo=off" \
     "the report overrode the recorded PR without the opt-in"
-  assert_child_report gitlab "pr=https://example.test/owner/repo/pull/1 pr_head=$(child_pr_head gitlab) mode=no-mistakes yolo=off" \
+  assert_child_note gitlab 'PR https://gitlab.example/group/sub/project/-/merge_requests/8 checks green' \
+    "pr=https://example.test/owner/repo/pull/1 pr_head=$(child_pr_head gitlab) mode=no-mistakes yolo=off" \
     "a GitLab ready line replaced the recorded PR without the opt-in"
-  assert_child_report unrecorded "mode=no-mistakes yolo=off" \
+  assert_child_note unrecorded 'PR https://gitlab.example/group/sub/project/-/merge_requests/9 checks green' \
+    "mode=no-mistakes yolo=off" \
     "a GitLab ready line carried a PR without the opt-in"
   assert_child_report_head replaced 'done' present \
     "a report that keeps the recorded PR lost the head recorded for it"
@@ -691,11 +717,9 @@ test_pr_field_requires_recorded_pr_or_ready_signal_line() {
   pass "pr= requires the recorded PR or a ready-signal terminal line, whatever its stamp, and never a scout"
 }
 
-# A forge=external child's uploaded-review report is the same class of readiness
-# wording: the ledger relays it as an uploaded-review report, so the parent
-# never receives the child's own readiness sentence.
-test_ledger_relays_external_review_ready_report() {
-  local key line expected
+# A forge=external child's uploaded-review hand-off keeps the child's own
+# sentence on the narrowed route.
+test_ledger_keeps_external_review_note() {
   make_world external-ready; bind_secondmate local
   write_child "$MATE" child 'done: review https://review.example.test/r/123 uploaded for review'
   awk '
@@ -707,49 +731,16 @@ test_ledger_relays_external_review_ready_report() {
   ' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
   mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
-  key=$(reported_outcome_key "$MATE" child 'done') || fail "external review receipt key missing"
-  line=$(child_report_line child done)
-  [ -n "$line" ] || fail "the external review ready report was not delivered"
-  expected="done [key=$key]: child child done: reported an uploaded review; this relays the child's own report and is not a readiness claim mode=direct-PR yolo=off"
-  [ "$line" = "$expected" ] || fail "the external review readiness sentence was not replaced: $line"
-  pass "an external review ready report is relayed without its readiness wording"
+  assert_child_note child 'review https://review.example.test/r/123 uploaded for review' \
+    'mode=direct-PR yolo=off' \
+    "an external review hand-off did not keep the child's own sentence"
+  pass "an external review hand-off keeps the child's own sentence"
 }
 
-# The uploaded-review relay names the review link the record holds, paired with
-# the head recorded beside it, and never borrows a different link from note prose.
-test_ledger_relays_recorded_external_review_link() {
-  local key line expected head review other
-  make_world external-review-link; bind_secondmate local
-  review='https://review.example.test/r/123'
-  other='https://review.example.test/r/999'
-  write_child "$MATE" child "done: review $other uploaded for review"
-  head=$(git -C "$MATE/projects/child" rev-parse HEAD)
-  awk -v review="$review" -v head="$head" '
-    /^pr=/ { next }
-    /^pr_head=/ { next }
-    /^review=/ { next }
-    /^review_head=/ { next }
-    $0 ~ /^mode=/ { print "mode=direct-PR"; next }
-    { print }
-    END { print "review=" review; print "review_head=" head; print "forge=external" }
-  ' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
-  mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
-  FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
-  key=$(reported_outcome_key "$MATE" child 'done') || fail "external review link receipt key missing"
-  line=$(child_report_line child done)
-  [ -n "$line" ] || fail "the external review ready report was not delivered"
-  expected="done [key=$key]: child child done: reported an uploaded review; this relays the child's own report and is not a readiness claim review=$review review_head=$head mode=direct-PR yolo=off"
-  [ "$line" = "$expected" ] || fail "the recorded review link and paired head were not relayed: $line"
-  case "$line" in
-    *"$other"*) fail "the relay took the review link from the note instead of the record: $line" ;;
-  esac
-  pass "an uploaded-review relay carries the record's review link and paired head"
-}
-
-# A Gerrit published-for-review report is a change, not a pull request, and the
-# relay says so while keeping the recorded change link and head.
-test_ledger_relays_gerrit_published_change() {
-  local key line expected head url
+# A Gerrit published-for-review report keeps the child's own sentence and the
+# link and head the record holds on the narrowed route.
+test_ledger_keeps_gerrit_published_change_note() {
+  local head url
   make_world gerrit-published; bind_secondmate local
   url='https://gerrit.example/c/group/project/+/4201'
   write_child "$MATE" child "done: PR $url published for review"
@@ -762,12 +753,10 @@ test_ledger_relays_gerrit_published_change() {
   ' "$MATE/state/child.meta" > "$MATE/state/child.meta.tmp"
   mv "$MATE/state/child.meta.tmp" "$MATE/state/child.meta"
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
-  key=$(reported_outcome_key "$MATE" child 'done') || fail "Gerrit change receipt key missing"
-  line=$(child_report_line child done)
-  [ -n "$line" ] || fail "the Gerrit published change was not delivered"
-  expected="done [key=$key]: child child done: reported a published change; this relays the child's own report and is not a readiness claim pr=$url pr_head=$head mode=local-only yolo=off"
-  [ "$line" = "$expected" ] || fail "a Gerrit change was relayed as a pull request: $line"
-  pass "a Gerrit published change is relayed as a change with its recorded link and head"
+  assert_child_note child "PR $url published for review" \
+    "pr=$url pr_head=$head mode=local-only yolo=off" \
+    "a Gerrit change did not keep the child's own sentence and recorded link"
+  pass "a Gerrit published change keeps the child's own sentence and recorded link"
 }
 
 # If a terminal ledger line lands while the authoritative state read is in
@@ -1634,15 +1623,15 @@ test_unpushed_ci_ready_done_is_not_published
 test_local_done_head_is_pinned_before_parent_delivery
 test_delivered_ledger_done_skips_git_gate
 test_local_secondmate_delivers_terminal_ledger_line
+test_ledger_replaces_github_ready_note_with_surrounding_text
 test_secondmate_multiline_terminal_outcome_is_delivered_once
 test_secondmate_unterminated_prose_reports_run_outcome
 test_inactive_receipt_ignores_later_status_prose
 test_busy_child_does_not_starve_later_ledger_outcomes
 test_secondmate_ledger_delivery_carries_report_and_failure
 test_pr_field_requires_recorded_pr_or_ready_signal_line
-test_ledger_relays_external_review_ready_report
-test_ledger_relays_recorded_external_review_link
-test_ledger_relays_gerrit_published_change
+test_ledger_keeps_external_review_note
+test_ledger_keeps_gerrit_published_change_note
 test_terminal_line_during_state_read_yields_to_ledger_delivery
 test_terminal_line_after_inactive_delivery_is_not_reported_twice
 test_progress_after_inactive_delivery_starts_a_new_event

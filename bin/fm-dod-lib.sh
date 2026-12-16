@@ -819,15 +819,6 @@ fm_dod_review_url_from_done_note() {  # <note>
   printf '%s\n' "$url"
 }
 
-# 0 when <note> is any ready report this library recognises, whatever forge the
-# home ships through. Every ready-report classifier feeds this one boundary.
-fm_dod_note_reports_ready() {  # <note>
-  fm_dod_ready_note_url "$1" >/dev/null 2>&1 \
-    || fm_dod_note_reports_ci_ready "$1" \
-    || fm_dod_note_reports_published_change "$1" \
-    || fm_dod_note_reports_uploaded_review "$1"
-}
-
 # The forge=external half of the gate. The snapshot lives in a tool firstmate
 # cannot read, so a URL that passes fm_external_review_url_parse is the whole
 # claim unless spawn recorded a personal backup remote (backup_remote= and
