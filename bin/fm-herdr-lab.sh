@@ -15,7 +15,8 @@
 # Session names must begin with "fm-lab-" and can never be "default".
 # The name command sanitizes the label, caps it at 16 characters, and appends
 # process/random suffixes to keep generated socket paths short.
-# Socket paths exceeding the 103-byte sun_path limit automatically use an
+# Provision, but not the standalone prepare command, relocates socket paths
+# exceeding the 103-byte sun_path limit to an
 # owned mode-0700 /tmp/fmh.XXXXXX directory with a herdr symlink to the same
 # configuration, so fleet discovery continues to see the live sessions.
 # The helper routes lab calls and the viewer through that alias; callers keep
@@ -110,7 +111,7 @@ fm_herdr_lab_tripwire_path() { # <session>
 
 fm_herdr_lab_short_record() { printf '%s/%s.socket-dir' "$(fm_herdr_lab_state_dir)" "$1"; }
 
-fm_herdr_lab_short_dir() { # <session>
+fm_herdr_lab_short_owned_dir() { # <session>
   local record dir mode owner
   record=$(fm_herdr_lab_short_record "$1")
   [ -f "$record" ] || return 1
@@ -122,12 +123,18 @@ fm_herdr_lab_short_dir() { # <session>
     *) mode=$(stat -c '%a' "$dir"); owner=$(stat -c '%u' "$dir") ;;
   esac
   [ "$mode" = 700 ] && [ "$owner" = "$(id -u)" ] || return 1
+  printf '%s' "$dir"
+}
+
+fm_herdr_lab_short_dir() { # <session>
+  local dir
+  dir=$(fm_herdr_lab_short_owned_dir "$1") || return 1
   [ -L "$dir/herdr" ] && [ "$(readlink "$dir/herdr")" = "$(fm_herdr_lab_config_dir)" ] || return 1
   printf '%s' "$dir"
 }
 
 fm_herdr_lab_short_prepare() { # <session>
-  local name=$1 dir record config link entry
+  local name=$1 dir record config link entry base
   fm_herdr_lab_check_socket_path "$name" 2>/dev/null && return 0
   # Check the longest path under the fixed-length mktemp prefix before writing.
   fm_herdr_lab_check_usable_path "$name" || return 1
@@ -141,28 +148,41 @@ fm_herdr_lab_short_prepare() { # <session>
   dir=$(mktemp -d /tmp/fmh.XXXXXX) || return 1
   if ! { chmod 700 "$dir" && ln -s "$config" "$dir/herdr" \
     && (umask 077; printf '%s\n' "$dir" > "$record"); }; then
-    [ ! -L "$dir/herdr" ] || unlink "$dir/herdr"
-    rmdir "$dir" 2>/dev/null || true
+    rm -rf -- "$dir"
+    rm -f "$record"
     return 1
   fi
   # Panes inherit the short root as XDG_CONFIG_HOME, so expose the caller's
   # other configuration through it rather than hiding it.
-  for entry in "${config%/herdr}"/* "${config%/herdr}"/.[!.]*; do
-    [ -e "$entry" ] || [ -L "$entry" ] || continue
-    [ "$entry" != "$config" ] || continue
-    ln -s "$entry" "$dir/${entry##*/}" 2>/dev/null || true
-  done
+  while IFS= read -r -d '' entry; do
+    base=${entry##*/}
+    [ ! -e "$dir/$base" ] && [ ! -L "$dir/$base" ] || continue
+    ln -s "$entry" "$dir/$base" 2>/dev/null || true
+  done < <(find "${config%/herdr}" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
 }
 
 fm_herdr_lab_short_cleanup() { # <session>
   local name=$1 record dir
   record=$(fm_herdr_lab_short_record "$name")
-  [ -e "$record" ] || return 0
-  dir=$(fm_herdr_lab_short_dir "$name") || { fm_herdr_lab_error "unsafe socket directory record for '$name'"; return 1; }
-  # Drop anything else first and the herdr link last, so a failed cleanup
-  # leaves the directory valid for a retry.
-  find "$dir" -mindepth 1 -maxdepth 1 ! -name herdr -exec rm -rf -- {} + \
-    && unlink "$dir/herdr" && rmdir "$dir" && rm -f "$record"
+  [ -e "$record" ] || [ -L "$record" ] || return 0
+  dir=$(cat "$record" 2>/dev/null)
+  if [ -n "$dir" ] && [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+    rm -f "$record"
+    return
+  fi
+  dir=$(fm_herdr_lab_short_owned_dir "$name") || { fm_herdr_lab_error "unsafe socket directory record for '$name'"; return 1; }
+  # Drop everything but the herdr link first, and put the link back if the
+  # directory cannot be removed, so a retry still validates.
+  find "$dir" -mindepth 1 -maxdepth 1 ! -name herdr -exec rm -rf -- {} + || return 1
+  if [ -L "$dir/herdr" ]; then
+    local target
+    target=$(readlink "$dir/herdr")
+    unlink "$dir/herdr" || return 1
+    rmdir "$dir" || { ln -s "$target" "$dir/herdr"; return 1; }
+  else
+    rmdir "$dir" || return 1
+  fi
+  rm -f "$record"
 }
 
 # Replaces the calling shell with herdr, so a backgrounded call's $! is the
@@ -233,10 +253,14 @@ fm_herdr_lab_fleet_state() { # <session>
   printf '%s\n' "$snapshot"
 }
 
-fm_herdr_lab_prepare() { # <session>
-  local name=$1 sessions state_dir tripwire
+fm_herdr_lab_prepare() { # <session> [relocate]
+  local name=$1 relocate=${2:-} sessions state_dir tripwire
   fm_herdr_lab_validate_name "$name" || return 1
-  fm_herdr_lab_check_usable_path "$name" || return 1
+  if [ "$relocate" = relocate ]; then
+    fm_herdr_lab_check_usable_path "$name" || return 1
+  else
+    fm_herdr_lab_check_socket_path "$name" || return 1
+  fi
   command -v herdr >/dev/null 2>&1 || { fm_herdr_lab_error "herdr is required"; return 1; }
   command -v jq >/dev/null 2>&1 || { fm_herdr_lab_error "jq is required"; return 1; }
 
@@ -256,7 +280,9 @@ fm_herdr_lab_prepare() { # <session>
     fm_herdr_lab_error "tripwire already exists for '$name'; refusing ambiguous ownership"
     return 1
   }
-  fm_herdr_lab_short_prepare "$name" || return 1
+  if [ "$relocate" = relocate ]; then
+    fm_herdr_lab_short_prepare "$name" || return 1
+  fi
   fm_herdr_lab_fleet_state "$name" > "$tripwire" || {
     rm -f "$tripwire"
     fm_herdr_lab_short_cleanup "$name" || true
@@ -413,7 +439,7 @@ fm_herdr_lab_viewer_session_stopped_or_absent() { # <session>
 }
 
 fm_herdr_lab_viewer_start() { # <session>
-  local name=$1 record log launcher launcher_pid waited attempt reason pid short interrupt_traps=0 timeout=$fm_herdr_lab_viewer_timeout_seconds
+  local name=$1 record log launcher launcher_pid waited attempt reason pid short interrupt_traps=0 viewer_env timeout=$fm_herdr_lab_viewer_timeout_seconds
   fm_herdr_lab_validate_name "$name" || return 1
   command -v herdr >/dev/null 2>&1 || { fm_herdr_lab_error "herdr is required"; return 1; }
   command -v jq >/dev/null 2>&1 || { fm_herdr_lab_error "jq is required"; return 1; }
@@ -434,9 +460,10 @@ fm_herdr_lab_viewer_start() { # <session>
 
   launcher=$(fm_herdr_lab_viewer_launcher_path)
   [ -f "$launcher" ] || { fm_herdr_lab_error "missing viewer launcher at $launcher"; return 1; }
-  short=${XDG_CONFIG_HOME:-${HOME:-}/.config}
+  viewer_env=(env)
   if [ -e "$(fm_herdr_lab_short_record "$name")" ]; then
     short=$(fm_herdr_lab_short_dir "$name") || return 1
+    viewer_env+=("XDG_CONFIG_HOME=$short")
   fi
   log=$(fm_herdr_lab_viewer_log_path "$name")
   mkdir -p "$(fm_herdr_lab_state_dir)" || return 1
@@ -446,7 +473,7 @@ fm_herdr_lab_viewer_start() { # <session>
     trap 'trap - INT TERM; [ -z "${launcher_pid:-}" ] || fm_herdr_lab_cancel_viewer_launcher "$launcher_pid"; exit 130' INT
     trap 'trap - INT TERM; [ -z "${launcher_pid:-}" ] || fm_herdr_lab_cancel_viewer_launcher "$launcher_pid"; exit 143' TERM
   fi
-  XDG_CONFIG_HOME="$short" nohup python3 "$launcher" "$name" "$record" >"$log" 2>&1 &
+  "${viewer_env[@]}" nohup python3 "$launcher" "$name" "$record" >"$log" 2>&1 &
   launcher_pid=$!
 
   waited=0
@@ -590,7 +617,7 @@ fm_herdr_lab_provision() { # <session>
     }
     fm_herdr_lab_check_tripwire "$name" || return 1
   else
-    fm_herdr_lab_prepare "$name" || return 1
+    fm_herdr_lab_prepare "$name" relocate || return 1
   fi
   server_log=$(fm_herdr_lab_server_log_path "$name")
   mkdir -p "$(dirname "$server_log")"
@@ -648,6 +675,7 @@ fm_herdr_lab_check_tripwire() { # <session>
 fm_herdr_lab_verify_tripwire() { # <session>
   local name=$1 tripwire
   fm_herdr_lab_check_tripwire "$name" || return 1
+  fm_herdr_lab_short_cleanup "$name" || return 1
   tripwire=$(fm_herdr_lab_tripwire_path "$name")
   rm -f "$tripwire"
 }
@@ -681,9 +709,7 @@ fm_herdr_lab_teardown() { # <session>
     return 1
   }
   if ! printf '%s' "$sessions" | jq -e --arg name "$name" '.sessions[]? | select(.name == $name)' >/dev/null 2>&1; then
-    fm_herdr_lab_check_tripwire "$name" || return 1
-    fm_herdr_lab_short_cleanup "$name" || return 1
-    rm -f "$tripwire"
+    fm_herdr_lab_verify_tripwire "$name"
     return
   fi
   fm_herdr_lab_stop "$name" >/dev/null 2>&1 || true
@@ -702,9 +728,7 @@ fm_herdr_lab_teardown() { # <session>
     fi
     return 1
   fi
-  fm_herdr_lab_check_tripwire "$name" || return 1
-  fm_herdr_lab_short_cleanup "$name" || return 1
-  rm -f "$tripwire"
+  fm_herdr_lab_verify_tripwire "$name"
 }
 
 fm_herdr_lab_name() { # <label>
