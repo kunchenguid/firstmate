@@ -916,6 +916,8 @@ Idle secondmates remain exempt from stale-pane escalation.
 The watcher's direct worker probe uses process evidence that only a shell remains before it classifies an unregistered pane as `dead`.
 When its first status response identifies the socket path, the probe returns `unreadable` if it finds the [replacement marker](#externally-managed-servers) before reading pane liveness or before reporting a pane-based `dead` or `missing` verdict.
 The stopped-server fallback also checks the marker using the socket path from its own status response before returning `missing`.
+An exit stays unconfirmed if the relevant status response omits the socket path needed to check for replacement.
+Ordinary stopped-worker rechecks continue to use the existing backend probe.
 The [Herdr backend regressions](../tests/fm-backend-herdr.test.sh) cover the shell proof and the stopped-server fallback when the first status read fails.
 
 ## Agent status authority and relaunch
