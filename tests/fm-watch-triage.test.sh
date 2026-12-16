@@ -4326,6 +4326,52 @@ SH
   pass "a stopped Herdr server under handoff queues no gone notification"
 }
 
+test_herdr_park_rechecks_without_a_socket_in_status() {
+  local dir state window=park-test:w1:p2 key park
+  local -a fixture_env
+  command -v jq >/dev/null || { pass "Herdr park recheck # SKIP jq not found"; return 0; }
+  dir=$(liveness_fixture herdr-park agy 300)
+  state="$dir/state"
+  key=$(watch_window_key "$window")
+  park="$state/lane.control-parked"
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=herdr "worktree=$dir/wt" spawn_gen=sg-1
+  printf '{}\n' > "$state/home-summary.json"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+  date +%s > "$state/.afk"
+  : > "$dir/config/control-park-stale-bound"
+  cat > "$dir/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1:$2" in
+  status:--json) printf '{"server":{"running":true}}\n' ;;
+  pane:get) printf '{"result":{"pane":{"pane_id":"w1:p2"}}}\n' ;;
+  pane:read) printf 'quiet shell prompt\n' ;;
+  agent:get) printf '{"result":{"agent":{"agent":"pi","agent_status":"idle"}}}\n' ;;
+  pane:process-info)
+    printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":4242,"foreground_processes":[{"pid":4242,"name":"zsh","argv":["-zsh"]}]}}}\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$dir/fakebin/herdr-ps" <<'SH'
+#!/usr/bin/env bash
+printf '4242 1 zsh\n'
+SH
+  chmod +x "$dir/fakebin/herdr" "$dir/fakebin/herdr-ps"
+  fixture_env=(FM_HOME="$dir" FM_BACKEND_HERDR_CLIENT_SESSION=park-test FM_BACKEND_HERDR_BIN="$dir/fakebin/herdr"
+    FM_BACKEND_HERDR_EVENTS_FORCE=0 FM_HERDR_PS_BIN="$dir/fakebin/herdr-ps" FM_PAUSE_RESURFACE_SECS=3600)
+  liveness_round "$dir" absorb "${fixture_env[@]}" || fail "a fresh Herdr park woke firstmate: $(cat "$dir/watch.out")"
+  [ -s "$state/.stale-since-$key" ] || fail "ordinary patrol did not arm the Herdr park timer"
+  [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] || fail "a fresh Herdr park queued a wake"
+
+  set_mtime "$(( $(date +%s) - 5000 ))" "$park" || fail "could not age the Herdr park"
+  liveness_round "$dir" exit "${fixture_env[@]}" FM_STALE_ESCALATE_SECS=1 \
+    || fail "the due Herdr park did not recheck: $(cat "$dir/watch.out")"
+  grep -F 'by fm-control exit, agent dead - rechecked on a long cadence' "$state/.wake-queue" >/dev/null \
+    || fail "the queued wake was not a Herdr park recheck: $(cat "$state/.wake-queue")"
+  [ "$(wedge_stale_wakes "$state" "$window")" -eq 1 ] || fail "the due Herdr park did not queue exactly one wake"
+  pass "a quiet Herdr park rechecks when the server status omits the socket"
+}
+
 test_dead_agent_under_launch_seed_reports_once() {
   local dir
   dir=$(liveness_fixture husk opencode 300)
@@ -4633,6 +4679,7 @@ fm_test_run \
   test_unsupported_backend_skips_exit_probes \
   test_vanished_tmux_session_reports_beside_refreshing_neighbor \
   test_herdr_handoff_does_not_report_missing_endpoint \
+  test_herdr_park_rechecks_without_a_socket_in_status \
   test_dead_agent_under_launch_seed_reports_once \
   test_dead_agent_with_an_unchanged_display_is_rechecked \
   test_control_park_exempts_direct_reports_until_cleared \

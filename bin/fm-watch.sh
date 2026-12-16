@@ -2047,7 +2047,7 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
 wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-hash> <task>
   local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state id key
   id=$(direct_report_incarnation "$task" "$hash")
-  agent_state=$(watch_report_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
+  agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
   case "$agent_state" in
     dead|missing) ;;
     alive) rm -f "$STATE/.dead-reported-$(window_key "$win")"; return 1 ;;
@@ -2288,9 +2288,9 @@ direct_report_current() {  # <window> <task> <backend> <incarnation>
   ! direct_report_exempt "$1" "$2" "$3" && [ "$(direct_report_incarnation "$2")" = "$4" ]
 }
 
-watch_report_agent_state() {  # <backend> <window> [exact]
-  case "$1:${3-}:$2" in
-    tmux:exact:?*:*) fm_backend_agent_state tmux "=${2#=}" ;;
+direct_report_agent_state() {  # <backend> <window>
+  case "$1:$2" in
+    tmux:?*:*) fm_backend_agent_state tmux "=${2#=}" ;;
     herdr:*) fm_backend_source herdr && fm_backend_herdr_watch_agent_state "$2" ;;
     *) fm_backend_agent_state "$1" "$2" ;;
   esac
@@ -2314,7 +2314,7 @@ direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-mark
     return 1
   fi
   printf '%s' "$token" > "$probed"
-  watcher_waited watch_report_agent_state "$backend" "$win" exact || return 1
+  watcher_waited direct_report_agent_state "$backend" "$win" || return 1
   agent_state=$WATCHER_CAPTURE
   case "$agent_state" in
     dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" "$backend" ;;
