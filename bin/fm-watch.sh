@@ -2,9 +2,9 @@
 # Firstmate watcher.
 # Classifies supervision wakes in bash. In normal mode it absorbs benign wakes
 # and keeps blocking; it queues and exits only for actionable wakes.
-# The no-verb signal and stale path is absorb-only-on-positive-evidence: a wake
-# is absorbed only when the crew shows it is still working through an actively
-# running no-mistakes step or a backend busy signal. A home that opts in with
+# Ordinary no-verb signal and stale triage absorb wakes with positive evidence
+# that the crew is working, such as an active no-mistakes step or a backend busy
+# signal. A home that opts in with
 # config/turnend-churn-absorb lets a bare turn-end also use bounded pane churn
 # since the previous poll. Every other no-verb wake surfaces, so a crew
 # that finishes (or stops and waits) is never silently swallowed. A declared wait,
@@ -21,8 +21,8 @@
 #   signal: <file>...      status/turn-end signals, surfaced when a listed status
 #                          span has a captain-relevant event OR a no-verb signal lacks
 #                          positive execution evidence, unless afk is active
-#   stale: <window>        a provably-working stale is ALWAYS absorbed (with a wedge
-#                          timer) regardless of what the status log says - an active
+#   stale: <window>        ordinary triage absorbs a provably-working stale (with
+#                          a wedge timer) regardless of what the status log says - an active
 #                          run-step or busy pane outranks even a captain-relevant log
 #                          line, since the crew's own log gets no new entry once
 #                          firstmate hands it to a no-mistakes validation. A declared
@@ -86,18 +86,15 @@
 #                          (wedge_defer_validating), while a parked, terminal,
 #                          ci-monitoring, absent or unreadable run, or a home
 #                          without that flag, escalates unchanged.
-#                          A pane whose recorded endpoint holds no agent at all is
-#                          not a wedge and is reported ONCE instead of escalating
-#                          on that cadence forever (wedge_dead_record); only the
-#                          two recovery-grade verdicts license it, and every other
-#                          verdict escalates unchanged.
+#                          At the wedge threshold, wedge_dead_record can use the
+#                          exit report below in place of an escalation.
 #                          Where config/wedge-evidence-guards lists operator
 #                          guards, a live pane about to escalate whose guard
 #                          answers CRITICAL defers a bounded run of windows
 #                          (wedge_guard_evidence, wedge_defer_guard) and the
 #                          escalation that ends the run names the guard.
 #                          A genuinely busy pane
-#                          (window_is_busy true) is exempt from the above, but
+#                          (window_is_busy true) bypasses ordinary stale triage, but
 #                          only up to BUSY_TURN_MAX_SECS with no completed turn,
 #                          explicit native-harness progress, or opted-in model
 #                          progress (state/<id>.turn-ended, the native progress
@@ -125,9 +122,8 @@
 #                          while its latest turn boundary is under
 #                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
 #   stale: <window> (<how seen>, agent dead|missing - ...)
-#                          direct liveness verdict for a recorded ship or
-#                          scout (direct_report_gone_check or the native T3
-#                          state read); see docs/architecture.md for scope.
+#                          worker exit report, from the wedge path or a direct
+#                          liveness check; see docs/architecture.md for scope.
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)

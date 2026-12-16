@@ -179,7 +179,7 @@ Apply the [direct worker-liveness routing](../../../docs/architecture.md#event-d
 - `signal` whose newly classified status span contains captain-relevant events -> escalate every event in source order.
   A nonterminal progress verb remains nonterminal even when its prose contains a legacy free-text token such as `PR ready`, `checks green`, `ready in branch`, or `merged`; only a bare legacy line with such a token escalates.
   Other signals with no captain-relevant event in the span -> self-handle.
-- `signal` or `stale` whose latest status declares a wait, either a `paused:` external wait or a verified `captain-held` transfer, tracks the pause rather than a wedge whether its pane reads idle or busy.
+- If status-based routing finds a `paused:` external wait or a verified `captain-held` transfer in the latest status, it tracks that pause for a `signal` or `stale` wake whether the pane reads idle or busy.
   An unreported captain-relevant event in the newly classified span still escalates immediately while the current declaration independently keeps the pause cadence.
   With no unreported actionable event, the wake self-handles, and the current declaration outranks an enriched possible-wedge reason so it never escalates on the `FM_STALE_ESCALATE_SECS` cadence.
   If a declared external wait is still declared past `FM_PAUSE_RESURFACE_SECS` (default four hours), housekeeping sends one recheck and resets the pause window, unless the home's `config/pause-ceiling` flag turns an overdue pause into one keyed decision ([configuration](../../../docs/configuration.md#pause-ceiling-configpause-ceiling)); a captain-held transfer is never rechecked while the posture record exists.

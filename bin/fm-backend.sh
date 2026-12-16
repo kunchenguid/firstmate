@@ -1805,10 +1805,9 @@ fm_backend_target_exists() {  # <backend> <target> [expected-label]
 #   ambiguous  - the endpoint exists but its process cannot be attributed.
 #   unreadable - a target or inventory read failed or contradicted itself.
 #   unverified - this backend has no recovery classifier.
-# Only `dead` and `missing` license recovery. Every `alive` is proven at
-# process level through the shared classifier in bin/fm-agent-process-lib.sh,
-# never from a registration or a rendered title alone. See the agent liveness
-# probe in docs/tmux-backend.md for the tmux absence rules.
+# Recovery callers require `dead` or `missing`. Process-backed adapters
+# require process evidence for `alive` and share bin/fm-agent-process-lib.sh.
+# See the agent liveness probe in docs/tmux-backend.md for the tmux absence rules.
 # The Herdr adapter reuses its strict husk classifier -
 # which verifies a registered agent against `pane process-info` and the real
 # process table, so a registration Herdr kept over a shell-only pane reads
