@@ -20,7 +20,7 @@
 
 <h3 align="center">Trao đổi với một tác nhân. Bàn giao cùng cả đội.</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <strong>Tiếng Việt</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a><br /><a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <strong>Tiếng Việt</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img alt="firstmate - trao đổi với một tác nhân và bàn giao cùng cả đội" src="assets/banner.png" width="100%" />
@@ -47,7 +47,9 @@ Codex, OpenCode, Cursor và Antigravity đều có [lưu ý thiết lập riêng
 Hoặc giao việc thiết lập cho một tác nhân bạn đang dùng:
 
 ```text
-Hãy sao chép https://github.com/kunchenguid/firstmate, kiểm tra xem Git và gh đã được cài đặt và gh đã đăng nhập chưa, rồi cho tôi biết lệnh để khởi chạy bạn trong thư mục đó.
+Hãy sao chép https://github.com/kunchenguid/firstmate, kiểm tra xem Git và
+gh đã được cài đặt và gh đã đăng nhập chưa, rồi cho tôi biết lệnh để khởi
+chạy bạn trong thư mục đó.
 ```
 
 ## Tại sao

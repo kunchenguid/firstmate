@@ -20,7 +20,7 @@
 
 <h3 align="center">只和一个智能体沟通，由整支团队交付。</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <strong>简体中文</strong> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a><br /><a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <strong>简体中文</strong> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img alt="firstmate - 只和一个智能体沟通，由整支团队交付" src="assets/banner.png" width="100%" />
@@ -47,7 +47,9 @@ Codex、OpenCode、Cursor 和 Antigravity 各有一项[设置说明](docs/config
 你也可以让已有的智能体帮你完成设置：
 
 ```text
-请克隆 https://github.com/kunchenguid/firstmate，检查是否已安装 Git 和 gh、是否已登录 gh，再告诉我在该目录中启动你的命令。
+请克隆 https://github.com/kunchenguid/firstmate，
+检查是否已安装 Git 和 gh、是否已登录 gh，
+再告诉我在该目录中启动你的命令。
 ```
 
 ## 为什么用它

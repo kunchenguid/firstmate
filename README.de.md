@@ -20,7 +20,7 @@
 
 <h3 align="center">Sprich mit einem Agenten. Liefere mit einer Crew.</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <strong>Deutsch</strong> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <strong>Deutsch</strong> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a><br /><a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img alt="firstmate - sprich mit einem Agenten, liefere mit einer Crew" src="assets/banner.png" width="100%" />
@@ -47,7 +47,9 @@ Für Codex, OpenCode, Cursor und Antigravity gibt es jeweils [einen Einrichtungs
 Oder übergib die Einrichtung einem Agenten, den du bereits verwendest:
 
 ```text
-Klone https://github.com/kunchenguid/firstmate, prüfe, ob Git und gh installiert sind und ob gh angemeldet ist, und nenne mir den Befehl, mit dem ich dich in diesem Ordner starten kann.
+Klone https://github.com/kunchenguid/firstmate, prüfe, ob Git und gh
+installiert sind und ob gh angemeldet ist, und nenne mir den Befehl, mit dem
+ich dich in diesem Ordner starten kann.
 ```
 
 ## Warum

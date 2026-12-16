@@ -20,7 +20,7 @@
 
 <h3 align="center">話す相手は一人。届けるのはチーム。</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <strong>日本語</strong> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <strong>日本語</strong><br /><a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img alt="firstmate - 一人のエージェントに話しかけ、チームで成果を届ける" src="assets/banner.png" width="100%" />
@@ -47,7 +47,9 @@ Codex、OpenCode、Cursor、Antigravity にはそれぞれ[セットアップ上
 すでに使っているエージェントにセットアップを任せることもできます。
 
 ```text
-https://github.com/kunchenguid/firstmate をクローンし、Git と gh がインストール済みで、gh にサインイン済みであることを確認して、そのフォルダー内であなたを起動するコマンドを教えてください。
+https://github.com/kunchenguid/firstmate をクローンし、Git と gh
+がインストール済みで、gh
+にサインイン済みであることを確認して、そのフォルダー内であなたを起動するコマンドを教えてください。
 ```
 
 ## なぜ使うのか

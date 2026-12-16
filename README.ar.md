@@ -20,7 +20,7 @@
 
 <h3 align="center" dir="rtl">تحدّث إلى وكيل واحد. وسلّم العمل مع فريق كامل.</h3>
 
-<p align="center"><a href="README.md">English</a> · <strong>العربية</strong> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <strong>العربية</strong> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a><br /><a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img alt="firstmate - تحدّث إلى وكيل واحد وسلّم العمل مع فريق كامل" src="assets/banner.png" width="100%" />
@@ -53,7 +53,8 @@ git clone https://github.com/kunchenguid/firstmate && cd firstmate && claude
 أو كلّف وكيلاً تستخدمه بالفعل بالإعداد:
 
 ```text
-استنسخ المستودع https://github.com/kunchenguid/firstmate وتحقق من تثبيت Git وgh ومن تسجيل الدخول في gh، ثم أخبرني بالأمر الذي يشغّلك داخل ذلك المجلد.
+استنسخ المستودع https://github.com/kunchenguid/firstmate وتحقق من تثبيت Git
+وgh ومن تسجيل الدخول في gh، ثم أخبرني بالأمر الذي يشغّلك داخل ذلك المجلد.
 ```
 
 ## لماذا تستخدمه
@@ -109,13 +110,13 @@ git clone https://github.com/kunchenguid/firstmate && cd firstmate && claude
 
 | الأمر | النتيجة |
 | --- | --- |
-| `/ahoy` | يلخّص ما حدث ويرشدك عبر القرارات المعلّقة |
-| `/bearings` | يعرض موجزاً عن كل الأعمال الجارية |
-| `/afk` | يبقي الفريق يعمل أثناء غيابك |
-| `/quiet` | يحجب التحديثات الروتينية من المحادثة أثناء وجودك |
-| `/stow` | يحفظ ما تعلّمته الجلسة قبل إعادة ضبطها |
-| `/lavish-url <url>` | يحوّل صفحة ويب إلى عرض يمكنك إضافة ملاحظات عليه للفريق |
-| `/updatefirstmate` | يحدّث firstmate والمساعدين الثانويين |
+| <code dir="ltr">/ahoy</code> | يلخّص ما حدث ويرشدك عبر القرارات المعلّقة |
+| <code dir="ltr">/bearings</code> | يعرض موجزاً عن كل الأعمال الجارية |
+| <code dir="ltr">/afk</code> | يبقي الفريق يعمل أثناء غيابك |
+| <code dir="ltr">/quiet</code> | يحجب التحديثات الروتينية من المحادثة أثناء وجودك |
+| <code dir="ltr">/stow</code> | يحفظ ما تعلّمته الجلسة قبل إعادة ضبطها |
+| <code dir="ltr">/lavish-url &lt;url&gt;</code> | يحوّل صفحة ويب إلى عرض يمكنك إضافة ملاحظات عليه للفريق |
+| <code dir="ltr">/updatefirstmate</code> | يحدّث firstmate والمساعدين الثانويين |
 
 يستخدم Codex الرمز `$` بدلاً من `/`.
 [جميع الخيارات](docs/configuration.md#built-in-skills).

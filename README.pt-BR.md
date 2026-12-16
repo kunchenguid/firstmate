@@ -20,7 +20,7 @@
 
 <h3 align="center">Converse com um agente. Entregue com uma equipe.</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <strong>Português (Brasil)</strong> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a><br /><a href="README.ko.md">한국어</a> · <strong>Português (Brasil)</strong> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
 <p align="center">
   <img alt="firstmate - converse com um agente e entregue com uma equipe" src="assets/banner.png" width="100%" />
@@ -47,7 +47,9 @@ Codex, OpenCode, Cursor e Antigravity têm cada um [uma nota de configuração](
 Você também pode pedir a um agente que já usa para fazer a configuração:
 
 ```text
-Clone https://github.com/kunchenguid/firstmate, verifique se Git e gh estão instalados e se a sessão do gh está iniciada, e me diga qual comando uso para iniciar você dentro dessa pasta.
+Clone https://github.com/kunchenguid/firstmate, verifique se Git e gh estão
+instalados e se a sessão do gh está iniciada, e me diga qual comando uso
+para iniciar você dentro dessa pasta.
 ```
 
 ## Por quê

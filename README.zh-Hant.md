@@ -20,7 +20,7 @@
 
 <h3 align="center">只和一位代理程式溝通，由整個團隊交付。</h3>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>繁體中文</strong></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.ja.md">日本語</a><br /><a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>繁體中文</strong></p>
 
 <p align="center">
   <img alt="firstmate - 只和一位代理程式溝通，由整個團隊交付" src="assets/banner.png" width="100%" />
@@ -47,7 +47,9 @@ Codex、OpenCode、Cursor 和 Antigravity 各有一項[設定說明](docs/config
 你也可以把設定工作交給已經在用的代理程式：
 
 ```text
-請複製 https://github.com/kunchenguid/firstmate，確認 Git 和 gh 已安裝、gh 已登入，再告訴我如何在該資料夾中啟動你。
+請複製 https://github.com/kunchenguid/firstmate，
+確認 Git 和 gh 已安裝、gh 已登入，
+再告訴我如何在該資料夾中啟動你。
 ```
 
 ## 為何使用
