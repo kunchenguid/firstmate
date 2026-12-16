@@ -173,7 +173,7 @@ If the recorded terminal is finished, the task gets a replacement terminal in th
 For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
 It then leases the slot durably in Treehouse's own state, which every home sharing the pool honors, and the lease is taken only when Treehouse reports the slot free, so a slot in use by a live process or leased to another holder blocks replacement.
 A slot already leased to this task counts.
-Treehouse grants a lease over another home's `treehouse get` shell, so after leasing, Treehouse must show the slot leased to this task with no processes inside, and the slot's claim must still name this task.
+Treehouse grants a lease over another home's `treehouse get` shell, so after leasing, Treehouse must show the slot leased to this task with no processes inside, and the slot's claim must still name this task and home (an absolute path).
 That catches a home that entered between the check and the lease, and it also applies to a retry that finds the lease already held.
 When that check fails, exclusive ownership of the slot could not be verified (the lease may be gone or held by another holder, or the slot may be occupied or unreadable), and replacement stops.
 Relaunch releases nothing; check the slot's claim and contents before anyone releases it.
