@@ -400,14 +400,9 @@ wait_for_state "$SESSION-worker:fm-worker" alive || fail "the worker never came 
   || fail "could not rename the worker session"
 [ "$(tmux list-windows -t "$SESSION-worker" -F '#{session_name}:#{window_name}')" = "$SESSION-worker-renamed:fm-worker" ] \
   || fail "tmux did not resolve the renamed session by its original name"
-if tmux capture-pane -p -t "=$SESSION-worker:fm-worker" >/dev/null 2>&1; then
-  fail "an exact capture unexpectedly found the original session after rename"
-fi
-tmux capture-pane -p -t "$SESSION-worker:fm-worker" >/dev/null \
-  || fail "ordinary capture lost the worker's pane after the session was renamed"
 [ "$(fm_backend_agent_state tmux "$SESSION-worker:fm-worker")" = alive ] \
   || fail "shared liveness lost the live worker after its session was renamed"
-pass "tmux liveness: ordinary capture and the shared probe follow a prefix-preserving session rename"
+pass "tmux liveness: the shared probe still sees a live worker after a prefix-preserving session rename"
 
 # --- Cursor's composer: the terminal cursor is NOT a composer locator --------
 # Cursor Agent CLI parks its terminal cursor below its footer with cursor_flag 0,

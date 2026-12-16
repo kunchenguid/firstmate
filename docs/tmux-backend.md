@@ -52,8 +52,9 @@ It classifies recognized Claude, Codex, OpenCode, Pi, pi-signed, Grok, Kimi, Cur
 An unambiguous session-name prefix can still find the worker after a session rename.
 The process-name vocabulary behind those verdicts is owned by `bin/fm-agent-process-lib.sh` and shared with the Herdr adapter, which proves a registered agent against the same names ([herdr-backend.md](herdr-backend.md) "Restart and liveness behavior").
 Only `dead` and `missing` authorize recovery because a false dead result could launch a duplicate agent.
-The watcher uses the exact session for pane capture and liveness checks on the direct exit-report path for recorded ships and scouts.
-If an exact capture fails and the watcher stays running, ordinary patrol uses tmux's usual target matching, including for a parked worker's long-cadence recheck.
+The watcher checks the exact session independently when looking for direct exits of recorded ships and scouts.
+Ordinary patrol uses tmux's usual target matching, including for a parked worker's long-cadence recheck.
+A direct exit alert can be followed by a separate ordinary stale alert when tmux resolves the recorded session name to a neighboring session by prefix.
 
 For positive attribution, the probe combines two independent name sources rather than making either one load-bearing.
 `#{pane_current_command}` and the pane tty foreground process group's kernel `comm` values expose different name fields, and which one retains executable identity is platform-dependent.

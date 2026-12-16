@@ -2301,6 +2301,15 @@ direct_report_gone_check() {  # <window> <task> <how-seen> <probe-marker> <obser
   esac
 }
 
+direct_report_tmux_capture_check() {
+  local backend=$1 win=$2 task=$3 key=$4 WATCHER_CAPTURE
+  case "$backend:$win" in tmux:?*:*) ;; *) return 0 ;; esac
+  direct_report_exempt "$win" "$task" && return 0
+  watcher_capture tmux "=${win#=}" 40 \
+    || direct_report_gone_check "$win" "$task" "its pane could not be read" \
+      "$STATE/.gone-probed-$key" capture-failed || true
+}
+
 # Repeat-poll wedge-timer bookkeeping for an already-classified stale hash
 # absorbed as provably-working - repairs a missing/corrupt timer (self-heals a
 # watcher restart between recording the hash and recording the timer), or
@@ -5080,26 +5089,14 @@ EOF
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
       continue
     fi
-    capture_backend=$(window_backend "$w")
-    capture_label=$(window_label "$w")
-    capture_target=$w
-    if [ -n "$task" ] && [ "$kind" != secondmate ]; then
-      case "$capture_backend:$w" in
-        tmux:?*:*) capture_target="=${w#=}" ;;
-      esac
-    fi
-    if ! watcher_capture "$capture_backend" "$capture_target" 40 "$capture_label"; then
-      # An unreadable pane used to drop the window from the scan entirely, so a
-      # vanished endpoint never woke anyone (direct_report_gone_check). Probed
-      # at most once a minute: the window stays unreadable on every poll.
-      if [ "$kind" != secondmate ]; then
-        direct_report_gone_check "$w" "$task" "its pane could not be read" \
-          "$STATE/.gone-probed-$key" capture-failed || true
-      fi
-      [ "$capture_target" != "$w" ] || continue
-      watcher_capture "$capture_backend" "$w" 40 "$capture_label" || continue
-    fi
+    watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || {
+      direct_report_gone_check "$w" "$task" "its pane could not be read" \
+        "$STATE/.gone-probed-$key" capture-failed || true
+      continue
+    }
     tail40=$WATCHER_CAPTURE
+    capture_backend=$(window_backend "$w")
+    direct_report_tmux_capture_check "$capture_backend" "$w" "$task" "$key"
     # The matcher is already defined in this shell. It reads the capture this
     # poll already takes, and a miss drops a name the away daemon saved.
     dialog=$(fm_composer_blocking_dialog "$tail40") || dialog=
