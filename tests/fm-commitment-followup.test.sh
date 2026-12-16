@@ -399,9 +399,16 @@ bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/native-done" || fail '
 grep -Fxq 'active=0' "$FM_HOME/state/.commitment-review" || fail 'nonmarkdown native task was not observed done'
 bash "$root/bin/fm-commitment-review.sh" needed || fail 'unsupported native evidence incorrectly disabled supervision'
 printf 'queued\n' > "$fixture/native-state"
+marker="$FM_HOME/state/.commitment-review"
+stamp
+shows_before=$(wc -l < "$FM_TEST_SHOW_LOG")
+bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/native-reopened-throttled" || fail 'nonmarkdown throttled reopen scan'
+[ "$(wc -l < "$FM_TEST_SHOW_LOG")" -eq "$shows_before" ] || fail 'fresh untracked marker did not bound rescans to the review interval'
+! grep -F 'task=native ' "$FM_HOME/state/.wake-queue" >/dev/null 2>&1 || fail 'throttled untracked scan published a wake before its marker aged'
+fm_touch_epoch "$((FM_TEST_EPOCH - 181))" "$marker" || fail 'could not age untracked marker'
 bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/native-reopened" || fail 'nonmarkdown native reopen scan'
-if ! { [ "$(wc -l < "$FM_TEST_SHOW_LOG")" -eq 2 ] && grep -F 'task=native ' "$FM_HOME/state/.wake-queue" >/dev/null; }; then
-  fail 'nonmarkdown reopened task was hidden behind a stale marker'
+if ! { [ "$(wc -l < "$FM_TEST_SHOW_LOG")" -eq "$((shows_before + 1))" ] && grep -F 'task=native ' "$FM_HOME/state/.wake-queue" >/dev/null; }; then
+  fail 'aged untracked marker did not force a rescan that detected the reopen'
 fi
 : > "$FM_TEST_SHOW_LOG"
 FM_TEST_DONE_ON_SECOND_SHOW=1 bash "$root/bin/fm-commitment-review.sh" ready > "$fixture/ready-completed" \

@@ -49,7 +49,9 @@ while [ "$#" -gt 0 ]; do
 done
 message=$(cat)
 if [ -n "${FM_TEST_DISCORD_FAIL:-}" ]; then exit 1; fi
-printf 'key=%s message=%s\n' "$key" "$message" >> "$FM_TEST_DISCORD_LOG"
+wake_lock=free
+if [ -e "${FM_WAKE_QUEUE_LOCK:-${FM_STATE_OVERRIDE:-$FM_HOME/state}/.wake-queue.lock}" ]; then wake_lock=held; fi
+printf 'key=%s message=%s wake_lock=%s\n' "$key" "$message" "$wake_lock" >> "$FM_TEST_DISCORD_LOG"
 SH
 cat > "$fixture/bin/tasks-axi" <<'SH'
 #!/usr/bin/env bash
@@ -159,6 +161,7 @@ done
 set_time "$t"; settle
 expect_decision stall 'previous=86400 next=86400 fired=1 cap=1' 'reminder that fired at the cap was not marked'
 [ "$(notices_for stall)" -eq 1 ] || fail 'cap reminder did not send exactly one Discord blocker'
+grep -F 'message=Commitment stall ' "$discord_log" | grep -F 'wake_lock=free' >/dev/null || fail 'cap notice was sent while the wake-queue lock was held'
 day=$(day_epoch "$t")
 digest=$(printf '%s' stall | sha256_text); digest=${digest:0:16}
 grep -F "key=commitment-cap-$digest-$day " "$discord_log" >/dev/null || fail 'cap notice key is not stable per commitment and UTC day'

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Review owned native commitments and accept an owned direct Pi commitment.
+# Review owned native commitments and accept an owned direct Pi, OMP, or
+# Claude commitment.
 # Usage: fm-commitment-review.sh scan|ready|needed
 #        fm-commitment-review.sh intake <task-id> <request-ref> [content-sha256]
 #        fm-commitment-review.sh validate-intake <task-id> <request-ref> <content-sha256>
+#        fm-commitment-review.sh validate-owner <generation>
+#        fm-commitment-review.sh show-target <task-id>
 #        fm-commitment-review.sh cancel <task-id> <session> <generation> <binding-request-ref>
 #        fm-commitment-review.sh intake-revoke < <exact-v1-tuple>
 #        fm-commitment-review.sh report-failure <scan-status>
 #        fm-commitment-review.sh record-ack <task-id> <fingerprint>
 #        fm-commitment-review.sh audit [--scheduled]
-# A successful main wake-queue ACK records an owner-only receipt in
+# A successful main or branch wake-queue ACK records an owner-only receipt in
 # state/.commitment-review-acks; the 300-second follow-up interval starts from
 # that receipt. A pending, unconsumed queue row remains one pending notice.
 # The watcher publishes a deduplicated check wake for a scan failure episode;
@@ -24,6 +27,9 @@
 # retained, and disabled or unsafe output cannot change queue decisions.
 # The scan budget is 180 seconds and an unchanged notification is due for
 # re-review after 300 seconds, not guaranteed delivery at 300 seconds.
+# On a non-markdown backend the change snapshot cannot track the backing
+# store, so scans are bounded by that same 180-second review interval:
+# reopen detection can lag up to one interval past the previous scan.
 # tests/fm-commitment-followup.test.sh exercises those scan decisions.
 # Reminder back-off is per commitment and evidence-driven. Strong evidence (repo
 # HEAD or a declared artifact sha256 changed) and action evidence (an outbound
@@ -462,6 +468,14 @@ send_cap_blocker() {  # <id> <still-seconds> <now>
   reminder_append_line "$REMINDER_FAILURE_LOG" "ts=$now kind=discord_failed id=$id key=$key" || true
   return 1
 }
+send_cap_notices() {  # <id<TAB>still-seconds<TAB>now lines collected under the wake-queue lock>
+  local id still now
+  while IFS=$'\t' read -r id still now; do
+    [ -n "$id" ] || continue
+    send_cap_blocker "$id" "$still" "$now" || true
+  done <<< "$1"
+  return 0
+}
 marker_age() {
   local now mtime
   [ -f "$MARKER" ] && [ ! -L "$MARKER" ] || { printf '999999\n'; return; }
@@ -775,7 +789,7 @@ scan() {
   local eligible created due blocked_by blocker blockers='' count candidate remaining='' state held blocked working marker_age_value due_at active_native=0 native_read_failure=0
   local cursor='' progress_snapshot progress_cursor progress_active progress_failure progress_ids progress_extra progress_tmp ids_digest processed=0 partial=0 skipping=0
   local repo_head artifacts_snapshot action_snapshot spawn_snapshot prev_interval next_interval tier evidence
-  local struct_changed anchor_base interval_for_due decision_iso day still_seconds cap_flag fired_flag base_dir row_tmp decision_next
+  local struct_changed anchor_base interval_for_due decision_iso day still_seconds cap_flag fired_flag base_dir row_tmp decision_next cap_notices=''
   mkdir -p "$STATE" && [ ! -L "$STATE" ] || return 1
   [ ! -L "$PROGRESS" ] && { [ ! -e "$PROGRESS" ] || [ -f "$PROGRESS" ]; } || return 2
   fm_backlog_backend_manual "$CONFIG" && return 0
@@ -821,7 +835,7 @@ scan() {
   if [ "$marker_age_value" -lt "$REVIEW_SECS" ]; then
     if marker_matches "$snapshot"; then DIAGNOSTIC_MARKER_MATCH=yes; else DIAGNOSTIC_MARKER_MATCH=no; fi
   fi
-  if [[ "$snapshot" != *:untracked ]] && [ ! -f "$PROGRESS" ] && [ "$marker_age_value" -lt "$REVIEW_SECS" ] && [ "$DIAGNOSTIC_MARKER_MATCH" = yes ]; then
+  if [ ! -f "$PROGRESS" ] && [ "$marker_age_value" -lt "$REVIEW_SECS" ] && [ "$DIAGNOSTIC_MARKER_MATCH" = yes ]; then
     marker_mtime=$(stat_mtime "$MARKER") || return 1
     while IFS= read -r receipt; do
       if [[ "$receipt" =~ ^notified=([A-Za-z0-9._-]+):([a-f0-9]{32}):[0-9]+$ ]]; then
@@ -1045,9 +1059,9 @@ scan() {
         diagnostic_outcome "$id" present deferred_pending
         set_observation "$id" "$receipt"
       else
-        remove_review_wakes_locked "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
+        remove_review_wakes_locked "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 1; }
         payload="commitment review due: task=$id priority=$priority - inspect current native activity and task evidence before continuing authorized work"
-        fm_wake_append_locked check "$key" "$payload" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
+        fm_wake_append_locked check "$key" "$payload" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 1; }
         set_observation "$id" "$receipt"
         diagnostic_outcome "$id" absent published
         printf 'actionable: %s\n' "$payload"
@@ -1071,21 +1085,22 @@ scan() {
           day=$(epoch_day "$now")
           if [ "$CS_CAP_NOTICE_DAY" != "$day" ]; then
             CS_CAP_NOTICE_DAY=$day
-            write_commitment_state "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
+            write_commitment_state "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 1; }
             still_seconds=$((now - CS_STILL_SINCE))
             [ "$still_seconds" -gt 0 ] || still_seconds=$next_interval
-            send_cap_blocker "$id" "$still_seconds" "$now" || true
+            cap_notices="${cap_notices:+$cap_notices$'\n'}$id"$'\t'"$still_seconds"$'\t'"$now"
           fi
         fi
       fi
-      write_commitment_state "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
+      write_commitment_state "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 1; }
       if [ "$fired_flag" -eq 1 ] || [ "$tier" != none ]; then
         decision_iso=$(epoch_iso "$now")
         log_decision "$id" "$now" "$decision_iso" "$tier" "$evidence" "$prev_interval" "$decision_next" "$fired_flag" "$cap_flag" \
-          || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
+          || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 1; }
       fi
     done < <(printf '%s\n' "$remaining" | sort -s -t $'\t' -k1,1n -k2,2n -k3,3n -k4,4)
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    send_cap_notices "$cap_notices"
   fi
   diagnostic_publish
   if [ "$partial" -eq 1 ] || [ -f "$PROGRESS" ] || [ "$due_scan" -eq 1 ] || [ "$observations" != "$previous" ] || ! marker_matches "$snapshot" || [ "$(marker_age)" -ge "$REVIEW_SECS" ]; then
@@ -1202,6 +1217,9 @@ owner_marker_path() {
   done
   [ -z "$selected" ] || printf '%s\n' "$selected"
 }
+owner_identity_valid() {  # <session-or-generation>
+  [[ "$1" =~ ^([A-Za-z0-9._-]+|win:[0-9]+)$ ]]
+}
 owner_matches() {
   local session=$1 generation=$2 marker lock_pid
   marker=$(owner_marker_path) || return 1
@@ -1241,7 +1259,9 @@ remove_review_wakes_locked() {
 }
 cancel() {
   local id=$1 session=$2 generation=$3 expected_request=$4 home record ids line binding='' status=0
-  [[ "$id" =~ ^[A-Za-z0-9._-]+$ && "$session" =~ ^[A-Za-z0-9._-]+$ && "$generation" =~ ^[A-Za-z0-9._-]+$ && "$expected_request" =~ ^[a-f0-9-]{36}$ ]] || return 3
+  [[ "$id" =~ ^[A-Za-z0-9._-]+$ && "$expected_request" =~ ^[a-f0-9-]{36}$ ]] || return 3
+  owner_identity_valid "$session" || return 3
+  owner_identity_valid "$generation" || return 3
   owner_matches "$session" "$generation" || return 3
   home=$(home_hash) || return 2
   mkdir -p "$DATA" && store_valid && [ -f "$LEDGER" ] || return 2
@@ -1315,7 +1335,7 @@ intake() {
     [ "$(wc -l < "$ACCEPTANCE")" -eq 1 ] || { refuse; return 3; }
   IFS=$'\t' read -r version accepted_id accepted_request digest session generation extra < "$ACCEPTANCE" || { refuse; return 3; }
   if ! { [ "$version" = v1 ] && [ "$accepted_id" = "$id" ] && [ "$accepted_request" = "$request" ] &&
-      [[ "$digest" =~ ^[a-f0-9]{64}$ && "$session" =~ ^[A-Za-z0-9._-]+$ && "$generation" =~ ^[A-Za-z0-9._-]+$ ]] &&
+      [[ "$digest" =~ ^[a-f0-9]{64}$ ]] && owner_identity_valid "$session" && owner_identity_valid "$generation" &&
       [ -z "$extra" ] && owner_matches "$session" "$generation"; }; then
     refuse; return 3
   fi
@@ -1504,6 +1524,7 @@ run_audit() {
   local now start kind a b c finding audit_dir tmp line status=0 scan_failures=0 discord_failures=0
   local decisions=0 commitments=0 reminders=0 tiers_strong=0 tiers_action=0 tiers_none=0
   local cap_hits=0 summary='' report='' anomalies='' week_from week_to failure_since failure_status
+  fm_backlog_backend_manual "$CONFIG" && return 0
   now=$(date +%s 2>/dev/null || true)
   [[ "$now" =~ ^[0-9]+$ ]] || { printf 'audit: clock unavailable\n' >&2; return 2; }
   start=$((now - REMINDER_AUDIT_WINDOW_SECS))

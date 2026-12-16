@@ -149,6 +149,62 @@ chmod +x "$fixture/owner-claude.sh"
 env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$fixture/bin/claude" "$fixture/owner-claude.sh" \
   || fail 'Claude owner path failed'
 
+# --- owner path: a Windows Claude session whose lock anchor is win:<pid> ---
+# A tagged pid is valid only where the Windows boundary applies, so this case
+# fakes that boundary (uname -s) and the ps -W table the bridge reads it
+# through, while every other identity read still runs against the real
+# processes: a claude-named shell holds the lock and the tool runs from its
+# child, exactly as the Pi/OMP cases above.
+win_home="$fixture/owner-win"
+win_state="$win_home/state"
+mkdir -p "$win_state" "$win_home/data" "$win_home/config" "$fixture/winbin"
+TASKS_AXI_BACKEND=markdown tasks-axi add win-owned 'win owned task' \
+  --body $'Owner: Numa\nFinish line: Deliver with evidence\nNext action: Continue authorized work' \
+  --file "$win_home/data/backlog.md" >/dev/null || fail 'win native add'
+real_ps=$(command -v ps) || fail 'ps unavailable'
+real_uname=$(command -v uname) || fail 'uname unavailable'
+cat > "$fixture/winbin/uname" <<'SH'
+#!/usr/bin/env bash
+if [ "$#" -eq 1 ] && [ "$1" = -s ]; then printf 'CYGWIN_NT-10.0\n'; exit 0; fi
+exec "$FM_TEST_REAL_UNAME" "$@"
+SH
+cat > "$fixture/winbin/ps" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = -W ]; then
+  printf 'UID PID PPID WINPID STIME TTY TIME COMMAND\n'
+  printf ' 1000 2000 1000 %s 0 ? 0 claude\n' "${FM_TEST_WIN_PID:-0}"
+  exit 0
+fi
+exec "$FM_TEST_REAL_PS" "$@"
+SH
+chmod +x "$fixture/winbin/uname" "$fixture/winbin/ps"
+win_digest=$(printf '%064d' 0)
+win_request=66666666-6666-6666-6666-666666666666
+cat > "$fixture/owner-win.sh" <<SH
+#!/usr/bin/env bash
+set -eu
+printf 'win:%s\n' "\$\$" > "$win_state/.lock"
+printf 'win-session\n' > "$win_state/.lock-session"
+export CLAUDE_PID=\$\$
+export CLAUDE_CODE_SESSION_ID=win-session
+export FM_TEST_WIN_PID=\$\$
+export FM_HOME="$win_home" FM_STATE_OVERRIDE="$win_state"
+bash "$root/bin/fm-commitment-review.sh" validate-owner "win:\$\$"
+if bash "$root/bin/fm-commitment-review.sh" validate-owner 'win:999999'; then
+  exit 1
+fi
+printf 'v1\twin-owned\t$win_request\t$win_digest\twin-session\twin:%s\n' "\$\$" > "$win_state/.commitment-intake-acceptance"
+bash "$root/bin/fm-commitment-review.sh" intake win-owned $win_request $win_digest
+grep -Fq '<!-- fm-commitment-intake:v2 id=win-owned ' "$win_home/data/commitments.md" || exit 1
+bash "$root/bin/fm-commitment-review.sh" validate-intake win-owned $win_request $win_digest
+bash "$root/bin/fm-commitment-review.sh" cancel win-owned win-session "win:\$\$" $win_request
+grep -Fq '<!-- fm-commitment-cancel:v1 id=win-owned ' "$win_home/data/commitments.md" || exit 1
+SH
+chmod +x "$fixture/owner-win.sh"
+PATH="$fixture/winbin:$PATH" FM_TEST_REAL_PS="$real_ps" FM_TEST_REAL_UNAME="$real_uname" \
+  "$fixture/bin/claude" "$fixture/owner-win.sh" \
+  || fail 'Windows Claude owner path failed'
+
 manual_home="$fixture/override-home"
 manual_config="$fixture/override-config"
 mkdir -p "$manual_home/state" "$manual_home/data" "$manual_home/config" "$manual_config"
@@ -182,4 +238,9 @@ manual_show_rc=0
 run_manual show-target manual-task > "$fixture/manual-show" 2>&1 || manual_show_rc=$?
 [ "$manual_show_rc" -eq 3 ] || fail 'FM_CONFIG_OVERRIDE manual backend did not suppress show-target'
 [ ! -e "$fixture/manual-axi-called" ] || fail 'FM_CONFIG_OVERRIDE manual backend still invoked tasks-axi'
+printf '2\n' > "$manual_home/state/.commitment-review-failure"
+rm -f "$fixture/manual-axi-called"
+run_manual audit > "$fixture/manual-audit" 2>&1 || fail 'FM_CONFIG_OVERRIDE manual backend did not suppress audit'
+[ ! -s "$fixture/manual-audit" ] || fail 'FM_CONFIG_OVERRIDE manual backend audit was not silent'
+[ ! -e "$fixture/manual-axi-called" ] || fail 'FM_CONFIG_OVERRIDE manual backend audit still invoked tasks-axi'
 printf 'ok - native settlement, uncertain reads, ordered readiness, and harness ownership\n'
