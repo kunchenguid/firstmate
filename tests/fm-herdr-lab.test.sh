@@ -16,6 +16,18 @@ FAKE_LOG="$TMP_ROOT/herdr.log"
 TRIPWIRES="$TMP_ROOT/tripwires"
 REAL_SLEEP=$(command -v sleep)
 mkdir -p "$FAKE_STATE"
+# Short socket directories live under /tmp, outside TMP_ROOT, so a failed test
+# must still remove each one its provisioning recorded.
+cleanup_short_dirs() {
+  local record dir
+  for record in "$TRIPWIRES"/*.socket-dir; do
+    [ -f "$record" ] || continue
+    dir=$(cat "$record")
+    case "$dir" in /tmp/fmh.??????) rm -rf -- "$dir" ;; esac
+  done
+  fm_test_cleanup
+}
+trap cleanup_short_dirs EXIT
 printf '%s\n' '/home/test/.config/herdr/herdr.sock' > "$FAKE_STATE/default-socket"
 : > "$FAKE_LOG"
 
@@ -199,6 +211,19 @@ test_long_config_relocates_and_cleans_up() {
   XDG_CONFIG_HOME="$long" run_with_fake "$ROOT/bin/fm-herdr-lab.sh" teardown "$name" || fail "teardown failed"
   [ ! -e "$dir" ] && [ ! -e "$TRIPWIRES/$name.socket-dir" ] || fail "short directory was not removed"
   pass "fm-herdr-lab: long config uses and removes a private short directory"
+}
+
+test_equivalent_config_spellings_reach_the_short_directory() {
+  local name="fm-lab-spell-$$" long alias
+  long="$TMP_ROOT/$(printf 's%.0s' $(seq 1 90))"
+  alias="$TMP_ROOT/spell-alias"
+  mkdir -p "$long/herdr/sessions"
+  ln -s "$long" "$alias"
+  XDG_CONFIG_HOME="$long" FM_FAKE_HERDR_REAL_SESSION_DIR=1 run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" || fail "spelling provision failed"
+  XDG_CONFIG_HOME="$alias" FM_FAKE_HERDR_REAL_SESSION_DIR=1 run_with_fake "$ROOT/bin/fm-herdr-lab.sh" run "$name" status --json >/dev/null || fail "symlink spelling of the config was refused"
+  XDG_CONFIG_HOME="$long/" FM_FAKE_HERDR_REAL_SESSION_DIR=1 run_with_fake "$ROOT/bin/fm-herdr-lab.sh" run "$name" status --json >/dev/null || fail "trailing-slash spelling of the config was refused"
+  XDG_CONFIG_HOME="$alias" run_with_fake "$ROOT/bin/fm-herdr-lab.sh" teardown "$name" || fail "teardown through a symlink spelling failed"
+  pass "fm-herdr-lab: equivalent spellings of the config directory reach the short directory"
 }
 
 test_lab_pane_can_call_the_helper() {
@@ -797,6 +822,7 @@ test_refuses_unsafe_names
 test_refuses_names_over_the_socket_path_limit
 test_long_config_relocates_and_cleans_up
 test_symlinked_config_root_keeps_other_config
+test_equivalent_config_spellings_reach_the_short_directory
 test_lab_pane_can_call_the_helper
 test_failed_server_start_reports_its_error_quickly
 test_noisy_server_log_is_bounded

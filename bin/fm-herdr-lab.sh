@@ -134,7 +134,9 @@ fm_herdr_lab_short_dir() { # <session>
   # A lab pane inherits the short root as XDG_CONFIG_HOME, so its config
   # directory is the validated link itself rather than the link's target.
   [ -L "$dir/herdr" ] || return 1
-  [ "$(readlink "$dir/herdr")" = "$(fm_herdr_lab_config_dir)" ] || [ "$(fm_herdr_lab_config_dir)" = "$dir/herdr" ] || return 1
+  # Compare directory identity (device and inode), so a symlinked or
+  # trailing-slash spelling of the same config directory is accepted.
+  [ "$dir/herdr" -ef "$(fm_herdr_lab_config_dir)" ] || return 1
   printf '%s' "$dir"
 }
 
