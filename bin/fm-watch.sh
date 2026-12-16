@@ -59,8 +59,9 @@
 #                          demand-deep-inspection clause when that clause is
 #                          present; a plain stale reason carries the name in its
 #                          own parenthetical, after the task id, as "stale:
-#                          <window> (task=<id>, blocked-on-prompt: <name>)", and
-#                          no other reason carries it: the
+#                          <window> (task=<id>, blocked-on-prompt: <name>)"; the
+#                          fm-control park recheck that replaces the plain reason
+#                          carries it last too, and no other reason does: the
 #                          deferral, dead-record and declared-wait recheck
 #                          reasons below keep their wording.
 #                          Unless afk is active. A pane about to escalate
@@ -97,7 +98,9 @@
 #                          mode, or the afk handoff below) is instead written
 #                          "stale: <window> (task=<id>)", so every reader that
 #                          takes the window up to the first " (" still resolves
-#                          it.
+#                          it. The fm-control park recheck replaces that plain form
+#                          and opens its parenthetical the same way, as "stale:
+#                          <window> (task=<id>, parked ...)".
 #                          A pane whose recorded endpoint holds no agent at all is
 #                          not a wedge and is reported ONCE instead of escalating
 #                          on that cadence forever (wedge_dead_record); only the
