@@ -127,7 +127,7 @@ fm_herdr_lab_short_dir() { # <session>
 }
 
 fm_herdr_lab_short_prepare() { # <session>
-  local name=$1 dir record config link
+  local name=$1 dir record config link entry
   fm_herdr_lab_check_socket_path "$name" 2>/dev/null && return 0
   # Check the longest path under the fixed-length mktemp prefix before writing.
   fm_herdr_lab_check_usable_path "$name" || return 1
@@ -145,6 +145,13 @@ fm_herdr_lab_short_prepare() { # <session>
     rmdir "$dir" 2>/dev/null || true
     return 1
   fi
+  # Panes inherit the short root as XDG_CONFIG_HOME, so expose the caller's
+  # other configuration through it rather than hiding it.
+  for entry in "${config%/herdr}"/* "${config%/herdr}"/.[!.]*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    [ "$entry" != "$config" ] || continue
+    ln -s "$entry" "$dir/${entry##*/}" 2>/dev/null || true
+  done
 }
 
 fm_herdr_lab_short_cleanup() { # <session>
@@ -152,7 +159,10 @@ fm_herdr_lab_short_cleanup() { # <session>
   record=$(fm_herdr_lab_short_record "$name")
   [ -e "$record" ] || return 0
   dir=$(fm_herdr_lab_short_dir "$name") || { fm_herdr_lab_error "unsafe socket directory record for '$name'"; return 1; }
-  unlink "$dir/herdr" && rmdir "$dir" && rm -f "$record"
+  # Drop anything else first and the herdr link last, so a failed cleanup
+  # leaves the directory valid for a retry.
+  find "$dir" -mindepth 1 -maxdepth 1 ! -name herdr -exec rm -rf -- {} + \
+    && unlink "$dir/herdr" && rmdir "$dir" && rm -f "$record"
 }
 
 # Replaces the calling shell with herdr, so a backgrounded call's $! is the

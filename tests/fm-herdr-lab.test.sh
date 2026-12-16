@@ -179,12 +179,15 @@ test_refuses_names_over_the_socket_path_limit() {
 test_long_config_relocates_and_cleans_up() {
   local name="fm-lab-long-$$" long dir
   long="$TMP_ROOT/$(printf 'x%.0s' $(seq 1 90))"
-  mkdir -p "$long/herdr/sessions"
+  mkdir -p "$long/herdr/sessions" "$long/other"
+  printf 'x\n' > "$long/other/config.yaml"
   XDG_CONFIG_HOME="$long" FM_FAKE_HERDR_REAL_SESSION_DIR=1 run_with_fake "$ROOT/bin/fm-herdr-lab.sh" provision "$name" || fail "long config provision failed"
   dir=$(cat "$TRIPWIRES/$name.socket-dir")
   [ "$(XDG_CONFIG_HOME="$long" run_with_fake fm_herdr_lab_short_dir "$name")" = "$dir" ] || fail "short directory is not private"
   [ -d "$long/herdr/sessions/$name" ] && [ ! -L "$long/herdr/sessions/$name" ] || fail "session directory is not discoverable"
   [ "$(readlink "$dir/herdr")" = "$long/herdr" ] || fail "short directory does not reach Herdr config"
+  [ -f "$dir/other/config.yaml" ] || fail "short directory hides the caller's other configuration"
+  mkdir "$dir/pane-made" && printf 'x\n' > "$dir/pane-made/f"
   [ "$(cat "$FAKE_STATE/$name.config-root")" = "$dir" ] || fail "server did not use the short path"
   XDG_CONFIG_HOME="$long" FM_FAKE_HERDR_REAL_SESSION_DIR=1 run_with_fake "$ROOT/bin/fm-herdr-lab.sh" run "$name" status --json >/dev/null || fail "run failed"
   [ "$(cat "$FAKE_STATE/$name.status-config-root")" = "$dir" ] || fail "run did not use the short path"
