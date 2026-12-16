@@ -121,6 +121,9 @@ case "${1:-}" in
   display-message)
     for a in "$@"; do
       case "$a" in
+        *socket_path*)
+          [ "${4:-}" = @9 ] && [ -f "$D/tmux-server-pid" ] || exit 1
+          printf '/tmp/fake-tmux|%s|@9\n' "$(cat "$D/tmux-server-pid")"; exit 0 ;;
         *cursor_y*) printf '1\n'; exit 0 ;;
         *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
         *pane_current_path*)
@@ -2869,6 +2872,7 @@ test_tmux_relaunch_accepts_only_release_closed_endpoint() {
   dir=$(new_case tmux-release rlrelease)
   add_ship_task "$dir" rlrelease claude
   strand_endpoint "$dir" rlrelease
+  printf '%s\n' "$$" > "$dir/fake/tmux-server-pid"
   printf 'task=rlrelease\nhome=%s\n' "$dir/home" > "$(git -C "$dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
   printf 'slot_leased=yes\nendpoint_closed=1\nclosed_backend=tmux\nclosed_target=fmses:fm-other\n' > "$dir/home/state/rlrelease.review-park"
   out=$(run_spawn "$dir" rlrelease --relaunch --harness claude); rc=$?
@@ -2878,6 +2882,10 @@ test_tmux_relaunch_accepts_only_release_closed_endpoint() {
   out=$(run_spawn "$dir" rlrelease --relaunch --harness claude); rc=$?
   expect_code 0 "$rc" "the endpoint closed by release must be recreated: $out"
   grep -Fxq 'fm-rlrelease' "$dir/fake/created-windows" || fail "relaunch did not create its window"
+  case "$(meta_field "$dir" rlrelease tmux_endpoint)" in
+    "/tmp/fake-tmux|$$|@9|"?*) ;;
+    *) fail "relaunch did not record the created tmux window's identity" ;;
+  esac
   grep -Fxq 'relaunch_started=1' "$dir/home/state/rlrelease.review-park" || fail "release proof was not consumed"
   strand_endpoint "$dir" rlrelease
   out=$(run_spawn "$dir" rlrelease --relaunch --harness claude); rc=$?

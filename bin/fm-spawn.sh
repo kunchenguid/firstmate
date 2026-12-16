@@ -2602,9 +2602,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
   #           `unreadable` is rechecked too, because a stopped Rex server
   #           reads as unreachable to a read that never starts it
   #           (fm_control_absence_recheck_applies owns that rule).
-  #   tmux  - normally refuses. Its task record carries no socket identity,
-  #           so a missing window may be on a different server. The one
-  #           exception is the matching unused closure proof written by
+  #   tmux  - normally refuses. A missing window may be on a different server.
+  #           The exception is the matching unused closure proof written by
   #           release-on-review, after that action closed the exact endpoint.
   # Every transient or self-contradicting read stays `unreadable`/`ambiguous`
   # and refuses (bin/fm-backend.sh's fm_backend_agent_state owns that
@@ -7661,7 +7660,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window tmux_endpoint endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7669,6 +7668,21 @@ preserve_relaunch_meta() {
 }
 {
   echo "window=$META_WINDOW"
+  if [ "$BACKEND" = tmux ] && [ "$KIND" = ship ]; then
+    if [ "$RELAUNCH" = 1 ] && [ "$RELAUNCH_REBIND" = 0 ]; then
+      tmux_endpoint=$(fm_meta_get "$RELAUNCH_META" tmux_endpoint)
+    else
+      tmux_endpoint=$(fm_backend_tmux_window_identity "$WID" 2>/dev/null) || tmux_endpoint=
+      IFS='|' read -r tmux_socket tmux_server tmux_window <<< "$tmux_endpoint"
+      if [ -n "$tmux_socket" ] && [ "$tmux_window" = "$WID" ] &&
+        tmux_birth=$(fm_pid_start_time "$tmux_server" 2>/dev/null) && [ -n "$tmux_birth" ]; then
+        tmux_endpoint="$tmux_endpoint|$tmux_birth"
+      else
+        tmux_endpoint=
+      fi
+    fi
+    [ -z "$tmux_endpoint" ] || printf 'tmux_endpoint=%s\n' "$tmux_endpoint"
+  fi
   echo "endpoint_task_id=$ID"
   echo "worktree=$WT"
   echo "project=$PROJ_ABS"

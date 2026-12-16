@@ -192,6 +192,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+# shellcheck source=bin/fm-lease-lib.sh
+. "$SCRIPT_DIR/fm-lease-lib.sh"
 
 # The lifecycle owners this script drives; the overrides exist for tests.
 CONTROL_BIN="${FM_PARK_CONTROL_BIN:-$SCRIPT_DIR/fm-control.sh}"
@@ -211,6 +213,7 @@ die() { printf 'fm-park: %s\n' "$*" >&2; exit "${2:-1}"; }
 LOCKS_HELD=
 release_locks() {
   local lock
+  fm_lease_guard_release || true
   for lock in $LOCKS_HELD; do fm_lock_release "$lock" || true; done
   LOCKS_HELD=
 }
@@ -658,7 +661,7 @@ slot_lease() (  # <id>
   # A lane parked before and relaunched since still holds its lease, which
   # treehouse lease refuses to take again, so this task's own lease counts.
   secs=$(step_secs 60) || return 1
-  holder=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json "${root[@]}") 2>/dev/null \
+  holder=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json ${root[@]+"${root[@]}"}) 2>/dev/null \
     | jq -r --arg p "$(CDPATH='' cd -- "$wt" && pwd -P)" \
       '[.[] | select(.status == "leased" and .path == $p) | .lease_holder] | first // empty' 2>/dev/null) || holder=
   review_holder=$(review_lease_holder "$id") || return 1
@@ -673,7 +676,7 @@ slot_lease() (  # <id>
     return 0
   fi
   secs=$(step_secs 60) || return 1
-  leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$id" "${root[@]}") 2>/dev/null) || return 1
+  leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$id" ${root[@]+"${root[@]}"}) 2>/dev/null) || return 1
   [ "$(CDPATH='' cd -- "$leased" 2>/dev/null && pwd -P)" = "$(CDPATH='' cd -- "$wt" && pwd -P)" ] || return 1
   fm_treehouse_slot_owner_state "$wt" "$id"
   case "$FM_TREEHOUSE_SLOT_OWNER" in
@@ -731,7 +734,8 @@ cmd_park() {
 
 tmux_release_window_identity() {
   local target=$1
-  tmux display-message -p -t "=${target%%:*}:=${target#*:}" '#{socket_path}|#{pid}|#{window_id}'
+  fm_backend_source tmux || return 1
+  fm_backend_tmux_window_identity "=${target%%:*}:=${target#*:}"
 }
 
 tmux_release_server_matches() {
@@ -755,6 +759,7 @@ cmd_release() {
   task_id_ok "$id" || die "usage: fm-park.sh release <task-id>" 2
   lock_try "$(lane_lock "$id")" || die "another park action holds $id"
   [ -f "$(record_path "$id")" ] || die "$id is not parked"
+  fm_lease_guard "$id" "release on review" || die "cannot guard $id"
   if [ -n "$(record_get "$id" releasing)" ]; then
     if [ -z "$(record_get "$id" endpoint_closed)" ]; then
       local settle_rc=0
@@ -798,6 +803,7 @@ cmd_release() {
       die "cannot identify the tmux endpoint"
     fi
     birth=$(fm_pid_start_time "$server") || die "cannot identify the tmux server process"
+    [ "$tmux_identity|$birth" = "$(fm_meta_get "$meta" tmux_endpoint)" ] || die "the tmux endpoint does not match the task record"
   fi
   state=$(fm_backend_agent_state "$backend" "$target")
   [ "$state" = dead ] || die "the stopped agent cannot be verified ($state)"
@@ -837,6 +843,7 @@ settle_endpoint_close() {  # <id>
   if [ "$backend" = tmux ]; then
     socket=$(record_get "$id" tmux_socket); server=$(record_get "$id" tmux_server)
     window=$(record_get "$id" tmux_window); birth=$(record_get "$id" tmux_birth)
+    [ "$(fm_meta_get "$meta" tmux_endpoint)" = "$socket|$server|$window|$birth" ] || return 1
     tmux_release_window_valid "$window" || return 1
     tmux_release_server_matches "$socket" "$server" "$birth" || return 1
     windows=$(tmux -S "$socket" list-windows -a -F '#{window_id}' 2>/dev/null) || return 1
@@ -882,7 +889,7 @@ settle_endpoint_close() {  # <id>
 # Complete the journaled return after a crash without returning a slot that was
 # reassigned. The project lock serializes the status read, return, and claim.
 finish_release() {  # <id>
-  local id=$1 meta project wt pool root lock holder pr head parked branch backend target dirty slots review_holder
+  local id=$1 meta project wt pool root lock holder pr head parked branch backend target dirty slots review_holder plugin
   local -a root_arg=()
   [ "$(record_get "$id" endpoint_closed)" = 1 ] || return 1
   meta="$STATE/$id.meta"; project=$(fm_meta_get "$meta" project); wt=$(fm_meta_get "$meta" worktree)
@@ -896,7 +903,7 @@ finish_release() {  # <id>
   fi
   lock=$(fm_treehouse_project_lock_path "$project") || return 1
   lock_try "$lock" || return 1
-  slots=$(cd "$project" && treehouse status --json "${root_arg[@]}") || return 1
+  slots=$(cd "$project" && treehouse status --json ${root_arg[@]+"${root_arg[@]}"}) || return 1
   holder=$(printf '%s\n' "$slots" | jq -er --arg p "$wt" \
     'select(type == "array") | [.[] | select(.path == $p)] | if length == 1 then .[0].lease_holder // "" else error("slot missing") end') || return 1
   fm_treehouse_slot_owner_state "$wt" "$id"
@@ -908,7 +915,12 @@ finish_release() {  # <id>
     dirty=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null) || return 1
     [ -z "$dirty" ] || return 1
     fm_control_remove_worktree_wiring "$meta" "$wt" "$STATE" "$id" || return 1
-    (cd "$project" && treehouse return --force --if-lease-holder "$holder" "$wt" "${root_arg[@]}") || return 1
+    # A copy reused on review can still carry OpenCode wiring from an earlier harness.
+    plugin=$(fm_control_harness_wiring_paths opencode "$wt" "$STATE" "$id") || return 1
+    if ! git -C "$wt" ls-files --error-unmatch -- "$plugin" >/dev/null 2>&1; then
+      rm -f -- "$plugin" || return 1
+    fi
+    (cd "$project" && treehouse return --force --if-lease-holder "$holder" "$wt" ${root_arg[@]+"${root_arg[@]}"}) || return 1
     fm_treehouse_slot_owner_release "$wt" "$id"
   elif [ -z "$holder" ]; then
     [ "$FM_TREEHOUSE_SLOT_OWNER" != unsafe ] || return 1
@@ -937,11 +949,11 @@ reacquire_slot() {  # <id>
   lock=$(fm_treehouse_project_lock_path "$project") || return 1
   lock_try "$lock" || return 2
   holder=$(review_lease_holder "$id") || return 1
-  slots=$(cd "$project" && treehouse status --json "${root_arg[@]}") || return 1
+  slots=$(cd "$project" && treehouse status --json ${root_arg[@]+"${root_arg[@]}"}) || return 1
   wt=$(printf '%s\n' "$slots" | jq -er --arg id "$holder" \
     'select(type == "array") | [.[] | select(.status == "leased" and .lease_holder == $id) | .path] | if length == 1 then .[0] elif length == 0 then "" else error("multiple leases") end') || return 1
   if [ -z "$wt" ]; then
-    wt=$(cd "$project" && treehouse get --lease --lease-holder "$holder" "${root_arg[@]}") || return 2
+    wt=$(cd "$project" && treehouse get --lease --lease-holder "$holder" ${root_arg[@]+"${root_arg[@]}"}) || return 2
   fi
   fm_treehouse_pool_slot "$project" "$wt" probe-custom || return 1
   fm_treehouse_slot_owner_claim "$wt" "$id" "$FM_HOME" || return 1
@@ -994,7 +1006,7 @@ reacquire_slot() {  # <id>
     unpushed=$(git -C "$wt" log --format=%H "$tip" --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null) || return 1
     [ -z "$unpushed" ] || return 1
   fi
-  (cd "$project" && treehouse return --force --if-lease-holder "$holder" "$wt" "${root_arg[@]}") || return 1
+  (cd "$project" && treehouse return --force --if-lease-holder "$holder" "$wt" ${root_arg[@]+"${root_arg[@]}"}) || return 1
   fm_treehouse_slot_owner_release "$wt" "$id"
   return 1
 }
@@ -1012,6 +1024,7 @@ cmd_resume() {
   lock_try "$(lane_lock "$id")" || die "another park action holds $id"
   [ "$(record_get "$id" pr)" = "$(fm_meta_get "$STATE/$id.meta" pr)" ] || die "the parked PR no longer matches the task record"
   [ -z "$(record_get "$id" releasing)" ] || die "$id has an unfinished release"
+  fm_lease_guard "$id" "resume from review park" || die "cannot guard $id"
   if [ -n "$(record_get "$id" released_at)" ]; then
     fresh=1
     reacquire_slot "$id" 2> "$PARK_TMP/acquire-error" || acquire_rc=$?
@@ -1043,6 +1056,8 @@ cmd_resume() {
   # Written before the launch, so the fresh worker's own reports always follow
   # it; while the record stays, crew state still reads the record, not this.
   status_append "$id" "working [at=$(date +%s)]: relaunched from review park: $trigger"
+  # The control child acquires the same non-reentrant guard.
+  fm_lease_guard_release
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch --note-file "$note" 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
     for key in branch endpoint_closed closed_backend closed_target relaunch_started; do
@@ -1078,7 +1093,7 @@ return_interrupted_lease() {  # <id>
   lock=$(fm_treehouse_project_lock_path "$project") || return 1
   lock_try "$lock" || return 1
   holder=$(review_lease_holder "$id") || return 1
-  slots=$(cd "$project" && treehouse status --json "${root_arg[@]}") || return 1
+  slots=$(cd "$project" && treehouse status --json ${root_arg[@]+"${root_arg[@]}"}) || return 1
   wt=$(printf '%s\n' "$slots" | jq -er --arg id "$holder" \
     'select(type == "array") | [.[] | select(.status == "leased" and .lease_holder == $id) | .path] | if length == 1 then .[0] elif length == 0 then "" else error("multiple leases") end') || return 1
   if [ -n "$wt" ]; then
@@ -1100,7 +1115,7 @@ return_interrupted_lease() {  # <id>
         [ "$tip" = "$forge" ] || return 1
       fi
     fi
-    (cd "$project" && treehouse return --force --if-lease-holder "$holder" "$wt" "${root_arg[@]}") || return 1
+    (cd "$project" && treehouse return --force --if-lease-holder "$holder" "$wt" ${root_arg[@]+"${root_arg[@]}"}) || return 1
     fm_treehouse_slot_owner_release "$wt" "$id"
   fi
   fm_lock_release "$lock"
@@ -1147,12 +1162,14 @@ cmd_land() {
     return 1
   fi
   if [ -n "$(record_get "$id" releasing)" ]; then
+    fm_lease_guard "$id" "settle review release before teardown" || die "cannot guard $id"
     if [ -z "$(record_get "$id" endpoint_closed)" ]; then
       settle_endpoint_close "$id" || { printf 'cleanup-refused %s: endpoint close could not be settled\n' "$id"; return 1; }
     fi
     finish_release "$id" || { printf 'cleanup-refused %s: unfinished release could not be settled\n' "$id"; return 1; }
   fi
   if [ -n "$(record_get "$id" released_at)" ]; then
+    fm_lease_guard "$id" "settle review lease before teardown" || die "cannot guard $id"
     return_interrupted_lease "$id" || { printf 'cleanup-refused %s: interrupted lease could not be settled\n' "$id"; return 1; }
     wt=$(fm_meta_get "$STATE/$id.meta" worktree)
     if [ -d "$wt" ]; then
@@ -1168,6 +1185,7 @@ cmd_land() {
     rm -f -- "$STATE/$id.review-park-land"
     return 0
   fi
+  fm_lease_guard_release
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$TEARDOWN_BIN" "$id" 2>&1) || rc=$?
   case "$rc" in
     0)

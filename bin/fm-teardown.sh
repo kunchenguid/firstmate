@@ -1955,6 +1955,26 @@ EOF
   return 1
 }
 
+# Mirror Git's branch-in-use check before the expected-tip ref deletion.
+released_branch_unused() {  # <project> <branch>
+  local project=$1 branch=$2 ref="refs/heads/$2" line gitdir
+  while IFS= read -r -d '' line; do
+    case "$line" in
+      'inventory complete') return 0 ;;
+      "branch $ref") return 1 ;;
+      "worktree "*)
+        gitdir=$(git -C "${line#worktree }" rev-parse --absolute-git-dir 2>/dev/null) || continue
+        if grep -Fxq -- "$ref" "$gitdir/rebase-merge/head-name" "$gitdir/rebase-apply/head-name" \
+          "$gitdir/rebase-merge/update-refs" 2>/dev/null ||
+          grep -Fxq -- "$branch" "$gitdir/BISECT_START" 2>/dev/null; then
+          return 1
+        fi
+        ;;
+    esac
+  done < <(git -C "$project" worktree list --porcelain -z && printf 'inventory complete\0')
+  return 1
+}
+
 inspectable_git_worktree() {
   local target=$1 top
   [ -n "$target" ] || return 1
@@ -4220,7 +4240,12 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID"
 elif [ "$KIND" != secondmate ] && ! teardown_owns_worktree; then
   if [ "$TEARDOWN_RELEASED" = 1 ]; then
-    git -C "$PROJ" branch -D "$RELEASED_BRANCH" >/dev/null || exit 1
+    if ! released_branch_unused "$PROJ" "$RELEASED_BRANCH"; then
+      echo "REFUSED: released branch $RELEASED_BRANCH could not be verified as unused by worktrees" >&2
+      exit 1
+    fi
+    git -C "$PROJ" update-ref --no-deref -d "refs/heads/$RELEASED_BRANCH" "$RELEASED_TIP" || exit 1
+    git -C "$PROJ" config --remove-section "branch.$RELEASED_BRANCH" 2>/dev/null || true
   fi
 elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)

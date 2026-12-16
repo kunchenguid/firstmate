@@ -6777,16 +6777,35 @@ SH
   grep -q 'REFUSED: released branch' "$case_dir/out" || fail "released: missing refusal: $(cat "$case_dir/out")"
   [ -f "$case_dir/wt/other-task-file" ] || fail "released: another task's copy was touched"
   git -C "$case_dir/project" update-ref refs/heads/fm/task-x1 "$head"
+  git -C "$case_dir/project" config branch.fm/task-x1.remote origin
   rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
   [ "$rc" != 0 ] || fail "released: teardown accepted a head reachable only from an open PR ref"
   [ -e "$case_dir/state/task-x1.meta" ] || fail "released: refusal removed the task record"
   [ "$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)" = "$head" ] || fail "released: refusal changed the branch"
   add_gh_pr_merged_for_head "$case_dir" "$head"
+  git -C "$case_dir/project" worktree add -q "$case_dir/branch-user" fm/task-x1
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || fail "released: teardown deleted a checked-out branch"
+  [ "$(git -C "$case_dir/branch-user" rev-parse HEAD)" = "$head" ] || fail "released: checkout lost its branch"
+  git -C "$case_dir/project" worktree remove "$case_dir/branch-user"
+  mv "$case_dir/fakebin/gh" "$case_dir/fakebin/gh-merged"
+  cat > "$case_dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+git -C "$case_dir/project" update-ref refs/heads/fm/task-x1 "$moved" || exit 1
+exec "$case_dir/fakebin/gh-merged" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/gh"
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || fail "released: teardown deleted commits added during the forge proof"
+  [ "$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)" = "$moved" ] || fail "released: moved tip was lost"
+  mv "$case_dir/fakebin/gh-merged" "$case_dir/fakebin/gh"
+  git -C "$case_dir/project" update-ref refs/heads/fm/task-x1 "$head"
   rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
   [ "$rc" = 0 ] || fail "released: teardown refused its merged PR head: $(cat "$case_dir/out")"
   [ -f "$case_dir/wt/other-task-file" ] || fail "released: another task's copy was touched"
   [ ! -e "$case_dir/state/task-x1.meta" ] || fail "released: task record survived"
   ! git -C "$case_dir/project" show-ref --verify --quiet refs/heads/fm/task-x1 || fail "released: branch survived"
+  ! git -C "$case_dir/project" config --get branch.fm/task-x1.remote >/dev/null || fail "released: branch upstream config survived"
   pass "released teardown requires proof that work was pushed or landed and preserves a reassigned copy"
 }
 

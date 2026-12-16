@@ -27,24 +27,31 @@ OLD_ISO=2026-01-01T00:00:00Z
 # poll, and stubs for every external tool. Echoes the world dir; the copy's
 # HEAD is in $WORLD/head.
 make_world() {
-  local name=$1 url=$2 world fakebin wt head
+  local name=$1 url=$2 layout=${3:-pool} world fakebin wt head birth
   world="$TMP_ROOT/$name"
   fakebin="$world/fakebin"
-  mkdir -p "$world/state" "$world/config" "$fakebin" "$world/root/.treehouse/repo-1/3"
+  mkdir -p "$world/state" "$world/config" "$fakebin"
   git init -q -b main "$world/project"
   git -C "$world/project" commit -q --allow-empty -m base
-  printf '{}\n' > "$world/root/.treehouse/repo-1/treehouse-state.json"
-  wt="$world/root/.treehouse/repo-1/3/repo"
+  if [ "$layout" = custom ]; then
+    wt="$world/custom/repo"
+    mkdir -p "$(dirname "$wt")"
+  else
+    wt="$world/root/.treehouse/repo-1/3/repo"
+    mkdir -p "$(dirname "$wt")"
+    printf '{}\n' > "$world/root/.treehouse/repo-1/treehouse-state.json"
+  fi
   git -C "$world/project" worktree add -q -b fm/lane "$wt" main
   printf 'work\n' > "$wt/work.txt"
   git -C "$wt" add work.txt
   git -C "$wt" commit -q -m work
   head=$(git -C "$wt" rev-parse HEAD)
   printf '%s\n' "$head" > "$world/head"
+  birth=$(FM_HOME="$world" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_start_time "$2"' _ "$ROOT" "$$")
   fm_write_meta "$world/state/lane.meta" \
     "window=fm:fm-lane" "endpoint_task_id=lane" "worktree=$wt" \
     "project=$world/project" "kind=ship" "mode=no-mistakes" "harness=claude" \
-    "branch=fm/lane" "pr=$url"
+    "branch=fm/lane" "tmux_endpoint=/tmp/fake|$$|@1|$birth" "pr=$url"
   printf 'gen1\n' > "$world/state/lane.busy-gen"
   printf 'v1 gen=gen1 seq=3 state=idle source=claude-hook event=Stop ts=%s\n' "$(date +%s)" \
     > "$world/state/lane.busy-state"
@@ -150,7 +157,7 @@ case "\$1" in
   list-windows) echo fm-lane ;;
   display-message)
     case "\$*" in
-      *socket_path*) printf '/tmp/fake|%s|%s\n' "$$" "\$(cat "$world/tmux.window" 2>/dev/null || echo '@1')" ;;
+      *socket_path*) printf '%s|%s|%s\n' "\${FM_TEST_TMUX_SOCKET:-/tmp/fake}" "$$" "\$(cat "$world/tmux.window" 2>/dev/null || echo '@1')" ;;
       *pane_current_command*) echo bash ;;
       *) echo /dev/ttysfake ;;
     esac ;;
@@ -1365,18 +1372,42 @@ test_land_waits_for_an_action_under_way() {
 }
 
 test_release_and_reacquire_parked_lane() {
-  local w wt head out rc=0
-  w=$(make_world release-cycle "$GH_URL"); gh_fixture "$w/gh.1.json"
-  wt="$w/root/.treehouse/repo-1/3/repo"; head=$(cat "$w/head")
+  local w wt head out rc=0 plugin marker
+  w=$(make_world release-cycle "$GH_URL" custom); gh_fixture "$w/gh.1.json"
+  wt="$w/custom/repo"; head=$(cat "$w/head")
+  marker=$(git -C "$wt" rev-parse --absolute-git-dir)/fm-slot-owner
   printf 'pr=%s\nhead=%s\nparked_at=%s\nslot_leased=yes\n' "$GH_URL" "$head" "$(date +%s)" > "$w/state/lane.review-park"
-  printf 'task=lane\nhome=%s\n' "$w" > "$(dirname "$wt")/.fm-slot-owner"
+  printf 'task=lane\nhome=%s\n' "$w" > "$marker"
   printf '[{"path":"%s","status":"leased","lease_holder":"lane"}]\n' "$wt" > "$w/treehouse.status.json"
   : > "$w/agent.stopped"
+  printf 'branch\t%s\t1\n' "$$" > "$w/state/.lease-lane"
+  printf '%s\n' "$$" > "$w/state/.lock"
+  if run_park "$w" release lane > "$w/refusal" 2>&1; then fail "release ignored the other actor's lease"; fi
+  grep -q 'leased to the branch supervision actor' "$w/refusal" || fail "release refusal did not identify the lease"
+  [ -e "$w/agent.stopped" ] && [ ! -e "$w/treehouse.log" ] || fail "release mutated a leased task"
+  rm "$w/state/.lease-lane"
+  if FM_TEST_TMUX_SOCKET=/tmp/other run_park "$w" release lane > "$w/refusal" 2>&1; then
+    fail "release accepted a same-named idle window on another tmux server"
+  fi
+  grep -q 'does not match the task record' "$w/refusal" || fail "wrong tmux server refusal: $(cat "$w/refusal")"
+  [ -e "$w/agent.stopped" ] && [ ! -e "$w/treehouse.log" ] || fail "release acted on the other server"
+  plugin="$wt/.opencode/plugins/fm-busy-state.js"
+  mkdir -p "$(dirname "$plugin")"
+  printf '/.opencode/plugins/fm-busy-state.js\n' >> "$w/project/.git/info/exclude"
+  printf 'old task callback\n' > "$plugin"
   out=$(run_park "$w" release lane 2>&1) || rc=$?
   [ "$rc" = 0 ] || fail "release: $out"
   grep -q '^released_at=' "$w/state/lane.review-park" || fail "release did not record completion"
-  [ ! -e "$(dirname "$wt")/.fm-slot-owner" ] || fail "release retained its claim"
+  [ ! -e "$marker" ] || fail "release retained its claim"
   grep -q '^return --force --if-lease-holder lane ' "$w/treehouse.log" || fail "release did not conditionally return the lease"
+  [ ! -e "$plugin" ] || fail "the returned slot retained the old OpenCode callback"
+  printf 'branch\t%s\t1\n' "$$" > "$w/state/.lease-lane"
+  if run_park "$w" resume lane --trigger 'new review comment' > "$w/refusal" 2>&1; then
+    fail "resume ignored the other actor's lease"
+  fi
+  grep -q 'leased to the branch supervision actor' "$w/refusal" || fail "resume refusal did not identify the lease"
+  [ "$(git -C "$wt" rev-parse --abbrev-ref HEAD)" = HEAD ] && [ ! -e "$w/control.log" ] || fail "resume mutated a leased task"
+  rm "$w/state/.lease-lane"
   out=$(run_park "$w" resume lane --trigger 'new review comment' 2>&1) || fail "resume: $out"
   [ ! -e "$w/state/lane.review-park" ] || fail "resume retained its park record"
   [ "$(git -C "$wt" rev-parse HEAD)" = "$head" ] || fail "resume changed the branch head"
@@ -1525,17 +1556,23 @@ test_release_opt_in_drives_park_and_release() {
 }
 
 test_interrupted_tmux_release_settles_by_server_identity() {
-  local variant=$1 w wt head birth out
+  local variant=$1 w wt head birth out socket=/tmp/fake
   w=$(make_world "release-interrupted-$variant" "$GH_URL"); gh_fixture "$w/gh.1.json"
   case "$variant" in
     original) echo '@1' > "$w/tmux.window"; : > "$w/agent.stopped" ;;
     replacement) echo '@9' > "$w/tmux.window"; : > "$w/agent.stopped" ;;
+    wrong-server) socket=/tmp/other ;;
   esac
   wt="$w/root/.treehouse/repo-1/3/repo"; head=$(cat "$w/head")
   birth=$(FM_HOME="$w" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_start_time "$2"' _ "$ROOT" "$$") || fail "cannot read test process birth"
-  printf 'pr=%s\nhead=%s\nparked_at=1\nslot_leased=yes\nbranch=fm/lane\nreleasing=1\nrelease_wt=%s\nrelease_project=%s\nclosed_backend=tmux\nclosed_target=fm:fm-lane\ntmux_socket=/tmp/fake\ntmux_server=%s\ntmux_window=@1\ntmux_birth=%s\n' "$GH_URL" "$head" "$wt" "$w/project" "$$" "$birth" > "$w/state/lane.review-park"
+  printf 'pr=%s\nhead=%s\nparked_at=1\nslot_leased=yes\nbranch=fm/lane\nreleasing=1\nrelease_wt=%s\nrelease_project=%s\nclosed_backend=tmux\nclosed_target=fm:fm-lane\ntmux_socket=%s\ntmux_server=%s\ntmux_window=@1\ntmux_birth=%s\n' "$GH_URL" "$head" "$wt" "$w/project" "$socket" "$$" "$birth" > "$w/state/lane.review-park"
   printf 'task=lane\nhome=%s\n' "$w" > "$(dirname "$wt")/.fm-slot-owner"
   printf '[{"path":"%s","status":"leased","lease_holder":"lane"}]\n' "$wt" > "$w/treehouse.status.json"
+  if [ "$variant" = wrong-server ]; then
+    if out=$(run_park "$w" release lane 2>&1); then fail "release trusted absence on another server: $out"; fi
+    [ ! -e "$w/treehouse.log" ] || fail "interrupted release returned a slot without proving closure"
+    return 0
+  fi
   out=$(run_park "$w" release lane 2>&1) || fail "interrupted release: $out"
   grep -q '^released_at=' "$w/state/lane.review-park" || fail "interrupted release was not settled"
   ! grep -q '^releasing=' "$w/state/lane.review-park" || fail "interrupted release journal was retained"
@@ -1549,6 +1586,7 @@ test_interrupted_tmux_release_recovery() {
   test_interrupted_tmux_release_settles_by_server_identity missing
   test_interrupted_tmux_release_settles_by_server_identity original
   test_interrupted_tmux_release_settles_by_server_identity replacement
+  test_interrupted_tmux_release_settles_by_server_identity wrong-server
   pass "interrupted tmux release settles its recorded window and preserves a same-named replacement"
 }
 

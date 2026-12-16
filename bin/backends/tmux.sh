@@ -133,6 +133,10 @@ fm_backend_tmux_current_path() {  # <target>
   tmux display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null
 }
 
+fm_backend_tmux_window_identity() {  # <exact-target>
+  tmux display-message -p -t "$1" '#{socket_path}|#{pid}|#{window_id}'
+}
+
 # fm_backend_tmux_send_text_line: send one line of TEXT then Enter, with no
 # composer verification - used for the fixed spawn-time commands
 # (`treehouse get`, the GOTMPDIR export) that already ran this exact sequence
