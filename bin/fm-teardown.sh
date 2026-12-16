@@ -2744,6 +2744,12 @@ require_exclusive_worktree_slot_record() {
         [ -n "$other_path" ] || continue
         other_slot=$(canonical_existing_dir "$other_path") || continue
         [ "$other_slot" = "$slot" ] || continue
+        # A lane released on review gave this slot back and keeps its old path
+        # only as a record; it owns no copy here until it resumes and rewrites it.
+        if [ "$field" = worktree ] && [ -n "$(fm_meta_get "${other%.meta}.review-park" released_at)" ] \
+          && [ -z "$(fm_meta_get "${other%.meta}.review-park" releasing)" ]; then
+          continue
+        fi
         echo "REFUSED: task $record_id's recorded worktree $slot is also task $other_id's recorded $field." >&2
         echo "Returning that pool slot would kill $other_id's processes and reset its copy, so nothing was changed - not even with --force." >&2
         echo "Reconcile whichever record is wrong (bin/fm-crew-state.sh $record_id; bin/fm-crew-state.sh $other_id), then re-run teardown." >&2

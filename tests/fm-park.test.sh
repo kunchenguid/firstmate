@@ -1592,6 +1592,26 @@ test_reacquire_fast_forwards_a_new_forge_head() {
   pass "reacquire fetches and fast-forwards to a moved forge head while keeping the PR metadata last"
 }
 
+test_reacquire_recovers_an_interrupted_fast_forward() {
+  local w wt head next tree out
+  w=$(make_world release-interrupted "$GH_URL")
+  wt="$w/root/.treehouse/repo-1/3/repo"; head=$(cat "$w/head")
+  git init -q --bare "$w/origin.git"
+  git -C "$w/project" remote add origin "$w/origin.git"
+  git -C "$w/project" push -q origin main
+  tree=$(git -C "$w/project" rev-parse "$head^{tree}")
+  next=$(printf 'forge update\n' | git -C "$w/project" commit-tree "$tree" -p "$head")
+  git -C "$w/project" push -q origin "$next:refs/pull/7/head"
+  git -C "$wt" checkout --detach -q
+  # The earlier attempt advanced the branch, then stopped before publishing the head.
+  git -C "$w/project" update-ref refs/heads/fm/lane "$next"
+  gh_fixture "$w/gh.1.json" "head=$next" "review_oid=$next"
+  printf 'pr=%s\nhead=%s\nparked_at=1\nslot_leased=no\nbranch=fm/lane\nendpoint_closed=1\nclosed_backend=tmux\nclosed_target=fm:fm-lane\nreleased_at=1\nadvance_to=%s\n' "$GH_URL" "$head" "$next" > "$w/state/lane.review-park"
+  out=$(run_park "$w" resume lane --trigger 'new push' 2>&1) || fail "interrupted advance: $out"
+  [ "$(git -C "$wt" rev-parse HEAD)" = "$next" ] || fail "interrupted advance: wrong head"
+  pass "a resume that stopped after advancing the branch recovers its own journaled advance"
+}
+
 test_real_treehouse_reuses_returned_slots() {
   local w a b c d slots
   if ! command -v treehouse >/dev/null 2>&1; then
@@ -1626,6 +1646,7 @@ fm_test_run \
   test_park_claims_an_unclaimed_custom_slot \
   test_real_treehouse_reuses_returned_slots \
   test_reacquire_fast_forwards_a_new_forge_head \
+  test_reacquire_recovers_an_interrupted_fast_forward \
   test_interrupted_tmux_release_recovery \
   test_reacquire_refuses_a_moved_branch \
   test_custom_pool_paths_have_distinct_owner_claims \

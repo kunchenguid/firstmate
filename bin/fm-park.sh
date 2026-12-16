@@ -926,10 +926,10 @@ finish_release() {  # <id>
 # Reacquire an existing interrupted lease before asking Treehouse for another.
 # Its get operation is not idempotent for a holder that already owns a slot.
 reacquire_slot() {  # <id>
-  local id=$1 meta project old pool root lock wt branch head tip snap forge ref tmp meta_lock slots dirty unpushed holder
+  local id=$1 meta project old pool root lock wt branch head tip snap forge ref tmp meta_lock slots dirty unpushed holder advance
   local -a root_arg=()
   meta="$STATE/$id.meta"; project=$(fm_meta_get "$meta" project); old=$(fm_meta_get "$meta" worktree)
-  branch=$(record_get "$id" branch); head=$(record_get "$id" head)
+  branch=$(record_get "$id" branch); head=$(record_get "$id" head); advance=$(record_get "$id" advance_to)
   pool=$(dirname "$(dirname "$old")")
   if [ -f "$pool/treehouse-state.json" ] && [ "$(basename "$(dirname "$pool")")" = .treehouse ]; then
     root=$(dirname "$(dirname "$pool")"); root_arg=(--root "$root")
@@ -948,6 +948,9 @@ reacquire_slot() {  # <id>
   dirty=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null) || return 1
   [ -z "$dirty" ] || return 1
   tip=$(git -C "$project" rev-parse --verify "refs/heads/$branch" 2>/dev/null || true)
+  # An earlier attempt journaled the advance it was making; finding the branch
+  # there means it stopped before publishing the new head, so carry on from it.
+  [ -z "$advance" ] || [ "$tip" != "$advance" ] || head=$tip
   if [ "$tip" != "$head" ]; then
     echo "recorded branch moved while released" >&2
   elif ! snap=$(snapshot "$(record_get "$id" pr)") || ! forge=$(printf '%s' "$snap" | jq -er .head); then
@@ -955,6 +958,9 @@ reacquire_slot() {  # <id>
   elif ! git -C "$wt" checkout -q "$branch"; then
     echo "cannot check out the recorded branch" >&2
   elif [ "$forge" != "$head" ] && {
+    record_write "$id" "pr=$(record_get "$id" pr)" "head=$(record_get "$id" head)" "parked_at=$(record_get "$id" parked_at)" \
+      "slot_leased=no" "branch=$branch" "endpoint_closed=1" "closed_backend=$(record_get "$id" closed_backend)" \
+      "closed_target=$(record_get "$id" closed_target)" "released_at=$(record_get "$id" released_at)" "advance_to=$forge" || return 1
     fm_pr_url_parse "$(record_get "$id" pr)" || return 1
     case "$FM_PR_PROVIDER" in github) ref="refs/pull/$FM_PR_NUMBER/head" ;; gitlab) ref="refs/merge-requests/$FM_PR_NUMBER/head" ;; *) ref= ;; esac
     [ -z "$ref" ] || ! git -C "$wt" fetch -q origin "$ref" ||

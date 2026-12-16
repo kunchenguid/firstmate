@@ -6790,6 +6790,26 @@ SH
   pass "released teardown requires proof that work was pushed or landed and preserves a reassigned copy"
 }
 
+test_released_lane_does_not_block_the_slot_claimants_teardown() {
+  local case_dir rc
+  case_dir=$(make_case released-slot-reuse)
+  write_meta "$case_dir" no-mistakes ship
+  printf 'task=task-x1\nhome=%s\n' "$case_dir" > "$(git -C "$case_dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
+  # Another lane released this slot on review and keeps its old path in its record.
+  fm_write_meta "$case_dir/state/task-a1.meta" "worktree=$case_dir/wt" "project=$case_dir/project" "kind=ship" "mode=no-mistakes"
+  printf 'branch=fm/task-a1\nendpoint_closed=1\nslot_leased=no\nreleased_at=1\n' > "$case_dir/state/task-a1.review-park"
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || fail "released-reuse: teardown refused behind a released lane: $(cat "$case_dir/out")"
+  # The same record without a release still protects its copy.
+  case_dir=$(make_case released-slot-live)
+  write_meta "$case_dir" no-mistakes ship
+  printf 'task=task-x1\nhome=%s\n' "$case_dir" > "$(git -C "$case_dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
+  fm_write_meta "$case_dir/state/task-a1.meta" "worktree=$case_dir/wt" "project=$case_dir/project" "kind=ship" "mode=no-mistakes"
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] && grep -q "also task task-a1" "$case_dir/out" || fail "released-reuse: a live lane's slot was not protected: $(cat "$case_dir/out")"
+  pass "a lane released on review does not block teardown of the task now holding its slot"
+}
+
 test_stale_release_record_keeps_owned_copy_safety_gate() {
   local case_dir head rc
   case_dir=$(make_case stale-release-owned)
@@ -6806,6 +6826,7 @@ test_stale_release_record_keeps_owned_copy_safety_gate() {
 }
 
 test_stale_release_record_keeps_owned_copy_safety_gate
+test_released_lane_does_not_block_the_slot_claimants_teardown
 test_released_branch_safety_and_reassigned_copy
 test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
