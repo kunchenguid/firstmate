@@ -176,7 +176,7 @@ Commands that refresh this evidence after a kiro upgrade.
 
 ## Steering a kiro worker: fixed
 
-A real idle kiro composer used to classify as `pending`, so every doorbell attempt was skipped while the placeholder looked like typed input.
+A real idle kiro composer used to classify as `pending`, and `fm_task_inbox_ring` defers on an exact `pending`, so every steer was skipped and the watcher re-rang forever because the verdict never changed.
 `fm_backend_composer_state` returning `pending` on a live idle pane was reproduced directly, and the cause is a colour threshold.
 
 kiro draws its idle placeholder in truecolor `38;2;158;158;158`, luminance 158.0, above the 128 `FM_COMPOSER_GHOST_LUMA_MAX` default, so `fm_composer_strip_ghost` left it in place and it read as real typed content.
@@ -208,7 +208,7 @@ Restoring the absent kiro entry to the fleet-wide idle-placeholder set still cha
 
 Three of the guard's other assertions are weaker than the vendor surface its header names, and strengthening them is not attempted here.
 Its resume-line check passes whether or not `--resume-id` appears, so a release that drops that line leaves the guard green.
-A change to the `›` glyph could make the idle Kiro composer read `unknown` without failing the live guard.
+It never asserts the `›` composer glyph, so a glyph change - which would flip every bare-row kiro composer read from `empty` to `unknown` and make steer delivery defer - would not redden it.
 Its settled-pane negative runs only against the harness-scoped signature, which has no production caller, so no recorded run proves a settled kiro pane fails the harness-less union that actually decides a steer.
 
 Four traps make that strengthening its own piece of work rather than a small edit, each observed in a rejected attempt at all three at once.

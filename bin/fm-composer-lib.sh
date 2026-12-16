@@ -1059,6 +1059,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_PI_PAIR_VALID=0
   FM_COMPOSER_SCAN_PI_OPEN=-1
   FM_COMPOSER_SCAN_PI_CLOSE=-1
+  FM_COMPOSER_SCAN_PI_FIRST_SEPARATOR=-1
   FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=-1
   # The glyph PROOF of each envelope: the first row strictly inside it whose
   # content leads with an agent prompt glyph once its side borders are
@@ -1118,6 +1119,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
     # closes the preceding candidate and immediately opens the next, so an
     # earlier transcript rule can never outrank the live bottom composer pair.
     if _fm_composer_pi_separator_row "$trimmed"; then
+      [ "$FM_COMPOSER_SCAN_PI_FIRST_SEPARATOR" -ge 0 ] || FM_COMPOSER_SCAN_PI_FIRST_SEPARATOR=$row
       FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=$row
       if [ "$pi_open" -ge 0 ]; then
         FM_COMPOSER_SCAN_PI_PAIR_FOUND=1
@@ -2024,8 +2026,8 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
 # own titled composer: a titled rule directly above it and the screen's only
 # unmatched separator below it, which is that composer's closing rule. Input
 # longer than the pane wraps, so the rows between the glyph row and the
-# closing rule may be its wrap rows: contiguous, non-blank, edge-free, and
-# within the row limit when the caller supplies one.
+# closing rule may be its wrap rows: contiguous, non-blank, edge-free, and no
+# more than the FM_COMPOSER_PI_MAX_LINES bound a separator pair accepts.
 #
 # The cursorless staleness rule reads an unmatched separator BELOW a candidate
 # as proof the candidate is scrollback. A titled top rule never opens the
@@ -2034,15 +2036,13 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
 # directly above and an unbroken wrap region down to the rule keep the
 # staleness rule intact everywhere else: a glyph stranded in scrollback has
 # transcript rows, not its own rules, around it.
-_fm_composer_bare_rule_sandwich() {  # <plain-screen> <row> [max-rows]
-  local plain=$1 row=$2 max=${3:-} above below close next
+_fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
+  local plain=$1 row=$2 above below close next max
   [ "$row" -ge 1 ] || return 1
   close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
-  [ "$close" -gt "$row" ] || return 1
-  if [ "$#" -ge 3 ]; then
-    case "$max" in ''|*[!0-9]*|0) max=8 ;; esac
-    [ "$((close - row))" -le "$max" ] || return 1
-  fi
+  max=$FM_COMPOSER_PI_MAX_LINES
+  case "$max" in ''|*[!0-9]*|0) max=8 ;; esac
+  [ "$close" -gt "$row" ] && [ "$((close - row))" -le "$max" ] || return 1
   next=$((row + 1))
   while [ "$next" -lt "$close" ]; do
     below=$(_fm_composer_screen_row "$next" "$plain")
@@ -2119,7 +2119,7 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
     # _fm_composer_bare_rule_sandwich for why that shape is not scrollback.
     if ! { [ "$FM_COMPOSER_SELECTED_KIND" = bare ] \
            && [ "$generic" = "$FM_COMPOSER_SCAN_BARE_ROW" ] \
-           && _fm_composer_bare_rule_sandwich "$plain" "$FM_COMPOSER_SCAN_BARE_ROW" "$FM_COMPOSER_PI_MAX_LINES"; }; then
+           && _fm_composer_bare_rule_sandwich "$plain" "$FM_COMPOSER_SCAN_BARE_ROW"; }; then
       FM_COMPOSER_SELECTED_KIND=
       return 1
     fi
@@ -2186,9 +2186,10 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
   [ -n "$FM_COMPOSER_SELECTED_KIND" ]
 }
 
-fm_composer_extract_selected_content() {  # <caps> <screen>
+fm_composer_extract_selected_content() {  # <caps> <screen> [out-var]
   local caps=$1 screen=$2 styled=0 kv plain row raw content glyph joined='' footer_re prompt_row=-1
   local leading_blank=1 placeholder_position=0 prompt_is_shell=0 cwd_start
+  local collapse_spaces='{$1=$1; printf "%s", $0}'
   footer_re=${FM_COMPOSER_LEFTBAR_FOOTER_RE:-$FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT}
   while IFS= read -r kv; do
     [ "$kv" = styled=1 ] && styled=1
@@ -2269,57 +2270,26 @@ EOF
     joined="${joined}${joined:+ }$content"
     row=$((row + 1))
   done
-  printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
+  if [ "$#" -ge 3 ]; then
+    printf -v "$3" '%s' "$(LC_ALL=C awk "$collapse_spaces" <<< "$joined")"
+  else
+    LC_ALL=C awk "$collapse_spaces" <<< "$joined"
+  fi
 }
 
-# fm_composer_herdr_doorbell_selection_ok: check the composer for extra input.
-# The rule is a heuristic boundary between extra input and the status footer.
-# See docs/configuration.md, "Steering-inbox doorbell recovery", for the
-# operator-facing draft limitations.
-fm_composer_herdr_doorbell_selection_ok() {  # <screen> <full-match> <claude-or-empty>
-  local full_match=$2 identity=$3 plain row trimmed close
-  plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
-  _fm_composer_scan_screen "$plain" '' 1
-  _fm_composer_select_cursorless "$plain" "$1" 0 || return 1
-  case "$FM_COMPOSER_SELECTED_KIND" in
-    box)
-      [ "$identity:$full_match" != claude:1 ] || return 0
-      [ "$FM_COMPOSER_SELECTED_AMBIG" = 0 ] \
-        && [ "$FM_COMPOSER_SCAN_BOX_GLYPH" = '❯' ] \
-        && [ "$FM_COMPOSER_SCAN_BOX_GLYPH_ROW" -eq "$FM_COMPOSER_SELECTED_FIRST" ] || return 1
-      [ "$full_match" != 1 ] || return 0
-      trimmed=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_BOX_TOP" "$plain")
-      fm_composer_normalize_trim_var trimmed
-      [[ $trimmed == '╭'*'╮' ]]
-      return
-      ;;
-    bare) ;;
-    *)
-      [ "$identity:$full_match" = claude:1 ]
-      return
-      ;;
-  esac
-  close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
-  if [ "$identity" != claude ]; then
-    [ "$close" -gt "$FM_COMPOSER_SELECTED_LAST" ] \
-      && [ "$FM_COMPOSER_SCAN_PI_CLOSE" -eq "$close" ] \
-      && [ "$FM_COMPOSER_SCAN_PI_OPEN" -eq "$((FM_COMPOSER_SELECTED_FIRST - 1))" ] \
-      && [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] \
-      && [ "$FM_COMPOSER_SCAN_PI_GLYPH_ROW" -eq "$FM_COMPOSER_SELECTED_FIRST" ] || return 1
-  fi
-  if [ "$full_match" = 0 ] && [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] \
-     && [ "$FM_COMPOSER_SELECTED_FIRST" -gt "$FM_COMPOSER_SCAN_PI_GLYPH_ROW" ] \
-     && [ "$FM_COMPOSER_SELECTED_FIRST" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ] \
-     && ! _fm_composer_bare_rule_sandwich "$plain" "$FM_COMPOSER_SELECTED_FIRST"; then
-    return 1
-  fi
-  row=$((FM_COMPOSER_SELECTED_LAST + 1))
-  while [ "$row" -lt "$close" ]; do
-    trimmed=$(_fm_composer_screen_row "$row" "$plain")
-    fm_composer_normalize_trim_var trimmed
-    [ -z "$trimmed" ] || return 1
-    row=$((row + 1))
-  done
+fm_composer_selected_claude_input() {  # <plain-screen>
+  local open=$FM_COMPOSER_SCAN_PI_OPEN close=$FM_COMPOSER_SCAN_PI_CLOSE upper lower
+  [ "$FM_COMPOSER_SELECTED_KIND" = bare ] \
+    && [ "$open" -ge 0 ] && [ "$open" -eq "$FM_COMPOSER_SCAN_PI_FIRST_SEPARATOR" ] \
+    && [ "$close" -gt "$FM_COMPOSER_SELECTED_LAST" ] \
+    && [ "$FM_COMPOSER_SELECTED_FIRST" -eq "$((open + 1))" ] \
+    && [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] || return 1
+  upper=$(_fm_composer_screen_row "$open" "$1")
+  lower=$(_fm_composer_screen_row "$close" "$1")
+  fm_composer_normalize_trim_var upper
+  fm_composer_normalize_trim_var lower
+  [ "$upper" = "$lower" ] || return 1
+  printf '%s\n' "$1" | sed -n "$((open + 2)),${close}p"
 }
 
 # Skip the extra scan on ordinary panes without starting a subshell.

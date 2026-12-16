@@ -516,7 +516,6 @@ When deduplication finds that the worker already moved the matching record into 
 
 ### Swallowed doorbells
 
-For a doorbell that is still visible in the remote pane's input box, see [steering-inbox doorbell recovery](configuration.md#steering-inbox-doorbell-recovery).
 The remote host runs no doorbell re-ring ladder of its own.
 A swallowed doorbell for an ordinary reply-bearing request surfaces through the parent's pending-reply recovery and escalation.
 Its recovery request rings the doorbell again when it is enqueued.

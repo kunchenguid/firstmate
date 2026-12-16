@@ -51,13 +51,13 @@
 #
 # Re-ring ladder (fm_task_inbox_due_action): an unhandled message older than
 # FM_TASK_INBOX_GRACE_SECS is due one delivery attempt per grace period; an
-# attempt follows fm_task_inbox_ring's composer check. After
-# FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it escalates.
-# The caller owns the busy and recovery-grade endpoint checks: due actions
-# deferred by the caller's delivery guard consume a separate durable
-# consecutive-poll budget, FM_TASK_INBOX_BUSY_MAX. At that bound the same
-# escalation path surfaces a stuck-busy reason without submission.
-# With config/task-inbox-busy-bound present,
+# attempt may ring or be skipped to protect another draft in a proven pending
+# composer; an unsubmitted copy of this doorbell is retried. After
+# FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it escalates. The
+# caller owns the busy and recovery-grade endpoint checks: due actions deferred
+# by the caller's delivery guard consume a separate durable consecutive-poll budget,
+# FM_TASK_INBOX_BUSY_MAX. At that bound the same escalation path surfaces a
+# stuck-busy reason without submission. With config/task-inbox-busy-bound present,
 # the watcher instead waits for BUSY_TURN_MAX_SECS since the first consecutive
 # busy-deferred due check; the reason includes elapsed seconds and deferral count.
 # An allowed due check or acknowledgement resets both the count and start time.
@@ -113,7 +113,6 @@ FM_TASK_INBOX_GRACE_DEFAULT=90
 FM_TASK_INBOX_RING_MAX_DEFAULT=3
 FM_TASK_INBOX_BUSY_MAX_DEFAULT=2
 FM_TASK_INBOX_LOCK_WAIT_DEFAULT=5
-# The fixed opening shared by the generated line and the recovery match.
 FM_TASK_INBOX_DOORBELL_HEAD=': Firstmate instruction waiting:'
 
 fm_task_inbox_grace_secs() {
@@ -389,18 +388,25 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # Ring the doorbell, best-effort: one endpoint-liveness pre-check, one advisory
 # composer pre-check, then the backend's submit machinery with a minimal retry
 # budget, verdict discarded.
-# Returns 0 rang, 1 skipped at the pending-input check, 2 the backend send
+# Returns 0 rang, 1 skipped because the composer PROVENLY holds pending text
+# other than our own doorbell (the watcher re-rings later), 2 the backend send
 # failed, 3 skipped because the endpoint is positively dead or missing (nothing
 # typed; recovery owns the record). No return value is delivery proof; the
 # acknowledgement move is the only delivery signal.
-# On Herdr, ringing without a proven pending composer requires a readable
-# identity. For other backends, only an exact `pending` verdict can defer.
-# For pending input, fm_task_inbox_composer_holds identifies a stalled
-# doorbell eligible for submission. Skipping it would block every later ring.
-# On both paths a lost first Enter gets one retry after read-back.
-# fm_task_inbox_ring_busy owns the native and recorded busy checks.
+# The skip is deliberately narrow: only an exact `pending` verdict can defer,
+# because there our Enter could submit someone's real half-typed content.
+# `pending-unproven` and `unknown` still ring - the worst outcome is a garbled
+# CONSTANT line the worker recovers semantically, while skipping on ambiguous
+# verdicts would starve a harness whose idle screen the classifier cannot
+# positively identify (that classifier is advisory here by design).
+# A pending composer holding exactly our own doorbell line is a previous ring
+# whose Enter never landed, so on an agent not reported busy it is submitted
+# rather than skipped; skipping it would block every later ring. On both paths
+# a lost first Enter gets one confirmed retry. "Busy" there needs a native busy
+# verdict that the recorded task's shared classifier does not overrule
+# (fm_task_inbox_ring_busy).
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
-  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict identity
+  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
@@ -420,11 +426,6 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
       return 0
       ;;
   esac
-  if [ "$backend" = herdr ]; then
-    fm_backend_source "$backend" || return 2
-    identity=$(fm_backend_herdr_composer_identity "$target" 2>/dev/null) || return 1
-    case "${identity%%$'\t'*}" in ''|unknown|probe-absent) return 1 ;; esac
-  fi
   # Accepted residual race: terminal input and Enter are separate delivery
   # steps, so an agent exiting after the liveness check could leave a bare
   # shell only a suffix; the `: ` prefix protects complete lines only. Do not
@@ -464,35 +465,26 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
   fm_busy_is_busy "$1" "$2" "$harness" "$task" "$state" "$tail40" 2>/dev/null
 }
 
-# Match the selected text against <line>. Stripping whitespace keeps terminal
-# wraps from changing the match. See docs/configuration.md, "Steering-inbox
-# doorbell recovery", for the operator contract.
-fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
-  local cap held want head identity full_match=0
+# Whether the composer holds the doorbell described by <line>.
+fm_task_inbox_composer_holds() (  # <backend> <target> <line> [expected-label]
+  local cap held want input head identity
   fm_backend_source "$1" || return 1
   cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
-  held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
+  fm_composer_extract_selected_content styled=0 "$cap" held || return 1
   [ -n "$held" ] || return 1
   held=$(printf '%s' "$held" | tr -d '[:space:]')
   want=$(printf '%s' "$3" | tr -d '[:space:]')
-  if [ "$1" != herdr ]; then
-    [ "$held" = "$want" ]
-    return
-  fi
-  if [ "$held" = "$want" ]; then
-    full_match=1
-  else
-    head=${FM_TASK_INBOX_DOORBELL_HEAD//[[:space:]]/}
-    [[ $held == "$head"* && $want == "$held"* ]] || return 1
-  fi
-  identity=$(fm_backend_herdr_composer_identity "$2" 2>/dev/null) || identity=
-  case "${identity%%$'\t'*}" in
-    claude) fm_composer_herdr_doorbell_selection_ok "$cap" "$full_match" claude ;;
-    ''|unknown|probe-absent)
-      [ "$full_match" = 1 ] && fm_composer_herdr_doorbell_selection_ok "$cap" "$full_match" '' ;;
-    *) [ "$full_match" = 1 ] ;;
-  esac
-}
+  [ "$held" != "$want" ] || return 0
+  [ "$1" = herdr ] || return 1
+  input=$(fm_composer_selected_claude_input "$cap") || return 1
+  fm_composer_normalize_spaces_var input
+  input=$(printf '%s' "$input" | tr -d '[:space:]')
+  input=${input#❯}
+  head=${FM_TASK_INBOX_DOORBELL_HEAD//[[:space:]]/}
+  [[ $input != "$want" && $input == "$head"* && $want == "$input"* ]] || return 1
+  identity=$(fm_backend_herdr_composer_identity "$2" 2>/dev/null) || return 1
+  [ "${identity%%$'\t'*}" = claude ]
+)
 
 fm_task_inbox_is_fire_and_forget() {  # <record-path>
   local rec=$1

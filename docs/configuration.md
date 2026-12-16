@@ -910,29 +910,11 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Steering-inbox doorbell recovery
 
-When a pane reports `pending`, a ring attempt compares the selected input with the doorbell for that inbox.
-The same check runs on send and on the watcher's re-ring for a local inbox.
-The comparison ignores whitespace so the doorbell can wrap across rows.
-A pane that reports `pending-unproven` or `unknown` normally follows the usual ring path.
-If Herdr cannot identify the agent, Firstmate skips the ring unless it can confirm that the whole input area contains only the full doorbell.
-
-When Herdr identifies the pane as Claude, Firstmate can recover a truncated doorbell from its prompt if the selected text matches a prefix that includes the complete opening `: Firstmate instruction waiting:`.
-For a rounded box, prefix recovery requires a complete border and reads all rows inside it.
-All other composers require the full doorbell.
-
-When a pair of horizontal rules contains an earlier `❯` prompt, recovering a truncated doorbell from a later selected row requires a matching titled top rule and an unbroken run of input to the closing rule.
-A draft containing its own rule-like line or prompt glyph can defeat this check and be submitted with a quoted doorbell.
-A wrapped Claude doorbell can still stall when a non-default `FM_COMPOSER_PI_MAX_LINES` rejects the bounded capture used for submission.
-
-For a Claude prompt on Herdr, Firstmate also checks the rows below the selected text.
-A row made entirely of eight or more `─` characters can count as a closing rule.
-Any nonblank row between the selection and the last such rule blocks recovery, even after a blank line.
-If a status bar also draws such a rule, the composer's closing rule becomes an intervening row and can block recovery.
-
-If the composer check passes and the busy check allows submission, Firstmate presses Enter without typing another copy.
-If either check blocks the first Enter, that ring leaves the pending input untouched.
-Firstmate retries Enter at most once, and only if a fresh capture passes the same composer check.
-See the [portable steering-inbox regression cases](../tests/fm-task-inbox.test.sh).
+When a pane reports `pending`, Firstmate first checks for the complete doorbell, ignoring whitespace from line wrapping.
+On a pane Herdr identifies as Claude, Firstmate can also recover a truncated doorbell from the standard input area between two unambiguous solid horizontal rules.
+The entire input, including text after any blank row, must match a prefix of the generated doorbell through at least `: Firstmate instruction waiting:`.
+The existing busy check still applies, and Firstmate presses Enter without typing another copy.
+If Enter is lost, Firstmate checks the input again before retrying.
 
 ## Explicit PR follows (config/pr-follow)
 
