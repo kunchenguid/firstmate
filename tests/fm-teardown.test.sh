@@ -6791,8 +6791,9 @@ SH
 }
 
 test_released_lane_does_not_block_the_slot_claimants_teardown() {
-  local case_dir rc
+  local case_dir rc FM_HOME
   case_dir=$(make_case released-slot-reuse)
+  export FM_HOME="$case_dir"
   write_meta "$case_dir" no-mistakes ship
   printf 'task=task-x1\nhome=%s\n' "$case_dir" > "$(git -C "$case_dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
   # Another lane released this slot on review and keeps its old path in its record.
@@ -6802,6 +6803,7 @@ test_released_lane_does_not_block_the_slot_claimants_teardown() {
   [ "$rc" = 0 ] || fail "released-reuse: teardown refused behind a released lane: $(cat "$case_dir/out")"
   # The same record without a release still protects its copy.
   case_dir=$(make_case released-slot-live)
+  export FM_HOME="$case_dir"
   write_meta "$case_dir" no-mistakes ship
   printf 'task=task-x1\nhome=%s\n' "$case_dir" > "$(git -C "$case_dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
   fm_write_meta "$case_dir/state/task-a1.meta" "worktree=$case_dir/wt" "project=$case_dir/project" "kind=ship" "mode=no-mistakes"
@@ -6811,8 +6813,9 @@ test_released_lane_does_not_block_the_slot_claimants_teardown() {
 }
 
 test_stale_release_record_keeps_owned_copy_safety_gate() {
-  local case_dir head rc
+  local case_dir head rc FM_HOME
   case_dir=$(make_case stale-release-owned)
+  export FM_HOME="$case_dir"
   write_meta "$case_dir" no-mistakes ship
   wt_commit "$case_dir" work
   head=$(git -C "$case_dir/wt" rev-parse HEAD)
@@ -6821,6 +6824,7 @@ test_stale_release_record_keeps_owned_copy_safety_gate() {
   printf 'unsaved\n' > "$case_dir/wt/unsaved"
   rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
   [ "$rc" != 0 ] || fail "stale release: dirty owned copy was removed"
+  assert_grep 'has uncommitted changes' "$case_dir/out" "stale release: expected dirty-work refusal: $(cat "$case_dir/out")"
   [ -f "$case_dir/wt/unsaved" ] && [ -f "$case_dir/state/task-x1.meta" ] || fail "stale release: dirty work or task record was lost"
   pass "a stale release record never bypasses the owned copy's dirty-work gate"
 }
