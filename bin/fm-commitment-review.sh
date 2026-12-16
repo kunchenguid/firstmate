@@ -54,7 +54,7 @@
 # only for anomalies. A failed audit leaves its weekly stamp unadvanced, so the
 # watcher retries it within an hour. A manual backlog backend (whose definition
 # docs/configuration.md owns) makes scan, ready, and audit inert, makes needed
-# exit nonzero, and refuses show-target and intake.
+# exit nonzero, and refuses show-target, intake, and validate-intake.
 set -eu
 export LC_ALL=C
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
