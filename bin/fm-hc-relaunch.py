@@ -147,7 +147,25 @@ def process_state(terminal, socket_path, task, inbox, worktree):
         return "unreadable"
 
     address_marker = b"HC_TERMINAL_ID=" + os.fsencode(terminal["address"])
-    socket_marker = b"HC_TERMINAL_SOCKET=" + os.fsencode(socket_path)
+    socket_prefix = b"HC_TERMINAL_SOCKET="
+    try:
+        core = os.stat(socket_path)
+    except OSError:
+        core = None
+
+    def names_core_socket(env):
+        # A process may name the same socket by another path, such as through a symlink.
+        for entry in env:
+            if entry.startswith(socket_prefix):
+                path = entry[len(socket_prefix):]
+                if path == os.fsencode(socket_path):
+                    return True
+                try:
+                    other = os.stat(path)
+                except OSError:
+                    return False
+                return core is not None and (other.st_dev, other.st_ino) == (core.st_dev, core.st_ino)
+        return False
     inbox_marker = b"FM_TASK_INBOX=" + os.fsencode(inbox)
     task_marker = b"FM_TASK_ID=" + os.fsencode(task)
 
@@ -166,7 +184,7 @@ def process_state(terminal, socket_path, task, inbox, worktree):
             if uid != os.geteuid() or pstate[:1] in (b"T", b"t"):
                 return "unreadable"
             exe, argv, env = read_process(pid, command=True)
-            if address_marker not in env or socket_marker not in env:
+            if address_marker not in env or not names_core_socket(env):
                 return "unreadable"
             # hc spawns lease their worktree through treehouse's subshell.
             treehouse_parent = shell_chain and os.path.basename(exe) == b"treehouse" and b"get" in argv[1:]
@@ -219,7 +237,7 @@ def process_state(terminal, socket_path, task, inbox, worktree):
                   f"({error.strerror or 'unavailable'})",
                   file=sys.stderr)
             return "unreadable"
-        if inbox_marker in env or (address_marker in env and socket_marker in env):
+        if inbox_marker in env or (address_marker in env and names_core_socket(env)):
             return "occupied"
         # A slot launcher can forward the task ID without the host inbox or core socket.
         if slot is not None and task_marker in env:

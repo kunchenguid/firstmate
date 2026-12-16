@@ -524,6 +524,7 @@ test_required_tool_check_uses_the_adapter_resolver() {
 test_relaunch_scopes_unreadable_processes() {
   [ "$(uname -s)" = Linux ] || return 0
   python3 - "$FM_TEST_ROOT/bin/fm-hc-relaunch.py" <<'PY' || fail "hc relaunch misclassified an unreadable process"
+import atexit
 import contextlib
 import errno
 import io
@@ -531,7 +532,9 @@ import json
 import os
 import runpy
 import subprocess
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -555,7 +558,7 @@ checkout_bind = rb"41 40 8:2 /projects/my\040task /workspaces/task rw - ext4 /de
 
 def verdict(record=idle, *, parent_pid=1, session=worker,
             mounts=root_mount + checkout_fs, environment=None, recorded_worktree=worktree,
-            worker_uid=uid):
+            worker_uid=uid, probe_socket=socket_path, terminal_markers=markers):
     rows = f"0 1 0 S\n{uid} {os.getpid()} 1 S\n{worker_uid} {worker} {parent} S\n{uid} {parent} {parent_pid} S\n"
     if record["state"] == "live":
         rows += f"{uid} {terminal} 1 S\n"
@@ -574,7 +577,7 @@ def verdict(record=idle, *, parent_pid=1, session=worker,
                 raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
             return mounts
         if path == Path(f"/proc/{terminal}/environ"):
-            return markers
+            return terminal_markers
         if path == Path(f"/proc/{terminal}/cmdline"):
             return b"/bin/sh\0"
         return b""
@@ -583,7 +586,7 @@ def verdict(record=idle, *, parent_pid=1, session=worker,
     client = MagicMock()
     client.__enter__.return_value = client
     client.makefile.return_value = io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in replies))
-    args = [probe, socket_path, "t1", "fixture", "test", inbox, "probe", recorded_worktree, "0"]
+    args = [probe, probe_socket, "t1", "fixture", "test", inbox, "probe", recorded_worktree, "0"]
     stdout = io.StringIO()
     with patch.object(sys, "argv", args), patch.object(subprocess, "check_output", return_value=rows.encode()), \
          patch("socket.socket", return_value=client), patch.object(Path, "read_bytes", read_proc), \
@@ -593,6 +596,15 @@ def verdict(record=idle, *, parent_pid=1, session=worker,
         runpy.run_path(probe, run_name="__main__")
     return stdout.getvalue().strip()
 
+
+# The core's socket reached through a symlink is the same core.
+sockets = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, sockets, True)
+real_socket, alias_socket = os.path.join(sockets, "core.sock"), os.path.join(sockets, "alias.sock")
+Path(real_socket).touch()
+os.symlink(real_socket, alias_socket)
+real_markers = b"HC_TERMINAL_ID=t1\0HC_TERMINAL_SOCKET=" + real_socket.encode() + b"\0"
+via_alias = dict(probe_socket=alias_socket, terminal_markers=real_markers)
 
 for record, ready in ((idle, "idle"), (finished, "finished")):
     for reason, expected, params in (
@@ -620,6 +632,9 @@ for record, ready in ((idle, "idle"), (finished, "finished")):
         ("same terminal address on another core", ready,
          dict(environment=markers.replace(b"/fixture/core.sock", b"/another/core.sock"))),
         ("host without a recorded slot", ready, dict(recorded_worktree="")),
+        ("relaunch reaching the core through a socket symlink", ready, via_alias),
+        ("detached process naming the core's real socket path while relaunch uses a symlink", "occupied",
+         dict(via_alias, environment=real_markers)),
     ):
         actual = verdict(record, **params)
         if actual != expected:
@@ -632,6 +647,7 @@ PY
 test_relaunch_accepts_only_posix_shells_and_keeps_reply_time() {
   [ "$(uname -s)" = Linux ] || return 0
   python3 - "$FM_TEST_ROOT/bin/fm-hc-relaunch.py" <<'PY' || fail "hc relaunch accepted a non-POSIX shell or sent input it could not confirm"
+import atexit
 import contextlib
 import io
 import json
@@ -639,7 +655,9 @@ import os
 import runpy
 import struct
 import subprocess
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -660,7 +678,7 @@ def framed(number, result):
     return frame.pack(0, 0, len(payload)) + payload
 
 
-def run(shell, *, submit=False, scan_seconds=0, exe=None):
+def run(shell, *, submit=False, scan_seconds=0, exe=None, probe_socket=socket_path, shell_markers=markers):
     clock = [0.0]
 
     def ps(cmd, **_):
@@ -670,7 +688,7 @@ def run(shell, *, submit=False, scan_seconds=0, exe=None):
 
     def read_proc(path):
         if path == Path(f"/proc/{terminal}/environ"):
-            return markers
+            return shell_markers
         if path == Path(f"/proc/{terminal}/cmdline"):
             return os.path.basename(shell).encode() + b"\0"
         return b""
@@ -684,7 +702,7 @@ def run(shell, *, submit=False, scan_seconds=0, exe=None):
     client = MagicMock()
     client.__enter__.return_value = client
     client.makefile.return_value = io.BytesIO(replies)
-    args = [probe, socket_path, "t1", "fixture", "test", "/fixture/test.inbox",
+    args = [probe, probe_socket, "t1", "fixture", "test", "/fixture/test.inbox",
             "submit" if submit else "probe", "", "0"]
     stdout = io.StringIO()
     with patch.object(sys, "argv", args), patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(line))), \
@@ -714,6 +732,20 @@ for exe in ("/usr/bin/fish (deleted)", "/usr/bin/bash(deleted)"):
     verdict = run("/usr/bin/bash", exe=exe)[0]
     if verdict != "occupied":
         raise SystemExit(f"executable {exe}: expected occupied, got {verdict}")
+# The shell names the core's real socket path while relaunch reaches it through a symlink.
+sockets = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, sockets, True)
+real_socket, alias_socket, other_socket = (os.path.join(sockets, name) for name in ("core.sock", "alias.sock", "other.sock"))
+Path(real_socket).touch()
+Path(other_socket).touch()
+os.symlink(real_socket, alias_socket)
+real_markers = b"HC_TERMINAL_ID=t1\0HC_TERMINAL_SOCKET=" + real_socket.encode() + b"\0"
+verdict = run("/bin/sh", probe_socket=alias_socket, shell_markers=real_markers)[0]
+if verdict != "idle":
+    raise SystemExit(f"socket alias: expected idle, got {verdict}")
+verdict = run("/bin/sh", probe_socket=other_socket, shell_markers=real_markers)[0]
+if verdict != "unreadable":
+    raise SystemExit(f"another socket: expected unreadable, got {verdict}")
 
 verdict, sent = run("/bin/sh", submit=True)
 if (verdict, sent) != ("submitted", True):
