@@ -78,6 +78,9 @@ jobs:
       - name: Measure real Windows primitives and custody proofs
         id: measure
         run: |
+          # The commands sent to Herdr are literal PowerShell snippets; their
+          # $env: variables and quoted apostrophes are intentionally not Bash
+          # expansions.
           set -uo pipefail
 
           results="$RUNNER_TEMP/windows-herdr-measurement.md"
@@ -211,7 +214,7 @@ jobs:
               fi
 
               if [ -n "$pane_id" ]; then
-                if herdr_call pane send-text "$pane_id" 'Write-Output $env:FM_WINDOWS_PRIMITIVE_MARKER' >>"$details" 2>&1 &&
+                if herdr_call pane send-text "$pane_id" "Write-Output \$env:FM_WINDOWS_PRIMITIVE_MARKER" >>"$details" 2>&1 &&
                   herdr_call pane send-keys "$pane_id" enter >>"$details" 2>&1 &&
                   herdr_call pane wait-output "$pane_id" --match "$primitive_marker" --timeout 10000 >>"$details" 2>&1; then
                   capture=$(herdr_call pane read "$pane_id" --source recent --lines 200 2>>"$details" || true)
@@ -290,9 +293,10 @@ jobs:
                     sleep 1
                     pane_get=$(herdr_call pane get "$pane_id" 2>>"$details" || true)
                     observed_cwd=$(printf '%s' "$pane_get" | "$JQ" -r '.result.pane.foreground_cwd // empty' 2>/dev/null || true)
-                    expected_normalized=$(printf '%s' "$stub_cwd" | tr '\\' '/' | tr '[:upper:]' '[:lower:]')
-                    observed_normalized=$(printf '%s' "$observed_cwd" | tr '\\' '/' | tr '[:upper:]' '[:lower:]')
-                    if [ -n "$observed_cwd" ] && printf '%s' "$observed_normalized" | grep -Fq "$expected_normalized"; then
+                    if expected_normalized=$(printf '%s' "$stub_cwd" | tr '\134' '/' | tr '[:upper:]' '[:lower:]') &&
+                      observed_normalized=$(printf '%s' "$observed_cwd" | tr '\134' '/' | tr '[:upper:]' '[:lower:]') &&
+                      [ -n "$observed_cwd" ] && [ -n "$expected_normalized" ] && [ -n "$observed_normalized" ] &&
+                      printf '%s' "$observed_normalized" | grep -Fq "$expected_normalized"; then
                       record 'Live cwd tracking' PASS "pane get reported the changed worktree stub cwd: $observed_cwd"
                     else
                       record 'Live cwd tracking' DEGRADED "pane launch cwd worked, but changed foreground_cwd was unavailable or mismatched: ${observed_cwd:-empty}"
@@ -322,7 +326,7 @@ jobs:
                   limit 'ANSI capture could not be measured.'
                 fi
 
-                if herdr_call pane send-text "$pane_id" 'Write-Output $env:FM_WINDOWS_E2E_MARKER' >>"$details" 2>&1 &&
+                if herdr_call pane send-text "$pane_id" "Write-Output \$env:FM_WINDOWS_E2E_MARKER" >>"$details" 2>&1 &&
                   herdr_call pane send-keys "$pane_id" enter >>"$details" 2>&1 &&
                   herdr_call pane wait-output "$pane_id" --match "$e2e_marker" --timeout 10000 >>"$details" 2>&1; then
                   e2e_capture=$(herdr_call pane read "$pane_id" --source recent --lines 200 2>>"$details" || true)

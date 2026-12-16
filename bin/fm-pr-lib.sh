@@ -30,6 +30,9 @@
 
 _FM_PR_LIB_ROOT="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}/.." && pwd)"
 
+# shellcheck source=bin/fm-github-host-lib.sh
+. "$_FM_PR_LIB_ROOT/bin/fm-github-host-lib.sh"
+
 FM_PR_PROVIDER=
 FM_PR_URL=
 FM_PR_HOST=
@@ -126,31 +129,6 @@ fm_task_id_creation_valid() {
   [ "${#id}" -le 64 ]
 }
 
-# GitLab, Gerrit, and Forgejo all serve self-hosted instances, so the host is part of the
-# identity rather than a constant. It is accepted only as a lowercase DNS name
-# with no userinfo, port, or trailing dot, which keeps one canonical spelling per
-# change. github.com is refused here even though its shape is otherwise valid:
-# it is GitHub's own host and never another forge's instance, so a URL like
-# https://github.com/o/r/-/merge_requests/1 (a typo'd or spoofed GitHub URL)
-# would otherwise be armed as a watch that can never succeed.
-fm_pr_forge_host_valid() {
-  local host=${1-} label
-  local LC_ALL=C
-  local -a labels
-  [ "${#host}" -ge 1 ] && [ "${#host}" -le 253 ] || return 1
-  [ "$host" != github.com ] || return 1
-  case "$host" in
-    .*|*.|*..*|*[!a-z0-9.-]*) return 1 ;;
-  esac
-  IFS=. read -ra labels <<< "$host"
-  for label in "${labels[@]}"; do
-    [ "${#label}" -ge 1 ] && [ "${#label}" -le 63 ] || return 1
-    case "$label" in
-      -*|*-) return 1 ;;
-    esac
-  done
-}
-
 # A GitLab project path is group[/subgroup...]/project, so at least two
 # segments and no fixed depth. GitLab reserves "-" as its route separator and
 # forbids a leading hyphen, ".git", and ".atom", so none of those can name a
@@ -209,30 +187,6 @@ fm_pr_forgejo_segment_valid() {
   case "$segment" in
     .|..|*.git|*[!A-Za-z0-9._-]*) return 1 ;;
   esac
-}
-
-# A GitHub pull request URL names its host, and github.com is the only GitHub
-# host accepted without being declared: every other host must be listed in this
-# home's config/github-hosts (fm_github_host_allowed), so a look-alike such as
-# github.com.evil or evilgithub.com is refused rather than armed as a watch that
-# can never succeed. That list is the captain's own statement that a host is a
-# GitHub host this home uses, which no URL shape can prove on its own.
-# docs/configuration.md "GitHub Enterprise hosts" owns the file format.
-# An unreadable list, an absent one, and a host it does not name all refuse.
-# Only an exact line match authorizes, so a malformed or comment line can never
-# authorize anything and needs no separate validation.
-fm_github_host_allowed() {  # <host>
-  local host=${1-} file line
-  local LC_ALL=C
-  [ -n "$host" ] || return 1
-  [ "$host" != github.com ] || return 0
-  fm_pr_forge_host_valid "$host" || return 1
-  file="${FM_CONFIG_OVERRIDE:-${FM_HOME:-$_FM_PR_LIB_ROOT}/config}/github-hosts"
-  [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
-    [ "$line" = "$host" ] && return 0
-  done < "$file"
-  return 1
 }
 
 # gh and gh-axi address the host in GH_HOST, from the pull request URL, or from
