@@ -496,6 +496,18 @@ test_hook_registered_check_only_blocks_with_check_banner() {
   pass "fm-turnend-guard: registered-check-only supervision is named in the block banner"
 }
 
+test_hook_commitment_only_blocks_with_commitment_banner() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-commitment-only")
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/bin/fm-commitment-review.sh"
+  chmod +x "$dir/bin/fm-commitment-review.sh"
+  out=$(run_hook "$dir" false); status=$?
+  expect_code 2 "$status" "default hook mode must block a commitment-only blind turn"
+  assert_contains "$out" "an active commitment needs review" "commitment-only blind stop must identify its supervision need"
+  assert_not_contains "$out" "X-mode relay polling needs supervision" "commitment-only blind stop must not be misreported as relay polling"
+  pass "fm-turnend-guard: commitment-only supervision is named in the block banner"
+}
+
 test_hook_ignores_repo_state_when_fm_home_set() {
   local dir home out status
   dir=$(make_primary_dir "$TMP_ROOT/hook-fm-home-ignore-root")
@@ -2689,6 +2701,7 @@ test_hook_blocks_from_fm_home_state
 test_hook_x_mode_reason_sources_cadence
 test_hook_x_mode_only_blocks_in_default_mode
 test_hook_registered_check_only_blocks_with_check_banner
+test_hook_commitment_only_blocks_with_commitment_banner
 test_hook_ignores_repo_state_when_fm_home_set
 test_hook_uses_state_override
 test_hook_loop_guard_allows_retry

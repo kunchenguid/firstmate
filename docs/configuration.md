@@ -4080,6 +4080,10 @@ FM_TASK_INBOX_BUSY_MAX=2      # consecutive busy-deferred due polls before a stu
 FM_CHECK_TIMEOUT=30     # seconds allowed per slow check script; a cut check wakes with its output so far plus `timed out after <seconds>s`
 FM_COMMITMENT_AUDIT_INTERVAL=604800   # seconds between weekly commitment audits in bin/fm-watch.sh; a failed audit retries within an hour, and bin/fm-commitment-review.sh's header owns audit behavior
 FM_COMMITMENT_DISCORD_SENDER=   # optional external command for the commitment cap notice at the 24-hour reminder cap; unset sends no notice, and bin/fm-commitment-review.sh's header owns its invocation
+
+Enrollment in the commitment reminder is explicit and owner-only, and it is run only on the captain's instruction.
+From the session that owns this home's lock, `bin/fm-commitment-review.sh accept-intake <task-id>` hashes the exact native row, records the one-line acceptance tuple under `state/`, and enrolls the task through the same intake path.
+A worker, a secondmate, a manual-backend home, or any process that does not own the lock is refused, and `bin/fm-commitment-review.sh cancel <task-id> <session> <generation> <request-ref>` retires an enrollment under the same owner proof.
 FM_MAIL_CHECK_BUDGET=15   # seconds allowed for one standing mail poll, from .env or environment; valid 5..25, cut to fit FM_CHECK_TIMEOUT (docs/configuration.md "Mail plane")
 FM_MAIL_POLL_MAX_WAKES=20   # per-poll wake cap for a mail poll; valid 1..200, keeps a flood from flooding firstmate
 FM_MAIL_TIMEOUT=20   # mail-plane IMAP/SMTP socket timeout in seconds; invalid or non-positive values become 20

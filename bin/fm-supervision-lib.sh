@@ -40,6 +40,10 @@ fm_sup_stat_mtime() {
 #                         external process, not a task, so it has no metadata),
 #                         a registered custom check, or an active native
 #                         commitment whose latest scan has not proved it done
+#   FM_SUP_COMMITMENT_NEEDED
+#                         true/false - the one commitment probe's own result,
+#                         exposed so a caller naming the need can tell a
+#                         commitment from Relay polling without probing again
 #   FM_SUP_WATCHER_FRESH  true/false - a watcher beacon within the grace window
 #   FM_SUP_BEACON_DESC    human-readable beacon age, for banners ("never" if absent)
 #   FM_SUP_QUEUE_PENDING  true/false - state/.wake-queue has unread records
@@ -51,6 +55,7 @@ fm_supervision_status() {
   data=${FM_DATA_OVERRIDE:-$home/data}
   FM_SUP_IN_FLIGHT=0
   FM_SUP_NEEDED=false
+  FM_SUP_COMMITMENT_NEEDED=false
   FM_SUP_WATCHER_FRESH=false
   FM_SUP_BEACON_DESC=never
   FM_SUP_QUEUE_PENDING=false
@@ -75,12 +80,15 @@ fm_supervision_status() {
     [ -e "$state/$id.check-trust" ] || continue
     FM_SUP_CHECKS=$((FM_SUP_CHECKS + 1))
   done
+  if FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" \
+      bash "$(dirname "${BASH_SOURCE[0]}")/fm-commitment-review.sh" needed >/dev/null 2>&1; then
+    FM_SUP_COMMITMENT_NEEDED=true
+  fi
   if [ "$FM_SUP_IN_FLIGHT" -gt 0 ] \
     || [ -f "$state/x-watch.check.sh" ] \
     || [ "$FM_SUP_SOURCES" -gt 0 ] \
     || [ "$FM_SUP_CHECKS" -gt 0 ] \
-    || FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" \
-      bash "$(dirname "${BASH_SOURCE[0]}")/fm-commitment-review.sh" needed >/dev/null 2>&1; then
+    || [ "$FM_SUP_COMMITMENT_NEEDED" = true ]; then
     FM_SUP_NEEDED=true
   fi
 

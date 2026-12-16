@@ -179,6 +179,7 @@ scan
 [ ! -s "$FM_TEST_ACTIONS" ] || fail 'native task action repeated'
 ack
 stamp
+
 cat > "$fixture/bin/tasks-axi" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = show ] && [ "${2:-}" = followup ]; then printf x >> "$FM_TEST_SHOWS"; exit 124; fi
@@ -431,6 +432,53 @@ for ineligible in held blocked state-held; do
     fail "ready selected or misreported a task that became $ineligible between its native reads"
   fi
 done
+# An acknowledgement that lands between the scan's receipt read and its locked
+# publication defers the row instead of republishing it immediately. A fresh
+# isolated home keeps this out of the main scenario's clock and queue state.
+export TASKS_AXI_BACKEND=markdown
+race_home="$fixture/race-home"
+mkdir -p "$race_home/data" "$race_home/state" "$race_home/config"
+race_backlog="$race_home/data/backlog.md"
+"$real_axi" add race 'race work' --body $'Owner: Numa\nFinish line: Deliver with evidence\nNext action: Continue authorized work' --file "$race_backlog" >/dev/null 2>"$fixture/race-add.err" || fail "race native add: $(cat "$fixture/race-add.err")"
+race_hash=$(printf '%s' "$race_home|$race_home/state" | sha256_text)
+printf '<!-- fm-commitment-intake:v2 id=race home=%s request=11111111-1111-1111-1111-111111111111 digest=%064d -->\n' "${race_hash:0:32}" 0 > "$race_home/data/commitments.md"
+export FM_HOME="$race_home" FM_STATE_OVERRIDE="$race_home/state"
+race_queue="$race_home/state/.wake-queue"
+race_marker="$race_home/state/.commitment-review"
+race_count() { grep -Fc 'task=race ' "$race_queue" 2>/dev/null || true; }
+FM_TEST_EPOCH=$((base + 1000)); export FM_TEST_EPOCH
+fm_touch_epoch $((base + 700)) "$race_marker"
+bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/race-setup.scan" || fail 'race setup scan'
+race_fp=$(awk -F '\t' '$3 == "check" && $5 ~ /task=race / {k=$4; sub(/^commitment-review:/, "", k); print k}' "$race_queue")
+[ -n "$race_fp" ] || fail 'race setup did not queue a review row'
+ack
+printf '%s\t%s\n' "$race_fp" $((base + 600)) > "$race_home/state/.commitment-review-acks/race"
+rm -f "$race_home/state/.commitment-reminder/race.state"
+fm_touch_epoch $((base + 1000)) "$race_marker"
+FM_TEST_EPOCH=$((base + 1300)); export FM_TEST_EPOCH
+bash -c '. "$1"; fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"; printf ready > "$2"; exec sleep 30' \
+  _ "$root/bin/fm-wake-lib.sh" "$fixture/race-lock.ready" &
+race_holder=$!
+i=0
+while [ ! -s "$fixture/race-lock.ready" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+[ -s "$fixture/race-lock.ready" ] || fail 'race lock holder never acquired the queue lock'
+bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/race.scan" 2>&1 &
+race_scan=$!
+i=0
+while [ ! -e "$race_home/state/.commitment-reminder/race.state" ] && [ "$i" -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
+[ -e "$race_home/state/.commitment-reminder/race.state" ] || fail 'race scan never evaluated the commitment'
+printf '%s\t%s\n' "$race_fp" "$FM_TEST_EPOCH" > "$race_home/state/.commitment-review-acks/race"
+kill "$race_holder" 2>/dev/null || true
+wait "$race_holder" 2>/dev/null || true
+wait "$race_scan" || fail 'race scan failed'
+[ "$(race_count)" -eq 0 ] || fail 'an acknowledgement landing during the scan was republished immediately'
+if grep -F 'actionable: ' "$fixture/race.scan" | grep -F 'task=race ' >/dev/null; then
+  fail 'race scan reported the acknowledged row as actionable'
+fi
+# The deferral is temporary: past the follow-up interval the reminder returns.
+FM_TEST_EPOCH=$((FM_TEST_EPOCH + 400)); export FM_TEST_EPOCH
+bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/race-return.scan" || fail 'race return scan'
+[ "$(race_count)" -eq 1 ] || fail 'the acknowledged reminder never returned'
 # The portable-shell half runs as its own fresh home so the main scenario's
 # shared fixture state cannot mask a portability regression.
 fm_run_timed 120 bash "$root/tests/fm-commitment-followup.test.sh" --portability-fixture \

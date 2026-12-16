@@ -232,6 +232,26 @@ set_time $((steer_at + 300)); settle
 expect_decision act 'previous=300 next=900 fired=1' 'action reset did not bring the next reminder to 300s'
 expect_decision spawned 'previous=300 next=900 fired=1' 'spawn reset did not bring the next reminder to 300s'
 
+# Acknowledging a delivery moves it into handled/, which must keep the same
+# identity: the move is not a second delivery and must not reset the wait. The
+# delivery is dated well past the last reminder so it stays in the evidence
+# window across the move; otherwise it would age out and change the snapshot
+# for an unrelated reason.
+mkdir -p "$FM_HOME/state/act.inbox/handled"
+printf 'schema=fm-task-inbox.v1\nat=%s\n\na long-lived delivery names act\n' \
+  "$(iso_epoch $((steer_at + 10000)))" > "$FM_HOME/state/act.inbox/003.msg"
+set_time $((steer_at + 600)); settle
+expect_decision act 'tier=action evidence=inbox_delivery' 'the long-lived delivery was not action evidence'
+action_seen_before=$(sed -n 's/^action_seen=//p' "$FM_HOME/state/.commitment-reminder/act.state")
+mv "$FM_HOME/state/act.inbox/003.msg" "$FM_HOME/state/act.inbox/handled/003.msg"
+set_time $((steer_at + 900)); settle
+action_seen_after=$(sed -n 's/^action_seen=//p' "$FM_HOME/state/.commitment-reminder/act.state")
+[ "$action_seen_before" = "$action_seen_after" ] || fail 'moving a delivery into handled/ changed the action evidence'
+printf 'schema=fm-task-inbox.v1\nat=%s\n\na genuinely new delivery names act\n' \
+  "$(iso_epoch $((steer_at + 20000)))" > "$FM_HOME/state/act.inbox/004.msg"
+set_time $((steer_at + 1200)); settle
+expect_decision act 'tier=action evidence=inbox_delivery' 'a genuinely new delivery was not action evidence'
+
 # Strong evidence: a changed artifact sha256 or a new repo HEAD resets to 300s, and
 # an identical-content artifact mtime change does not. A native task update
 # (priority) resets the cycle to 300 seconds. Both commitments share a home.
@@ -261,6 +281,16 @@ set_time $((L + 2800))
 git -C "$fixture/repo" commit -q --allow-empty -m two
 settle
 expect_decision strong 'tier=strong evidence=repo_head previous=900 next=300 fired=0' 'repo HEAD change was not strong evidence'
+# A declaration edit is a new baseline, never progress; a real content change
+# of a path already declared still is.
+set_time $((L + 3100))
+"$real_axi" update strong --body "$(printf 'Owner: Numa\nFinish line: Deliver with evidence\nNext action: Continue authorized work\nArtifact: artifact.txt\nArtifact: added.txt')" \
+  --file "$backlog" >/dev/null || fail 'artifact declaration update'
+settle
+last_strong=$(grep -F ' id=strong ' "$decisions" | tail -1)
+case "$last_strong" in *'tier=strong'*) fail 'adding an Artifact declaration counted as progress' ;; esac
+set_time $((L + 3400)); printf 'three\n' > "$fixture/repo/artifact.txt"; settle
+expect_decision strong 'tier=strong evidence=artifact_sha256 previous=900 next=300 fired=0' 'a real artifact change stopped being strong evidence'
 
 # A held commitment keeps no reminders while held. Holding removes its cycle state,
 # so on return it restarts at the fast cadence: the stale 24-hour interval neither

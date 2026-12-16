@@ -3,6 +3,7 @@
 # Claude commitment.
 # Usage: fm-commitment-review.sh scan|ready|needed
 #        fm-commitment-review.sh intake <task-id> <request-ref> [content-sha256]
+#        fm-commitment-review.sh accept-intake <task-id> [request-ref]
 #        fm-commitment-review.sh validate-intake <task-id> <request-ref> <content-sha256>
 #        fm-commitment-review.sh validate-owner <generation>
 #        fm-commitment-review.sh show-target <task-id>
@@ -31,6 +32,15 @@
 # store, so scans are bounded by that same 180-second review interval:
 # reopen detection can lag up to one interval past the previous scan.
 # tests/fm-commitment-followup.test.sh exercises those scan decisions.
+# `accept-intake` is the supported enrollment command for this home's owner:
+# it proves the caller owns the session lock exactly as intake/cancel do,
+# refuses a manual backlog backend and unsafe state or ledger paths, generates
+# a v4 request reference unless one is supplied, hashes the exact target row
+# show-target prints (the row text including its final newline), writes the
+# one-line v1 acceptance tuple owner-only and atomically, and immediately runs
+# `intake`. Run it only on the captain's explicit instruction; a worker, a
+# secondmate, or any process that does not own this home's lock is refused,
+# and `cancel` retires an enrollment under the same owner proof.
 # Reminder back-off is per commitment and evidence-driven. Strong evidence (repo
 # HEAD or a declared artifact sha256 changed) and action evidence (an outbound
 # delivery naming the task after the last reminder, a spawn record, or a native
@@ -181,6 +191,7 @@ load_commitment_state() {  # <task-id>
   CS_LAST_DECISION_AT=0
   CS_REPO_HEAD=-
   CS_ARTIFACTS=-
+  CS_ARTIFACTS_PATHS=-
   CS_ACTION_SEEN=-
   CS_SPAWN_SEEN=-
   CS_CAP_NOTICE_DAY=-
@@ -200,6 +211,7 @@ load_commitment_state() {  # <task-id>
     CS_LAST_DECISION_AT=$(commitment_state_get "$file" last_decision_at 0)
     CS_REPO_HEAD=$(commitment_state_get "$file" repo_head -)
     CS_ARTIFACTS=$(commitment_state_get "$file" artifacts -)
+    CS_ARTIFACTS_PATHS=$(commitment_state_get "$file" artifacts_paths -)
     CS_ACTION_SEEN=$(commitment_state_get "$file" action_seen -)
     CS_SPAWN_SEEN=$(commitment_state_get "$file" spawn_seen -)
     CS_CAP_NOTICE_DAY=$(commitment_state_get "$file" cap_notice_day -)
@@ -226,6 +238,7 @@ write_commitment_state() {  # <task-id>
     printf 'last_decision_at=%s\n' "$CS_LAST_DECISION_AT"
     printf 'repo_head=%s\n' "$CS_REPO_HEAD"
     printf 'artifacts=%s\n' "$CS_ARTIFACTS"
+    printf 'artifacts_paths=%s\n' "$CS_ARTIFACTS_PATHS"
     printf 'action_seen=%s\n' "$CS_ACTION_SEEN"
     printf 'spawn_seen=%s\n' "$CS_SPAWN_SEEN"
     printf 'cap_notice_day=%s\n' "$CS_CAP_NOTICE_DAY"
@@ -376,7 +389,7 @@ artifact_paths_for_task() {  # <id> <body>
   fi
 }
 artifact_snapshot() {  # <id> <body> <base-dir>
-  local id=$1 body=$2 base=$3 path resolved hash lines=''
+  local id=$1 body=$2 base=$3 path resolved hash lines='' paths='' paths_digest contents_digest
   while IFS= read -r path; do
     [ -n "$path" ] || continue
     case "$path" in
@@ -385,12 +398,18 @@ artifact_snapshot() {  # <id> <body> <base-dir>
     esac
     hash=$(file_sha256 "$resolved")
     lines="${lines}${path}=${hash}"$'\n'
+    paths="${paths}${path}"$'\n'
   done <<< "$(artifact_paths_for_task "$id" "$body")"
   if [ -z "$lines" ]; then
     printf -- '-\n'
     return 0
   fi
-  hash_sha256 "$(printf '%s' "$lines" | sort -u)" || printf 'unavailable\n'
+  # Two digests, so a declaration change stays distinguishable from a content
+  # change: the path set is the baseline, and only a changed hash of a path that
+  # was already declared is progress.
+  paths_digest=$(hash_sha256 "$(printf '%s' "$paths" | sort -u)") || paths_digest=unavailable
+  contents_digest=$(hash_sha256 "$(printf '%s' "$lines" | sort -u)") || contents_digest=unavailable
+  printf '%s %s\n' "$paths_digest" "$contents_digest"
 }
 message_names_task() {  # <file> <task-id>
   local file=$1 id=$2
@@ -412,7 +431,7 @@ message_names_task() {  # <file> <task-id>
   ' "$file"
 }
 action_snapshot_for_task() {  # <id> <last-reminder-epoch>
-  local id=$1 last=$2 f at at_epoch sig lines='' digest
+  local id=$1 last=$2 f at at_epoch sig lines='' digest rel inbox base
   for f in "$STATE"/*.inbox/*.msg "$STATE"/*.inbox/handled/*.msg; do
     [ -e "$f" ] || continue
     [ -f "$f" ] && [ ! -L "$f" ] || continue
@@ -422,7 +441,13 @@ action_snapshot_for_task() {  # <id> <last-reminder-epoch>
     [ -n "$at_epoch" ] || continue
     [ "$at_epoch" -gt "$last" ] || continue
     message_names_task "$f" "$id" || continue
-    sig="${f#"$STATE"/}|$at_epoch|$(file_sha256 "$f")"
+    # A worker acknowledges a message by moving it into handled/, so the inbox
+    # directory and basename identify one delivery across that move; the full
+    # path would count the acknowledgement itself as a new delivery.
+    rel=${f#"$STATE"/}
+    inbox=${rel%%/*}
+    base=${rel##*/}
+    sig="$inbox/$base|$at_epoch|$(file_sha256 "$f")"
     lines="${lines}${sig}"$'\n'
   done
   if [ -z "$lines" ]; then
@@ -790,7 +815,7 @@ scan() {
   local previous_receipt acknowledged_at needs_followup due_scan=0 marker_mtime receipt_id receipt_fingerprint
   local eligible created due blocked_by blocker blockers='' count candidate remaining='' state held blocked working marker_age_value due_at active_native=0 native_read_failure=0
   local cursor='' progress_snapshot progress_cursor progress_active progress_failure progress_ids progress_extra progress_tmp ids_digest processed=0 partial=0 skipping=0
-  local repo_head artifacts_snapshot action_snapshot spawn_snapshot prev_interval next_interval tier evidence
+  local repo_head artifacts_snapshot artifacts_paths artifacts_contents action_snapshot spawn_snapshot prev_interval next_interval tier evidence
   local struct_changed anchor_base interval_for_due decision_iso day still_seconds cap_flag fired_flag base_dir row_tmp decision_next cap_notices=''
   mkdir -p "$STATE" && [ ! -L "$STATE" ] || return 1
   [ ! -L "$PROGRESS" ] && { [ ! -e "$PROGRESS" ] || [ -f "$PROGRESS" ]; } || return 2
@@ -931,6 +956,13 @@ scan() {
     base_dir=$(resolve_task_repo_dir "$id" "$REVIEW_REPO" "$REVIEW_BODY")
     repo_head=$(task_repo_head "$id" "$REVIEW_REPO" "$REVIEW_BODY")
     artifacts_snapshot=$(artifact_snapshot "$id" "$REVIEW_BODY" "$base_dir")
+    if [ "$artifacts_snapshot" = - ]; then
+      artifacts_paths=-
+      artifacts_contents=-
+    else
+      artifacts_paths=${artifacts_snapshot%% *}
+      artifacts_contents=${artifacts_snapshot#* }
+    fi
     action_snapshot=$(action_snapshot_for_task "$id" "$CS_LAST_REMINDER_AT")
     spawn_snapshot=$(spawn_snapshot_for_task "$id")
     if [ "$CS_EXISTS" -eq 0 ]; then
@@ -945,7 +977,7 @@ scan() {
       if [ "$repo_head" != "-" ] && [ "$CS_REPO_HEAD" != "$repo_head" ]; then
         tier=strong
         evidence=repo_head
-      elif [ "$artifacts_snapshot" != "-" ] && [ "$CS_ARTIFACTS" != "$artifacts_snapshot" ]; then
+      elif [ "$artifacts_snapshot" != "-" ] && [ "$CS_ARTIFACTS_PATHS" = "$artifacts_paths" ] && [ "$CS_ARTIFACTS" != "$artifacts_contents" ]; then
         tier=strong
         evidence=artifact_sha256
       elif [ "$action_snapshot" != "-" ] && [ "$CS_ACTION_SEEN" != "$action_snapshot" ]; then
@@ -989,7 +1021,8 @@ scan() {
       CS_CAP_NOTICE_DAY=-
     fi
     CS_REPO_HEAD=$repo_head
-    CS_ARTIFACTS=$artifacts_snapshot
+    CS_ARTIFACTS=$artifacts_contents
+    CS_ARTIFACTS_PATHS=$artifacts_paths
     CS_ACTION_SEEN=$action_snapshot
     CS_SPAWN_SEEN=$spawn_snapshot
     CS_STRUCT_STATE=$state
@@ -1000,6 +1033,7 @@ scan() {
     CS_LAST_DECISION_AT=$now
     due_at=immediate
     needs_followup=0
+    interval_for_due=$REMINDER_MIN_SECS
     if [ "$CS_LAST_REMINDER_AT" -eq 0 ] && [ "$acknowledged_at" -eq 0 ]; then
       needs_followup=1
       due_at=immediate
@@ -1030,7 +1064,7 @@ scan() {
       diagnostic_set "$id" "task=$id $(diagnostic_context "$now") native=read state=$state held=$held blocked=$blocked eligible=1 work=$working pending=not_evaluated receipt_epoch=$acknowledged_at due_at=$due_at outcome=candidate"
       rank=$priority
       [ "$rank" != - ] || rank=5
-      pending="${pending:+$pending$'\n'}$rank"$'\t'"$due"$'\t'"$created"$'\t'"$id"$'\t'"$priority"$'\t'"$key"$'\t'"$receipt:$now"$'\t'"$tier"$'\t'"$evidence"$'\t'"$prev_interval"$'\t'"$next_interval"
+      pending="${pending:+$pending$'\n'}$rank"$'\t'"$due"$'\t'"$created"$'\t'"$id"$'\t'"$priority"$'\t'"$key"$'\t'"$receipt:$now"$'\t'"$tier"$'\t'"$evidence"$'\t'"$prev_interval"$'\t'"$next_interval"$'\t'"$acknowledged_at"$'\t'"$interval_for_due"
     else
       # A quiet scan that leaves the cycle unchanged is not a decision; logging
       # one per scan per commitment would grow without bound.
@@ -1042,17 +1076,27 @@ scan() {
     fi
   done <<< "$scan_ids"
   if [ -n "$pending" ]; then
-    while IFS=$'\t' read -r rank due created id priority key receipt tier evidence prev_interval next_interval; do
+    while IFS=$'\t' read -r rank due created id priority key receipt tier evidence prev_interval next_interval ack_at due_interval; do
       count=$(printf '%s\n' "$blockers" | grep -Fxc -- "$id" || true)
-      candidate="$rank"$'\t'"$due"$'\t'"$((-count))"$'\t'"$created"$'\t'"$id"$'\t'"$priority"$'\t'"$key"$'\t'"$receipt"$'\t'"$tier"$'\t'"$evidence"$'\t'"$prev_interval"$'\t'"$next_interval"
+      candidate="$rank"$'\t'"$due"$'\t'"$((-count))"$'\t'"$created"$'\t'"$id"$'\t'"$priority"$'\t'"$key"$'\t'"$receipt"$'\t'"$tier"$'\t'"$evidence"$'\t'"$prev_interval"$'\t'"$next_interval"$'\t'"$ack_at"$'\t'"$due_interval"
       remaining="${remaining:+$remaining$'\n'}$candidate"
     done <<< "$pending"
     fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
     ids=$(enrolled_ids) || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
-    while IFS=$'\t' read -r rank due count created id priority key receipt tier evidence prev_interval next_interval; do
+    while IFS=$'\t' read -r rank due count created id priority key receipt tier evidence prev_interval next_interval ack_at due_interval; do
       [ -n "$id" ] || continue
       if ! printf '%s\n' "$ids" | grep -Fxq -- "$id"; then
         diagnostic_outcome "$id" not_evaluated deferred_not_enrolled
+        continue
+      fi
+      # The scan read the receipt before it took this lock. A worker can
+      # acknowledge the presented row meanwhile, so re-read it here: a newer
+      # receipt whose follow-up interval has not elapsed defers this row
+      # instead of publishing it again immediately.
+      fingerprint=${key#commitment-review:}
+      current_ack=$(ack_epoch "$id" "$fingerprint") || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 2; }
+      if [ "$current_ack" -gt "$ack_at" ] && [ "$now" -lt "$((current_ack + due_interval))" ]; then
+        diagnostic_outcome "$id" present deferred_acknowledged
         continue
       fi
       cap_flag=0
@@ -1430,6 +1474,40 @@ intake() {
   [ "$status" -eq 4 ] && return 0
   return "$status"
 }
+# The supported enrollment entry point: prove this session owns the home lock,
+# bind the acceptance tuple to the exact row show-target prints, then reuse the
+# existing intake refusal and revocation semantics. Nothing is written before
+# the owner, path, and backend proofs pass.
+accept_intake() {  # <task-id> [request-ref]
+  local id=$1 request=${2:-} row digest marker session generation expected tmp
+  [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || { refuse; return 3; }
+  marker=$(owner_marker_path) || { refuse; return 3; }
+  session=$(owner_session) || { refuse; return 3; }
+  generation=$(owner_generation "$marker") || { refuse; return 3; }
+  validate_owner "$generation" || { refuse; return 3; }
+  fm_backlog_backend_manual "$CONFIG" && { refuse; return 3; }
+  [ ! -L "$STATE" ] && { [ ! -e "$STATE" ] || [ -d "$STATE" ]; } || return 2
+  store_valid || return 2
+  mkdir -p "$STATE" "$DATA" || return 2
+  if [ -z "$request" ]; then
+    request=$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')
+    case "$request" in
+      ????????-????-????-????-????????????) ;;
+      *) request=$(node -e 'process.stdout.write(require("node:crypto").randomUUID())' 2>/dev/null) || return 2 ;;
+    esac
+  fi
+  [[ "$request" =~ ^[a-f0-9-]{36}$ ]] || { refuse; return 3; }
+  row=$(show_target "$id") || return $?
+  digest=$(hash_sha256 "$row"$'\n') || return 2
+  expected=$(printf 'v1\t%s\t%s\t%s\t%s\t%s' "$id" "$request" "$digest" "$session" "$generation")
+  [ ! -L "$ACCEPTANCE" ] && { [ ! -e "$ACCEPTANCE" ] || [ -f "$ACCEPTANCE" ]; } || return 2
+  tmp=$(umask 077; mktemp "$STATE/.commitment-intake-acceptance.XXXXXX") || return 2
+  if ! printf '%s\n' "$expected" > "$tmp" || ! chmod 600 "$tmp" || ! mv -f "$tmp" "$ACCEPTANCE"; then
+    rm -f "$tmp"
+    return 2
+  fi
+  intake "$id" "$request" "$digest"
+}
 validate_owner() {
   local marker generation session
   marker=$(owner_marker_path) || return 3
@@ -1666,6 +1744,7 @@ case "${1:-}" in
   intake) { [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } || exit 2; intake "$2" "$3" "${4:-}" ;;
   validate-intake) [ "$#" -eq 4 ] || exit 2; validate_intake "$2" "$3" "$4" ;;
   validate-owner) [ "$#" -eq 2 ] || exit 2; validate_owner "$2" ;;
+  accept-intake) { [ "$#" -eq 2 ] || [ "$#" -eq 3 ]; } || exit 2; accept_intake "$2" "${3:-}" ;;
   show-target) [ "$#" -eq 2 ] || exit 2; show_target "$2" ;;
   intake-revoke) [ "$#" -eq 1 ] || exit 2; IFS= read -r expected || exit 2; revoke "$expected" ;;
   cancel) [ "$#" -eq 5 ] || exit 2; cancel "$2" "$3" "$4" "$5" ;;

@@ -243,4 +243,47 @@ rm -f "$fixture/manual-axi-called"
 run_manual audit > "$fixture/manual-audit" 2>&1 || fail 'FM_CONFIG_OVERRIDE manual backend did not suppress audit'
 [ ! -s "$fixture/manual-audit" ] || fail 'FM_CONFIG_OVERRIDE manual backend audit was not silent'
 [ ! -e "$fixture/manual-axi-called" ] || fail 'FM_CONFIG_OVERRIDE manual backend audit still invoked tasks-axi'
-printf 'ok - native settlement, uncertain reads, ordered readiness, and harness ownership\n'
+# --- accept-intake: the owning session enrolls a native task end to end ------
+# The supported enrollment command must prove lock ownership, hash the exact
+# target row, record the acceptance tuple owner-only, and reuse intake's
+# refusal semantics.
+enroll_home="$fixture/enroll-home"
+enroll_state="$enroll_home/state"
+manual_config="$fixture/enroll-manual-config"
+mkdir -p "$enroll_home/data" "$enroll_state" "$enroll_home/config" "$manual_config"
+enroll_backlog="$enroll_home/data/backlog.md"
+for id in enroll-task enroll-manual; do
+  TASKS_AXI_BACKEND=markdown tasks-axi add "$id" "Native $id" --priority 2 \
+    --body $'Owner: Numa\nFinish line: Enroll with evidence\nNext action: Continue authorized work' \
+    --file "$enroll_backlog" >/dev/null || fail "enroll native add $id"
+done
+printf '# Commitment bindings\n\n' > "$enroll_home/data/commitments.md"
+printf 'manual\n' > "$manual_config/backlog-backend"
+enroll_request=22222222-2222-4222-8222-222222222222
+cat > "$fixture/owner-enroll.sh" <<SH
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "\$\$" > "$enroll_state/.lock"
+printf 'sha256:fixture\n%s\ngeneration=%s phase=active\n' "\$\$" "\$\$" > "$enroll_state/.pi-watch-extension-loaded"
+export FM_HOME="$enroll_home" FM_STATE_OVERRIDE="$enroll_state" TASKS_AXI_BACKEND=markdown
+bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-task $enroll_request
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
+digest=\$(bash "$root/bin/fm-commitment-review.sh" show-target enroll-task | sha | cut -d' ' -f1)
+bash "$root/bin/fm-commitment-review.sh" validate-intake enroll-task $enroll_request "\$digest"
+if FM_CONFIG_OVERRIDE="$manual_config" bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-manual; then
+  exit 1
+fi
+SH
+chmod +x "$fixture/owner-enroll.sh"
+ln -sf "$(command -v bash)" "$fixture/bin/pi"
+env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$fixture/bin/pi" "$fixture/owner-enroll.sh" \
+  || fail 'owner enrollment path failed'
+grep -F 'id=enroll-task' "$enroll_home/data/commitments.md" >/dev/null || fail 'accept-intake did not record the enrollment'
+! grep -F 'id=enroll-manual' "$enroll_home/data/commitments.md" >/dev/null || fail 'manual-backend accept-intake still enrolled'
+[ ! -e "$enroll_state/.commitment-intake-acceptance" ] || fail 'successful intake left the acceptance tuple'
+refuse_rc=0
+FM_HOME="$enroll_home" FM_STATE_OVERRIDE="$enroll_state" TASKS_AXI_BACKEND=markdown \
+  bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-manual > "$fixture/refuse.out" 2>&1 || refuse_rc=$?
+[ "$refuse_rc" -eq 3 ] || fail "accept-intake did not refuse a non-owner (status $refuse_rc)"
+[ ! -e "$enroll_state/.commitment-intake-acceptance" ] || fail 'a refused enrollment wrote the acceptance tuple'
+printf 'ok - native settlement, uncertain reads, ordered readiness, harness ownership, and owner enrollment\n'
