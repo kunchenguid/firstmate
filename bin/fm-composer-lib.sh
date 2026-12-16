@@ -97,8 +97,8 @@
 # looks exactly there. `→` (U+2192) is Cursor's prompt glyph but ordinary text
 # everywhere else, so a statusLine opening with `→` was selected as a bare
 # composer, swallowed the hint row under it as wrapped input, and answered
-# `pending` on a visibly empty pane; `fm_task_inbox_ring` defers on exactly
-# that verdict, so every steer to a claude worker on herdr was skipped
+# `pending` on a visibly empty pane. The false reading caused
+# `fm_task_inbox_ring` to skip every steer to the affected Herdr Claude panes
 # (measured live 2026-09-20, claude 2.1.236 on herdr 0.8.0, three of five
 # panes). The rule is owned once, by the cursorless selection boundary: an
 # ENVELOPE that CLOSED over an agent prompt glyph is a proven composer
