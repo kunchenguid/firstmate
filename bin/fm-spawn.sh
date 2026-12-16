@@ -5225,7 +5225,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
     relaunch_slot_claim_is_mine() {
       local claim_home this_home
       fm_treehouse_slot_owner_state "$WT" "$ID"
-      claim_home=$(CDPATH='' cd -P -- "$FM_TREEHOUSE_SLOT_OWNER_HOME" 2>/dev/null && pwd -P) || claim_home=
+      claim_home=
+      case "$FM_TREEHOUSE_SLOT_OWNER_HOME" in
+        /*) claim_home=$(CDPATH='' cd -P -- "$FM_TREEHOUSE_SLOT_OWNER_HOME" 2>/dev/null && pwd -P) || claim_home= ;;
+      esac
       this_home=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || this_home=
       [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ] && [ -n "$claim_home" ] && [ "$claim_home" = "$this_home" ]
     }
@@ -5238,7 +5241,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
     slot_lease_rc=0
     fm_treehouse_slot_lease "$PROJ_ABS" "$WT" "$ID" 1 echo 60 || slot_lease_rc=$?
     if [ "$slot_lease_rc" -eq 2 ]; then
-      echo "error: task $ID's recorded Treehouse slot $WT could not be verified as exclusively held by $ID after the lease (the lease may be gone or held by another holder, or the slot may be occupied or unreadable); refusing to relaunch. Relaunch released nothing, so nothing in the slot is stopped or reset; check the slot's claim and contents before anyone releases it" >&2
+      echo "error: task $ID's recorded Treehouse slot $WT could not be verified as exclusively held by $ID after the lease (the lease may be gone or held by another holder, or the slot may be occupied or unreadable); refusing to relaunch. Relaunch released nothing; check the slot's claim and contents before anyone releases it" >&2
       exit 1
     elif [ "$slot_lease_rc" -ne 0 ]; then
       echo "error: task $ID's recorded Treehouse slot $WT could not be leased durably to it; another holder may have taken it; refusing to relaunch" >&2

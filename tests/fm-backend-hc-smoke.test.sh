@@ -466,6 +466,18 @@ if "$relaunch_supported"; then
   [ ! -e "$WT/launch-proof" ] || fail "a claim moved to another home launched a new worker"
   rm -f "$TMP_ROOT/treehouse.rehome" "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
   printf '%s\n' "$claim_before" > "$claim_file"
+  for homeless in "task=$ID" "task=$ID
+home="; do
+    printf '%s\n' "$homeless" > "$claim_file"
+    if out=$(cd "$FM_HOME_DIR" && run_relaunch fm-spawn.sh --relaunch 2>&1); then
+      fail "relaunch rebound a slot whose claim names no home"
+    fi
+    assert_contains "$out" "no longer has a verifiable claim" "a claim without a recorded home is refused"
+    assert_equals "$(cat "$META")" "$before" "a claim without a home preserves the task record"
+    [ ! -e "$WT/launch-proof" ] || fail "a claim without a home launched a new worker"
+    rm -f "$TMP_ROOT/treehouse.state" "$TMP_ROOT/treehouse.log"
+  done
+  printf '%s\n' "$claim_before" > "$claim_file"
   out=$(run_relaunch fm-spawn.sh --relaunch 2>&1) || fail "$out"
   assert_equals "$(cat "$TMP_ROOT/treehouse.state")" "leased:$ID" "relaunch left the slot leased to the task in Treehouse state"
   prove_replacement "$(fm_meta_get "$META" hc_terminal)"
