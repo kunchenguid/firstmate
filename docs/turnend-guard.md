@@ -118,6 +118,7 @@ The exception has these limits:
 
 - Malformed, absent, dead, or ancestry-uncertain lock records do not satisfy this Claude-specific exception and retain the ordinary guard behavior.
 - A missing or mismatched sidecar or an untrusted id adds nothing to the verdict, so a live owner outside the ancestry still takes this exit exactly as before.
+- A live owner whose identity cannot be read and whose lock was recorded under this session's own trusted id is reclaimable by `bin/fm-lock.sh` and the auto-arm, so it is not foreign; a session that stays short of it takes the read-only exit under [Failure progression and block budget](#failure-progression-and-block-budget).
 
 ### Pull-warning verdict by supervision model
 
@@ -446,6 +447,9 @@ That second rule still bounds an inert auto-arm when a hook never fires or fails
 Charging only epoch changes let the count freeze with that ledger, so the remaining inert-hook cases could re-block without limit and make the attended fail-open unreachable.
 `budget_account_current_epoch` in `bin/fm-turnend-guard.sh` owns the rule.
 A live foreign session-lock owner takes the earlier diagnostic safe exit instead and never reaches this budget path.
+A session that still does not own a live owner's lock once the budget is spent takes a read-only diagnostic exit instead of another block, because the auto-arm never claims a home for it and no failure episode can be verified.
+This covers a live owner recorded under the session's own trusted id whose identity cannot be read, until acquisition reclaims it, and a session whose ancestry cannot be resolved.
+`read_only_session` in `bin/fm-turnend-guard.sh` owns that exit, and a dead, malformed, or otherwise reclaimable record keeps blocking.
 Whenever both coordination locks are needed, positive auto-arm recovery, the terminal check, and the auto-arm's attended-alarm commit acquire the auto-arm owner lock before the budget lock.
 
 #### Attended fail-open
@@ -466,6 +470,7 @@ Two writers can commit `state/.claude-autoarm-failure-alarmed`, both under the s
 After that alarm, the Stop auto-arm suppresses further exit-2 continuations until the episode resets, so the final fail-open remains reachable.
 [Failure progression and block budget](#failure-progression-and-block-budget) owns the reset boundaries, including positive watcher recovery and replacement-session isolation of an interrupted episode.
 The alarm cannot repeat during that failure episode, and a later unhealthy stop blocks again.
+A read-only session can never satisfy the first condition, so it leaves through the read-only exit under [Failure progression and block budget](#failure-progression-and-block-budget) instead.
 Every suppressed continuation in the episode emits one reason line instead of an empty rewake body, stating why no operator notice repeats and whether a Stop-owned retry stays scheduled.
 A Claude failure notice describes the automatic mechanism as broken and does not direct a routine manual background arm.
 

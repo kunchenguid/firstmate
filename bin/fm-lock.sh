@@ -43,6 +43,12 @@
 # the sidecar, as for a line 1 in the ancestry, and a later acquisition
 # re-anchors.
 #
+# A live line 1 whose process identity cannot be read is a live owner, never a
+# free lock: it is reclaimed only when the sidecar names this session's trusted
+# id, and refused otherwise. fm_session_lock_pid_blocks_reclaim in
+# bin/fm-session-lock-lib.sh owns that one verdict, and acquisition and the
+# status line below both apply it.
+#
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
 #        fm-lock.sh status    print holder and liveness; always exits 0.
 #                             A held lock is not proof the holder is consuming
@@ -73,7 +79,16 @@ if [ "${1:-}" = "status" ]; then
     free) echo "lock: free" ;;
     unreadable) echo "lock: unreadable" ;;
     held) echo "lock: held by live harness pid $FM_LOCK_INSPECT_PID" ;;
-    *) echo "lock: stale (pid $FM_LOCK_INSPECT_PID dead or not a harness)" ;;
+    *)
+      # Anything inspect cannot call free or held is judged by acquisition's own
+      # verdict, so this line never calls stale an owner that acquisition would
+      # refuse to reclaim.
+      if fm_session_lock_pid_blocks_reclaim "$FM_LOCK_INSPECT_PID" "$STATE"; then
+        echo "lock: held by live pid $FM_LOCK_INSPECT_PID whose identity cannot be read (reclaimable only by the Claude session recorded beside the lock)"
+      else
+        echo "lock: stale (pid $FM_LOCK_INSPECT_PID dead or not a harness)"
+      fi
+      ;;
   esac
   exit 0
 fi
@@ -263,7 +278,7 @@ if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
     confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
   fi
-  if [ -z "$REANCHOR" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+  if [ -z "$REANCHOR" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
     refuse_live_owner "$old"
   fi
 fi
@@ -291,10 +306,10 @@ if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
   }
   # A re-anchor decided above has held the claim lock since, so line 1 is the
   # pid it recorded and needs no second verdict.
-  if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+  if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
     fm_session_lock_owned_by_self "$STATE" && confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
-    if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+    if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
       refuse_live_owner "$old"
     fi
   fi

@@ -658,6 +658,28 @@ fm_fakebin() {
   printf '%s\n' "$fakebin"
 }
 
+# fm_fake_unreadable_pid_ps <fakebin>
+# Drops a `ps` that names nothing (exit 1) for the one pid in FM_TEST_UNREADABLE_PID
+# and passes every other question through to the real ps at FM_TEST_REAL_PS. A live
+# process that pid names answers kill -0 yet cannot be identified: the "alive but
+# unreadable" session-lock owner.
+fm_fake_unreadable_pid_ps() {
+  cat > "$1/ps" <<'SH'
+#!/usr/bin/env bash
+args=("$@")
+pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ "$pid" != "${FM_TEST_UNREADABLE_PID:-}" ] || exit 1
+exec "$FM_TEST_REAL_PS" "${args[@]}"
+SH
+  chmod +x "$1/ps"
+}
+
 # fm_fake_gnu_stat <fakebin>
 # Drops a `stat` that answers GNU `-c FORMAT` on a BSD host. A fixture that fakes
 # a non-Darwin uname steers product mtime readers to GNU `stat -c`, which BSD
