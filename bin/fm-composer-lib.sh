@@ -2187,6 +2187,8 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
 fm_composer_extract_selected_content() {  # <caps> <screen> [out-var]
   local caps=$1 screen=$2 styled=0 kv plain row raw content glyph joined='' footer_re prompt_row=-1
   local leading_blank=1 placeholder_position=0 prompt_is_shell=0 cwd_start
+  # The dollar expressions are awk fields.
+  # shellcheck disable=SC2016
   local collapse_spaces='{$1=$1; printf "%s", $0}'
   footer_re=${FM_COMPOSER_LEFTBAR_FOOTER_RE:-$FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT}
   while IFS= read -r kv; do
