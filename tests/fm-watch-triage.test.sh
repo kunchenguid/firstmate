@@ -3967,7 +3967,7 @@ case "$1" in
   list-windows) printf 'a.b\na_b\n' ;;
   capture-pane)
     while [ "$#" -gt 0 ]; do
-      if [ "$1" = -t ]; then printf 'quiet pane for %s' "${2#=}"; exit 0; fi
+      if [ "$1" = -t ]; then printf 'quiet pane for %s' "$2"; exit 0; fi
       shift
     done
     exit 1 ;;
