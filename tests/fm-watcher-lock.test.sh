@@ -2724,6 +2724,103 @@ test_pid_identity_is_terminal_width_invariant() {
   pass "fm_pid_identity ps fallback is terminal-width-invariant"
 }
 
+# Run a wake-library identity reader against a stub ps that prints <output> and
+# returns <status>; sets probe_out and probe_rc. FM_PROC_ROOT_OVERRIDE names a
+# directory that does not exist so Linux hosts take the ps fallback too, and the
+# call log proves the stub ran, so no case can pass without reaching it.
+# The stub is a shell function in a fresh shell, not an executable, because the
+# fault these cases cover also strikes a trivial stub script that prints a line
+# and exits 1: a macOS build was seen to report it as 139 in a few percent of
+# runs, and within an affected shell every child exit read 139, including ones
+# that should have been 0.
+# A single run can therefore never prove that an ordinary non-zero status stays
+# a failure, so probe_stub_ps_rejected asks only that some run reject it, which a
+# wrongly accepting implementation never does; the other cases give the same
+# verdict whether or not that fault flips a run to 139, and the success cases
+# assert the identity itself rather than a status the fault can overwrite.
+probe_stub_ps() {  # <function> <ps-status> <ps-output>
+  local log="$TMP_ROOT/signalled-ps.calls"
+  : > "$log"
+  probe_rc=0
+  probe_out=$(FAKE_PS_LOG="$log" FAKE_PS_STATUS="$2" FAKE_PS_OUTPUT="$3" \
+    FM_PROC_ROOT_OVERRIDE="$TMP_ROOT/no-signalled-proc" FM_STATE_OVERRIDE="$TMP_ROOT/signalled-state" \
+    bash -c '. "$1"
+      ps() {
+        printf "%s\n" "$*" >> "$FAKE_PS_LOG"
+        [ -z "$FAKE_PS_OUTPUT" ] || printf "%b\n" "$FAKE_PS_OUTPUT"
+        return "$FAKE_PS_STATUS"
+      }
+      "$2" "$3"' _ "$LIB" "$1" "$$" 2>/dev/null) || probe_rc=$?
+  [ -s "$log" ] || fail "stub ps was never consulted ($1, status $2, output '$3')"
+}
+
+probe_stub_ps_rejected() {  # <function> <ps-status> <ps-output>
+  local _
+  for _ in 1 2 3 4 5 6 7 8; do
+    probe_stub_ps "$1" "$2" "$3"
+    if [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+test_pid_identity_salvages_a_signalled_ps_answer() {
+  # macOS ps intermittently reports a signal status (139) right after printing a
+  # complete answer for a just-started process (issue #9056). The whole answer
+  # is real, so an exit status alone must not discard it, but only a reported
+  # signal status (above 128) carrying one well-formed line may be kept. An
+  # ordinary non-zero exit is rejected because real ps prints no line for a
+  # missing pid, and a garbage line or one cut off before its command proves
+  # nothing.
+  local valid='  Tue Dec  8 09:24:01 2026 bash /x/fm-watch.sh --flag'
+  local want='Tue Dec  8 09:24:01 2026 bash /x/fm-watch.sh --flag'
+  local start='  Tue Dec  8 09:24:01 2026'
+  local want_start='Tue Dec  8 09:24:01 2026'
+  local case_status_output
+
+  probe_stub_ps fm_pid_identity 0 "$valid"
+  [ "$probe_out" = "$want" ] || fail "fm_pid_identity changed its ordinary answer (got '$probe_out')"
+  probe_stub_ps fm_pid_identity 139 "$valid"
+  [ "$probe_out" = "$want" ] \
+    || fail "fm_pid_identity returned '$probe_out' for a ps line followed by exit 139, want '$want'"
+  pass "fm_pid_identity keeps a well-formed ps line when ps reports a signal status (above 128)"
+
+  probe_stub_ps fm_pid_identity 1 ''
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity accepted a ps that exited 1 with no output"
+  probe_stub_ps fm_pid_identity 139 ''
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity accepted a signalled ps with no output"
+  probe_stub_ps_rejected fm_pid_identity 1 "$valid" \
+    || fail "fm_pid_identity kept a line from an ordinary non-zero ps exit"
+  probe_stub_ps_rejected fm_pid_identity 128 "$valid" \
+    || fail "fm_pid_identity treated status 128 as a reported signal status"
+  pass "fm_pid_identity still fails when ps exits non-zero without a reported signal status"
+
+  probe_stub_ps fm_pid_identity 139 'not a ps line'
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity kept a garbage line from a signalled ps"
+  probe_stub_ps fm_pid_identity 139 'Tue Dec  8 09:2'
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity kept a line cut inside lstart"
+  probe_stub_ps fm_pid_identity 139 'Tue Dec  8 09:24:01 2026'
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity kept an lstart with no command"
+  probe_stub_ps fm_pid_identity 139 "$valid\n$valid"
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity kept a multi-line answer from a signalled ps"
+  pass "fm_pid_identity rejects a malformed line from a signalled ps"
+
+  probe_stub_ps fm_pid_start_time 0 "$start"
+  [ "$probe_out" = "$want_start" ] || fail "fm_pid_start_time changed its ordinary answer (got '$probe_out')"
+  probe_stub_ps fm_pid_start_time 139 "$start"
+  [ "$probe_out" = "$want_start" ] \
+    || fail "fm_pid_start_time returned '$probe_out' for an lstart followed by exit 139, want '$want_start'"
+  probe_stub_ps_rejected fm_pid_start_time 1 "$start" \
+    || fail "fm_pid_start_time kept an lstart from an ordinary non-zero ps exit"
+  for case_status_output in '1|' '139|' '139|not a ps line' '139|Tue Dec  8 09:2' "139|$valid"; do
+    probe_stub_ps fm_pid_start_time "${case_status_output%%|*}" "${case_status_output#*|}"
+    [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] \
+      || fail "fm_pid_start_time accepted status ${case_status_output%%|*} with output '${case_status_output#*|}'"
+  done
+  pass "fm_pid_start_time keeps a well-formed lstart from a signalled ps and rejects the rest"
+}
+
 write_fake_proc_identity() {
   local proc_root=$1 pid=$2 starttime=$3
   mkdir -p "$proc_root/$pid"
@@ -2839,6 +2936,7 @@ test_wait_deadline_reaps_a_stopped_child
 test_singleton_start
 test_pid_identity_is_locale_invariant
 test_pid_identity_is_terminal_width_invariant
+test_pid_identity_salvages_a_signalled_ps_answer
 test_proc_pid_identity_ignores_wall_clock_and_detects_pid_reuse
 test_msys_pid_identity_uses_proc
 test_stale_watch_lock_reclaimed
