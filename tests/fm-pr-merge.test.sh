@@ -3036,6 +3036,24 @@ test_expected_head_keeps_existing_refusals() {
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "expected-head-red: gh pr merge ran on a red check"
 
+  # A check named as waiting on a maintainer lets a lane park, never merge.
+  case_dir=$(make_case expected-head-red-maintainer-check)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_red_json "$case_dir" "$head" lint
+  printf 'lint\n' > "$case_dir/home/config/park-maintainer-checks"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/212 \
+    --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "expected-head-red-maintainer-check: a named red check must still refuse"
+  assert_grep "check 'lint' is not green" "$case_dir/stderr" \
+    "expected-head-red-maintainer-check: the named red check was skipped"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "expected-head-red-maintainer-check: gh pr merge ran on a named red check"
+
   case_dir=$(make_case expected-head-required)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
