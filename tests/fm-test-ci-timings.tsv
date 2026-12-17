@@ -177,6 +177,7 @@ tests/fm-live-lab-up-mate.test.sh	17541
 tests/fm-live-lab.test.sh	77721
 tests/fm-mail-check.test.sh	24500
 tests/fm-mail.test.sh	8154
+tests/fm-meta-lib.test.sh	700
 tests/fm-merge-local.test.sh	6597
 tests/fm-muse-harness.test.sh	52587
 tests/fm-muse-signals-live-e2e.test.sh	122
@@ -192,6 +193,7 @@ tests/fm-osc7501.test.sh	82360
 tests/fm-parent-channel-scan-exclusion.test.sh	3415
 tests/fm-park.test.sh	77279
 tests/fm-peek-remote.test.sh	1532
+tests/fm-parallel-lib.test.sh	4900
 tests/fm-pending-reply.test.sh	52843
 tests/fm-pi-bash-timeout.test.sh	304
 tests/fm-pi-branch-extension.test.sh	82469
