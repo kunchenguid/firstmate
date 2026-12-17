@@ -13,6 +13,8 @@ unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_PARAMETERS
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$ROOT/bin/fm-timeout-lib.sh"
 
 STRIP="$ROOT/bin/fm-git-strip-ai-trailers.sh"
 TMP_ROOT=$(fm_test_tmproot fm-git-strip-ai-trailers)
@@ -430,6 +432,165 @@ SH
   pass "env-file writes the canonical hooks path so wrappers still chain the repository hook"
 }
 
+# A wrapper that misses its own directory under another spelling runs itself
+# again forever, so every commit below is bounded and a hit bound is a failure.
+# Native git on Windows can still leave the looping hook behind, so reap it.
+commit_within_bound() {  # <repo> <message> [NAME=value...]
+  local repo=$1 message=$2 rc pid pids round=0
+  shift 2
+  fm_run_timed 20 env "$@" git -C "$repo" commit -q \
+    --trailer 'Co-authored-by: Cursor <cursoragent@cursor.com>' -m "$message"
+  rc=$?
+  # Each exec of the looping wrapper is a new process there, so repeat.
+  while fm_timed_out "$rc" && [ "$round" -lt 50 ]; do
+    pids=$(ps -ef | LC_ALL=C awk -v dir="${TMP_ROOT##*/}/" 'index($0, dir) && !/awk/ { print $2 }')
+    [ -n "$pids" ] || break
+    while read -r pid; do kill "$pid" 2>/dev/null; done <<<"$pids"
+    round=$((round + 1))
+    sleep 0.1
+  done
+  return "$rc"
+}
+
+# Another spelling names the installed directory by a different string, so the
+# string comparison misses it and only the identity comparison can match. On
+# Git Bash that is the native C:/ form, the one native git hands the hook;
+# native git does not follow a Git Bash symlink, so elsewhere it is a symlink.
+# The caller asserts the spelling is that directory and a different string, so
+# the case cannot pass vacuously.
+other_spelling_of() {  # <canonical-dir> <scratch-prefix>
+  local dir=$1 prefix=$2
+  case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) cygpath -m "$dir" ;;
+  *) ln -s "$dir" "$prefix-link" && printf '%s\n' "$prefix-link" ;;
+  esac
+}
+
+# Regression for the reported Windows hang: the installer records the canonical
+# POSIX path, while native git on Windows hands the hook a C:/ spelling, so the
+# wrapper missed itself in the GIT_CONFIG_* filter and in the hooks-directory
+# check and ran itself again. The equal-string spelling is the case that
+# matched before and must still match.
+test_wrapper_recognises_its_own_dir_under_another_spelling() {
+  local repo hooks record other spelling rc
+  repo="$TMP_ROOT/same-dir-spelling"
+  make_repo "$repo"
+  record="$TMP_ROOT/same-dir-spelling.record"
+  cat >"$repo/.git/hooks/pre-commit" <<SH
+#!/usr/bin/env bash
+printf 'hooksPath=%s\\n' "\$(git config --get-all core.hooksPath)" >"$record"
+SH
+  chmod 700 "$repo/.git/hooks/pre-commit"
+  hooks="$TMP_ROOT/hooks-same-dir-spelling"
+  "$STRIP" install "$hooks" "$repo" || fail "install should succeed"
+  hooks=$(cd "$hooks" && pwd -P)
+  other=$(other_spelling_of "$hooks" "$TMP_ROOT/same-dir-spelling") || fail "could not spell the hooks directory another way"
+  [ "$other" != "$hooks" ] || fail "the other spelling $other is the same string, so this case is vacuous"
+  [ "$other" -ef "$hooks" ] || fail "the other spelling $other does not name the installed hooks directory"
+  for spelling in "$hooks" "$other"; do
+    rm -f "$record"
+    printf 'env %s\n' "$spelling" >>"$repo/README.md"
+    git -C "$repo" add README.md
+    commit_within_bound "$repo" "fix: env spelling $spelling" \
+      GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$spelling"
+    rc=$?
+    fm_timed_out "$rc" && fail "the wrapper ran itself again when the pane names its directory as $spelling"
+    [ "$rc" -eq 0 ] || fail "commit failed (rc=$rc) when the pane names the hooks directory as $spelling"
+    [ -f "$record" ] || fail "the repository's own pre-commit hook was skipped when the pane names the hooks directory as $spelling"
+    assert_equals "hooksPath=" "$(cat "$record")" "the repository hook still saw this launch's hooksPath spelled $spelling"
+    assert_not_contains "$(git -C "$repo" log -1 --format=%B)" "Co-authored-by: Cursor" \
+      "Cursor trailer survived when the pane names the hooks directory as $spelling"
+
+    rm -f "$record"
+    git -C "$repo" config core.hooksPath "$spelling"
+    printf 'config %s\n' "$spelling" >>"$repo/README.md"
+    git -C "$repo" add README.md
+    commit_within_bound "$repo" "fix: config spelling $spelling" \
+      GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$hooks"
+    rc=$?
+    git -C "$repo" config --unset core.hooksPath
+    fm_timed_out "$rc" && fail "the wrapper ran itself again when the repository's core.hooksPath is $spelling"
+    [ "$rc" -eq 0 ] || fail "commit failed (rc=$rc) when the repository's core.hooksPath is $spelling"
+    [ -f "$record" ] && fail "a hook outside the repository's hooks directory ran when its core.hooksPath is $spelling"
+    assert_not_contains "$(git -C "$repo" log -1 --format=%B)" "Co-authored-by: Cursor" \
+      "Cursor trailer survived when the repository's core.hooksPath is $spelling"
+  done
+  pass "the wrapper recognises its own directory by its recorded string and by another spelling"
+}
+
+# While a wrapper runs, its own directory exists, so an equal string is also
+# the same file; only a directory removed under a running wrapper separates
+# them. An entry carrying the recorded string must still be recognised then,
+# as it was before the identity comparison was added.
+test_wrapper_recognises_its_recorded_string_without_the_dir() {
+  local repo hooks wrapper
+  repo="$TMP_ROOT/removed-dir"
+  make_repo "$repo"
+  write_marker_hook "$repo/.git/hooks/pre-commit" removed-dir-pre-commit
+  hooks="$TMP_ROOT/hooks-removed-dir"
+  "$STRIP" install "$hooks" "$repo" || fail "install should succeed"
+  hooks=$(cd "$hooks" && pwd -P)
+  wrapper="$TMP_ROOT/removed-dir-wrapper/pre-commit"
+  mkdir -p "${wrapper%/*}"
+  cp "$hooks/pre-commit" "$wrapper"
+  { chmod -R u+w "$hooks" && rm -rf "$hooks"; } || fail "could not remove the installed hooks directory"
+  [ -e "$hooks" ] && fail "the installed hooks directory still exists, so this case is vacuous"
+  (cd "$repo" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$hooks" "$wrapper") ||
+    fail "the wrapper failed after its directory was removed"
+  [ -f "$repo/removed-dir-pre-commit.ran" ] ||
+    fail "an entry naming the removed hooks directory by its recorded string was kept, so the repository hook was skipped"
+  pass "an entry with the recorded string is recognised even when the directory no longer exists"
+}
+
+# The identity comparison only adds matches for this launch's own directory.
+# An entry naming another directory, or an empty one, is still the
+# repository's to keep, and a repository hooks directory that is not this one
+# still runs its hook.
+test_wrapper_keeps_hookspath_entries_for_other_dirs() {
+  local repo hooks other
+  repo="$TMP_ROOT/other-dir"
+  make_repo "$repo"
+  write_marker_hook "$repo/.git/hooks/pre-commit" default-pre-commit
+  other="$TMP_ROOT/other-dir-hooks"
+  mkdir -p "$other"
+  write_marker_hook "$other/pre-commit" other-pre-commit
+  other=$(cd "$other" && pwd -P)
+  hooks="$TMP_ROOT/hooks-other-dir"
+  "$STRIP" install "$hooks" "$repo" || fail "install should succeed"
+  hooks=$(cd "$hooks" && pwd -P)
+  [ "$other" -ef "$hooks" ] && fail "the other hooks directory is the installed one, so this case is vacuous"
+
+  printf 'env other\n' >>"$repo/README.md"
+  git -C "$repo" add README.md
+  commit_within_bound "$repo" 'fix: inherited other hooksPath' \
+    GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$other" \
+    GIT_CONFIG_KEY_1=core.hooksPath "GIT_CONFIG_VALUE_1=$hooks" ||
+    fail "commit failed with an inherited hooksPath entry naming another directory"
+  [ -f "$repo/other-pre-commit.ran" ] || fail "an inherited hooksPath entry naming another directory was dropped"
+  [ -f "$repo/default-pre-commit.ran" ] && fail "the default hooks ran although an inherited hooksPath entry names another directory"
+  rm -f "$repo/other-pre-commit.ran"
+
+  printf 'env empty\n' >>"$repo/README.md"
+  git -C "$repo" add README.md
+  commit_within_bound "$repo" 'fix: inherited empty hooksPath' \
+    GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0= \
+    GIT_CONFIG_KEY_1=core.hooksPath "GIT_CONFIG_VALUE_1=$hooks" ||
+    fail "commit failed with an inherited empty hooksPath entry"
+  [ -f "$repo/default-pre-commit.ran" ] && fail "an inherited empty hooksPath entry was dropped, so the default hooks ran"
+  [ -f "$repo/other-pre-commit.ran" ] && fail "another directory's hook ran under an inherited empty hooksPath entry"
+
+  git -C "$repo" config core.hooksPath "$other"
+  printf 'config other\n' >>"$repo/README.md"
+  git -C "$repo" add README.md
+  commit_within_bound "$repo" 'fix: repository hooksPath elsewhere' \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$hooks" ||
+    fail "commit failed with the repository's core.hooksPath naming another directory"
+  [ -f "$repo/other-pre-commit.ran" ] || fail "the repository's own hook was skipped although its hooks directory is not this one"
+  assert_not_contains "$(git -C "$repo" log -1 --format=%B)" "Co-authored-by: Cursor" \
+    "Cursor trailer survived with the repository's core.hooksPath naming another directory"
+  pass "hooksPath entries naming another or no directory are kept, and that repository hook still runs"
+}
+
 test_cortex_attribution_does_not_reach_the_commit_object() {
   local repo hooks body
   repo="$TMP_ROOT/cortex-object"
@@ -537,6 +698,9 @@ test_repository_pre_push_runs_on_every_override_channel
 test_git_c_override_still_strips_and_chains_commit_hooks
 test_repository_hook_keeps_inherited_git_config
 test_env_file_canonicalizes_hooks_dir
+test_wrapper_recognises_its_own_dir_under_another_spelling
+test_wrapper_recognises_its_recorded_string_without_the_dir
+test_wrapper_keeps_hookspath_entries_for_other_dirs
 test_cortex_attribution_does_not_reach_the_commit_object
 test_strip_msgfile_alone_does_not_rewrite_author_fields
 test_no_strip_keeps_the_message_and_still_chains
