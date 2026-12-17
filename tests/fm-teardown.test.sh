@@ -3527,11 +3527,19 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
   wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
   git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
   printf 'done: PR https://github.com/example/repo/pull/9 checks green\n' > "$case_dir/state/task-x1.status"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$case_dir/treehouse.log" > "$case_dir/fakebin/treehouse"
   set +e
   FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || fail "mate-teardown-refuses: teardown proceeded with an undelivered final line"
+  # The retained record names the copy, so the refusal must come before the
+  # copy goes back to the pool: a returned slot could be leased to another
+  # task that a rerun would then reset.
+  ! grep -q return "$case_dir/treehouse.log" 2>/dev/null \
+    || fail "mate-teardown-refuses: the copy was returned to the pool while its record was retained"
+  [ "$(git -C "$case_dir/wt" rev-parse --abbrev-ref HEAD)" = fm/task-x1 ] \
+    || fail "mate-teardown-refuses: the task branch was dropped while its record was retained"
   grep -q 'has not reached the parent channel' "$case_dir/stderr" \
     || fail "mate-teardown-refuses: refusal did not name the parent channel: $(cat "$case_dir/stderr")"
   [ -f "$case_dir/state/task-x1.meta" ] && [ -f "$case_dir/state/task-x1.status" ] \
