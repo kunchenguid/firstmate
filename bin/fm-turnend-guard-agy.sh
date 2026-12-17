@@ -93,7 +93,7 @@ EXEC_NUM=$(printf '%s' "$PAYLOAD" | jq -r 'if (.executionNum | type) == "number"
 if ! fm_session_lock_owned_by_self "$STATE"; then
   LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$LOCK_PID" || allow_stop
-  fm_harness_pid_alive "$LOCK_PID" && allow_stop
+  fm_session_lock_pid_blocks_reclaim "$LOCK_PID" "$STATE" && allow_stop
   "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || allow_stop
   fm_session_lock_owned_by_self "$STATE" || allow_stop
 fi

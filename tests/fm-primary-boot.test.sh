@@ -69,8 +69,15 @@ assert_equals "$(cat "$TMP_ROOT/out")" "stand-down: primary pid=$holder already 
 assert_equals "$(cat "$FIXTURE/state/.lock")" "$holder"
 assert_absent "$BOOT_TEST_HERDR_CALLS"
 assert_absent "$FIXTURE/config/monitoring-autostart/attempt"
-rm "$FIXTURE/state/.lock"
 pass 'live primary stands down before endpoint or attempt creation'
+
+printf 'herdr\n' > "$FIXTURE/config/backend"
+printf '%s proc-starttime=1\n' "$holder" > "$FIXTURE/state/.lock-start"
+run_boot > "$TMP_ROOT/out" 2>&1 || true
+assert_not_contains "$(cat "$TMP_ROOT/out")" 'stand-down' 'reused pid stood the launcher down'
+assert_present "$BOOT_TEST_HERDR_CALLS" 'launcher never reached Herdr'
+rm "$FIXTURE/state/.lock" "$FIXTURE/state/.lock-start" "$BOOT_TEST_HERDR_CALLS"
+pass 'a reused pid does not stand the launcher down'
 
 exec 8>"$FIXTURE/config/monitoring-autostart/activation.lock"
 flock -n 8
