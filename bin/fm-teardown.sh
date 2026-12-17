@@ -134,10 +134,13 @@
 # cleanup step, teardown verifies record exclusivity: no OTHER task record in
 # this home or any locally registered Firstmate home may name the same live path
 # in its worktree= or home=. One live path with two task records is the reuse
-# collision itself, whichever record is stale. The one exception is a slot whose
-# owner claim (below) names another task: this teardown is then records-only and
-# touches nothing under the slot, so the scan is skipped rather than stranding
-# the stale record and, with it, the claimant's own teardown.
+# collision itself. A slot whose owner claim (below) names another task skips
+# the scan and leaves the slot alone. Without a claim, ordinary scout teardown
+# can retire a stale record if exactly one other record in the same home names
+# the slot, that record's endpoint is provably live, and the scout's own endpoint
+# is provably gone. It runs the scout completion and backlog gates but issues
+# no runtime close or slot cleanup. A ship cannot use this exception: the
+# reused copy cannot prove that its work landed.
 # That scan alone cannot prove THIS record is the current owner, because the task
 # that took the slot next may leave no record it can reach - its own worker may
 # have exited and its record been cleaned up, or it may live in a home this
@@ -213,10 +216,11 @@
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
 # Usage: fm-teardown.sh <task-id> [--force] [--legacy-record]
-#   --force skips ordinary-task dirty and landed-work checks, skips scout report
-#   checks and closes the scout as discarded with no report recorded, and
-#   discards secondmate child work for kind=secondmate. Only use it when the
-#   captain has explicitly said to discard the work.
+#   --force skips ordinary-task dirty and landed-work checks, closes an
+#   ordinary scout as discarded without checking its report, and discards
+#   secondmate child work for kind=secondmate. The unclaimed-slot retirement
+#   exception still requires a completed scout report. Only use --force when
+#   the captain has explicitly said to discard the work.
 #   --legacy-record accepts a task record that predates the spawn_gen field:
 #   teardown then proceeds only when the recorded endpoint is confirmed dead or
 #   agent-less (bin/fm-backend.sh's recovery-grade classifier), and without
@@ -1847,8 +1851,8 @@ work_is_landed() {
 }
 
 # The completion links this teardown already holds locally. A retained scout
-# keeps its report as the held deliverable, while a force-closed scout is
-# recorded as discarded with no report. A local-only ship lands on its local
+# keeps its report as the held deliverable, while an ordinary force-closed
+# scout is recorded as discarded with no report. A local-only ship lands on its local
 # base branch (the recorded completion note keeps its fixed "local main" token),
 # and every other ship carries the PR recorded on its own record.
 BACKLOG_DONE_ARGS=()
@@ -1862,7 +1866,7 @@ backlog_done_args() {
           data_relative=$(fm_backlog_data_relative "$DATA") || return 1
           BACKLOG_DONE_ARGS=(--report "$data_relative/$ID/report.md")
         fi
-      elif [ "$FORCE" = "--force" ]; then
+      elif [ "$FORCE" = "--force" ] && [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 0 ]; then
         BACKLOG_DONE_ARGS=(--note "discarded")
       else
         data_relative=$(fm_backlog_data_relative "$DATA") || return 1
@@ -2710,16 +2714,74 @@ collect_local_firstmate_states() {
   TREEHOUSE_OWNER_STATES=("${FM_LOCAL_FIRSTMATE_STATES[@]}")
 }
 
+# Read the exact endpoint without starting or closing anything. A stopped
+# Herdr server can preserve panes, so only its structured pane read can prove
+# absence here. Adapters without positive presence and absence stay unknown.
+teardown_slot_endpoint_state() {  # <backend> <validated-target> [rex-server]
+  local backend=$1 target=$2 rex_server=${3:-} session windows rc=0
+  fm_backend_source "$backend" || return 1
+  case "$backend" in
+    tmux)
+      session=${target%%:*}
+      windows=$(fm_backend_tmux_window_inventory "=$session") || rc=$?
+      if [ "$rc" -eq 2 ]; then
+        printf 'missing'
+      elif [ "$rc" -eq 0 ]; then
+        if grep -Fqx -- "${target#*:}" <<< "$windows"; then
+          printf 'alive'
+        else
+          printf 'missing'
+        fi
+      fi
+      ;;
+    herdr)
+      fm_backend_herdr_parse_target "$target" || return 1
+      case "$(fm_backend_herdr_pane_presence_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" in
+        dead) printf 'missing' ;;
+        present) printf 'alive' ;;
+      esac
+      ;;
+    rex)
+      # A Rex block id is meaningful only on its recorded server. A passive
+      # read of any other server can truthfully report it missing, but cannot
+      # prove that the recorded endpoint is gone.
+      [ "$(fm_backend_rex_server_endpoint_read)" = "$rex_server" ] || return 1
+      fm_backend_rex_agent_state "$target"
+      ;;
+    tern) fm_backend_agent_state "$backend" "$target" ;;
+  esac
+}
+
+teardown_retire_stale_scout() {  # <other-meta> <other-id>
+  local other_meta=$1 other_id=$2 other_backend other_target own_rex_server other_rex_server
+  [ "$KIND" = scout ] && [ -n "$T" ] || return 1
+  [ "$(fm_meta_get "$other_meta" kind)" != secondmate ] || return 1
+  fm_backend_validate_task_endpoint "$other_meta" "$other_id" 2>/dev/null || return 1
+  other_backend=$FM_BACKEND_VALIDATED_BACKEND
+  other_target=$FM_BACKEND_VALIDATED_TARGET
+  [ "$BACKEND:$T" != "$other_backend:$other_target" ] || return 1
+  own_rex_server=$(fm_meta_get "$META" rex_server)
+  other_rex_server=$(fm_meta_get "$other_meta" rex_server)
+  [ "$(teardown_slot_endpoint_state "$BACKEND" "$T" "$own_rex_server")" = missing ] || return 1
+  [ "$(teardown_slot_endpoint_state "$other_backend" "$other_target" "$other_rex_server")" = alive ] || return 1
+  TEARDOWN_SLOT_RECORDS_ONLY=1
+  TEARDOWN_SLOT_REASSIGNED=1
+  TEARDOWN_SLOT_REASSIGNED_TO=$other_id
+  echo "warning: scout $ID's endpoint is gone; retiring its records and leaving the pool slot to task $other_id." >&2
+}
+
 require_exclusive_worktree_slot_record() {
-  local record_meta=$1 record_id=$2 record_state=$3 worktree=$4
+  local record_meta=$1 record_id=$2 record_state=$3 worktree=$4 allow_retire=${5:-0}
   local slot state_dir other other_id field other_path other_slot
+  local peer_meta='' peer_id='' owner_state
   slot=$(canonical_existing_dir "$worktree") || return 0
   # A slot whose owner claim names another task was reassigned, so this record's
   # teardown is records-only and touches nothing under it; another record naming
   # the slot is then no hazard, and refusing would strand this stale record and
   # block the claimant's own teardown behind it.
   fm_treehouse_slot_owner_state "$slot" "$record_id"
-  [ "$FM_TREEHOUSE_SLOT_OWNER" != other ] || return 0
+  owner_state=$FM_TREEHOUSE_SLOT_OWNER
+  [ "$owner_state" != other ] || return 0
   collect_local_firstmate_states "$record_state" || return 1
   for state_dir in "${TREEHOUSE_OWNER_STATES[@]}"; do
     for other in "$state_dir"/*.meta; do
@@ -2735,19 +2797,36 @@ require_exclusive_worktree_slot_record() {
         [ -n "$other_path" ] || continue
         other_slot=$(canonical_existing_dir "$other_path") || continue
         [ "$other_slot" = "$slot" ] || continue
-        echo "REFUSED: task $record_id's recorded worktree $slot is also task $other_id's recorded $field." >&2
-        echo "Returning that pool slot would kill $other_id's processes and reset its copy, so nothing was changed - not even with --force." >&2
-        echo "Reconcile whichever record is wrong (bin/fm-crew-state.sh $record_id; bin/fm-crew-state.sh $other_id), then re-run teardown." >&2
+        if [ "$allow_retire" = 1 ] && [ "$owner_state" = absent ] \
+            && [ -z "$peer_meta" ] && [ "$state_dir" -ef "$record_state" ] \
+            && [ "$field" = worktree ]; then
+          peer_meta=$other
+          peer_id=$other_id
+          continue
+        fi
+        refuse_worktree_slot_collision "$record_id" "$slot" "$other_id" "$field"
         return 1
       done
     done
   done
+  [ -n "$peer_meta" ] || return 0
+  if ! teardown_retire_stale_scout "$peer_meta" "$peer_id"; then
+    refuse_worktree_slot_collision "$record_id" "$slot" "$peer_id" worktree
+    return 1
+  fi
+}
+
+refuse_worktree_slot_collision() {  # <record-id> <slot> <other-id> <field>
+  local record_id=$1 slot=$2 other_id=$3 field=$4
+  echo "REFUSED: task $record_id's recorded worktree $slot is also task $other_id's recorded $field." >&2
+  echo "Returning that pool slot would kill $other_id's processes and reset its copy, so nothing was changed - not even with --force." >&2
+  echo "Reconcile whichever record is wrong (bin/fm-crew-state.sh $record_id; bin/fm-crew-state.sh $other_id), then re-run teardown." >&2
 }
 
 require_exclusive_task_worktree_slot() {
   local slot
   slot=$(teardown_live_slot_path) || return 0
-  require_exclusive_worktree_slot_record "$META" "$ID" "$STATE" "$slot"
+  require_exclusive_worktree_slot_record "$META" "$ID" "$STATE" "$slot" 1
 }
 
 # Positive slot ownership, read from the claim the task that took the slot wrote
@@ -2793,6 +2872,7 @@ require_owned_worktree_slot_record() {  # <task-id> <worktree>
 # The one ownership determination for this task's recorded slot. Every later
 # step that would read or touch $WT consults teardown_owns_worktree, so a
 # reassigned slot is skipped consistently rather than by each step's own guess.
+TEARDOWN_SLOT_RECORDS_ONLY=0
 TEARDOWN_SLOT_REASSIGNED=0
 TEARDOWN_SLOT_REASSIGNED_TO=
 TEARDOWN_SLOT_REASSIGNED_HOME=
@@ -3810,11 +3890,15 @@ if [ "$KIND" = secondmate ] && [ "$FORCE" = "--force" ]; then
   cleanup_firstmate_home_children "$HOME_PATH" || exit $?
 fi
 
-if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
+if [ "$KIND" = scout ] && { [ "$FORCE" != "--force" ] || [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 1 ]; }; then
   REPORT="$DATA/$ID/report.md"
   if [ ! -f "$REPORT" ]; then
     echo "REFUSED: scout task $ID has no report at $REPORT." >&2
-    echo "The report is the work product. Have the crewmate write it, or use --force after explicit discard approval." >&2
+    if [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 1 ]; then
+      echo "Retiring a stale scout record on a shared slot requires its completed report." >&2
+    else
+      echo "The report is the work product. Have the crewmate write it, or use --force after explicit discard approval." >&2
+    fi
     exit 1
   fi
   if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
@@ -3896,7 +3980,7 @@ fi
 # refuses before any destructive step.
 TEARDOWN_HERDR_SESSION=
 TEARDOWN_HERDR_PANE=
-if [ "$BACKEND" = herdr ]; then
+if [ "$BACKEND" = herdr ] && [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 0 ]; then
   teardown_herdr_preflight_target "$T" "$ID" || exit 1
   fm_backend_herdr_parse_target "$T" || exit 1
   TEARDOWN_HERDR_SESSION=$FM_BACKEND_HERDR_SESSION
@@ -3950,7 +4034,7 @@ teardown_herdr_journal_orphaned() {
 HERDR_PRESENTATION_RETIRE_CANDIDATE=0
 HERDR_PRESENTATION_SESSION=
 HERDR_PRESENTATION_PANE=
-if [ "$BACKEND" = herdr ] \
+if [ "$BACKEND" = herdr ] && [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 0 ] \
    && { [ -e "$HERDR_PRESENTATION_JOURNAL" ] || [ -L "$HERDR_PRESENTATION_JOURNAL" ]; }; then
   fm_backend_source herdr || true
   HERDR_PRESENTATION_SESSION=$(meta_value "$META" herdr_session)
@@ -3984,7 +4068,7 @@ if [ "$HERDR_PRESENTATION_RETIRE_CANDIDATE" = 1 ]; then
   else
     echo "warning: herdr presentation focus lock unavailable; refusing a concurrent focus-unsafe pane close" >&2
   fi
-elif [ "$BACKEND" = herdr ]; then
+elif [ "$BACKEND" = herdr ] && [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 0 ]; then
   if teardown_herdr_session_lock_held "$TEARDOWN_HERDR_SESSION"; then
     fm_backend_herdr_kill_serialized "$TEARDOWN_HERDR_SESSION" "$TEARDOWN_HERDR_PANE" 2>/dev/null || true
   else
@@ -4005,7 +4089,7 @@ fi
 # A refused or skipped Herdr close must stop before the reaper or Treehouse
 # return can end the pane shell in the task copy. Confirm the exact pane is gone
 # while the copy and every durable record are still intact.
-if [ "$BACKEND" = herdr ]; then
+if [ "$BACKEND" = herdr ] && [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 0 ]; then
   fm_backend_source herdr || true
   if ! declare -F fm_backend_herdr_endpoint_confirmed_gone >/dev/null 2>&1; then
     echo "error: herdr endpoint confirmation is unavailable for $ID; retaining every durable task record" >&2
@@ -4031,7 +4115,7 @@ fi
 
 if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
-elif [ "$KIND" != secondmate ]; then
+elif [ "$KIND" != secondmate ] && [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 0 ]; then
   reap_task_worktree_processes tasktmp "$TASK_TMP"
 fi
 
@@ -4119,7 +4203,9 @@ fi
 
 # Fix 3 (see script header): sweep remote job workers abandoned by an already
 # pruned code root. Best effort - a sweep failure never blocks this teardown.
-"$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
+if [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 0 ]; then
+  "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
+fi
 
 # A t3code thread is stopped and archived BEFORE its slot goes back to the pool
 # or, for a secondmate, before its home is removed: a live thread whose
@@ -4211,7 +4297,8 @@ if [ "$BACKEND" = rex ] && [ "$KIND" = secondmate ] && [ "$TEARDOWN_WINDOWLESS" 
   ( unset FM_ROOT_OVERRIDE; FM_HOME="$HOME_PATH" FM_ROOT="$HOME_PATH" STATE="$HOME_PATH/state" \
     fm_backend_kill "$BACKEND" "$T" "" "fm-$ID" ) \
     || endpoint_close_refusal "$ID" "$BACKEND" "$T" 1 || exit 1
-elif [ "$BACKEND" != orca ] && [ "$BACKEND" != t3code ] && [ "$BACKEND" != herdr ] &&
+elif [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 0 ] && [ "$BACKEND" != orca ] &&
+     [ "$BACKEND" != t3code ] && [ "$BACKEND" != herdr ] &&
      [ "$TEARDOWN_WINDOWLESS" != 1 ] && [ "$HC_KEEP_CLOSED" = 0 ]; then
   # Undo Firstmate's own opt-in Rex attention mark, progress, and tint first
   # (bin/fm-rex-marks.sh), so a pane the close cannot reach is not left showing
@@ -4256,8 +4343,11 @@ remove_grok_turnend_auth "$STATE" "$ID" || exit 1
 remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/) recorded by spawn.
-# Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
-[ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
+# On records-only retirement, leave the recorded scratch path alone too:
+# the stale record does not establish filesystem ownership.
+if [ "$TEARDOWN_SLOT_RECORDS_ONLY" = 0 ] && [ -n "$TASK_TMP" ]; then
+  rm -rf "$TASK_TMP"
+fi
 # Retire only this Firstmate home's launch namespace. Its never-reused per-spawn
 # files leave the equal task-id namespace of every other home untouched.
 teardown_launch_home_token() {
