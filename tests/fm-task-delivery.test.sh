@@ -1031,6 +1031,9 @@ EOF
   assert_grep "The Definition of done's rule that \`--intent\` must be self-sufficient still governs" \
     "$home/data/$id/launch-brief.md" \
     "migrated launch contract's overlay dropped the self-sufficiency pointer"
+  assert_grep "Start the run with \`--no-publish-intent\`" \
+    "$home/data/$id/launch-brief.md" \
+    "migrated launch contract's overlay must keep the handover intent out of the public PR description"
 
   id=delivery-legacy-unmarked-no-mistakes
   mkdir -p "$home/data/$id"
