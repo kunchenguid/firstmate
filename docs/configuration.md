@@ -471,7 +471,7 @@ Create the empty, home-local `config/codex-stop-park` file to let a Codex primar
 The feature is off when the file is absent, and every Codex session then keeps the bounded foreground checkpoint protocol.
 The park requires a native interactive Codex session with a readable native transcript registered through the project SessionStart hook and holding this home's session lock.
 A session resumed in a new Codex process, such as after a per-client stdio app-server restart or upgrade, re-registers through that hook and parks again once the session start it is asked to run takes the lock.
-A session hosted by Codex's shared app-server daemon (`--managed-daemon` or a non-stdio `--listen`) never takes the lock, so it stays on the foreground checkpoint; start the primary in its own process with `codex --no-daemon`.
+A session hosted by Codex's shared app-server daemon (`--managed-daemon` or a non-stdio `--listen`) never takes the lock, so it stays on the foreground checkpoint; start the primary in its own process with `codex --no-daemon`, which `fm-spawn` already passes to a Codex secondmate whenever the installed `codex` advertises it.
 The running Codex executable must report a canonical `codex-cli major.minor.patch` release at or above `0.163.0`, without leading zeroes, prerelease suffixes, or build metadata.
 A version below the minimum, malformed output, or a failed version probe leaves the session on the foreground checkpoint.
 The park bounds the native queue submission, then uses a separate deadline to find the exact tagged message as new user input in the registered thread transcript.
