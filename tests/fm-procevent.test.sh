@@ -3243,12 +3243,17 @@ HOST_ART="$TMP_ROOT/board, '评审'.html"
 printf '<h1>session routing</h1>\n' > "$HOST_ART"
 HOST_SEEN="$TMP_ROOT/session-route-seen"
 HOST_BIN=$(fm_fakebin "$TMP_ROOT/session-route-bin")
-cat > "$HOST_BIN/lavish-axi" <<'SH'
-#!/usr/bin/env bash
-[ "${1-}" = poll ] || exit 2
+printf '%s\n' '#!/usr/bin/env bash' > "$HOST_BIN/lavish-axi"
+declare -f lavish_session >> "$HOST_BIN/lavish-axi"
+cat >> "$HOST_BIN/lavish-axi" <<'SH'
 printf '%s:%s\n' "${LAVISH_AXI_HOST-unset}" "${LAVISH_AXI_PORT-unset}" >> "$HOST_SEEN"
+[ "${1-}" = poll ] || exit 2
 if [ -n "${HOST_RETRY-}" ] && [ "$(wc -l < "$HOST_SEEN" | tr -d ' ')" = 1 ]; then
-  rm -f "$HOST_CONFIG_FILE"
+  if [ "$HOST_RETRY" = public ]; then
+    lavish_session "$2" "https://lavish.example.test/session/0123456789abcdef" || exit 1
+  else
+    rm -f "$HOST_CONFIG_FILE"
+  fi
   printf 'error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\n'
 else
   printf 'session:\n  status: ended\n  ended_by: user\n'
@@ -3257,7 +3262,8 @@ SH
 chmod +x "$HOST_BIN/lavish-axi"
 # Re-reading the session makes its saved endpoint authoritative without a
 # Firstmate route record, even when the same artifact is subsequently reopened.
-for endpoint in '127.0.0.1:14387' 'board.example:24387' '[::1]:34387'; do
+for endpoint in '127.0.0.1:14387' '127.0.0.2:14387' '127.255.255.255:14387' 'localhost:24387' \
+  '[::1]:34387' '[0:0:0:0:0:0:0:1]:34387' '[::0.0.0.1]:34387'; do
   lavish_session "$HOST_ART" "http://$endpoint/session/0123456789abcdef"
   : > "$HOST_SEEN"
   PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" LAVISH_AXI_HOST=wrong.example \
@@ -3268,6 +3274,27 @@ for endpoint in '127.0.0.1:14387' 'board.example:24387' '[::1]:34387'; do
     || fail "poll did not derive the endpoint from the Unicode-path board session"
 done
 pass "poll derives host and port from the artifact session, not ambient or configured routing"
+
+# Reverse proxies publish a browser link, including sometimes an explicit
+# external port. Neither part of that origin should route a local poll.
+while IFS="|" read -r origin port expected; do
+  lavish_session "$HOST_ART" "$origin/session/356eea6ff1c086b7"
+  : > "$HOST_SEEN"
+  PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" LAVISH_AXI_HOST=wrong.example \
+    LAVISH_AXI_PORT="$port" FM_HOME="$HOST_HOME" \
+    "$ROOT/bin/fm-procevent-lavish.sh" poll "$HOST_ART" >/dev/null \
+    || fail "poll rejected the public session URL for $origin"
+  [ "$(cat "$HOST_SEEN")" = "127.0.0.1:$expected" ] \
+    || fail "poll used the wrong local server for $origin"
+done <<'EOF'
+https://lavish.example.test|7777|7777
+http://board.example:24387|7777|7777
+http://127.0.0.2.example:24387|7777|7777
+http://128.0.0.1:24387|7777|7777
+http://[::2]:24387|7777|7777
+https://lavish.example.test:8443||4387
+EOF
+pass "public Lavish links route to the configured or default loopback port"
 
 lavish_session "$HOST_ART"
 : > "$HOST_SEEN"
@@ -3280,30 +3307,49 @@ cmp -s "$HOST_HOME/expected" "$HOST_SEEN" \
   || fail "a retry switched away from the session server after config removal"
 pass "quiet retries use the board session regardless of configuration changes"
 
+lavish_session "$HOST_ART" "http://localhost:14387/session/0123456789abcdef"
+: > "$HOST_SEEN"
+PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" HOST_RETRY=public \
+  LAVISH_AXI_PORT=44387 FM_LAVISH_POLL_RETRY_DELAY=1 FM_HOME="$HOST_HOME" \
+  "$ROOT/bin/fm-procevent-lavish.sh" poll "$HOST_ART" >/dev/null \
+  || fail "poll failed after the session switched to a public link"
+printf '%s\n' 'localhost:14387' '127.0.0.1:44387' > "$HOST_HOME/expected"
+cmp -s "$HOST_HOME/expected" "$HOST_SEEN" \
+  || fail "retry did not restore the configured loopback endpoint after a direct poll"
+pass "a retry uses the original configured port when a direct session becomes public"
+
 # Route lookup is read-only and precedes reply consumption. Bad or absent
 # session evidence never falls back to an unrelated daemon or loses the reply.
 BAD_STORE="$TMP_ROOT/bad-lavish-state"
 mkdir -p "$BAD_STORE"
-for shape in missing malformed no-session invalid-url; do
+while IFS='|' read -r shape route_port refusal; do
   rm -f "$BAD_STORE/state.json"
   case "$shape" in
     malformed) printf '{private_fixture_text' > "$BAD_STORE/state.json" ;;
     no-session) printf '{"sessions":{}}\n' > "$BAD_STORE/state.json" ;;
+    invalid-port) LAVISH_AXI_STATE_DIR="$BAD_STORE" lavish_session "$HOST_ART" 'https://lavish.example.test/session/356eea6ff1c086b7' ;;
     invalid-url) LAVISH_AXI_STATE_DIR="$BAD_STORE" lavish_session "$HOST_ART" 'not-a-url' ;;
   esac
   printf 'reply to preserve\n' > "$HOST_HOME/reply"
   : > "$HOST_SEEN"
   bad_status=0
   bad_out=$(PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" LAVISH_AXI_HOST=wrong.example \
-    LAVISH_AXI_STATE_DIR="$BAD_STORE" FM_HOME="$HOST_HOME" \
+    LAVISH_AXI_STATE_DIR="$BAD_STORE" LAVISH_AXI_PORT="$route_port" FM_HOME="$HOST_HOME" \
     "$ROOT/bin/fm-procevent-lavish.sh" poll "$HOST_ART" \
     --agent-reply-file "$HOST_HOME/reply" 2>&1) || bad_status=$?
   [ "$bad_status" -ne 0 ] || fail "$shape session evidence was accepted"
+  assert_contains "$bad_out" "$refusal" "$shape must fail during route lookup"
   [ ! -s "$HOST_SEEN" ] || fail "$shape session evidence reached the CLI"
   [ "$(cat "$HOST_HOME/reply")" = 'reply to preserve' ] \
     || fail "$shape session evidence consumed the staged reply"
   assert_not_contains "$bad_out" private_fixture_text "JSON errors must not print session content"
-done
+done <<'EOF'
+missing|7777|cannot read Lavish session store
+malformed|7777|invalid Lavish session store
+no-session|7777|board must have one saved Lavish session
+invalid-url|7777|invalid saved Lavish session URL
+invalid-port|65536|invalid local Lavish port
+EOF
 pass "missing or unreadable session routing preserves replies and never guesses another server"
 
 # The adapter, not the runner, decides which results end a Lavish source. A

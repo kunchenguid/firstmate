@@ -95,9 +95,9 @@
 # means the session remains open and is handled as a silent reconnect wait.
 # Before each poll attempt, resolve the artifact's saved URL from Lavish's own
 # session store (LAVISH_AXI_STATE_DIR/state.json, default ~/.lavish-axi/state.json)
-# and use its host and port. Opening the board writes that URL; polling does not.
-# This is a routing lookup before the blocking call, not presence polling or a
-# second route record. Ambient/configured addresses must not retarget a reply.
+# and use a direct loopback endpoint when available. Public browser links
+# route to loopback on the configured local port (default 4387).
+# Never send a reply to a non-local host from the saved link.
 # An unreadable or missing session stops before the staged reply is consumed.
 #
 # `answers` is this adapter's half of the generic keyed-answer contract in
@@ -171,6 +171,7 @@ apply_session_host() {  # <artifact>
   endpoint=$(perl -MJSON::PP -MCwd=realpath -MEncode=decode,FB_CROAK -e '
     use strict;
     use warnings;
+    use Socket qw(AF_INET AF_INET6 inet_pton IN6ADDR_LOOPBACK);
     my ($path, $artifact) = @ARGV;
     my $real = realpath($artifact) // die "cannot resolve board artifact\n";
     $real = decode("UTF-8", $real, FB_CROAK);
@@ -186,12 +187,25 @@ apply_session_host() {  # <artifact>
     } values %{$state->{sessions}};
     @sessions == 1 or die "board must have one saved Lavish session\n";
     my $url = $sessions[0]->{url} // "";
-    $url =~ m{\Ahttp://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+):([0-9]+)/session/[0-9a-f]{16}(?:\?[^\s#]*)?\z}
+    $url =~ m{\A(https?)://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(?::([0-9]+))?/session/[0-9a-f]{16}(?:\?[^\s#]*)?\z}
       or die "invalid saved Lavish session URL\n";
-    my ($host, $port) = ($1, $2);
-    $host =~ s/^\[|\]$//g;
-    $host ne "0.0.0.0" && $host ne "::" && $port >= 1 && $port <= 65535
+    my ($scheme, $host, $port) = ($1, lc $2, $3);
+    my $ipv6 = $host =~ s/^\[(.+)\]$/$1/;
+    my $address = inet_pton($ipv6 ? AF_INET6 : AF_INET, $host) // "";
+    my $loopback = $ipv6 ? $address eq IN6ADDR_LOOPBACK
+                         : $host eq "localhost" || substr($address, 0, 1) eq "\x7f";
+    (!$ipv6 || length $address) && $host ne "0.0.0.0" && $host ne "::" &&
+      (!defined($port) || ($port >= 1 && $port <= 65535))
       or die "invalid saved Lavish server address\n";
+
+    # A reverse proxy publishes a browser origin unrelated to the local bind.
+    if ($scheme ne "http" || !defined($port) || !$loopback) {
+      $host = "127.0.0.1";
+      $port = $ENV{LAVISH_AXI_PORT} // "";
+      $port = 4387 if $port eq "";
+      $port =~ /\A[0-9]+\z/ && $port >= 1 && $port <= 65535
+        or die "invalid local Lavish port\n";
+    }
     print "$host\n$port\n";
   ' "${LAVISH_AXI_STATE_DIR:-$HOME/.lavish-axi}/state.json" "$1") \
     || die "cannot resolve the board server from its Lavish session: $1"
@@ -431,7 +445,7 @@ poll_iteration_floor_wait() {
 
 cmd_poll() {
   local artifact=${1-} delay attempt=0 response cleanup_command rc filter_rc iteration_started
-  local pipeline_status reply_file=''
+  local pipeline_status reply_file='' local_port=${LAVISH_AXI_PORT-}
   local reply_text='' reply_pending=0
   [ -n "$artifact" ] || usage
   if [ "$#" -eq 3 ] && [ "${2-}" = --agent-reply-file ]; then
@@ -458,6 +472,9 @@ cmd_poll() {
     iteration_started=$(poll_iteration_started) || die "cannot start the poll rate governor"
     [ -f "$artifact" ] && [ ! -L "$artifact" ] && [ -r "$artifact" ] \
       || die "artifact is no longer a readable file: $artifact"
+    # A previous attempt may have exported a different direct session port.
+    LAVISH_AXI_PORT=$local_port
+    export LAVISH_AXI_PORT
     apply_session_host "$artifact"
     # Newer Lavish builds expose a one-shot reply command whose success is the
     # server's acceptance receipt. Consume the staged file only after that
