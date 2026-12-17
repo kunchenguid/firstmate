@@ -444,6 +444,46 @@ write_process() {  # <dir> <block-id> <json>
   printf '%s\n' "$3" >"$1/fake/process/${2#block:}.json"
 }
 
+# A Pi worker parked on the Codex usage-limit banner with a stale `working`
+# record: only the version-pinned banner proof can read its composer empty, and
+# this host's `pi --version` may vouch for it only when the Rex server is here.
+test_composer_pi_banner_needs_a_server_on_this_host() {
+  local dir out sid bid t u
+  dir=$(new_case composer-pi-banner)
+  out=$(rex_env "$dir" 'fm_backend_rex_create_task fm-alpha /tmp')
+  read -r sid _ bid <<<"$out"
+  t="${sid#session:}:${bid#block:}"; u=${bid#block:}
+  mkdir -p "$dir/pi-bin"
+  printf '#!/bin/sh\nprintf "0.85.1\\n"\n' >"$dir/pi-bin/pi"; chmod +x "$dir/pi-bin/pi"
+  write_process "$dir" "$bid" "{\"foreground\":{\"pid\":$DEAD_PID,\"name\":\"pi\"},\"ancestors\":[],\"last_exit\":null}"
+  printf '{"records":[{"state":"working","owner":{"pid":%s}}]}\n' "$DEAD_PID" >"$dir/fake/status/$u.json"
+  printf ' Error: Codex error: The usage limit has been reached\r\n\r\n────────────────────────\r\n\r\n────────────────────────\r\n/path\r\n0.0%%\n' \
+    >"$dir/fake/capture/$u.vt"
+  banner_state() {  # [VAR=value...]
+    rex_env "$dir" "PATH=$dir/pi-bin:$PATH" FM_COMPOSER_PI_EXECUTABLE=pi "$@" "fm_backend_composer_state rex '$t'"
+  }
+
+  : >"$dir/fake/log"
+  assert_equals empty "$(banner_state)" "a unix:// server is on this host, so the local pinned Pi proves the banner"
+
+  printf 'tcp://other-host:7777' >"$dir/fake/endpoint"
+  assert_equals unknown "$(banner_state)" "a pane on another host must not be vouched for by this host's Pi"
+  assert_equals unknown "$(banner_state FM_COMPOSER_PI_HOST_VERSION=0.85.1)" \
+    "an inherited host version was not read from this pane's host"
+  assert_grep 'rex --autostart=false whoami' "$dir/fake/log" "the locality read must never start a server"
+  rm -f "$dir/fake/endpoint"
+
+  : >"$dir/fake/whoami-fail"
+  assert_equals unknown "$(banner_state)" "an unreadable endpoint does not prove the server is on this host"
+  rm -f "$dir/fake/whoami-fail"
+
+  assert_equals unknown "$(banner_state FM_COMPOSER_PI_REMOTE_TARGET=1)" \
+    "a caller's remote declaration survives a local server"
+  assert_equals empty "$(banner_state FM_COMPOSER_PI_REMOTE_TARGET=1 FM_COMPOSER_PI_HOST_VERSION=0.85.1)" \
+    "a caller that read the pane host's pinned version is accepted"
+  pass "fm_backend_composer_state rex: the Pi banner proof binds to this host's Pi only for a unix:// server"
+}
+
 test_agent_state_from_process_view() {
   local dir out sid bid t
   dir=$(new_case agent-state)
@@ -1199,6 +1239,7 @@ test_reclaim_replaces_a_husk_and_refuses_a_live_one
 test_reclaim_fallback_placement_replaces_a_husk
 test_capture_and_derived_viewport
 test_composer_reads_the_cursor_row
+test_composer_pi_banner_needs_a_server_on_this_host
 test_agent_state_from_process_view
 test_agent_state_sees_a_harness_below_a_shell_foreground
 test_native_busy_trusts_live_owner_only
