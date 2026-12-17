@@ -4809,6 +4809,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
       fi &&
       if [ "$KIND" = scout ] && [ -n "$SANDBOX_PROFILE" ]; then
+        # shellcheck disable=SC2016  # backticks are literal Markdown, not command substitution
         printf '\n# Sandboxed completion\nThis worker runs in a sandbox with no writable state/ record, so skip `fm-captain-hold.sh complete` in Definition of done. Pass the shared completion gate, write the report, append `done` to the status file and stop. Firstmate runs the completion check from the host before teardown.\n'
       fi
   } >"$BRIEF_TMP" || {
