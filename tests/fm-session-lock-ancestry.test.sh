@@ -1965,6 +1965,8 @@ test_codex_shared_server_is_not_a_session() {
     check_codex_argv_class normal "$exe" exec explain app-server --managed-daemon
     check_codex_argv_class normal "$exe" --no-daemon $'charter line\nmentions app-server\tand --managed-daemon'
     check_codex_argv_class normal "$exe" -i shot.png 'prompt mentions app-server'
+    check_codex_argv_class normal "$exe" --yolo --no-daemon 'fix the app-server lock'
+    check_codex_argv_class normal "$exe" -- app-server --listen unix:// --managed-daemon
     check_codex_argv_class normal "$exe" --image shot.png other.png app-server
     check_codex_argv_class shared "$exe" -i shot.png --strict-config app-server --listen unix://
     check_codex_argv_class shared "$exe" --image=shot.png app-server --managed-daemon

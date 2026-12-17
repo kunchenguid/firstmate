@@ -104,7 +104,8 @@ _fm_codex_argv_class() {  # <argv0> <arg>...
           continue ;;
         --no-daemon|--strict-config|--cloud|--oss|--approve-for-me|\
         --dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|\
-        --worktree|--search|--no-alt-screen) continue ;;
+        --worktree|--search|--no-alt-screen|--yolo) continue ;;
+        --) printf 'normal\n'; return 0 ;;
         -*) return 2 ;;
         *) printf 'normal\n'; return 0 ;;
       esac
