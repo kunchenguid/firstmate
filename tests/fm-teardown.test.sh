@@ -5538,6 +5538,31 @@ test_another_branchs_parked_run_is_never_touched() {
   pass "a parked run on another branch is never aborted by this task's teardown (ownership is precise)"
 }
 
+# A `checks_passed` or `handed_off` run is finished: leftover gate text never
+# makes it abortable.
+test_own_checks_passed_run_is_left_alone() {
+  assert_own_finished_run_is_left_alone checks_passed
+  assert_own_finished_run_is_left_alone handed_off
+}
+
+assert_own_finished_run_is_left_alone() {  # <status-word>
+  local status=$1 case_dir rc head
+  case_dir=$(make_case "$status-run-left-alone")
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  rc=0
+  FM_FAKE_AXI_STATUS="$(parked_axi_status_toon fm/task-x1 "$head" | sed "s/status: awaiting_approval/status: $status/")" \
+  FM_FAKE_NM_ABORT_LOG="$case_dir/nm-abort.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "$status-run-left-alone: teardown should still succeed"
+  assert_absent "$case_dir/nm-abort.log" \
+    "$status-run-left-alone: teardown aborted a finished run"
+  pass "a task-owned $status run is never aborted"
+}
+
 test_own_autonomous_run_is_left_alone() {
   local case_dir rc head
   case_dir=$(make_case autonomous-run-left-alone)
@@ -6906,6 +6931,7 @@ test_mismatched_run_after_abort_refuses_unconfirmed
 test_empty_status_after_abort_refuses_unconfirmed
 test_not_found_status_after_abort_confirms_completion
 test_another_branchs_parked_run_is_never_touched
+test_own_checks_passed_run_is_left_alone
 test_own_autonomous_run_is_left_alone
 test_leaked_worktree_process_is_reaped
 test_leaked_tasktmp_process_is_reaped
