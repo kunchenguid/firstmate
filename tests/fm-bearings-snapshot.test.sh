@@ -1081,6 +1081,50 @@ test_default_is_bounded_and_local_only() {
   pass "default output is bounded, local-only, and marks omitted surfaces"
 }
 
+# Oracle: a Herdr-backed Codex worker whose canonical state is unknown shows Herdr's native
+# working/done status in Bearings; any known canonical state (here a review-park pause) wins.
+test_codex_herdr_native_activity_in_bearings() {
+  local home fakebin out
+  home=$(make_home codex-herdr-native)
+  fakebin=$(make_fakebin "$home")
+  cat > "$fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  status) [ "${2:-}" = --json ] && printf '{"client":{"version":"0.7.1","protocol":14},"server":{"running":true}}\n' ;;
+  pane)
+    if [ "${2:-}" = process-info ]; then
+      pane=""; args=("$@"); for ((i=0; i<${#args[@]}; i++)); do [ "${args[$i]}" = --pane ] && pane=${args[$((i+1))]:-}; done
+      printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":%s,"foreground_process_group_id":%s,"foreground_processes":[{"pid":%s,"name":"codex","argv0":"codex","argv":["codex"]}]}}}\n' "$pane" "$FM_FAKE_SHELL_PID" "$FM_FAKE_SHELL_PID" "$FM_FAKE_SHELL_PID"
+    else
+      printf '{"result":{"pane":{"pane_id":"%s"}}}\n' "${3:-}"
+    fi ;;
+  agent)
+    [ "${2:-}" = get ] && printf '{"result":{"agent":{"agent":"codex","agent_session":{"source":"herdr:codex"},"agent_status":"%s"}}}\n' "$FM_FAKE_STATUS" ;;
+esac
+exit 0
+SH
+  chmod +x "$fakebin/herdr"
+  cat > "$home/data/backlog.md" <<EOF
+## In flight
+- [ ] cx - Codex worker (repo: firstmate) (kind: scout) (since 2026-07-11)
+EOF
+  fm_write_meta "$home/state/cx.meta" "window=default:w1:p2" "worktree=$home/projects" "kind=scout" \
+    "backend=herdr" "harness=codex"
+  printf 'working: started\n' > "$home/state/cx.status"
+  out=$(FM_FAKE_STATUS=working FM_FAKE_SHELL_PID=$$ run "$home" "$fakebin" --json)
+  printf '%s' "$out" | jq -e '.in_flight | any(.id == "cx" and .state == "working" and (.doing | contains("working")))' >/dev/null \
+    || fail "native working must reach the Bearings row: $out"
+  out=$(FM_FAKE_STATUS="done" FM_FAKE_SHELL_PID=$$ run "$home" "$fakebin" --json)
+  printf '%s' "$out" | jq -e '.in_flight | any(.id == "cx" and .state == "idle" and (.doing | contains("done")))' >/dev/null \
+    || fail "native done must reach the Bearings row: $out"
+  printf 'pr=https://github.com/o/r/pull/1\nhead=abcdef0123456789\nparked_at=1700000000\n' > "$home/state/cx.review-park"
+  out=$(FM_FAKE_STATUS=working FM_FAKE_SHELL_PID=$$ run "$home" "$fakebin" --json)
+  printf '%s' "$out" | jq -e '.in_flight | any(.id == "cx" and .state == "paused" and (.doing | contains("Herdr") | not))' >/dev/null \
+    || fail "a known canonical state must win over native working: $out"
+  pass "bearings shows native Codex activity only over an unknown canonical state"
+}
+
 test_toon_json_parity() {
   local home fakebin toon json keys k
   home=$(make_home parity); write_fixture "$home"
@@ -3564,6 +3608,7 @@ fm_test_run \
   test_mixed_secondmate_roles_partial_state_and_captain_readiness \
   test_main_captain_readiness_matches_secondmate_projection \
   test_completed_scout_report_not_pending \
+  test_codex_herdr_native_activity_in_bearings \
   test_open_decision_surfaces_end_to_end \
   test_report_pointers_surface \
   test_queued_item_prose_never_hides_it \
