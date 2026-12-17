@@ -143,14 +143,16 @@
 #          in a detached bounded worker and publishes the result. This file stays
 #          the single owner of every sweep, and the split changes only WHEN each
 #          runs, never WHETHER. During the network phase, project clone refresh
-#          overlaps the independent secondmate work. Per-secondmate remote
-#          liveness workers run concurrently and finish before per-secondmate
-#          remote convergence workers run concurrently, because convergence
-#          consumes respawned ids. Worker output is captured separately and
-#          replayed in spawn order; failure to create that private capture
-#          directory selects the sequential fallback. Remote tracked-file sync
-#          and inheritance share a per-mate FM_SECONDMATE_CONVERGENCE_TIMEOUT
-#          budget (secondmate_sync_remote_one owns it).
+#          overlaps the independent secondmate work. Per-secondmate liveness
+#          probes run concurrently; the relaunches they find due then run one
+#          at a time (secondmate_liveness_sweep owns why), and all of it
+#          finishes before per-secondmate remote convergence workers run
+#          concurrently, because convergence consumes respawned ids. Worker
+#          output is captured separately and replayed in spawn order; failure
+#          to create that private capture directory selects the sequential
+#          fallback. Remote tracked-file sync and inheritance share a per-mate
+#          FM_SECONDMATE_CONVERGENCE_TIMEOUT budget (secondmate_sync_remote_one
+#          owns it).
 #          A relaunch that the liveness sweep performs during an `only` run is
 #          always reported, because a digest composed before that run already
 #          printed the superseded endpoint record.
@@ -300,6 +302,10 @@ bootstrap_parallel_finish() {
     [ -f "$f" ] || continue
     SECONDMATE_RESPAWNED_IDS="$SECONDMATE_RESPAWNED_IDS $(tr -d '\n' < "$f")"
   done
+  for f in "$BOOTSTRAP_PAR_DIR"/relaunch.*; do
+    [ -f "$f" ] || continue
+    SECONDMATE_RELAUNCH_IDS="$SECONDMATE_RELAUNCH_IDS $(tr -d '\n' < "$f")"
+  done
   rm -rf "$BOOTSTRAP_PAR_DIR"
   unset FM_BOOTSTRAP_PARALLEL_DIR BOOTSTRAP_PAR_DIR BOOTSTRAP_PAR_N
 }
@@ -308,6 +314,12 @@ secondmate_note_respawned() {  # <id>
   SECONDMATE_RESPAWNED_IDS="$SECONDMATE_RESPAWNED_IDS $1"
   [ -n "${FM_BOOTSTRAP_PARALLEL_DIR:-}" ] || return 0
   printf '%s\n' "$1" > "$FM_BOOTSTRAP_PARALLEL_DIR/respawned.$1"
+}
+
+secondmate_note_relaunch_due() {  # <id>
+  SECONDMATE_RELAUNCH_IDS="$SECONDMATE_RELAUNCH_IDS $1"
+  [ -n "${FM_BOOTSTRAP_PARALLEL_DIR:-}" ] || return 0
+  printf '%s\n' "$1" > "$FM_BOOTSTRAP_PARALLEL_DIR/relaunch.$1"
 }
 
 fleet_sync_origin_backed_project_count() {
@@ -777,44 +789,93 @@ secondmate_liveness_sweep() {
   # Secondmate homes never contain kind=secondmate meta, so this is naturally a
   # primary-only no-op there. The probe/relaunch mechanics live in
   # bin/fm-secondmate-liveness-lib.sh; this sweep keeps the reporting.
+  #
+  # Two passes. Probes run concurrently, because a remote probe is network
+  # bound. Relaunches then run one at a time, in a stable order: every fresh
+  # spawn owns the home's task-set lock, and a host recovering several dead
+  # mates at once has no memory to spare for parallel launches. Each relaunch
+  # attempt - re-probe, close, resume, lock wait, and spawn - shares one
+  # fm_secondmate_liveness_relaunch_bound deadline, which
+  # bin/fm-startup-network.sh budgets once per registered mate, so a hung close
+  # cannot starve the mates after it.
   [ -d "$STATE" ] || return 0
-  local meta id remote_host label __fm_timing_stamp parallel=0
+  local meta id parallel=0 bound rc
   SECONDMATE_RESPAWNED_IDS=""
+  SECONDMATE_RELAUNCH_IDS=""
   if bootstrap_parallel_begin; then
     parallel=1
   fi
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
     grep -q '^kind=secondmate$' "$meta" 2>/dev/null || continue
-    # Identity for the timing record is read here, in the loop, so the per-meta
-    # body below keeps its single-exit-per-outcome shape.
     id=$(basename "$meta" .meta)
-    remote_host=$(fm_meta_get "$meta" remote_host)
-    label=$id
-    [ -z "$remote_host" ] || label="$id@$remote_host"
     if [ "$parallel" -eq 1 ]; then
-      bootstrap_parallel_spawn secondmate_liveness_one_timed "$meta" "$id" "$label"
+      bootstrap_parallel_spawn secondmate_liveness_timed probe "$meta" "$id"
     else
-      secondmate_liveness_one_timed "$meta" "$id" "$label"
+      secondmate_liveness_timed probe "$meta" "$id"
     fi
   done
   [ "$parallel" -eq 0 ] || bootstrap_parallel_finish
+  [ -n "$SECONDMATE_RELAUNCH_IDS" ] || return 0
+  bound=$(fm_secondmate_liveness_relaunch_bound)
+  # The bash mechanism is the one fm-timeout-lib runner that can bound a shell
+  # function; its child reports respawned ids through the parallel directory.
+  if ! bootstrap_parallel_begin; then
+    for id in $SECONDMATE_RELAUNCH_IDS; do
+      secondmate_liveness_timed relaunch "$STATE/$id.meta" "$id"
+    done
+    return 0
+  fi
+  # Each relaunch runs in its own process group, so a stage bound that
+  # terminates bootstrap would not reach it; stop it here, before the caller
+  # releases the startup lease, or it could spawn under the next owner.
+  trap secondmate_relaunch_cancel TERM INT HUP
+  for id in $SECONDMATE_RELAUNCH_IDS; do
+    rc=0
+    fm_run_bash_timeout "$bound" secondmate_liveness_timed relaunch "$STATE/$id.meta" "$id" || rc=$?
+    ! fm_timed_out "$rc" \
+      || echo "SECONDMATE_LIVENESS: secondmate $id: relaunch stopped at its ${bound}s bound"
+  done
+  trap - TERM INT HUP
+  bootstrap_parallel_finish
   return 0
 }
 
-secondmate_liveness_one_timed() {  # <meta> <id> <label>
-  local meta=$1 id=$2 label=$3 __fm_timing_stamp
+# Kills the running relaunch and its watchdog (each its own process group) and
+# waits for them, then ends bootstrap as the signal would have.
+secondmate_relaunch_cancel() {
+  local pid
+  for pid in $(jobs -p); do kill -TERM -- "-$pid" 2>/dev/null || true; done
+  sleep 0.2
+  for pid in $(jobs -p); do kill -KILL -- "-$pid" 2>/dev/null || true; done
+  wait
+  exit 143
+}
+
+secondmate_liveness_timed() {  # <probe|relaunch> <meta> <id>
+  local pass=$1 meta=$2 id=$3 label remote_host __fm_timing_stamp
+  # Identity for the timing record is read here so each pass keeps its
+  # single-exit-per-outcome shape.
+  remote_host=$(fm_meta_get "$meta" remote_host)
+  label=$id
+  [ -z "$remote_host" ] || label="$id@$remote_host"
   __fm_timing_stamp=$(fm_timing_now_ms)
-  secondmate_liveness_one "$meta" "$id"
-  fm_timing_record secondmate liveness "$__fm_timing_stamp" "$label"
+  if [ "$pass" = probe ]; then
+    secondmate_liveness_one "$meta" "$id"
+    fm_timing_record secondmate liveness "$__fm_timing_stamp" "$label"
+  else
+    secondmate_relaunch_one "$meta" "$id"
+    fm_timing_record secondmate relaunch "$__fm_timing_stamp" "$label"
+  fi
 }
 
 # One secondmate's liveness check. Split out of the sweep so each is individually
 # timed; every `return` here was a `continue` in the loop and means exactly the
-# same thing - move on to the next secondmate. Respawned ids are recorded through
-# secondmate_note_respawned so a concurrent sweep can collect them after wait.
-# Probe classification, kill, and spawn live in fm-secondmate-liveness-lib.sh;
-# this function keeps this sweep's exact reporting.
+# same thing - move on to the next secondmate. A relaunchable verdict is only
+# recorded here (secondmate_note_relaunch_due); the sweep's second pass acts on
+# it. Probe classification, kill, and spawn live in
+# fm-secondmate-liveness-lib.sh; this function keeps this sweep's exact
+# reporting.
 secondmate_liveness_one() {  # <meta> <id>
   local meta=$1 id=$2
   if ! fm_secondmate_liveness_lock "$id"; then
@@ -823,27 +884,53 @@ secondmate_liveness_one() {  # <meta> <id>
   fi
   fm_secondmate_liveness_probe "$meta" "$id" full
   case "$FM_SM_LIVE_STATUS" in
-    silent)
-      ;;
+    relaunchable) secondmate_note_relaunch_due "$id" ;;
+    *) secondmate_liveness_report "$id" ;;
+  esac
+  fm_secondmate_liveness_unlock "$id"
+  return 0
+}
+
+# The second pass for one mate the first pass found relaunchable. The liveness
+# lock was released between passes, so the endpoint is re-probed under the lock
+# before anything is killed or spawned: a watcher tick may have recovered it in
+# the meantime, and acting on the stale verdict would launch a duplicate. The
+# re-probe uses poll mode because the first pass already ran full-mode remote
+# readiness repair.
+secondmate_relaunch_one() {  # <meta> <id>
+  local meta=$1 id=$2
+  if ! fm_secondmate_liveness_lock "$id"; then
+    echo "SECONDMATE_LIVENESS: secondmate $id: skipped: another liveness check is already in progress"
+    return 0
+  fi
+  fm_secondmate_liveness_probe "$meta" "$id" poll
+  if [ "$FM_SM_LIVE_STATUS" = relaunchable ]; then
+    if fm_secondmate_liveness_relaunch "$meta" "$id"; then
+      [ "$FM_SM_LIVE_RESUME" = 1 ] || secondmate_note_respawned "$id"
+      report_relaunch "$id" "$FM_SM_LIVE_CAUSE" "$FM_SM_LIVE_WHERE"
+    elif [ "$FM_SM_LIVE_STATUS" = skipped ]; then
+      echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_REASON"
+    else
+      echo "SECONDMATE_LIVENESS: secondmate $id: respawn failed after $FM_SM_LIVE_CAUSE: $(first_line "$FM_SM_LIVE_OUT")"
+    fi
+  else
+    secondmate_liveness_report "$id"
+  fi
+  fm_secondmate_liveness_unlock "$id"
+  return 0
+}
+
+# Reporting for every probe verdict other than relaunchable.
+secondmate_liveness_report() {  # <id>
+  local id=$1
+  case "$FM_SM_LIVE_STATUS" in
     alive)
       [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" != 1 ] || echo "BOOTSTRAP_INFO: $FM_SM_LIVE_LINE"
-      ;;
-    relaunchable)
-      if fm_secondmate_liveness_relaunch "$meta" "$id"; then
-        [ "$FM_SM_LIVE_RESUME" = 1 ] || secondmate_note_respawned "$id"
-        report_relaunch "$id" "$FM_SM_LIVE_CAUSE" "$FM_SM_LIVE_WHERE"
-      elif [ "$FM_SM_LIVE_STATUS" = skipped ]; then
-        echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_REASON"
-      else
-        echo "SECONDMATE_LIVENESS: secondmate $id: respawn failed after $FM_SM_LIVE_CAUSE: $(first_line "$FM_SM_LIVE_OUT")"
-      fi
       ;;
     skipped)
       echo "SECONDMATE_LIVENESS: secondmate $id: skipped: $FM_SM_LIVE_REASON"
       ;;
   esac
-  fm_secondmate_liveness_unlock "$id"
-  return 0
 }
 
 secondmate_handoff_resume() {

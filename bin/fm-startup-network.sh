@@ -78,9 +78,10 @@
 #
 # STATE, all under this home's state/ and gitignored with it:
 #   .startup-network.status   key=value record - generation, lock_pid, state,
-#                             pid, started, finished, rc, locked, phases, and
-#                             whether the report was published. The single
-#                             source of truth for what ran and how it ended.
+#                             pid, started, finished, rc, locked, phases,
+#                             budget, and whether the report was published.
+#                             The single source of truth for what ran and how
+#                             it ended.
 #   .startup-network.report   the sweep output, byte for byte as
 #                             bin/fm-bootstrap.sh produced it, plus a
 #                             NETWORK_CHECKS: line whenever the stage itself
@@ -105,9 +106,13 @@
 #   .startup-network.lock     serializes publication, harvest acknowledgement,
 #                             and the wake decision; every wait on it is bounded.
 #
-# The whole stage is bounded by FM_STARTUP_NETWORK_TIMEOUT (default 120s), one
-# aggregate deadline covering both the inactive-outcome scan and network sweeps
-# plus every lock the worker waits on before them.
+# The whole stage is bounded by one aggregate deadline covering both the
+# inactive-outcome scan and network sweeps plus every lock the worker waits on
+# before them: FM_STARTUP_NETWORK_TIMEOUT (default 120s), plus, for a locked
+# run, one fm_secondmate_liveness_relaunch_bound per registered secondmate.
+# Dead-secondmate relaunches run one at a time, so a fixed bound would cut a
+# sweep that must recover many mates off mid-spawn; the status record keeps the
+# budget each run started with.
 # Publication and delivery are bounded the same way by FM_SESSION_START_TIMEOUT.
 # A lock that a live process still holds at either deadline ends the worker with
 # a failed record naming that holder and the rerun command, never a wait that
@@ -130,6 +135,10 @@ PUBLISH_LOCK="$STATE/.startup-network.lock"
 
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# fm-secondmate-liveness-lib.sh owns the per-relaunch bound the stage budgets
+# for each registered secondmate; sourcing it has no side effects.
+# shellcheck source=bin/fm-secondmate-liveness-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-liveness-lib.sh"
 # fm-timing-lib.sh owns the per-step elapsed record this stage publishes beside
 # its report. Recording is opt-in per run: it stays inert until cmd_run points
 # FM_TIMING_LOG at a file, so nothing else that sources these scripts pays for it.
@@ -169,10 +178,29 @@ age_of() {  # <epoch> - seconds since, or empty when unreadable
   printf '%s' "$(( $(now) - then ))"
 }
 
-stage_budget() {
-  local budget=${FM_STARTUP_NETWORK_TIMEOUT:-120}
-  case "$budget" in ''|*[!0-9]*|0) budget=120 ;; esac
+stage_budget() {  # <locked>
+  local budget=${FM_STARTUP_NETWORK_TIMEOUT:-120} meta mates=0
+  case "$budget" in ''|*[!0-9]*|0*) budget=120 ;; esac
+  if [ "$1" = 1 ]; then
+    for meta in "$STATE"/*.meta; do
+      [ -f "$meta" ] || continue
+      grep -q '^kind=secondmate$' "$meta" 2>/dev/null || continue
+      mates=$((mates + 1))
+    done
+    budget=$(( budget + mates * $(fm_secondmate_liveness_relaunch_bound) ))
+  fi
   printf '%s' "$budget"
+}
+
+# The budget the current record's run started with; a record written before
+# budgets were recorded falls back to recomputing it.
+recorded_budget() {
+  local budget
+  budget=$(status_get budget)
+  case "$budget" in
+    ''|*[!0-9]*|0) stage_budget "$(status_get locked)" ;;
+    *) printf '%s' "$budget" ;;
+  esac
 }
 
 delivery_budget() {
@@ -216,7 +244,7 @@ worker_alive() {
   started=$(status_get started)
   age=$(age_of "$started")
   case "$age" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$age" -le "$(( $(stage_budget) + 30 ))" ]
+  [ "$age" -le "$(( $(recorded_budget) + 30 ))" ]
 }
 
 # The exact phase names the digest and the report use, so "what has not been
@@ -239,7 +267,7 @@ worker_covers_request() {  # <locked> <lock-pid>
 }
 
 cmd_start() {  # <locked> <harvest-pid>
-  local locked=$1 harvest_pid=$2 lock_pid generation worker_pid phases started
+  local locked=$1 harvest_pid=$2 lock_pid generation worker_pid phases started budget
   mkdir -p "$STATE" 2>/dev/null || return 1
   # Captured HERE, at the moment the caller still holds the lock, and carried to
   # the worker: re-reading the lock later would only prove that SOME session
@@ -263,6 +291,7 @@ cmd_start() {  # <locked> <harvest-pid>
 
   generation="$(now).$$.$harvest_pid"
   started=$(now)
+  budget=$(stage_budget "$locked")
   phases=probe
   [ "$locked" != 1 ] || phases=probe,sweeps
   if ! write_atomic "$STATUS_FILE" <<EOF
@@ -271,6 +300,7 @@ pid=0
 started=$started
 locked=$locked
 phases=$phases
+budget=$budget
 generation=$generation
 lock_pid=$lock_pid
 EOF
@@ -305,6 +335,7 @@ pid=$worker_pid
 started=$started
 locked=$locked
 phases=$phases
+budget=$budget
 generation=$generation
 lock_pid=$lock_pid
 EOF
@@ -435,6 +466,7 @@ finished=$(now)
 rc=$rc
 locked=$locked
 phases=$phases
+budget=$(status_get budget)
 generation=$generation
 lock_pid=$(status_get lock_pid)
 report_published=$report_published
@@ -480,10 +512,11 @@ publish_lock_held() {  # <generation> <phases> <locked> <started> <lockdir> <out
 }
 
 cmd_run() {  # <locked> <lock-pid> <generation>
-  local locked=$1 lock_pid=$2 generation=$3 phases started budget out rc sweep_locked=0 downgraded=0 internal=0 lease_held=0 timings stage_started stage_deadline
+  local locked=$1 lock_pid=$2 generation=$3 phases started budget stage_budget_secs out rc sweep_locked=0 downgraded=0 internal=0 lease_held=0 timings stage_started stage_deadline
   mkdir -p "$STATE" 2>/dev/null || return 1
   started=$(now)
-  budget=$(stage_budget)
+  budget=$(stage_budget "$locked")
+  stage_budget_secs=$budget
   # One deadline for everything before publication: the lock waits below and
   # the sweeps share it, so the worker's stage never outlives its budget.
   stage_deadline=$(( started + budget ))
@@ -540,6 +573,7 @@ pid=$$
 started=$started
 locked=$sweep_locked
 phases=$phases
+budget=$stage_budget_secs
 generation=$generation
 lock_pid=$lock_pid
 EOF
@@ -598,7 +632,7 @@ EOF
     0) publish "$generation" 'done' "$phases" "$sweep_locked" "$started" "$rc" "$out" "$timings" ;;
     124)
       printf 'NETWORK_CHECKS: hit the %ss bound before finishing, so %s may be incomplete; rerun %s/bin/fm-startup-network.sh run --locked %s\n' \
-        "$(stage_budget)" "$(phase_label "$phases")" "$FM_ROOT" "$sweep_locked" >> "$out"
+        "$stage_budget_secs" "$(phase_label "$phases")" "$FM_ROOT" "$sweep_locked" >> "$out"
       publish "$generation" timeout "$phases" "$sweep_locked" "$started" "$rc" "$out" "$timings"
       ;;
     *)
@@ -658,7 +692,7 @@ print_pending() {
   age=$(age_of "$started")
   printf 'IN PROGRESS - the deferred network checks have not finished yet.\n'
   printf 'NOT yet confirmed: %s.\n' "$(phase_label "$phases")"
-  [ -z "$age" ] || printf 'Started %ss ago, bounded at %ss.\n' "$age" "$(stage_budget)"
+  [ -z "$age" ] || printf 'Started %ss ago, bounded at %ss.\n' "$age" "$(recorded_budget)"
   # shellcheck disable=SC2016  # The backticked wake name is literal digest text.
   printf 'Only a FAILED or otherwise actionable result arrives as a `check: startup-network` wake; a clean success stays silent.\n'
   printf 'The durable result is readable on demand with %s/bin/fm-startup-network.sh report; until it finishes, treat none of it as confirmed.\n' "$FM_ROOT"

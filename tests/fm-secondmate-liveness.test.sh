@@ -319,9 +319,7 @@ case "${1:-}" in
   new-window|kill-window)
     printf '%s\n' "$*" >> "${FM_TMUX_CALL_LOG:?}"
     [ "${FM_TEST_FAIL_KILL:-0}" = 1 ] && [ "${1:-}" = kill-window ] && exit 1
-    if [ "${1:-}" = new-window ] && [ -n "${FM_TEST_NEW_WINDOW_PAUSE:-}" ]; then
-      sleep "$FM_TEST_NEW_WINDOW_PAUSE"
-    fi
+    [ "${FM_TEST_KILL_HANG:-0}" = 1 ] && [ "${1:-}" = kill-window ] && sleep 60
     if [ "${1:-}" = new-window ]; then
       name=
       previous=
@@ -329,6 +327,11 @@ case "${1:-}" in
         [ "$previous" = -n ] && name=$arg
         previous=$arg
       done
+      # Each launch's span, so a test can prove launches never overlap.
+      printf 'begin %s\n' "$name" >> "${FM_TMUX_CALL_LOG}.spans"
+      [ -z "${FM_TEST_NEW_WINDOW_PAUSE:-}" ] || sleep "$FM_TEST_NEW_WINDOW_PAUSE"
+      [ "$name" != "${FM_TEST_NEW_WINDOW_HANG:-}" ] || sleep 60
+      printf 'end %s\n' "$name" >> "${FM_TMUX_CALL_LOG}.spans"
       grep -Fqx -- "$name" "$windows" 2>/dev/null || printf '%s\n' "$name" >> "$windows"
     fi
     [ "${1:-}" = kill-window ] && : > "${FM_TMUX_CALL_LOG}.killed"
@@ -495,6 +498,114 @@ test_sweep_keeps_tmux_best_effort_kill_when_close_fails() {
   assert_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1: respawn failed after confirmed agent absence on existing endpoint" \
     "the guarded spawn still runs after a failed tmux close, as before"
   pass "sweep: a tmux secondmate whose close fails keeps the existing best-effort kill and guarded spawn"
+}
+
+test_sweep_relaunches_every_dead_mate_one_at_a_time() {
+  local w fb tmuxfb log out id spans
+  w=$(new_world sweep-sequential-relaunch)
+  for id in sm1 sm2 sm3 sm4; do
+    add_sm_home "$w" "$id" "firstmate:fm-$id"
+  done
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  # Every launch is slow, so concurrent relaunches would overlap their spans.
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" missing "$log" FM_TEST_NEW_WINDOW_PAUSE=1)
+
+  assert_not_contains "$out" 'SECONDMATE_LIVENESS: secondmate sm' \
+    "every dead mate should relaunch in one sweep: $out"
+  for id in sm1 sm2 sm3 sm4; do
+    assert_grep 'relaunched' "$w/home/state/.secondmate-relaunch-$id" \
+      "$id did not complete its relaunch"
+  done
+  spans=$(tr '\n' ' ' < "$log.spans")
+  [ "$spans" = "begin fm-sm1 end fm-sm1 begin fm-sm2 end fm-sm2 begin fm-sm3 end fm-sm3 begin fm-sm4 end fm-sm4 " ] \
+    || fail "relaunches overlapped or left registry order instead of running one at a time: $spans"
+  pass "sweep: every dead mate relaunches in one sweep, one at a time, in registry order"
+}
+
+test_sweep_bounds_a_wedged_relaunch_and_recovers_the_rest() {
+  local w fb tmuxfb log out id started elapsed
+  w=$(new_world sweep-wedged-relaunch)
+  for id in sm1 sm2 sm3; do
+    add_sm_home "$w" "$id" "firstmate:fm-$id"
+  done
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  # sm1's launch never returns; the per-relaunch bound must end it and let the
+  # rest of the sweep continue rather than spend the whole stage on one mate.
+  started=$(date +%s)
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" missing "$log" \
+    FM_TEST_NEW_WINDOW_HANG=fm-sm1 FM_SECONDMATE_LIVENESS_TIMEOUT=3)
+  elapsed=$(( $(date +%s) - started ))
+
+  assert_contains "$out" 'SECONDMATE_LIVENESS: secondmate sm1: relaunch stopped at its 3s bound' \
+    "a wedged relaunch was not bounded and reported: $out"
+  assert_grep 'attempt' "$w/home/state/.secondmate-relaunch-sm1" \
+    "the bounded relaunch did not record its attempt"
+  for id in sm2 sm3; do
+    assert_grep 'relaunched' "$w/home/state/.secondmate-relaunch-$id" \
+      "$id was not recovered after another mate's relaunch wedged"
+  done
+  [ "$elapsed" -lt 45 ] \
+    || fail "the sweep waited out the wedged launch instead of bounding it (${elapsed}s)"
+  pass "sweep: a wedged relaunch is bounded and the remaining dead mates still recover"
+}
+
+test_sweep_bounds_a_hung_close_and_recovers_the_rest() {
+  local w fb tmuxfb log out started elapsed
+  w=$(new_world sweep-hung-close)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  add_sm_home "$w" sm2 firstmate:fm-sm2
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  # sm1 reads dead, so its relaunch closes the old window first, and that close
+  # never returns; sm2 reads missing and needs only a spawn. The relaunch bound
+  # must cover the close too, or sm1 would hold the serial sweep past sm2.
+  started=$(date +%s)
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log" \
+    FM_TEST_KILL_HANG=1 FM_SECONDMATE_LIVENESS_TIMEOUT=3)
+  elapsed=$(( $(date +%s) - started ))
+
+  assert_contains "$(cat "$log")" "kill-window -t =firstmate:=fm-sm1" "the close is attempted"
+  assert_contains "$out" 'SECONDMATE_LIVENESS: secondmate sm1: relaunch stopped at its 3s bound' \
+    "a hung close was not bounded and reported: $out"
+  assert_grep 'relaunched' "$w/home/state/.secondmate-relaunch-sm2" \
+    "sm2 was not recovered after another mate's close hung"
+  [ "$elapsed" -lt 45 ] \
+    || fail "the sweep waited out the hung close instead of bounding it (${elapsed}s)"
+  pass "sweep: a hung close is held to the relaunch bound and the remaining dead mates still recover"
+}
+
+test_terminated_sweep_leaves_no_relaunch_running() {
+  local w fb tmuxfb log boot i=0
+  w=$(new_world sweep-terminated)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  # The startup stage bound terminates bootstrap while sm1's relaunch is stuck
+  # in its close. That relaunch has its own process group, so it must be
+  # stopped by bootstrap itself, not left to spawn after the lease is released.
+  PATH="$tmuxfb:$fb:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$w/home" \
+    FM_TEST_PANE_CMD=zsh FM_TMUX_CALL_LOG="$log" FM_TEST_KILL_HANG=1 \
+    FM_SECONDMATE_LIVENESS_TIMEOUT=60 "$ROOT/bin/fm-bootstrap.sh" >/dev/null 2>&1 &
+  boot=$!
+  while ! grep -q 'kill-window -t =firstmate:=fm-sm1' "$log" 2>/dev/null && [ "$i" -lt 200 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  grep -q 'kill-window' "$log" || fail "the relaunch never reached its close"
+  kill -TERM "$boot"
+  wait "$boot" 2>/dev/null || true
+
+  ! pgrep -f -- "$tmuxfb/tmux kill-window" >/dev/null \
+    || fail "the relaunch outlived the terminated bootstrap"
+  sleep 0.5
+  assert_not_contains "$(cat "$log")" "new-window" "a cancelled relaunch must never spawn"
+  pass "sweep: terminating bootstrap mid-relaunch stops the relaunch before returning"
 }
 
 test_sweep_skips_mate_whose_liveness_lock_is_held() {
@@ -1024,6 +1135,10 @@ test_sweep_respawns_on_the_recorded_backend
 test_sweep_recovers_the_durable_secondmate_account
 test_sweep_serializes_distinct_secondmate_relaunches
 test_sweep_keeps_tmux_best_effort_kill_when_close_fails
+test_sweep_relaunches_every_dead_mate_one_at_a_time
+test_sweep_bounds_a_wedged_relaunch_and_recovers_the_rest
+test_sweep_bounds_a_hung_close_and_recovers_the_rest
+test_terminated_sweep_leaves_no_relaunch_running
 test_sweep_leaves_alive_secondmate_untouched
 test_sweep_respawns_authoritatively_missing_pi_secondmate
 test_sweep_respawns_authoritatively_missing_pi_signed_secondmate

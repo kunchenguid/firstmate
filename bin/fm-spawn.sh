@@ -217,9 +217,10 @@
 #   creation through metadata publication, so concurrent same-id spawns serialize
 #   even when they select different backends. A fresh spawn first takes the
 #   per-home task-set lock and refuses rather than waits when another operation
-#   owns it. The refusal names another spawn or forced teardown when the recorded
-#   holder role is known, otherwise another operation. --relaunch is exempt
-#   because the existing task's control lock covers it.
+#   owns it. The refusal names the holder's pid, and another spawn or forced
+#   teardown when the recorded holder role is known, otherwise another
+#   operation. --relaunch is exempt because the existing task's control lock
+#   covers it.
 #   A fresh Treehouse-backed spawn also takes the project-identity lock in the local
 #   root Firstmate home's state directory before slot allocation and holds it through
 #   task metadata publication. Teardown holds that same lock while proving and
@@ -2434,15 +2435,16 @@ if [ "$RELAUNCH" -eq 0 ]; then
     exit 1
   }
   if ! fm_lock_try_acquire "$SPAWN_TASK_SET_LOCK"; then
+    task_set_holder="pid ${FM_LOCK_HELD_PID:-unknown}"
     case "$(fm_lock_role "$SPAWN_TASK_SET_LOCK" 2>/dev/null || true)" in
       task-spawn)
-        echo "error: this home's task set is locked by another spawn; refusing to create task $ID rather than racing it" >&2
+        echo "error: this home's task set is locked by another spawn ($task_set_holder); refusing to create task $ID rather than racing it" >&2
         ;;
       forced-teardown)
-        echo "error: this home's task set is locked by a forced teardown; refusing to create task $ID rather than racing it" >&2
+        echo "error: this home's task set is locked by a forced teardown ($task_set_holder); refusing to create task $ID rather than racing it" >&2
         ;;
       *)
-        echo "error: this home's task set is locked by another operation; refusing to create task $ID rather than racing it" >&2
+        echo "error: this home's task set is locked by another operation ($task_set_holder) that has not recorded its role; refusing to create task $ID rather than racing it" >&2
         ;;
     esac
     exit 1
