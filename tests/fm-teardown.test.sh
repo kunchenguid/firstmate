@@ -639,7 +639,9 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
-if [ -n "$dir" ] && [ "${args[2]:-}" = status ] && [ "${args[3]:-}" = --porcelain ]; then
+i=0
+[ "${args[0]:-}" != --no-optional-locks ] || i=1
+if [ -n "$dir" ] && [ "${args[i+2]:-}" = status ] && [ "${args[i+3]:-}" = --porcelain ]; then
   lock=$("$real" -C "$dir" rev-parse --git-path index.lock 2>/dev/null || true)
   case "$lock" in
     /*|'') ;;
@@ -3102,6 +3104,31 @@ test_stale_index_lock_cleanup_rechecks_dirty_worktree() {
   assert_absent "$lock" "stale-lock-dirty-recheck: stale lock file should have been removed"
   [ -f "$case_dir/state/task-x1.meta" ] || fail "stale-lock-dirty-recheck: teardown completed despite dirty work"
   pass "stale lock cleanup rechecks and refuses dirty worktree before return"
+}
+
+test_dirty_probe_leaves_live_worker_index_unwritten() {
+  local case_dir rc index before
+  case_dir=$(make_case dirty-probe-index)
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  # Same content with a new mtime: a status that takes the optional lock rewrites the index.
+  touch -t 200001010000 "$case_dir/wt/feature.txt"
+  printf '%s\n' "uncommitted edit" > "$case_dir/wt/unsaved.txt"
+  index=$(git_index_lock_path "$case_dir/wt")
+  index=${index%.lock}
+  before=$(cksum < "$index")
+
+  set +e
+  (unset GIT_OPTIONAL_LOCKS; run_teardown "$case_dir") > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "dirty-probe-index: teardown should refuse the dirty worktree"
+  assert_grep "uncommitted changes" "$case_dir/stderr" \
+    "dirty-probe-index: refusal did not cite uncommitted changes"
+  [ "$(cksum < "$index")" = "$before" ] \
+    || fail "dirty-probe-index: teardown's dirty probe rewrote the live worker's index"
+  pass "teardown's dirty probe leaves a live worker's index unwritten"
 }
 
 test_non_linked_index_lock_path_is_checked_from_worktree() {
@@ -6875,6 +6902,7 @@ test_stale_index_lock_cleared_and_teardown_succeeds
 test_live_index_lock_is_never_removed_and_teardown_refuses
 test_lsof_error_never_clears_index_lock
 test_stale_index_lock_cleanup_rechecks_dirty_worktree
+test_dirty_probe_leaves_live_worker_index_unwritten
 test_non_linked_index_lock_path_is_checked_from_worktree
 test_index_lock_mtime_read_failure_refuses
 test_transient_index_lock_clears_after_first_attempt_and_retry_succeeds

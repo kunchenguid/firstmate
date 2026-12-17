@@ -1888,6 +1888,14 @@ test_crewmate_scaffolds_forbid_pool_administration() {
     || fail "scout brief leading-cd rule is missing or differs from the ship brief"
   assert_grep "every sub-agent you launch" "$brief" "scout brief did not pass the leading-cd rule to sub-agents"
 
+  ship_lock_rule=$(awk '/^9\. If git fails because/,/^$/' "$home/data/brief-pool-no-mistakes/brief.md")
+  scout_lock_rule=$(awk '/^9\. If git fails because/,/^$/' "$brief")
+  [ -n "$ship_lock_rule" ] || fail "ship brief emitted no index.lock retry rule"
+  [ "$ship_lock_rule" = "$scout_lock_rule" ] \
+    || fail "scout brief index.lock retry rule is missing or differs from the ship brief"
+  assert_grep "wait a few seconds and retry the command" "$brief" "scout brief index.lock rule lost its wait-and-retry clause"
+  assert_grep "Never delete the lock file" "$brief" "scout brief index.lock rule lost its never-delete clause"
+
   # The daemon half of the rule survived the fold.
   assert_grep "no-mistakes" "$brief" "scout brief lost the shared no-mistakes daemon rule"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.

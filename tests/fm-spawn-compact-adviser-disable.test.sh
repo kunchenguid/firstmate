@@ -227,6 +227,43 @@ test_launch_exports_task_inbox() {
   pass "ship and secondmate launches export their absolute steering inbox as FM_TASK_INBOX"
 }
 
+# Every launch exports GIT_OPTIONAL_LOCKS=0 so background git reads in the
+# worker never take the index lock the worker's own commit needs. The cleared
+# allowlist environment is where an ambient forward would be lost.
+test_launch_exports_git_optional_locks() {
+  local setting kind rec id sm out status seen
+  for setting in absent enabled; do
+    for kind in ship scout secondmate; do
+      id="optlocks-$setting-$kind-a1"
+      rec=$(make_case "optlocks-$setting-$kind" codex "$id")
+      read_case "$rec"
+      [ "$setting" = absent ] || : > "$HOME_DIR/config/launch-env-allowlist"
+      case "$kind" in
+      ship) out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off) ;;
+      scout) out=$(run_case_spawn "$id" "$PROJ_DIR" --scout) ;;
+      secondmate)
+        sm="$CASE_DIR/secondmate-home"
+        mkdir -p "$sm/bin" "$sm/data"
+        printf '# Firstmate\n' > "$sm/AGENTS.md"
+        printf '%s\n' "$id" > "$sm/.fm-secondmate-home"
+        printf 'charter for %s\n' "$id" > "$sm/data/charter.md"
+        printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$sm/.gitignore"
+        git -C "$sm" init -q -b main
+        out=$(run_case_spawn "$id" "$sm" --secondmate)
+        ;;
+      esac
+      status=$?
+      expect_code 0 "$status" "$kind (allowlist=$setting) spawn should succeed: $out"
+      install_env_probe "$FAKEBIN_DIR" codex GIT_OPTIONAL_LOCKS
+      seen=$(emitted_launch_env "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
+        || fail "$kind (allowlist=$setting): the emitted launch failed to run"
+      assert_equals 0 "$seen" \
+        "a $kind agent (allowlist=$setting) must start with GIT_OPTIONAL_LOCKS=0"
+    done
+  done
+  pass "ship, scout, and secondmate launches start their agent with GIT_OPTIONAL_LOCKS=0 in both allowlist postures"
+}
+
 # A shared tmux session or pane-owning daemon may carry another home's FM_HOME
 # (or none at all), so every launch must export FM_HOME into both the pane shell
 # and the launch command: ships and scouts get the spawner's active home, which
@@ -494,6 +531,7 @@ test_ship_allowlist_enabled
 test_launch_command_carries_the_switch_without_the_pane_export
 test_secondmate_launch
 test_launch_exports_task_inbox
+test_launch_exports_git_optional_locks
 test_launch_exports_active_home
 test_relaunch_rebuilds_the_switch
 test_raw_compound_launch_command_carries_the_switch

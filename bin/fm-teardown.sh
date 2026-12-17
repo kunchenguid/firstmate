@@ -2217,7 +2217,7 @@ report_remote_refresh_failure() {
 # cannot be inspected.
 read_worktree_dirt() {
   local dirty_raw
-  if ! dirty_raw=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null); then
+  if ! dirty_raw=$(git --no-optional-locks -C "$WT" status --porcelain --untracked-files=all 2>/dev/null); then
     if worktree_safety_blocked_by_lock "uncommitted changes"; then
       return "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED"
     fi
