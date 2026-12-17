@@ -64,6 +64,30 @@ fm_omp_daemon_worker() {  # <args>
   return 1
 }
 
+# Codex app-server hosts conversations without a session-long process per one.
+# Its parent may have started it for a different conversation; never walk past
+# it or use its continued existence as proof that a session still owns a home.
+# Match the subcommand position, not prompt text, preserving paths with spaces.
+fm_codex_app_server() {  # <comm> <args> [argv0]
+  local comm=$1 args=$2 argv0=${3:-} rest
+  if [ -z "$argv0" ]; then
+    case "$args" in
+      "$comm "*) argv0=$comm ;;
+      *) argv0=${args%% *} ;;
+    esac
+  fi
+  case "${argv0##*/}" in
+    [Cc][Oo][Dd][Ee][Xx]|codex.exe) ;;
+    *) return 1 ;;
+  esac
+  case "$args" in
+    "$argv0 "*) rest=${args#"$argv0 "} ;;
+    *) return 1 ;;
+  esac
+  case "$rest" in app-server|app-server\ *) return 0 ;; esac
+  return 1
+}
+
 # The same harnesses as exact executable names. Keep in sync with
 # FM_HARNESS_RE. Used only for the stricter path evidence below, where the
 # loose regex would also match ordinary firstmate paths such as
@@ -185,6 +209,7 @@ fm_harness_process_matches() {  # <comm> <args> [argv0]
   local comm=$1 args=$2 real_argv0=${3:-} base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   fm_omp_daemon_worker "$args" && return 1
+  fm_codex_app_server "$comm" "$args" "$real_argv0" && return 1
   base=$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')
   if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
     case "$base" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
@@ -689,6 +714,7 @@ fm_harness_ancestry_pids() {
     # belongs to whichever omp launched that shared worker, not to the session
     # that asked for this command (see fm_omp_daemon_worker).
     fm_omp_daemon_worker "$FM_PROC_ARGS" && break
+    fm_codex_app_server "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" && break
     if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
       if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
         fm_agy_sandbox_session_pid "$pid"

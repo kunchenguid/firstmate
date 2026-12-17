@@ -1928,6 +1928,91 @@ SH
   pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
 }
 
+test_codex_server_subcommand_is_not_prompt_text() {
+  local exe
+  # shellcheck source=bin/fm-session-lock-lib.sh
+  . "$LIB"
+  for exe in codex /opt/bin/codex '/opt/install with spaces/codex' Codex; do
+    if fm_harness_process_matches "$exe" "$exe app-server --listen unix:// --managed-daemon"; then
+      fail "Codex app-server was accepted as a session: $exe"
+    fi
+    if fm_harness_process_matches codex "$exe app-server --listen stdio://" "$exe"; then
+      fail "Linux argv0 evidence accepted a Codex app-server: $exe"
+    fi
+    fm_harness_process_matches "$exe" "$exe exec explain app-server --managed-daemon" \
+      || fail "server text inside a Codex prompt rejected a regular session"
+  done
+  fm_harness_process_matches claude 'claude app-server' \
+    || fail "a different harness with server text was rejected"
+  pass "session-lock: Codex server subcommands are rejected without matching prompt text"
+}
+
+test_e2e_codex_daemon_reclaim_preserves_live_session() {
+  python3 - "$ROOT" "$TMP_ROOT" "$BASH" <<'PY' || fail "Codex daemon/session lock regression"
+import os
+import signal
+import subprocess
+import sys
+import time
+
+root, tmp, bash = sys.argv[1:]
+home = os.path.join(tmp, "codex server fixture")
+os.makedirs(home + "/state")
+os.symlink(bash, home + "/codex")
+with open(home + "/app-server", "w") as f:
+    f.write('''bash "$FM_LOCK" > "$FM_HOME/state/server.out" 2>&1
+printf '%s\\n' "$?" > "$FM_HOME/state/server.rc"
+while [ ! -e "$FM_HOME/stop" ]; do sleep 0.1; done
+''')
+with open(home + "/session.sh", "w") as f:
+    f.write('''"$FM_HOME/codex" app-server --listen unix:// --managed-daemon &
+server=$!
+printf '%s\\n' "$server" > "$FM_HOME/state/server.pid"
+for _ in $(seq 1 300); do
+  [ -f "$FM_HOME/state/server.rc" ] && break
+  sleep 0.1
+done
+[ -f "$FM_HOME/state/server.rc" ] || exit 20
+[ ! -e "$FM_HOME/state/.lock" ] || exit 21
+printf '%s\\n' "$server" > "$FM_HOME/state/.lock"
+bash "$FM_LOCK" > "$FM_HOME/state/session.out" 2>&1
+printf '%s\\n' "$?" > "$FM_HOME/state/session.rc"
+while [ ! -e "$FM_HOME/stop" ]; do sleep 0.1; done
+''')
+env = os.environ.copy()
+for key in ("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "FM_STATE_OVERRIDE", "FM_ROOT_OVERRIDE"):
+    env.pop(key, None)
+env.update(FM_HOME=home, FM_LOCK=root + "/bin/fm-lock.sh")
+p = subprocess.Popen([home + "/codex", home + "/session.sh", "prompt mentions app-server"],
+                     cwd=home, env=env, start_new_session=True)
+def read(name):
+    with open(home + "/state/" + name) as f:
+        return f.read().strip()
+try:
+    deadline = time.monotonic() + 40
+    while not os.path.exists(home + "/state/session.rc"):
+        if p.poll() is not None or time.monotonic() >= deadline:
+            raise SystemExit("fixture failed before recovery: rc=%s, server=%s" %
+                             (p.poll(), read("server.out")))
+        time.sleep(0.1)
+    assert read("server.rc") == "1", read("server.out")
+    assert read("session.rc") == "0", read("session.out")
+    assert read(".lock") == str(p.pid), read(".lock")
+    os.kill(int(read("server.pid")), 0)  # Recovery must not depend on server death.
+    contender = subprocess.run([home + "/codex", "-c", 'bash "$FM_LOCK"; rc=$?; exit "$rc"'],
+                               cwd=home, env=env, capture_output=True, text=True, timeout=20)
+    assert contender.returncode == 1, contender.stdout + contender.stderr
+    assert "another live firstmate session" in contender.stderr, contender.stderr
+    assert read(".lock") == str(p.pid), "contender replaced the live session"
+finally:
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait(timeout=5)
+PY
+  pass "session-lock e2e: daemon cannot acquire or bridge ancestry; recovery preserves live session exclusion"
+}
+
+test_codex_server_subcommand_is_not_prompt_text
+test_e2e_codex_daemon_reclaim_preserves_live_session
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
 test_capitalized_claude_launch_is_identified

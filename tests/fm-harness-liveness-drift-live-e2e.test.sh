@@ -48,6 +48,11 @@ LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-liveness-drift.XXXXXX")
 SESSION=drift
 
 cleanup_all() {
+  if [ -n "${CODEX_SERVER_PID:-}" ]; then
+    kill "$CODEX_SERVER_PID" 2>/dev/null || true
+    wait "$CODEX_SERVER_PID" 2>/dev/null || true
+    CODEX_SERVER_PID=
+  fi
   "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
   [ -n "${LAB:-}" ] && rm -rf "$LAB"
 }
@@ -66,6 +71,8 @@ export PATH
 . "$ROOT/bin/fm-backend.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-cursor-lib.sh"
+# shellcheck source=bin/fm-session-lock-lib.sh
+. "$ROOT/bin/fm-session-lock-lib.sh"
 fm_backend_source tmux || fail "fm_backend_source tmux failed"
 
 "$REAL_TMUX" -L "$SOCKET" new-session -d -s "$SESSION" -n control -c "$LAB/wt" \
@@ -127,6 +134,7 @@ for harness in claude codex opencode pi pi-signed grok kimi cursor muse; do
   # same flag fm-spawn passes for the same reason.
   launch_args=""
   [ "$harness" = cursor ] && launch_args="--trust"
+  [ "$harness" = codex ] && launch_args="--no-daemon"
   # shellcheck disable=SC2086  # deliberate: an empty value must add no argument
   "$REAL_TMUX" -L "$SOCKET" new-window -d -t "$SESSION:" -n "$harness" -c "$LAB/wt" -- "$bin_path" $launch_args \
     || fail "$harness ($version): could not launch a window for the liveness probe"
@@ -223,6 +231,48 @@ EOF
 
   note "$harness $version: ancestry verdicts=[$(printf '%s' "$verdicts" | tr '\n' ';')]"
   pass "harness detection: $harness $version is identified by the ancestry walk at comm strength"
+  case "$harness" in
+    claude|codex|opencode|pi|pi-signed|grok|kimi|cursor)
+      session_pid=
+      for candidate in "$pane_pid" $fg_pids; do
+        fm_harness_pid_alive "$candidate" || continue
+        # A Node launcher is not the native Codex process the server test needs.
+        [ "$harness" != codex ] || [ "${FM_PROC_COMM##*/}" = codex ] || continue
+        session_pid=$candidate
+        break
+      done
+      [ -n "$session_pid" ] || fail "SESSION LOCK DRIFT: $harness $version has no live session owner"
+      pass "session lock: $harness $version retains a live owner"
+      if [ "$harness" = codex ]; then
+        fm_proc_info "$session_pid" || fail "codex $version: native process became unreadable"
+        codex_native=${FM_PROC_ARGV0:-${FM_PROC_ARGS%% *}}
+        [ ! -x "$FM_PROC_COMM" ] || codex_native=$FM_PROC_COMM
+        [ -x "$codex_native" ] || fail "codex $version: native executable is unresolved: $codex_native"
+        mkdir -p "$LAB/codex-server-home" "$LAB/codex-server-state"
+        mkfifo "$LAB/codex-server-input"
+        exec 9<> "$LAB/codex-server-input"
+        CODEX_HOME="$LAB/codex-server-home" "$codex_native" app-server --listen stdio:// \
+          <&9 > "$LAB/codex-server.out" 2> "$LAB/codex-server.err" &
+        CODEX_SERVER_PID=$!
+        sleep 1
+        kill -0 "$CODEX_SERVER_PID" 2>/dev/null \
+          || fail "codex $version: isolated app-server exited: $(cat "$LAB/codex-server.err")"
+        if fm_harness_pid_alive "$CODEX_SERVER_PID" \
+          || fm_session_lock_pid_blocks_reclaim "$CODEX_SERVER_PID"; then
+          fail "SESSION LOCK DRIFT: codex $version app-server is treated as a live session owner"
+        fi
+        printf '%s\n' "$CODEX_SERVER_PID" > "$LAB/codex-server-state/.lock"
+        fm_session_lock_inspect "$LAB/codex-server-state"
+        [ "$FM_LOCK_INSPECT_LIVE_HARNESS" = false ] \
+          || fail "codex $version: app-server lock inspection is not confirmed non-session"
+        kill "$CODEX_SERVER_PID"
+        wait "$CODEX_SERVER_PID" 2>/dev/null || true
+        CODEX_SERVER_PID=
+        exec 9>&-
+        pass "session lock: codex $version native app-server is reclaimable while a native session stays live"
+      fi
+      ;;
+  esac
   CHECKED=$((CHECKED + 1))
 done
 
