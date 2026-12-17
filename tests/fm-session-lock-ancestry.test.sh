@@ -97,6 +97,83 @@ SH
   pass "session-lock: a version-named Claude Code session is identified from its install path and argv[0]"
 }
 
+# The ancestry walk costs several ps calls per hop, which is what made a lock
+# acquisition on a slow-process-start host (Git Bash on Windows) outlive the
+# session-start bound. A shell that primes the memo walks once: every later
+# ancestry question in that shell answers the same pids, or the same refusal,
+# with no further ps call.
+test_primed_ancestry_memo_answers_without_rewalking() {
+  local dir fakebin log unprimed got a b first after
+  dir="$TMP_ROOT/ancestry-memo"
+  fakebin=$(fm_fakebin "$dir")
+  log="$dir/ps.log"
+  mkdir -p "$dir/state"
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf 'x' >> "$FM_TEST_PS_LOG"
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field:${FM_TEST_MEMO_TABLE:-harness}" in
+  700:comm=:harness) printf '%s\n' claude ;;
+  700:args=:harness) printf '%s\n' 'claude --resume' ;;
+  700:ppid=:*) printf '%s\n' 1 ;;
+  *:comm=:*) printf '%s\n' bash ;;
+  *:args=:*) printf '%s\n' 'bash /repo/bin/fm-lock.sh' ;;
+  *:ppid=:*) printf '%s\n' 700 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+  printf '700\n' > "$dir/state/.lock"
+
+  : > "$log"
+  unprimed=$(FM_TEST_PS_LOG="$log" lib_eval "$fakebin" 'fm_harness_ancestry_pids') \
+    || fail "memo: the unprimed walk found no harness"
+  [ "$unprimed" = 700 ] || fail "memo: the unprimed walk resolved '$unprimed', expected 700"
+  [ -s "$log" ] || fail "memo: the fake ps was never consulted, so the call counts below prove nothing"
+
+  : > "$log"
+  got=$(FM_TEST_PS_LOG="$log" lib_eval "$fakebin" "
+    fm_harness_ancestry_cache_prime
+    first=\$(wc -c < \"\$FM_TEST_PS_LOG\")
+    a=\$(fm_harness_ancestry_pids) || exit 3
+    b=\$(fm_harness_ancestry_pids) || exit 4
+    fm_session_lock_owned_by_self '$dir/state' || exit 5
+    after=\$(wc -c < \"\$FM_TEST_PS_LOG\")
+    printf '%s|%s|%s|%s\n' \"\$a\" \"\$b\" \"\$first\" \"\$after\"
+  ") || fail "memo: a primed shell refused an ancestry question it answers unprimed (rc $?)"
+  IFS='|' read -r a b first after <<EOF
+$got
+EOF
+  [ "$a" = "$unprimed" ] && [ "$b" = "$unprimed" ] \
+    || fail "memo: primed answers '$a' and '$b' differ from the unprimed walk '$unprimed'"
+  [ "$first" -gt 0 ] || fail "memo: priming read no process at all"
+  [ "$after" -eq "$first" ] \
+    || fail "memo: primed ancestry questions still ran ps ($first calls after priming, $after after the questions)"
+
+  : > "$log"
+  got=$(FM_TEST_PS_LOG="$log" FM_TEST_MEMO_TABLE=none lib_eval "$fakebin" "
+    fm_harness_ancestry_cache_prime
+    first=\$(wc -c < \"\$FM_TEST_PS_LOG\")
+    if fm_harness_ancestry_pids >/dev/null; then echo found; exit 0; fi
+    after=\$(wc -c < \"\$FM_TEST_PS_LOG\")
+    printf '%s|%s\n' \"\$first\" \"\$after\"
+  ")
+  [ "$got" != found ] || fail "memo: a primed shell with no harness ancestry answered as if it had one"
+  IFS='|' read -r first after <<EOF
+$got
+EOF
+  [ "${first:-0}" -gt 0 ] && [ "${after:-x}" -eq "$first" ] 2>/dev/null \
+    || fail "memo: a primed refusal was not answered from the memo (got '$got')"
+  pass "session-lock: a primed ancestry memo answers the same pids, or the same refusal, without walking again"
+}
+
 # A harness that is pid 1 of its own PID namespace - a container, or the
 # `codex sandbox` this shape was verified in - used to be invisible: the walk
 # stopped as soon as the NEXT pid was 1, so the one process that identifies the
@@ -1929,6 +2006,7 @@ SH
 }
 
 test_version_named_session_is_identified_on_both_platforms
+test_primed_ancestry_memo_answers_without_rewalking
 test_harness_at_namespace_pid1_is_examined
 test_capitalized_claude_launch_is_identified
 test_bun_run_omp_is_identified_on_both_platforms
