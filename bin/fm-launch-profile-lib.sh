@@ -39,7 +39,7 @@ fm_launch_profile_resolve() {
   [ "$present" = 1 ] || return 0
   tools=$(fm_tool_name_list "$tools_file" "config/crew-launch-profile") || return 1
   if [ -z "$tools" ]; then
-    echo "error: config/crew-launch-profile is present but lists no tools; a Claude worker launched under it would start with --allowedTools empty, denying every tool. List at least one allowed tool name, one per line." >&2
+    echo "error: config/crew-launch-profile is present but lists no tools; a Claude worker launched under it would start with --tools empty, leaving it no tool. List at least one allowed tool name, one per line." >&2
     return 1
   fi
   FM_LAUNCH_PROFILE_TOOLS=$tools

@@ -9,8 +9,9 @@
 #      .claude/settings.local.json an ordinary crewmate or scout launch would
 #      otherwise rely on.
 #   2. --strict-mcp-config with an empty --mcp-config leaves the request's tool
-#      list free of any MCP tool, so the profile's own --allowedTools list is all
-#      that reaches the model.
+#      list free of any MCP tool, and --tools Bash makes the request's tool names
+#      exactly that list (Claude Code's own DeferredToolPlaceholder marker aside): --tools restricts which tool schemas reach the model,
+#      while --allowedTools only pre-approves calls.
 # Both launches run against a capture-only local server
 # (tests/fixtures/fm-claude-request-capture.py) that records the request body and
 # answers 529, so no model is called and no tokens are spent; the 529 drives Claude
@@ -82,7 +83,7 @@ port=$(cat "$port_file")
     DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     claude -p "say hi" --max-turns 1 \
     --setting-sources "" --settings "$SETTINGS" \
-    --strict-mcp-config --mcp-config '{"mcpServers":{}}' --allowedTools Bash \
+    --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools Bash --allowedTools Bash \
     --dangerously-skip-permissions >/dev/null 2>&1 || true
 )
 stop_capture
@@ -109,6 +110,8 @@ PY
 printf '%s\n' "$request_tools" | grep -q '^mcp__' \
   && fail "claude $CLAUDE_VERSION still sent an MCP tool schema under --strict-mcp-config with an empty --mcp-config: $request_tools"
 printf '%s\n' "$request_tools" | grep -qx Bash \
-  || unusable "claude $CLAUDE_VERSION request under --allowedTools Bash does not carry Bash, so the comparison proves nothing: $request_tools"
+  || unusable "claude $CLAUDE_VERSION request under --tools Bash --allowedTools Bash does not carry Bash, so the comparison proves nothing: $request_tools"
+[ "$(printf '%s\n' "$request_tools" | grep -vx DeferredToolPlaceholder)" = Bash ] \
+  || fail "claude $CLAUDE_VERSION sent tools beyond the --tools Bash list: $(printf '%s' "$request_tools" | tr '\n' ' ')"
 
-pass "Claude Code $CLAUDE_VERSION: config/crew-launch-profile's flags still fire busy/turn-ended hooks through --settings under --setting-sources '', and leave the request free of MCP tool schemas"
+pass "Claude Code $CLAUDE_VERSION: config/crew-launch-profile's flags still fire busy/turn-ended hooks through --settings under --setting-sources '', and leave the request carrying exactly the --tools list"

@@ -610,7 +610,8 @@
 #                  a later flag always follows so the variadic option cannot
 #                  swallow the launch prompt.
 #     __CLAUDELAUNCHPROFILE__ optional `--setting-sources '' --strict-mcp-config
-#                  --mcp-config '<empty>' --allowedTools '<comma-joined names>'
+#                  --mcp-config '<empty>' --tools '<comma-joined names>'
+#                  --allowedTools '<comma-joined names>'
 #                  [--plugin-dir '<path>']` from an active config/crew-launch-profile
 #                  on Claude ship and scout launches (supplies its own trailing
 #                  space, empty otherwise); coexists with __CLAUDEEXCLUDE__.
@@ -7949,7 +7950,7 @@ LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
 # guards against never applies to this flag set.
 CLAUDE_LAUNCH_PROFILE_FLAGS=
 if [ "$FM_LAUNCH_PROFILE_ACTIVE" = 1 ]; then
-  CLAUDE_LAUNCH_PROFILE_FLAGS="--setting-sources '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --allowedTools $(shell_quote "$FM_LAUNCH_PROFILE_TOOLS") "
+  CLAUDE_LAUNCH_PROFILE_FLAGS="--setting-sources '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --tools $(shell_quote "$FM_LAUNCH_PROFILE_TOOLS") --allowedTools $(shell_quote "$FM_LAUNCH_PROFILE_TOOLS") "
   if [ -n "$FM_LAUNCH_PROFILE_PLUGIN_DIR" ]; then
     CLAUDE_LAUNCH_PROFILE_FLAGS="${CLAUDE_LAUNCH_PROFILE_FLAGS}--plugin-dir $(shell_quote "$FM_LAUNCH_PROFILE_PLUGIN_DIR") "
   fi

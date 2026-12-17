@@ -1516,7 +1516,7 @@ test_claude_launch_profile_follows_the_relaunch() {
   printf '%s\n' 'Read' 'Edit' > "$dir/home/config/crew-launch-profile"
   out=$(run_control "$dir" "$id" relaunch --note "keep launch profile"); rc=$?
   expect_code 0 "$rc" "a Claude relaunch with an active launch profile should succeed"$'\n'"$out"
-  assert_contains "$(cat "$dir/fake/literal")" "--setting-sources '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --allowedTools 'Read,Edit'" \
+  assert_contains "$(cat "$dir/fake/literal")" "--setting-sources '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --tools 'Read,Edit' --allowedTools 'Read,Edit'" \
     "the relaunched Claude worker must keep the home's launch profile"
   rm "$dir/home/config/crew-launch-profile"
   : > "$dir/fake/literal"

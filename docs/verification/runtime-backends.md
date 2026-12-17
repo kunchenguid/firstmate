@@ -752,7 +752,7 @@ The arms differ only in the `--disallowedTools` value; the figures are the bytes
 Findings that shape the contract:
 
 - A disallowed name is removed from the request's `tools` array, and a disallowed deferred MCP tool's name also leaves the deferred-tool list in the messages, so the saving is not only the schema.
-- `--tools` is not a substitute: naming an allow-list made Claude Code send every connected MCP tool eagerly (65 tools, 139760 schema bytes in the same environment), the opposite of a saving.
+- `--tools` is not a substitute for exclusion on its own: naming an allow-list alongside the operator's MCP servers made Claude Code send every connected MCP tool eagerly (65 tools, 139760 schema bytes in the same environment), the opposite of a saving.
 - A server-level entry `mcp__<server>` hides every tool of that server, and with the artifacts server hidden Claude Code supplies a 37098-byte built-in `Artifact` tool, so both names are needed to drop every artifact schema.
 
 The token-free live guard refreshes the per-version evidence and fails naming the Claude Code version if a release stops honoring the flag:
@@ -763,7 +763,7 @@ bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 
 ## Claude worker launch profile
 
-[Worker launch profile](../configuration.md#worker-launch-profile-configcrew-launch-profile) owns the contract; this record owns the two facts the proposal behind it flagged as unverified: whether a busy/turn-ended hook delivered through `--settings` still fires once `--setting-sources ''` stops the worktree's `.claude/settings.local.json` from loading, and whether `--strict-mcp-config` with an empty `--mcp-config` actually leaves the request free of MCP tool schemas.
+[Worker launch profile](../configuration.md#worker-launch-profile-configcrew-launch-profile) owns the contract; this record owns the two facts the proposal behind it flagged as unverified: whether a busy/turn-ended hook delivered through `--settings` still fires once `--setting-sources ''` stops the worktree's `.claude/settings.local.json` from loading, and whether `--strict-mcp-config` with an empty `--mcp-config` actually leaves the request free of MCP tool schemas, and whether `--tools` then makes the request's tool names exactly the listed ones.
 
 Verified 2026-12-17 with Claude Code 2.1.351 on macOS, interactive `claude` binary run in `-p` mode, against the same capture-only local server (`ANTHROPIC_BASE_URL`) `fm-claude-tool-exclude-live.test.sh` uses, so no model is called.
 No `.claude/settings.local.json` exists anywhere under the launch's isolated `HOME`, so a hook firing can only come from the explicit `--settings` file.
@@ -772,7 +772,7 @@ The server always answers `529`, which drives Claude Code's `StopFailure` hook (
 ```sh
 claude -p "say hi" --max-turns 1 \
   --setting-sources "" --settings "$SETTINGS" \
-  --strict-mcp-config --mcp-config '{"mcpServers":{}}' --allowedTools Bash \
+  --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools Bash --allowedTools Bash \
   --dangerously-skip-permissions
 ```
 
@@ -781,7 +781,7 @@ submit
 stopfailure
 ```
 
-Both `UserPromptSubmit` and `StopFailure` hooks in `$SETTINGS` fired, and the captured request's `tools` array carried only `Bash`, with no `mcp__*` entry.
+Both `UserPromptSubmit` and `StopFailure` hooks in `$SETTINGS` fired, and the captured request's `tools` array carried only `Bash` (plus Claude Code's own `DeferredToolPlaceholder` marker), with no `mcp__*` entry and no other built-in.
 A second manual run against the real API (one real turn, outside this repo's token-free guards) confirmed the ordinary `Stop` hook also fires the same way once a turn completes normally rather than erroring.
 
 The token-free live guard refreshes this evidence and fails naming the Claude Code version if a release stops honoring these flags:

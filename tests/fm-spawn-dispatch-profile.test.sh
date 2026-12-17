@@ -1792,7 +1792,7 @@ test_claude_launch_profile_reaches_ship_and_scout_launches() {
     status=$?
     expect_code 0 "$status" "claude $kindflag spawn with an active launch profile should succeed"$'\n'"$out"
     launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
-    assert_contains "$launch" "--setting-sources '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --allowedTools 'Read,Edit,Bash'" \
+    assert_contains "$launch" "--setting-sources '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --tools 'Read,Edit,Bash' --allowedTools 'Read,Edit,Bash'" \
       "claude $kindflag launch must carry the launch-profile flags"
     settings=$(claude_settings_json_arg "$launch")
     printf '%s' "$settings" | jq -e '.disableBundledSkills == true and (.hooks.UserPromptSubmit | length) == 1' >/dev/null \
@@ -1913,7 +1913,7 @@ test_launch_profile_coexists_with_exclude_tools() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   expect_code 0 "$?" "an active launch profile together with an exclusion list should succeed"$'\n'"$out"
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
-  assert_contains "$launch" "--allowedTools 'Read,Edit,Bash'" "the allowed-tools list must still reach the launch"
+  assert_contains "$launch" "--tools 'Read,Edit,Bash' --allowedTools 'Read,Edit,Bash'" "the allowed-tools list must still reach the launch"
   assert_contains "$launch" "--disallowedTools 'Bash'" "the exclusion list must still reach the same launch"
   pass "config/crew-launch-profile and config/crew-exclude-tools reach the same Claude launch together"
 }

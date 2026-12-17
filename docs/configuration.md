@@ -2095,7 +2095,7 @@ An active profile adds to a Claude ship or scout launch:
 
 - `--setting-sources ''`, so no user, project, or local Claude settings load.
 - `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, so no MCP server, personal or project-configured, is reachable; the worker starts with zero MCP tools.
-- `--allowedTools '<comma-joined names>'` from the file, replacing the operator's full tool surface with exactly this declared list.
+- `--tools '<comma-joined names>' --allowedTools '<comma-joined names>'` from the file: `--tools` makes this declared list the worker's whole tool surface, so no other built-in schema reaches the model; `--allowedTools` pre-approves the same names so they run without a permission prompt.
 - `--plugin-dir '<path>'` when `config/crew-launch-profile-plugin-dir` is present.
 
 It coexists with [`config/crew-exclude-tools`](#worker-tool-exclusions-configcrew-exclude-tools): both configs' flags reach the same launch, so a name can be in the allowed list and still be hidden from it.
