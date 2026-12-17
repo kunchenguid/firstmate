@@ -972,7 +972,7 @@ reacquire_slot() {  # <id>
   elif [ "$forge" != "$head" ] && {
     fm_pr_url_parse "$(record_get "$id" pr)" || return 1
     case "$FM_PR_PROVIDER" in github) ref="refs/pull/$FM_PR_NUMBER/head" ;; gitlab) ref="refs/merge-requests/$FM_PR_NUMBER/head" ;; *) ref= ;; esac
-    [ -z "$ref" ] || ! git -C "$wt" fetch -q origin "$ref" ||
+    [ -z "$ref" ] || ! fm_run_timed "$ACTION_SECS" git -C "$wt" fetch -q origin "$ref" ||
       [ "$(git -C "$wt" rev-parse FETCH_HEAD)" != "$forge" ] ||
       ! git -C "$wt" merge-base --is-ancestor HEAD "$forge" || {
       record_write "$id" "pr=$(record_get "$id" pr)" "head=$head" "parked_at=$(record_get "$id" parked_at)" \

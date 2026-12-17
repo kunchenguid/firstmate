@@ -1610,6 +1610,27 @@ test_reacquire_refuses_a_moved_branch() {
   pass "a branch changed while released blocks relaunch without changing its tip"
 }
 
+test_reacquire_times_out_a_hung_fetch() {
+  local w wt head next tree out rc=0 real_git
+  w=$(make_world release-fetch-timeout "$GH_URL")
+  wt="$w/root/.treehouse/repo-1/3/repo"; head=$(cat "$w/head")
+  tree=$(git -C "$w/project" rev-parse "$head^{tree}")
+  next=$(printf 'forge update\n' | git -C "$w/project" commit-tree "$tree" -p "$head")
+  git -C "$wt" checkout --detach -q
+  gh_fixture "$w/gh.1.json" "head=$next" "review_oid=$next"
+  printf 'pr=%s\nhead=%s\nparked_at=1\nslot_leased=no\nbranch=fm/lane\nendpoint_closed=1\nclosed_backend=tmux\nclosed_target=fm:fm-lane\nreleased_at=1\n' "$GH_URL" "$head" > "$w/state/lane.review-park"
+  real_git=$(command -v git)
+  printf '#!/usr/bin/env bash\nif [ "$3" = fetch ]; then sleep 30; else exec "%s" "$@"; fi\n' "$real_git" > "$w/fakebin/git"
+  chmod +x "$w/fakebin/git"
+  out=$(FM_PARK_ACTION_SECS=1 run_park "$w" resume lane --trigger 'new push' 2>&1) || rc=$?
+  [ "$rc" != 0 ] || fail "hung fetch was accepted: $out"
+  case "$out" in *'cannot fast-forward to the forge head'*) ;; *) fail "fetch timeout was not reported: $out" ;; esac
+  grep -q '^resume_error=' "$w/state/lane.review-park" || fail "fetch timeout did not preserve the recovery record"
+  [ ! -e "$w/control.log" ] || fail "fetch timeout launched an agent"
+  [ -z "$(find "$w/state" -maxdepth 1 -name '.treehouse-project-*.lock' -print)" ] || fail "fetch timeout retained the project lock"
+  pass "a hung fetch times out without relaunching"
+}
+
 test_reacquire_fast_forwards_a_new_forge_head() {
   local w wt head next tree out
   w=$(make_world release-fast-forward "$GH_URL")
@@ -1683,6 +1704,7 @@ fm_test_run \
   test_crew_state_reports_a_released_lane_without_a_copy \
   test_park_claims_an_unclaimed_custom_slot \
   test_real_treehouse_reuses_returned_slots \
+  test_reacquire_times_out_a_hung_fetch \
   test_reacquire_fast_forwards_a_new_forge_head \
   test_reacquire_recovers_an_interrupted_fast_forward \
   test_interrupted_tmux_release_recovery \
