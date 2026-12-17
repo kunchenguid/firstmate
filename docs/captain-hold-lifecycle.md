@@ -34,7 +34,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | Subcommand | What it does | Details |
 | --- | --- | --- |
 | `hold` | Creates or reuses a task and holds it for the captain. | [Creating a hold](#creating-a-hold-hold) |
-| `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
+| `answer` | Records a decision with its declared source and resolves the call. | [Answering a call](#answering-a-call-answer) |
 | `complete` | Records the reviewed captain-held task ids in the originating task's metadata. | [Recording a reviewed inventory](#recording-a-reviewed-inventory-complete) |
 | `verify` | Read-only check that scout teardown runs before removing source state. | [Checking before scout teardown](#checking-before-scout-teardown-verify) |
 | `open` | Read-only check of whether a row is still an open captain call. | [Cleanup never closes a captain call](#cleanup-never-closes-a-captain-call) |
@@ -51,7 +51,7 @@ The `hold` subcommand is the mandatory captain-hold creation path.
 It works in this order:
 
 1. It uses an existing task, or creates one when nothing exists to hold.
-2. It records the task's UTC hold-set timestamp as the leading line of the task body.
+2. It records the task's UTC hold-set timestamp as the leading line of the task body, followed by the hold occurrence defined in the [command header](../bin/fm-captain-hold.sh).
 3. It invokes the underlying tasks-axi hold operation.
 4. It verifies the captain-hold annotations and timestamp.
 5. In a secondmate home, it publishes the verified hold to the parent channel.
@@ -81,35 +81,41 @@ Repeat and edge cases:
 
 ### Answering a call (`answer`)
 
-The `answer` subcommand records the captain's exact words and resolves the call in the same act.
+The `answer` subcommand records the supplied decision and resolves the call in the same act.
 
 | Form | Effect |
 | --- | --- |
 | `answer` | Closes a question-shaped call. |
 | `answer --release` | Frees a captain-gated work item to proceed without completing it. |
 
-It requires a non-empty captain decision file of at most 8192 bytes.
+It requires a non-empty decision file of at most 8192 bytes and the [shared source fields](../bin/fm-resolution-source-lib.sh).
 With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`.
 `bin/fm-captain-hold.sh --help` owns the exact selection shapes it refuses.
 `answer --release` is attended-only: while the away-posture record exists it is refused before anything is written, and the keyed-answer intake refuses a `release` line the same way, because only the captain in an attended session releases a captain hold.
 A quiet record is a present captain and does not refuse.
 It then works in this order:
 
-1. It durably writes a resolution block carrying the decision digest and a `Resolution mode:`.
+1. It durably writes a resolution block carrying the decision digest, a `Resolution mode:`, and the declared source.
+   User answers carry the `Captain decision:` label.
+   Supervisor and mechanical answers carry `Resolution decision:`.
+   Evidence-backed reconciliation retains its separate [reconcile record](#verifying-and-retiring-a-request).
    With answer words enabled, a non-reconciled block also ends with at most one single-line `Selected answer:` field for readers of answered calls.
    `bin/fm-captain-hold.sh --help` owns how that value is chosen and when it is absent.
-2. It retains the leading hold-set stamp until the selected `tasks-axi done` or `tasks-axi unhold` transition succeeds.
+2. It retains the leading hold-set stamp and its recorded hold occurrence until the selected `tasks-axi done` or `tasks-axi unhold` transition succeeds.
 3. It then restores the successful record's resolution-first body ordering.
    The previous body remains preserved below the block and archived through tasks-axi `--archive-body`.
 
 If the close is interrupted, the still-held task therefore keeps its original age basis.
 A matching retry also completes any resolution-first normalization left unfinished after the close itself succeeded.
 
+In a secondmate home, the matching parent-channel `resolved` line carries the source from the verified stored record.
+Replaying a legacy resolution with no stored source leaves that parent event source-free.
+
 ### Answer retries and tasks closed elsewhere
 
-- An exact retry is idempotent only when the requested close mode matches the newest record.
-- A drifted answer or a mode mismatch is rejected.
-- A re-held task accepts a new answer as a new record on top.
+- An unfinished close keeps its hold occurrence and requires the saved answer, source, and close mode on retry.
+- A drifted answer, source, or mode is rejected before the close or parent publication.
+- A completed release followed by a new hold gets a new occurrence, even when its answer, source, and hold timestamp match the earlier call.
 
 On a task closed outside the script, `answer` records the missing block only when the captain-hold annotations tasks-axi preserves through a close prove the captain owned it.
 It also verifies the task stays closed.
@@ -232,11 +238,12 @@ Each key is reported as follows:
 | --- | --- |
 | Names no task, names a task that is not captain-held, or names a task already closed | Reported as `skipped:` and feeds nothing. |
 | With answer words enabled, carries only an option selection with an empty or blank label | Reported as `skipped:` naming the missing displayed meaning, and feeds nothing, because the option words are never inferred. |
-| A replay whose answer and requested close mode match the newest record | An idempotent `closed:`. |
-| A replay with a mode mismatch | Skipped. |
+| A replay | An idempotent `closed:` only when the [command's replay checks](../bin/fm-captain-hold.sh) pass; otherwise `skipped:`. |
 
 The command exits nonzero when any key was skipped.
-`--source` is provenance text recorded in the durable decision, never a behavior switch, and the command carries no per-channel branch.
+Direct `answer`, shared `answers`, and `fm-send --resolve-key` use the [source contract](../bin/fm-resolution-source-lib.sh).
+Their command headers and `--help` own invocation syntax.
+Earlier valid records remain readable and replayable without invented source attribution.
 
 ### Source bindings
 
@@ -251,13 +258,15 @@ Two channels feed that one intake today, and both are ordinary callers rather th
 `bin/fm-send.sh --resolve-key` is the chat channel:
 
 - For a key the status log still owns, that script's header owns the status-log close.
-- A key the status log no longer owns is resolved to a still-open captain-held task and fed as one keyed line.
+- A key the status log no longer owns is resolved to a still-open captain-held task and fed as one keyed line with the send's declared source.
   The script tries the key as a task id first, then the legacy derived identity.
+  If delivery succeeds but the hold close fails, the reported recovery command retries the intake with the original source and delivery task.
 
 `bin/fm-procevent.sh` is the captured-result channel:
 
 - After capture, the runner passes a bound built-in source's result to `bin/fm-procevent-<adapter>.sh answers <result-file>`.
-- The runner pipes whatever that prints into the intake.
+- The runner pipes the adapter's output into the intake with a user source referencing the captured result and sequence.
+  It uses the result file's modification time in UTC as the receipt time on every replay.
 - Any built-in adapter with an `answers` command therefore works.
 - The runner names no adapter, parses no result, and carries no decision rule.
 
@@ -321,6 +330,7 @@ Each outcome requires both the pending board-created request and the operator in
 
 - `reconcile close <task-id> --evidence-file <path>` is the moot outcome.
   It writes a resolution record whose mode is `reconciled` and whose body is the supplied EVIDENCE under a `Reconciliation evidence:` label, then closes the task.
+  Its mechanical source names the reconciliation operation and the SHA-256 digest of the loaded evidence text, independent of the evidence file path.
   The distinct mode and label are what keep the record honest: it says the call dissolved against verified evidence, and it never claims the captain answered.
 - `reconcile note <task-id> --note-file <path>` is the still-active outcome.
   It appends one dated `Captain hold reconciled:` note to the task body, leaves the hold in place, and retires the request.
@@ -340,7 +350,7 @@ Board-requested reconciliation remains separate from the opt-in forge path below
 [PR hold settlement](configuration.md#pr-hold-settlement-confighold-pr-settle) connects the contribution observer to the hold lifecycle without changing cleanup or the merge poll.
 `bin/fm-captain-hold.sh --help` owns the declaration schema, supported events, and settlement commands.
 The observer invokes settlement for both fresh and retained terminal observations.
-It records evidence before applying the declared task transition, under the task's control lock.
+Under the task's control lock, it records evidence with a mechanical source identifying the settlement command, PR URL, and forge observation time before applying the declared transition.
 A retry uses that evidence to finish an interrupted transition without writing a second resolution.
 The existing parent channel receives the resolution before the declaration is retired.
 A `release` declaration follows the attended-only rule of [Answering a call](#answering-a-call-answer): while the home is away or the away-posture record is locked the hold stays unchanged, and a later poll applies the declaration after the captain returns.
@@ -445,7 +455,7 @@ Re-holding through the wrapper with `--until` remains the durable fix rather tha
 [`bin/fm-landed-lib.sh`](../bin/fm-landed-lib.sh) owns Recently Landed's shared selection and artifact-display compatibility rules.
 A local-only landing's note is written by `tasks-axi done --note` as the last of the row's indented body lines rather than into the row title.
 The snapshot therefore reads that final line as the note as well as parsing the title, and the landing is published carrying its recorded note.
-A body that carries a captain resolution record is the captain's own prose and is never mined for that note, so a decision worded `local main` does not become a delivery artifact.
+A body that carries a resolution record is never mined for that note, regardless of its declared source, so a decision worded `local main` does not become a delivery artifact.
 The projection remains read-only and uses the canonical snapshot's structured fields, including the machine-written hold-set timestamp.
 
 ### Merge-to-cleanup window
@@ -525,7 +535,7 @@ A markdown home keeps its legacy rows verbatim, so its resolution is unchanged.
 ### The `fm-decision-hold.sh` shim
 
 `bin/fm-decision-hold.sh` itself remains for one release as a thin command-mapping shim over `bin/fm-captain-hold.sh`.
-In-flight work briefed before the collapse therefore keeps working, and the shim's header owns the exact mapping.
+The [shim's header](../bin/fm-decision-hold.sh) owns the exact mapping and points to the current source requirements for answer and resolve commands.
 The shim recognizes an exact replay of a pre-collapse routed resolution by its historical answer digest and routed ids.
 It then finishes any still-recorded dependency-edge cleanup without rewriting the old decision text.
 
@@ -574,6 +584,8 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
 
 ### Answers, stamps, and deferral
 
+- `test_resolution_attribution` covers direct and shared answers with declared sources, user-message UTC retention, distinct decision labels, and mechanical reconciliation attribution.
+  `tests/fm-send-resolve-key.test.sh` covers refusal before delivery when required source fields are missing or invalid, preservation under tight status-line caps, and ordinary source-like message text.
 - Answer-time resolution works through a bound channel with task-id keys.
   This includes the `release` mode, mode-matched replay idempotence, and the refusal of drifted, mode-mismatched, absent, unheld, and already-closed keys.
 - The chat channel reaches the same intake.
