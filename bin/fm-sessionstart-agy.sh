@@ -44,5 +44,28 @@ if [ -z "$DIGEST" ] || ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
-jq -cn --arg msg "$DIGEST" '{injectSteps:[{systemMessage:{systemMessage:$msg}}]}'
+# agy loads only the first 24,000 bytes of a rule file, cut on a line boundary
+# (its bundled rules reference states the limit; docs/verification/agy.md records
+# the observation). The workspace AGENTS.md is longer, so the lines agy dropped
+# are injected beside the digest: every line whose end lies past the limit, no
+# earlier line. Counting bytes in the C locale keeps the cut on a line boundary,
+# so a multi-byte character is never split. The text reaches jq on stdin because
+# a long one overflows a single argument.
+AGY_RULE_BYTES=24000
+RULES_FILE="$SCRIPT_DIR/../AGENTS.md"
+if [ -f "$RULES_FILE" ] && [ "$(LC_ALL=C wc -c <"$RULES_FILE" 2>/dev/null || echo 0)" -gt "$AGY_RULE_BYTES" ]; then
+  LC_ALL=C awk -v cap="$AGY_RULE_BYTES" '
+    { n += length($0) + 1 }
+    n > cap { printf "%s\n", $0 }
+  ' "$RULES_FILE" 2>/dev/null |
+    jq -Rsc --arg msg "$DIGEST" '
+      def step: {systemMessage:{systemMessage:.}};
+      {injectSteps: [
+        (select(. != "") |
+          "AGENTS.md, continued. agy loads only the first 24,000 bytes of a rule file, so the rest of the workspace AGENTS.md follows. It is part of those instructions and carries the same authority.\n\n" + . | step),
+        ($msg | step)
+      ]}'
+else
+  jq -cn --arg msg "$DIGEST" '{injectSteps:[{systemMessage:{systemMessage:$msg}}]}'
+fi
 exit 0
