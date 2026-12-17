@@ -1021,6 +1021,48 @@ fm_busy_agy_tail_busy() {
     | grep -qiE 'esc[[:space:]]+to[[:space:]]+cancel'
 }
 
+# fm_busy_agy_tail_idle: positive idle classification for AGY's rendered tail.
+# Consumes the tail on stdin; 0 only when the bottom of the capture proves AGY
+# is sitting at an empty idle prompt: ignoring trailing blank lines, the final
+# four contiguous rows are:
+#   1. a solid `─` rule (at least 8 columns wide),
+#   2. an empty `>` prompt row (only `>` after whitespace normalization),
+#   3. a solid `─` rule (at least 8 columns wide),
+#   4. the pinned idle status row containing `? for shortcuts`.
+# fm_busy_agy_tail_busy owns the `esc to cancel` busy check and fm_busy_classify
+# runs it first; this function checks the idle shape only.
+# Anything ambiguous - text in the composer, wrapped/blank rows inside the
+# rules, a scrolled or partial tail, trailing output below the status row, or
+# an empty capture - returns nonzero so fm_busy_classify stays unknown.
+# Hardcoded with no environment override, matching fm_busy_agy_tail_busy.
+fm_busy_agy_tail_idle() {
+  LC_ALL=C awk '
+    function trim(s) {
+      gsub("\033\\[[0-9;:?]*[A-Za-z]", "", s)
+      gsub("\302\240", " ", s)
+      gsub(/^[ \t\r]+|[ \t\r]+$/, "", s)
+      return s
+    }
+    function is_rule(s,   t, n) {
+      t = trim(s)
+      n = gsub("\342\224\200", "", t)
+      return (n >= 8 && t == "")
+    }
+    {
+      raw[NR] = $0
+      if (trim($0) != "") last = NR
+    }
+    END {
+      if (last < 4) exit 1
+      if (!is_rule(raw[last - 3])) exit 1
+      if (trim(raw[last - 2]) != ">") exit 1
+      if (!is_rule(raw[last - 1])) exit 1
+      if (tolower(trim(raw[last])) !~ /\?[ \t]+for[ \t]+shortcuts/) exit 1
+      exit 0
+    }
+  '
+}
+
 # --- launch-prompt signatures (fm_busy_launch_prompt_parked) ----------------
 #
 # Each function consumes a captured pane tail on stdin (the caller's whole
@@ -1307,10 +1349,14 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
           return 0
         fi
       fi
-      # Best-effort like rovo: a long turn can scroll the busy marker out of
-      # the captured tail, so its absence means "can't tell," never idle.
+      # Positive busy and positive idle only: absence of `esc to cancel` alone
+      # never proves idle (a long turn can scroll it out or capture can be
+      # partial), so only an unbroken empty `>` composer between two `─` rules
+      # directly above the `? for shortcuts` status row classifies idle.
       if printf '%s' "$tail40" | fm_busy_agy_tail_busy; then
         printf 'busy agy-regex'
+      elif printf '%s' "$tail40" | fm_busy_agy_tail_idle; then
+        printf 'idle agy-regex'
       else
         printf 'unknown agy-regex'
       fi
