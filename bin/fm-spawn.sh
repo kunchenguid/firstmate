@@ -176,7 +176,10 @@
 #   session stops the spawn before any worker endpoint exists. A launcher
 #   outside herdr has no workspace to inherit and uses this home's own labeled
 #   workspace, which must then match exactly one. --secondmate is the deliberate
-#   exception: it stands up that secondmate home's own workspace.
+#   exception: it stands up that secondmate home's own workspace. When it has to
+#   re-create that workspace, it moves it back above the projected workers the
+#   home's own records still name, under a bounded try of the session lock;
+#   every failure only warns (fm_backend_herdr_home_workspace_regroup_best_effort).
 #   Herdr additionally uses a presentation-only layout by default when the
 #   selected client and running server meet the Herdr 0.8.0 floor. The local
 #   config/herdr-presentation-spaces file can say off to disable it or on to
@@ -5508,6 +5511,17 @@ else
       read -r HERDR_TAB_ID HERDR_PANE_ID <<EOF
 $HERDR_TASK_IDS
 EOF
+      # A secondmate respawn that had to re-create its home workspace puts it
+      # back above the workers that home still owns (docs/herdr-backend.md
+      # "Secondmate homes"); an adopted workspace never moves.
+      if [ "$KIND" = secondmate ] && [ -n "$HERDR_SEEDED_DEFAULT_TAB_ID" ]; then
+        if spawn_herdr_presentation_order_lock_acquire "$HERDR_SES"; then
+          fm_backend_herdr_home_workspace_regroup_best_effort "$HERDR_SES" "$HERDR_WORKSPACE_ID" "$PROJ_ABS"
+          spawn_herdr_presentation_order_lock_release
+        else
+          echo "warning: herdr presentation lock unavailable; re-created secondmate workspace stays at the end of the list, away from its workers" >&2
+        fi
+      fi
     fi
     if [ -z "$HERDR_TAB_ID" ] || [ -z "$HERDR_PANE_ID" ]; then
       echo "error: herdr did not return a tab/pane id for $W" >&2

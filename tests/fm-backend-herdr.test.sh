@@ -3651,6 +3651,106 @@ SH
   pass "herdr presentation ordering: secondmate children append under their owning parent block"
 }
 
+# run_home_regroup_case <name> <layout-json-array> [mover-mode]: regroup the
+# re-created workspace "wN" for a secondmate home "alpha" whose own records
+# name w3 and w4 in session fmtest, plus one foreign-session and one tmux
+# record that must be ignored. The fake mover answers with the exact requested
+# move unless <mover-mode> is "stale". Sets REGROUP_OUT, REGROUP_LOG, and
+# REGROUP_MOVES (the mover's requested "<workspace> <index>" lines).
+run_home_regroup_case() {
+  local name=$1 layout=$2 mode=${3:-exact} dir home log resp fb mover
+  dir="$TMP_ROOT/home-regroup-$name"; home="$dir/home"
+  mkdir -p "$dir/responses" "$home/state"
+  log="$dir/log"; resp="$dir/responses"; mover="$dir/mover"
+  : > "$log"; : > "$dir/moves"
+  printf 'alpha\n' > "$home/.fm-secondmate-home"
+  printf 'backend=herdr\nherdr_session=fmtest\nherdr_workspace_id=w3\n' > "$home/state/a1.meta"
+  printf 'backend=herdr\nherdr_session=fmtest\nherdr_workspace_id=w4\n' > "$home/state/a2.meta"
+  printf 'backend=herdr\nherdr_session=other\nherdr_workspace_id=w2\n' > "$home/state/elsewhere.meta"
+  printf 'backend=tmux\nherdr_workspace_id=w5\n' > "$home/state/flat.meta"
+  jq -cn --argjson w "$layout" '{result: {workspaces: $w}}' > "$dir/base.json"
+  cp "$dir/base.json" "$resp/1.out"
+  printf '%s\n' '{"client":{"version":"0.9.1","protocol":22},"server":{"running":true}}' > "$resp/2.out"
+  # shellcheck disable=SC2016 # $defs is a literal JSON Schema key.
+  printf '%s\n' '{"schemas":{"request":{"oneOf":[{"properties":{"method":{"const":"workspace.move"}}}],"$defs":{"WorkspaceMoveParams":{"required":["workspace_id","insert_index"],"properties":{"insert_index":{"type":"integer"}}}}}}}' > "$resp/3.out"
+  printf '%s\n' '{"sessions":[{"name":"fmtest","running":true,"socket_path":"/tmp/fmtest.sock"}]}' > "$resp/4.out"
+  cat > "$mover" <<'SH'
+#!/usr/bin/env bash
+printf '%s %s\n' "$2" "$3" >> "$FM_FAKE_MOVES"
+if [ "$FM_FAKE_MOVER_MODE" = stale ]; then
+  jq -c '{id: "fm-workspace-move", result: {type: "workspace_list", workspaces: .result.workspaces}}' "$FM_FAKE_BASE"
+  exit 0
+fi
+jq -c --arg ws "$2" --argjson at "$3" '
+  .result.workspaces as $w
+  | ([$w[] | select(.workspace_id != $ws)]) as $rest
+  | {id: "fm-workspace-move", result: {type: "workspace_list",
+      workspaces: ($rest[0:$at] + [$w[] | select(.workspace_id == $ws)] + $rest[$at:])}}' "$FM_FAKE_BASE"
+SH
+  chmod +x "$mover"
+  fb=$(make_herdr_fakebin "$dir")
+  REGROUP_OUT=$(PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_HERDR_SCRIPT_STATUS=1 \
+    FM_BACKEND_HERDR_WORKSPACE_MOVER="$mover" FM_FAKE_MOVES="$dir/moves" FM_FAKE_BASE="$dir/base.json" \
+    FM_FAKE_MOVER_MODE="$mode" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_projection_focus_snapshot() { printf "w1\tw1:t1"; }; fm_backend_herdr_projection_focus_restore() { return 0; }; fm_backend_herdr_home_workspace_regroup_best_effort fmtest wN "$1"' "$ROOT" "$home" 2>&1) \
+    || fail "home workspace regroup $name must never fail the spawn: $REGROUP_OUT"
+  REGROUP_LOG=$(cat "$log")
+  REGROUP_MOVES=$(cat "$dir/moves")
+}
+
+test_home_regroup_moves_recreated_workspace_above_its_first_owned_child() {
+  run_home_regroup_case moved '[
+    {"workspace_id":"w1","label":"firstmate"},
+    {"workspace_id":"w2","label":"└ elsewhere · p:AbCdEfGhIjKlMnOpQrStU2"},
+    {"workspace_id":"w3","label":"└ a1 · p:AbCdEfGhIjKlMnOpQrStU3"},
+    {"workspace_id":"w4","label":"└ a2 · p:AbCdEfGhIjKlMnOpQrStU4"},
+    {"workspace_id":"w5","label":"2ndmate-bravo"},
+    {"workspace_id":"wN","label":"2ndmate-alpha"}]'
+  [ -z "$REGROUP_OUT" ] || fail "a verified home regroup emitted a warning: $REGROUP_OUT"
+  [ "$REGROUP_MOVES" = "wN 2" ] \
+    || fail "the re-created workspace must move alone to its first owned child, past the foreign-session child: $REGROUP_MOVES"
+  assert_not_contains "$REGROUP_LOG" $'workspace\x1fclose' "home regroup closed a workspace"
+  assert_not_contains "$REGROUP_LOG" $'workspace\x1frename' "home regroup renamed a workspace"
+  pass "herdr home regroup: a re-created secondmate workspace moves alone above the children its own records name"
+}
+
+test_home_regroup_is_a_silent_noop_without_children_or_when_already_above() {
+  run_home_regroup_case no-children '[
+    {"workspace_id":"w1","label":"firstmate"},
+    {"workspace_id":"w3","label":"captain-notes"},
+    {"workspace_id":"wN","label":"2ndmate-alpha"}]'
+  [ -z "$REGROUP_OUT" ] && [ -z "$REGROUP_MOVES" ] \
+    || fail "a home whose recorded workspaces are not projected children must not move or warn: $REGROUP_OUT $REGROUP_MOVES"
+  run_home_regroup_case already-above '[
+    {"workspace_id":"w1","label":"firstmate"},
+    {"workspace_id":"wN","label":"2ndmate-alpha"},
+    {"workspace_id":"w3","label":"└ a1 · p:AbCdEfGhIjKlMnOpQrStU3"}]'
+  [ -z "$REGROUP_OUT" ] && [ -z "$REGROUP_MOVES" ] \
+    || fail "a workspace already directly above its children must not move or warn: $REGROUP_OUT $REGROUP_MOVES"
+  [ "$(printf '%s\n' "$REGROUP_LOG" | grep -c .)" = 1 ] \
+    || fail "an in-place home workspace must cost only the one layout read: $REGROUP_LOG"
+  pass "herdr home regroup: no owned children, or an already-grouped workspace, is a silent no-op"
+}
+
+test_home_regroup_warns_and_leaves_order_on_ambiguity_or_unverified_move() {
+  run_home_regroup_case duplicate-label '[
+    {"workspace_id":"w1","label":"2ndmate-alpha"},
+    {"workspace_id":"w3","label":"└ a1 · p:AbCdEfGhIjKlMnOpQrStU3"},
+    {"workspace_id":"wN","label":"2ndmate-alpha"}]'
+  assert_contains "$REGROUP_OUT" "ambiguous layout around re-created workspace '2ndmate-alpha'" \
+    "a duplicate home label did not warn"
+  [ -z "$REGROUP_MOVES" ] || fail "a duplicate home label must not move anything: $REGROUP_MOVES"
+  run_home_regroup_case stale-response '[
+    {"workspace_id":"w1","label":"firstmate"},
+    {"workspace_id":"w3","label":"└ a1 · p:AbCdEfGhIjKlMnOpQrStU3"},
+    {"workspace_id":"wN","label":"2ndmate-alpha"}]' stale
+  [ "$REGROUP_MOVES" = "wN 1" ] || fail "the unverified-move case did not attempt the exact move: $REGROUP_MOVES"
+  assert_contains "$REGROUP_OUT" "returned an unverifiable order" \
+    "a move response without the requested order did not warn"
+  [ "$(printf '%s\n' "$REGROUP_MOVES" | grep -c .)" = 1 ] || fail "home regroup retried a failed move"
+  pass "herdr home regroup: an ambiguous layout or unverifiable move warns once and leaves the order alone"
+}
+
 test_projection_order_foreign_legacy_child_is_read_only() {
   local dir log resp fb mover out status
   dir="$TMP_ROOT/projection-order-foreign-legacy"; mkdir -p "$dir/responses"
@@ -6790,6 +6890,9 @@ test_projection_order_moves_only_exact_new_workspace_and_preserves_relative_orde
 test_projection_order_secondmate_parent_block
 test_projection_order_group_key_places_new_task_inside_its_group
 test_projection_order_foreign_legacy_child_is_read_only
+test_home_regroup_moves_recreated_workspace_above_its_first_owned_child
+test_home_regroup_is_a_silent_noop_without_children_or_when_already_above
+test_home_regroup_warns_and_leaves_order_on_ambiguity_or_unverified_move
 test_projection_order_allows_intervening_parent_child_block
 test_projection_order_human_spaces_never_move_targets
 test_projection_order_failure_warns_without_cleanup_or_spawn_failure
