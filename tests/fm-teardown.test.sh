@@ -669,6 +669,29 @@ run_teardown() {
     "$TEARDOWN" task-x1 "$@"
 }
 
+# Run teardown from a live shell whose OWN cwd is <dir>, so that shell is an
+# ancestor of the cleanup with its cwd under the root being cleaned - exactly
+# the shape of an operator asking for a cleanup from inside the copy itself.
+# The wrapper writes its post-teardown survival marker, which only happens when
+# the cleanup spared it. Args: <dir> <case-dir> [teardown arg...]
+run_teardown_from_dir() {
+  local dir=$1 case_dir=$2
+  shift 2
+  FM_ROOT_OVERRIDE="$ROOT" \
+  FM_STATE_OVERRIDE="$case_dir/state" \
+  FM_DATA_OVERRIDE="$case_dir/data" \
+  FM_CONFIG_OVERRIDE="$case_dir/config" \
+  FM_ANCESTOR_MARKER="$case_dir/ancestor-survived" \
+  PATH="$case_dir/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
+    bash -c 'cd "$1" || exit 9
+shift
+"$@"
+rc=$?
+printf "%s\n" "$rc" > "$FM_ANCESTOR_MARKER"
+exit "$rc"' \
+      _ "$dir" "$TEARDOWN" task-x1 "$@"
+}
+
 # Seed a real backlog carrying task-x1 as In flight, so a teardown in this case
 # has a row to close. Uses the real tasks-axi (the fixture's default fakebin has
 # no tasks-axi stub, so PATH resolves the installed one).
@@ -4759,7 +4782,9 @@ test_teardown_retains_v1_journal_when_workspace_query_ambiguous() {
 # --- Fix 1: conclude/abort the task's own parked no-mistakes run before the
 # worker is removed, and Fix 2: reap leaked descendant processes rooted under
 # the task's own worktree/tasktmp - both exercised through the real teardown
-# path (bin/fm-teardown.sh), never by matching its source text. ------------
+# path (bin/fm-teardown.sh), never by matching its source text. Fix 2 also
+# covers its own call chain: a process that requested this cleanup is spared by
+# pid, by process group, and by an ancestry that cannot be established. ------
 
 # A parked-at-a-gate `axi status` TOON payload for <branch>/<head>, matching
 # the shape no-mistakes actually emits (see tests/fm-crew-state.test.sh's
@@ -5612,6 +5637,137 @@ test_leaked_tasktmp_process_is_reaped() {
   assert_grep "reaping leaked worktree process" "$case_dir/stderr" \
     "leaked-tasktmp-reap: teardown did not report reaping the leaked tasktmp process"
   pass "a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too"
+}
+
+# An operator can ask for a cleanup from a harness whose own cwd sits inside the
+# copy being cleaned; that harness is then an ancestor selected by the cwd scan
+# like any leaked process. Sparing it must not stop the reap from working on the
+# processes that really are leftovers.
+test_protected_ancestor_in_worktree_survives_while_siblings_are_reaped() {
+  local case_dir rc sibling
+  case_dir=$(make_case ancestor-in-worktree-reap)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  sibling=$!
+  disown
+  sleep 0.3
+  kill -0 "$sibling" 2>/dev/null || fail "ancestor-in-worktree-reap: setup sleeper did not start"
+
+  rc=0
+  run_teardown_from_dir "$case_dir/wt" "$case_dir" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  if kill -0 "$sibling" 2>/dev/null; then
+    kill -KILL "$sibling" 2>/dev/null || true
+    fail "ancestor-in-worktree-reap: an ordinary leaked process stopped being reaped once ancestors were spared"
+  fi
+  assert_present "$case_dir/ancestor-survived" \
+    "ancestor-in-worktree-reap: teardown killed the shell that asked for the cleanup: $(cat "$case_dir/stderr")"
+  assert_grep "refusing to signal protected ancestor process(es) for task-x1:" "$case_dir/stderr" \
+    "ancestor-in-worktree-reap: teardown did not report sparing the protected ancestor"
+  expect_code 0 "$rc" "ancestor-in-worktree-reap: sparing an ancestor must not fail the cleanup"
+  pass "an ancestor whose cwd is under the cleaned copy is spared, and the real leftovers are still reaped"
+}
+
+# The process-group fallback signals a whole group at once, so one protected
+# member has to refuse the group rather than let the pid filter admit the rest.
+test_process_group_holding_protected_ancestor_is_not_signalled() {
+  local case_dir rc path_without_lsof
+  case_dir=$(make_case protected-ancestor-process-group)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  path_without_lsof=$(make_path_without_lsof "$case_dir")
+
+  cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = display-message ] && [ "${*: -1}" = '#{pane_pid}' ]; then
+  cat "$FM_FAKE_PANE_PID_FILE" 2>/dev/null
+fi
+exit 0
+SH
+  cat > "$case_dir/group-runner" <<SH
+#!/usr/bin/env bash
+cd "$case_dir/wt" || exit 9
+FM_ROOT_OVERRIDE="$ROOT" \\
+FM_STATE_OVERRIDE="$case_dir/state" \\
+FM_DATA_OVERRIDE="$case_dir/data" \\
+FM_CONFIG_OVERRIDE="$case_dir/config" \\
+PATH="$case_dir/fakebin:$path_without_lsof" \\
+  "$TEARDOWN" task-x1
+SH
+  chmod +x "$case_dir/fakebin/tmux" "$case_dir/group-runner"
+
+  # The ancestor leads its own process group, then forks a child into a fresh
+  # group before that child runs the cleanup, so the created group is neither
+  # the cleanup's own group nor free of this cleanup's ancestry.
+  rc=0
+  FM_FAKE_PANE_PID_FILE="$case_dir/pane-pid" \
+  FM_GROUP_MARKER="$case_dir/ancestor-survived" \
+  perl -e '
+    setpgrp(0, 0) or die "setpgrp: $!";
+    open(my $pane, ">", $ENV{FM_FAKE_PANE_PID_FILE}) or die "pane pid: $!";
+    print $pane "$$\n";
+    close $pane;
+    my $child = fork();
+    die "fork: $!" unless defined $child;
+    if ($child == 0) {
+      setpgrp(0, 0) or die "setpgrp child: $!";
+      exec @ARGV;
+      exit 9;
+    }
+    waitpid($child, 0);
+    open(my $marker, ">", $ENV{FM_GROUP_MARKER}) or die "marker: $!";
+    print $marker "survived\n";
+    close $marker;
+  ' "$case_dir/group-runner" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  assert_present "$case_dir/ancestor-survived" \
+    "protected-ancestor-process-group: teardown signalled a group holding its own ancestor: $(cat "$case_dir/stderr")"
+  assert_grep "because it holds this cleanup's own ancestor process(es):" "$case_dir/stderr" \
+    "protected-ancestor-process-group: teardown did not report refusing the whole group"
+  assert_no_grep "reaping leaked worktree process group" "$case_dir/stderr" \
+    "protected-ancestor-process-group: teardown reaped a group holding its own ancestor"
+  expect_code 0 "$rc" "protected-ancestor-process-group: refusing the group must not fail the cleanup"
+  pass "a process group holding this cleanup's own ancestor is refused whole, not filtered by pid"
+}
+
+# Ancestry that cannot be established must never authorize a signal: the only
+# acceptable failure mode is an incomplete reap reported for manual handling.
+test_unknown_ancestry_skips_every_target() {
+  local case_dir rc pid
+  case_dir=$(make_case unknown-ancestry-skip)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "unknown-ancestry-skip: setup sleeper did not start"
+
+  cat > "$case_dir/fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+# Only the parent-chain query fails; every other ps read passes through.
+if [ "${1:-}" = -o ] && [ "${2:-}" = ppid= ]; then
+  exit 1
+fi
+exec "$REAL_PS_FOR_TEST" "$@"
+SH
+  chmod +x "$case_dir/fakebin/ps"
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "unknown-ancestry-skip: teardown signalled a target it could not prove was not its own ancestor"
+  fi
+  kill -KILL "$pid" 2>/dev/null || true
+  assert_grep "cannot verify which processes are this cleanup's own ancestors for task-x1" "$case_dir/stderr" \
+    "unknown-ancestry-skip: teardown did not report the unprovable ancestry"
+  expect_code 0 "$rc" "unknown-ancestry-skip: an unprovable ancestry must not fail the cleanup"
+  pass "an unprovable ancestry skips every target instead of risking a kill"
 }
 
 test_lsof_absent_reaps_tmux_process_group() {
@@ -6909,6 +7065,9 @@ test_another_branchs_parked_run_is_never_touched
 test_own_autonomous_run_is_left_alone
 test_leaked_worktree_process_is_reaped
 test_leaked_tasktmp_process_is_reaped
+test_protected_ancestor_in_worktree_survives_while_siblings_are_reaped
+test_process_group_holding_protected_ancestor_is_not_signalled
+test_unknown_ancestry_skips_every_target
 test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed
