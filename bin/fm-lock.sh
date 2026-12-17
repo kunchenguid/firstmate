@@ -84,7 +84,13 @@ if [ "${1:-}" = "status" ]; then
       # verdict, so this line never calls stale an owner that acquisition would
       # refuse to reclaim.
       if fm_session_lock_pid_blocks_reclaim "$FM_LOCK_INSPECT_PID" "$STATE"; then
-        echo "lock: held by live pid $FM_LOCK_INSPECT_PID whose identity cannot be read (reclaimable only by the Claude session recorded beside the lock)"
+        if recorded=$(fm_session_lock_recorded_session_id "$STATE"); then
+          echo "lock: held by live pid $FM_LOCK_INSPECT_PID whose identity cannot be read (reclaimable only by Claude session $recorded)"
+        else
+          echo "lock: held by live pid $FM_LOCK_INSPECT_PID whose identity cannot be read (no session is recorded beside the lock, so it stays held until that process exits)"
+        fi
+      elif fm_session_lock_pid_blocks_reclaim "$FM_LOCK_INSPECT_PID"; then
+        echo "lock: held by live pid $FM_LOCK_INSPECT_PID whose identity cannot be read (reclaimable by this session)"
       else
         echo "lock: stale (pid $FM_LOCK_INSPECT_PID dead or not a harness)"
       fi

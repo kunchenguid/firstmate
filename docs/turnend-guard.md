@@ -620,6 +620,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Bounded attended fail-open.
 - Auto-arm-owned exhaustion alarms while the guard steps aside for open claims, including ordinary failures, pending and announced lost host hand-backs, and interruptions.
 - The same bound against a ledger frozen by an inert auto-arm with and without a verified failure episode.
+- The read-only bounded exit for a session that does not own a live owner's lock, with dead-lock and owning-session controls that keep blocking.
 - Post-alarm continuation suppression.
 - Positive recovery reset.
 - Generation and legacy claim cases that must block or clear instead of allowing a blind stop.

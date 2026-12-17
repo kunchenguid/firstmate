@@ -2067,7 +2067,7 @@ test_e2e_unreadable_owner_status_and_acquire_agree() {
   # A different session: status does not call the lock stale, and acquire refuses.
   out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S2 status)
   assert_not_contains "$out" stale "status called a live unreadable owner stale to a different session"
-  assert_contains "$out" "identity cannot be read" "status did not report the live unreadable owner"
+  assert_contains "$out" "lock: held by live pid $victim whose identity cannot be read (reclaimable only by Claude session S1)" "status did not name the recorded session"
   out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S2)
   assert_contains "$out" "rc=1" "a different session acquired over a live unreadable owner"
   assert_contains "$out" "another live firstmate session holds the lock (pid $victim, session S1)" "the refusal did not name the live owner"
@@ -2077,10 +2077,20 @@ test_e2e_unreadable_owner_status_and_acquire_agree() {
   out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" "")
   assert_contains "$out" "rc=1" "a caller with no session id acquired over a live unreadable owner"
   [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$victim" ] || fail "an id-less acquisition rewrote the lock"
+  # No session recorded beside the lock: nothing can reclaim it, and status says so.
+  rm -f "$home/state/.lock-session"
+  out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S1 status)
+  assert_contains "$out" "lock: held by live pid $victim whose identity cannot be read (no session is recorded beside the lock, so it stays held until that process exits)" "status did not say no session is recorded"
+  assert_not_contains "$out" "reclaimable" "status offered a reclaim where no session is recorded"
+  out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S1)
+  assert_contains "$out" "rc=1" "a session acquired over a live unreadable owner with no recorded session"
+  [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$victim" ] || fail "a refused unrecorded acquisition rewrote the lock"
+  printf 'S1\n' > "$home/state/.lock-session"
 
   # The recorded session: status and acquire agree the lock is reclaimable.
   out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S1 status)
-  assert_contains "$out" "lock: stale (pid $victim" "status did not call the lock reclaimable to its own session"
+  assert_contains "$out" "lock: held by live pid $victim whose identity cannot be read (reclaimable by this session)" "status did not call the lock reclaimable to its own session"
+  assert_not_contains "$out" "dead or not a harness" "status called a live pid dead to its own session"
   out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S1)
   assert_contains "$out" "rc=0" "the recorded session could not acquire its own lock: $out"
   anchor=$(printf '%s\n' "$out" | sed -n 's/.*anchor=\([0-9][0-9]*\).*/\1/p')
