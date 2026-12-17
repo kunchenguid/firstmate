@@ -1813,7 +1813,7 @@ Pi's `/supervision-model` command pins a cheaper model and a shallower reasoning
 
 ### More backends
 
-Setup guides for tmux (the default) and every other supported backend (herdr, zellij, Orca, cmux, Paseo, Rex, T3 Code, tern, hc) are linked in [Related documentation](#related-documentation).
+Setup guides for tmux (the default) and every other supported backend (herdr, zellij, Orca, Paradev, cmux, Paseo, Rex, T3 Code, tern, hc) are linked in [Related documentation](#related-documentation).
 
 ### Harness restrictions and credentials
 
@@ -4332,6 +4332,7 @@ Firstmate's skills live in two separate places with different audiences:
 - [docs/t3code-backend.md](t3code-backend.md) - current setup, sign-in, and limits for the experimental T3 Code backend.
 - [docs/tern-backend.md](tern-backend.md) - current setup, surfaces capture, native-state degradation, and limits for the experimental tern backend.
 - [docs/hc-backend.md](hc-backend.md) - current setup, task labels, and limits for the experimental hc (herdr-core) backend.
+- [docs/paradev-backend.md](paradev-backend.md) - current setup, project registration, native agent state, archive safety, and limits for the experimental Paradev backend.
 - [docs/codex-app-backend.md](codex-app-backend.md) - the current blocked Codex App backend boundary and rollout contract.
 - [docs/verification/runtime-backends.md](verification/runtime-backends.md) - active maintainer verification for runtime backend guarantees.
 - [docs/gerrit-forge-integration.md](gerrit-forge-integration.md) - maintainer architecture for the forge axis: why change-shaped review is not a forge variant, the mode/forge/shape composition test, and where responsibility for forge mechanics sits.
