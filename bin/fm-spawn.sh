@@ -87,20 +87,16 @@
 #   is what makes a harness switch one ordinary relaunch. It refuses unless the
 #   recorded endpoint is positively agent-free on a backend with both a
 #   recovery-grade agent-state classifier and replacement-agent support
-#   (tmux or herdr), and clears the previous harness's per-task wiring
+#   (tmux, Herdr, or Rex), and clears the previous harness's per-task wiring
 #   before arming the new incarnation. T3 Code has the classifier but refuses
 #   relaunch because a thread keeps its conversation across turns and provider
 #   changes. Two verdicts are agent-free: a `dead`
 #   endpoint is ADOPTED as-is, while an endpoint PROVEN gone is RE-CREATED in the recorded
-#   worktree and the republished record rebinds the task to it. That proof is
-#   its own step, because a backend's `missing` also covers an endpoint that is
-#   merely unreachable from here - and it is only available on HERDR, which must
-#   still read the recorded pane as gone once that session's server is running
-#   again. A tmux `missing` always refuses: a task record carries no socket
-#   identity for its endpoint, so no read here can tell a destroyed window from
-#   one on a tmux server this process cannot address. An endpoint that turns out
-#   to have survived refuses too. The worktree is reused untouched either way; a
-#   rebind is a recovery, never a teardown. Only a crewmate or scout rebinds: a
+#   worktree and the republished record rebinds the task to it. See
+#   docs/agent-control.md for the endpoint absence proofs, including the
+#   recorded tmux closure used during review resume. Use fm-park.sh resume
+#   to reacquire the worktree of a lane released on review before relaunch.
+#   Only a crewmate or scout rebinds: a
 #   secondmate whose endpoint is gone is respawned by its own owner
 #   (`--secondmate`, driven by the session-start liveness sweep).
 #   Every fresh ship/scout launch and replacement explicitly enters the recorded
@@ -2558,6 +2554,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: --relaunch refused after locking: $FM_BACKLOG_TRANSITION_ERROR" >&2
     exit 1
   }
+  if [ -n "$(fm_meta_get "$STATE/$ID.review-park" released_at)$(fm_meta_get "$STATE/$ID.review-park" releasing)" ]; then
+    echo "error: task $ID is released on review; reacquire its copy through bin/fm-park.sh resume" >&2
+    exit 1
+  fi
   fm_backend_validate_task_endpoint "$RELAUNCH_META" "$ID" || exit 1
   BACKEND=$FM_BACKEND_VALIDATED_BACKEND
   RELAUNCH_TARGET=$FM_BACKEND_VALIDATED_TARGET
@@ -2602,19 +2602,17 @@ if [ "$RELAUNCH" -eq 1 ]; then
   #           `unreadable` is rechecked too, because a stopped Rex server
   #           reads as unreachable to a read that never starts it
   #           (fm_control_absence_recheck_applies owns that rule).
-  #   tmux  - REFUSES, always. A task record carries no socket identity for its
-  #           endpoint, and a server-wide inventory describes only the server
-  #           this process addresses, so no read available here can tell "gone"
-  #           from "on a server I cannot see". A tmux `missing` therefore stays
-  #           as deadlocked as it was before this change - deliberately, and
-  #           with the reason stated rather than guessed past.
+  #   tmux  - normally refuses. A missing window may be on a different server.
+  #           The exception is the matching unused closure proof written by
+  #           release-on-review, after that action closed the exact endpoint.
   # Every transient or self-contradicting read stays `unreadable`/`ambiguous`
-  # and refuses as it always did (bin/fm-backend.sh's fm_backend_agent_state
-  # owns that vocabulary). The proof itself lives in one place for the whole
-  # control plane - fm_control_endpoint_absence_verdict - so `exit` and
-  # `relaunch` cannot reach two different answers about one endpoint.
+  # and refuses (bin/fm-backend.sh's fm_backend_agent_state owns that
+  # vocabulary). fm_control_endpoint_absence_verdict owns the live check used
+  # by `exit` and `relaunch`; fm_control_release_closed owns the tmux exception.
   RELAUNCH_STATE=$(fm_backend_agent_state "$BACKEND" "$RELAUNCH_TARGET")
-  if fm_control_absence_recheck_applies "$BACKEND" "$RELAUNCH_STATE"; then
+  if [ "$RELAUNCH_STATE" = missing ] && fm_control_release_closed "$RELAUNCH_META" "$BACKEND" "$RELAUNCH_TARGET"; then
+    RELAUNCH_STATE=missing
+  elif fm_control_absence_recheck_applies "$BACKEND" "$RELAUNCH_STATE"; then
     RELAUNCH_ABSENCE=$(fm_control_endpoint_absence_verdict "$BACKEND" "$RELAUNCH_TARGET" "$RELAUNCH_META")
     case "${RELAUNCH_ABSENCE%%$'\t'*}" in
       gone) RELAUNCH_STATE=missing ;;
@@ -5201,6 +5199,21 @@ if [ "$RELAUNCH" -eq 1 ]; then
     T=$RELAUNCH_TARGET
     WT_TARGET=$T
     SES=${T%%:*}
+  elif [ "$BACKEND" = tmux ]; then
+    # Consume the release proof before creating an endpoint. A crash after
+    # creation must never let a later attempt treat that endpoint as absent.
+    printf 'relaunch_started=1\n' >> "$STATE/$ID.review-park" || exit 1
+    SES=${RELAUNCH_TARGET%%:*}
+    tmux_create_rc=0
+    WID=$(fm_backend_tmux_create_task "$SES" "$W" "$WT") || tmux_create_rc=$?
+    if [ "$tmux_create_rc" != 0 ]; then
+      if [ "$tmux_create_rc" = 2 ]; then
+        printf 'relaunch_started=\n' >> "$STATE/$ID.review-park" || exit 1
+      fi
+      exit 1
+    fi
+    T="$SES:$W"
+    WT_TARGET=$WID
   elif [ "$BACKEND" = rex ]; then
     # The recorded endpoint is authoritatively gone, so there is nothing to
     # adopt: create ONE fresh endpoint for the same task, opened directly in the
@@ -5252,8 +5265,8 @@ EOF
     #
     # Herdr reaches here only on a PROVEN-gone pane: its every read is scoped to
     # the session the record names (fm_control_endpoint_absence_verdict owns
-    # that argument). tmux and every secondmate were already refused, and rex
-    # took the branch above, so there is no dispatch left to make.
+    # that argument). tmux and rex took their branches above, and every
+    # secondmate was already refused.
     #
     # This deliberately uses the FLAT container shape rather than Herdr's
     # presentation projection: projection is a presentation-only layout that is
@@ -6481,7 +6494,7 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   # under its successor.
   # Written under the Treehouse project lock held from before slot allocation
   # through metadata publication, so no other spawn or return sees a half-claim.
-  if fm_treehouse_pool_slot "$PROJ_ABS" "$WT"; then
+  if fm_treehouse_pool_slot "$PROJ_ABS" "$WT" probe-custom; then
     if ! fm_treehouse_slot_owner_claim "$WT" "$ID" "$FM_HOME"; then
       echo "error: could not claim Treehouse pool slot $WT for task $ID; refusing to launch a worker whose slot cannot later be proved to be its own; $(spawn_endpoint_hint)" >&2
       exit 1
@@ -7654,7 +7667,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window tmux_endpoint endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7662,6 +7675,21 @@ preserve_relaunch_meta() {
 }
 {
   echo "window=$META_WINDOW"
+  if [ "$BACKEND" = tmux ] && [ "$KIND" = ship ]; then
+    if [ "$RELAUNCH" = 1 ] && [ "$RELAUNCH_REBIND" = 0 ]; then
+      tmux_endpoint=$(fm_meta_get "$RELAUNCH_META" tmux_endpoint)
+    else
+      tmux_endpoint=$(fm_backend_tmux_window_identity "$WID" 2>/dev/null) || tmux_endpoint=
+      IFS='|' read -r tmux_socket tmux_server tmux_window <<< "$tmux_endpoint"
+      if [ -n "$tmux_socket" ] && [ "$tmux_window" = "$WID" ] &&
+        tmux_birth=$(fm_pid_start_time "$tmux_server" 2>/dev/null) && [ -n "$tmux_birth" ]; then
+        tmux_endpoint="$tmux_endpoint|$tmux_birth"
+      else
+        tmux_endpoint=
+      fi
+    fi
+    [ -z "$tmux_endpoint" ] || printf 'tmux_endpoint=%s\n' "$tmux_endpoint"
+  fi
   echo "endpoint_task_id=$ID"
   echo "worktree=$WT"
   echo "project=$PROJ_ABS"

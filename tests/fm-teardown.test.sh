@@ -111,7 +111,8 @@ make_case() {
   # run; the ALLOW cases need them so the script can complete cleanly.
   cat > "$fakebin/treehouse" <<'SH'
 #!/usr/bin/env bash
-# `treehouse return --force <wt>`: succeed silently.
+# Unconfigured fixtures have no outstanding leases.
+if [ "${1:-} ${2:-}" = "status --json" ]; then printf '[]\n'; fi
 exit 0
 SH
   cat > "$fakebin/tmux" <<'SH'
@@ -6750,6 +6751,187 @@ SH
   pass "post-reap proof retains late work and retry records on ordinary and Orca paths, preserving clean/force/scout behavior"
 }
 
+test_released_branch_safety_and_reassigned_copy() {
+  local case_dir head moved rc pr=https://github.com/example/repo/pull/7 FM_HOME
+  case_dir=$(make_case released-safety)
+  # The released-branch project lock belongs to the fixture's root home.
+  export FM_HOME="$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" feature.txt released
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  git -C "$case_dir/wt" push -q origin HEAD:refs/pull/7/head || fail "cannot seed PR-only head"
+  git -C "$case_dir/wt" checkout --detach -q
+  printf 'branch=fm/task-x1\npr=%s\n' "$pr" >> "$case_dir/state/task-x1.meta"
+  printf 'branch=fm/task-x1\npr=%s\nhead=%s\nendpoint_closed=1\nreleased_at=1\n' "$pr" "$head" > "$case_dir/state/task-x1.review-park"
+  cat > "$case_dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+[ "\$1 \$2 \$3" = 'pr view $pr' ] || exit 1
+printf '%s\t%s\t%s\n' OPEN '$head' '$pr'
+SH
+  printf 'task=another\nhome=elsewhere\n' > "$(git -C "$case_dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
+  printf 'do not touch\n' > "$case_dir/wt/other-task-file"
+  wt_commit_file "$case_dir" follow-up.txt moved
+  moved=$(git -C "$case_dir/wt" rev-parse HEAD)
+  git -C "$case_dir/project" update-ref refs/heads/fm/task-x1 "$moved"
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || fail "released: a moved unpushed branch was accepted"
+  grep -q 'REFUSED: released branch' "$case_dir/out" || fail "released: missing refusal: $(cat "$case_dir/out")"
+  [ -f "$case_dir/wt/other-task-file" ] || fail "released: another task's copy was touched"
+  git -C "$case_dir/project" update-ref refs/heads/fm/task-x1 "$head"
+  git -C "$case_dir/project" config branch.fm/task-x1.remote origin
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || fail "released: teardown accepted a head reachable only from an open PR ref"
+  [ -e "$case_dir/state/task-x1.meta" ] || fail "released: refusal removed the task record"
+  [ "$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)" = "$head" ] || fail "released: refusal changed the branch"
+  add_gh_pr_merged_for_head "$case_dir" "$head"
+  git -C "$case_dir/project" worktree add -q "$case_dir/branch-user" fm/task-x1
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || fail "released: teardown deleted a checked-out branch"
+  [ "$(git -C "$case_dir/branch-user" rev-parse HEAD)" = "$head" ] || fail "released: checkout lost its branch"
+  git -C "$case_dir/project" worktree remove "$case_dir/branch-user"
+  mv "$case_dir/fakebin/gh" "$case_dir/fakebin/gh-merged"
+  cat > "$case_dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+git -C "$case_dir/project" update-ref refs/heads/fm/task-x1 "$moved" || exit 1
+exec "$case_dir/fakebin/gh-merged" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/gh"
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || fail "released: teardown deleted commits added during the forge proof"
+  [ "$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)" = "$moved" ] || fail "released: moved tip was lost"
+  mv "$case_dir/fakebin/gh-merged" "$case_dir/fakebin/gh"
+  git -C "$case_dir/project" update-ref refs/heads/fm/task-x1 "$head"
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || fail "released: teardown refused its merged PR head: $(cat "$case_dir/out")"
+  [ -f "$case_dir/wt/other-task-file" ] || fail "released: another task's copy was touched"
+  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "released: task record survived"
+  ! git -C "$case_dir/project" show-ref --verify --quiet refs/heads/fm/task-x1 || fail "released: branch survived"
+  ! git -C "$case_dir/project" config --get branch.fm/task-x1.remote >/dev/null || fail "released: branch upstream config survived"
+  pass "released teardown requires proof that work was pushed or landed and preserves a reassigned copy"
+}
+
+test_released_branch_retirement_retries_delivery_and_export() {
+  local case_dir head ref=refs/heads/fm/task-x1 pr=https://github.com/example/repo/pull/7
+  local export_root report rc=0 FM_HOME
+  case_dir=$(make_case released-retirement-retry)
+  export FM_HOME="$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  prepare_teardown_source_copy "$case_dir"
+  printf '#!/usr/bin/env bash\n[ "$*" = "status --json" ] || exit 1\nprintf "[]\\n"\n' > "$case_dir/fakebin/treehouse"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  git -C "$case_dir/wt" checkout --detach -q
+  printf 'branch=fm/task-x1\npr=%s\n' "$pr" >> "$case_dir/state/task-x1.meta"
+  printf 'branch=fm/task-x1\npr=%s\nhead=%s\nendpoint_closed=1\nreleased_at=1\n' "$pr" "$head" > "$case_dir/state/task-x1.review-park"
+
+  git -C "$case_dir/project" update-ref -d "$ref" "$head"
+  run_copied_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  expect_code 1 "$rc" "released teardown with an independently missing branch"
+  assert_grep 'released branch fm/task-x1 cannot be inspected' "$case_dir/out" "missing branch did not cause the refusal: $(cat "$case_dir/out")"
+  assert_present "$case_dir/state/task-x1.meta" "missing branch refusal removed the task record"
+  git -C "$case_dir/project" update-ref "$ref" "$head"
+
+  report="$case_dir/test-root/bin/fm-inactive-reconcile.sh"
+  rm "$report"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$report"
+  chmod +x "$report"
+  rc=0
+  run_copied_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  expect_code 1 "$rc" "released teardown with failed outcome delivery"
+  assert_grep 'final outcome has not reached' "$case_dir/out" "teardown did not reach outcome delivery: $(cat "$case_dir/out")"
+  assert_present "$case_dir/state/task-x1.meta" "failed delivery removed the task record"
+  rm "$report"
+  ln -s "$ROOT/bin/fm-inactive-reconcile.sh" "$report"
+
+  export_root="$TMP_ROOT/released-retirement-export"
+  printf '%s\n' "$export_root" > "$case_dir/config/record-export-root"
+  printf 'not an export directory\n' > "$export_root"
+  rc=0
+  run_copied_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  expect_code 1 "$rc" "released teardown with failed export"
+  assert_grep 'record export archive failed' "$case_dir/out" "retry did not reach record export: $(cat "$case_dir/out")"
+  assert_present "$case_dir/state/task-x1.meta" "failed export removed the task record"
+
+  rm "$export_root"
+  run_copied_teardown "$case_dir" > "$case_dir/out" 2>&1 || fail "released teardown retry: $(cat "$case_dir/out")"
+  assert_present "$export_root/archive/task-x1/teardown-test-task-x1/manifest.v1.json" "retry did not export task records"
+  assert_absent "$case_dir/state/task-x1.meta" "retry retained the task record"
+  ! git -C "$case_dir/project" show-ref --verify --quiet "$ref" || fail "retry retained the released branch"
+  pass "released teardown retries delivery and export and refuses an independently missing branch"
+}
+
+test_released_teardown_returns_an_unpublished_replacement() {
+  local case_dir head replacement holder pr=https://github.com/example/repo/pull/7 FM_HOME
+  case_dir=$(make_case released-replacement)
+  export FM_HOME="$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  git -C "$case_dir/wt" checkout --detach -q
+  replacement="$case_dir/next"
+  git -C "$case_dir/project" worktree add -q --detach "$replacement" main
+  printf 'branch=fm/task-x1\npr=%s\n' "$pr" >> "$case_dir/state/task-x1.meta"
+  printf 'branch=fm/task-x1\npr=%s\nhead=%s\nendpoint_closed=1\nreleased_at=1\n' "$pr" "$head" > "$case_dir/state/task-x1.review-park"
+  holder="review-$(printf '%s' "$(cd "$case_dir" && pwd -P)" | git hash-object --stdin)-task-x1"
+  printf '[{"path":"%s","status":"leased","lease_holder":"%s"}]\n' "$replacement" "$holder" > "$case_dir/pool.json"
+  cat > "$case_dir/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  'status --json') cat "$case_dir/pool.json" ;;
+  'return --force --if-lease-holder $holder $replacement')
+    [ -f "$case_dir/state/task-x1.meta" ] && git show-ref --verify --quiet refs/heads/fm/task-x1 || exit 1
+    printf '[]\n' > "$case_dir/pool.json" ;;
+  *) exit 1 ;;
+esac
+SH
+  run_teardown "$case_dir" > "$case_dir/out" 2>&1 || fail "interrupted lease: $(cat "$case_dir/out")"
+  jq -e 'length == 0' "$case_dir/pool.json" >/dev/null || fail "interrupted lease survived teardown"
+  assert_absent "$case_dir/state/task-x1.meta" "released task record survived teardown"
+  pass "direct teardown returns a replacement lease before retiring its task or branch"
+}
+
+test_released_lane_does_not_block_the_slot_claimants_teardown() {
+  local case_dir rc FM_HOME
+  case_dir=$(make_case released-slot-reuse)
+  export FM_HOME="$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  printf 'task=task-x1\nhome=%s\n' "$case_dir" > "$(git -C "$case_dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
+  # Another lane released this slot on review and keeps its old path in its record.
+  fm_write_meta "$case_dir/state/task-a1.meta" "worktree=$case_dir/wt" "project=$case_dir/project" "kind=ship" "mode=no-mistakes"
+  printf 'branch=fm/task-a1\nendpoint_closed=1\nslot_leased=no\nreleased_at=1\n' > "$case_dir/state/task-a1.review-park"
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || fail "released-reuse: teardown refused behind a released lane: $(cat "$case_dir/out")"
+  # The same record without a release still protects its copy.
+  case_dir=$(make_case released-slot-live)
+  export FM_HOME="$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  printf 'task=task-x1\nhome=%s\n' "$case_dir" > "$(git -C "$case_dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
+  fm_write_meta "$case_dir/state/task-a1.meta" "worktree=$case_dir/wt" "project=$case_dir/project" "kind=ship" "mode=no-mistakes"
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  if [ "$rc" = 0 ] || ! grep -q "also task task-a1" "$case_dir/out"; then fail "released-reuse: a live lane's slot was not protected: $(cat "$case_dir/out")"; fi
+  pass "a lane released on review does not block teardown of the task now holding its slot"
+}
+
+test_stale_release_record_keeps_owned_copy_safety_gate() {
+  local case_dir head rc FM_HOME
+  case_dir=$(make_case stale-release-owned)
+  export FM_HOME="$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit "$case_dir" work
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  printf 'branch=fm/task-x1\nhead=%s\nreleased_at=1\n' "$head" > "$case_dir/state/task-x1.review-park"
+  printf 'task=task-x1\nhome=%s\n' "$case_dir" > "$(git -C "$case_dir/wt" rev-parse --path-format=absolute --git-dir)/fm-slot-owner"
+  printf 'unsaved\n' > "$case_dir/wt/unsaved"
+  rc=0; run_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || fail "stale release: dirty owned copy was removed"
+  assert_grep 'has uncommitted changes' "$case_dir/out" "stale release: expected dirty-work refusal: $(cat "$case_dir/out")"
+  [ -f "$case_dir/wt/unsaved" ] && [ -f "$case_dir/state/task-x1.meta" ] || fail "stale release: dirty work or task record was lost"
+  pass "a stale release record never bypasses the owned copy's dirty-work gate"
+}
+
+test_released_teardown_returns_an_unpublished_replacement
+test_stale_release_record_keeps_owned_copy_safety_gate
+test_released_lane_does_not_block_the_slot_claimants_teardown
+test_released_branch_safety_and_reassigned_copy
+test_released_branch_retirement_retries_delivery_and_export
 test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_work_written_at_reap_boundary_is_preserved
