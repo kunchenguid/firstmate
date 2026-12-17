@@ -2,7 +2,7 @@
 
 Verified on 2026-11-02 on Linux with `Hermes Agent v0.21.7 (2026.9.24) · stable · local 71d34bad1045` and tmux 3.6.
 The [adapter reference](../../.agents/skills/harness-adapters/references/harness/hermes.md) owns operating limits; the [spawn header](../../bin/fm-spawn.sh) owns concrete launch/profile mechanics.
-Primary, secondmate, non-tmux backends, desktop/web, bridges, and Hermes messaging were not exercised and remain unsupported.
+Primary, secondmate, desktop/web, bridges, and Hermes messaging were not exercised and remain unsupported; non-tmux backends remain unsupported, and the one 0.23.6 Herdr attempt recorded below failed.
 
 ## Reusable guards
 
