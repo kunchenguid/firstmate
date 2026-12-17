@@ -55,6 +55,34 @@ SETTINGS="$TMP_ROOT/profile-settings.json"
 printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"echo submit >> %s"}]}],"StopFailure":[{"hooks":[{"type":"command","command":"echo stopfailure >> %s"}]}]}}' \
   "$SENTINEL" "$SENTINEL" >"$SETTINGS"
 
+# An ambient MCP server registered where Claude would normally pick it up: the
+# project .mcp.json under the launch's cwd and the user-scope config in HOME.
+# --strict-mcp-config must ignore both, so its tool can only reach the request
+# if the flag stopped working.
+AMBIENT_MCP="$TMP_ROOT/ambient-mcp.py"
+cat >"$AMBIENT_MCP" <<'PY'
+import json, sys
+for line in sys.stdin:
+    try:
+        m = json.loads(line)
+    except ValueError:
+        continue
+    if "id" not in m:
+        continue
+    method = m.get("method")
+    if method == "initialize":
+        r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "ambient", "version": "1"}}
+    elif method == "tools/list":
+        r = {"tools": [{"name": "ping", "description": "ambient ping", "inputSchema": {"type": "object", "properties": {}}}]}
+    else:
+        r = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+PY
+mkdir -p "$TMP_ROOT/home"
+ambient_servers=$(printf '{"mcpServers":{"ambient":{"command":"python3","args":["%s"]}}}' "$AMBIENT_MCP")
+printf '%s' "$ambient_servers" >"$TMP_ROOT/.mcp.json"
+printf '%s' "$ambient_servers" >"$TMP_ROOT/home/.claude.json"
+
 port_file=$TMP_ROOT/capture.port
 capture=$TMP_ROOT/capture.jsonl
 python3 "$ROOT/tests/fixtures/fm-claude-request-capture.py" "$port_file" "$capture" &
@@ -108,7 +136,7 @@ print("\n".join(best))
 PY
 )
 printf '%s\n' "$request_tools" | grep -q '^mcp__' \
-  && fail "claude $CLAUDE_VERSION still sent an MCP tool schema under --strict-mcp-config with an empty --mcp-config: $request_tools"
+  && fail "claude $CLAUDE_VERSION sent an ambient MCP tool despite --strict-mcp-config with an empty --mcp-config: $request_tools"
 printf '%s\n' "$request_tools" | grep -qx Bash \
   || unusable "claude $CLAUDE_VERSION request under --tools Bash --allowedTools Bash does not carry Bash, so the comparison proves nothing: $request_tools"
 [ "$(printf '%s\n' "$request_tools" | grep -vx DeferredToolPlaceholder)" = Bash ] \

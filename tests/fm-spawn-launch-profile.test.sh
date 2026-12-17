@@ -422,6 +422,20 @@ test_exclude_tools_toolsearch_with_launch_profile_succeeds() {
 }
 
 
+test_exclude_tools_toolsearch_not_refused_for_pi_harnesses() {
+  local h rec id out
+  for h in pi pi-signed; do
+    id=lp-toolsearch-$h-z41
+    rec=$(make_spawn_case "lp-toolsearch-$h" "$h" "$id")
+    read_case_record "$rec"
+    write_exclude_file "$HOME_DIR" 'ToolSearch'
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    expect_code 0 "$?" "$h must launch with ToolSearch in config/crew-exclude-tools"$'\n'"$out"
+    [ -s "$LAUNCH_LOG" ] || fail "$h spawn did not launch"
+  done
+  pass "ToolSearch exclusion is only guarded for the claude harness; pi and pi-signed launch"
+}
+
 test_launch_profile_absent_leaves_claude_launch_unchanged
 test_claude_launch_profile_reaches_ship_and_scout_launches
 test_launch_profile_empty_tools_file_refuses
@@ -433,5 +447,6 @@ test_launch_profile_plugin_dir_must_be_absolute_and_existing
 test_launch_profile_coexists_with_exclude_tools
 test_exclude_tools_toolsearch_without_launch_profile_refuses
 test_exclude_tools_toolsearch_with_launch_profile_succeeds
+test_exclude_tools_toolsearch_not_refused_for_pi_harnesses
 
 # all fm-spawn-launch-profile tests passed

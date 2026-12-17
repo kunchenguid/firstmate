@@ -77,8 +77,8 @@ fm_exclude_tools_check() {
       return 1
       ;;
     esac
-    case ",$names," in
-    *,ToolSearch,*)
+    case "$harness,$names," in
+    claude,*,ToolSearch,* | claude,ToolSearch,*)
       if [ "$strict_mcp" != 1 ]; then
         echo "error: config/crew-exclude-tools hides ToolSearch, but this launch is not confining MCP servers to an explicit, empty --mcp-config; without ToolSearch deferring MCP tool search, every configured MCP server's full tool schema loads up front instead (measured regression: +87-99k tokens, docs/verification/runtime-backends.md). Remove ToolSearch from the list, or launch under an active config/crew-launch-profile, which always pairs an empty, strict MCP config with the launch." >&2
         return 1

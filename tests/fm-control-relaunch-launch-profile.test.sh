@@ -277,6 +277,8 @@ test_claude_launch_profile_follows_the_relaunch() {
   expect_code 0 "$rc" "a Claude relaunch with an active launch profile should succeed"$'\n'"$out"
   assert_contains "$(cat "$dir/fake/literal")" "--setting-sources '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --tools 'Read,Edit' --allowedTools 'Read,Edit'" \
     "the relaunched Claude worker must keep the home's launch profile"
+  [ -s "$dir/home/state/$id.claude-settings.json" ] \
+    || fail "a profile relaunch must write state/$id.claude-settings.json"
   rm "$dir/home/config/crew-launch-profile"
   : > "$dir/fake/literal"
   printf claude > "$dir/fake/command"
@@ -284,6 +286,8 @@ test_claude_launch_profile_follows_the_relaunch() {
   expect_code 0 "$rc" "a Claude relaunch after the file is removed should succeed"$'\n'"$out"
   assert_not_contains "$(cat "$dir/fake/literal")" "--setting-sources" \
     "a relaunch without the file must launch with no launch profile"
+  [ ! -e "$dir/home/state/$id.claude-settings.json" ] \
+    || fail "a relaunch that dropped the profile must remove state/$id.claude-settings.json"
   pass "fm-control relaunch: a Claude replacement keeps the home's launch profile"
 }
 
@@ -311,7 +315,33 @@ test_launch_profile_refusals_happen_before_the_agent_stops() {
   pass "fm-control relaunch: launch-profile refusals happen before the running agent stops"
 }
 
+test_aborted_profile_replacement_removes_state_settings() {
+  local dir out rc id=rl-profile-abort meta
+  dir=$(new_case profile-abort "$id")
+  add_ship_task "$dir" "$id" claude
+  mkdir -p "$dir/home/config"
+  printf '%s\n' 'Read' > "$dir/home/config/crew-launch-profile"
+  meta="$dir/home/state/$id.meta"
+  # Fail only the publication of the replacement's metadata, as the aborted
+  # replacement case in fm-control-relaunch.test.sh does.
+  cat > "$dir/fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+for path in "$@"; do
+  [ "$path" != "$FM_FAKE_META_PUBLISH_MV_FAIL" ] || exit 1
+done
+exec "$FM_REAL_MV" "$@"
+SH
+  chmod +x "$dir/fakebin/mv"
+  out=$(FM_REAL_MV=$(command -v mv) FM_FAKE_META_PUBLISH_MV_FAIL="$meta" \
+    run_control "$dir" "$id" relaunch --note "abort with profile"); rc=$?
+  expect_code 1 "$rc" "a failed metadata publication should fail closed"$'\n'"$out"
+  [ ! -e "$dir/home/state/$id.claude-settings.json" ] \
+    || fail "an aborted profile replacement must remove state/$id.claude-settings.json"
+  pass "fm-control relaunch: an aborted profile replacement removes its state settings file"
+}
+
 test_claude_launch_profile_follows_the_relaunch
+test_aborted_profile_replacement_removes_state_settings
 test_launch_profile_refusals_happen_before_the_agent_stops
 
 # all fm-control-relaunch-launch-profile tests passed
