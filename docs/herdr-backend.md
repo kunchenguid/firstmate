@@ -961,7 +961,7 @@ Polling remains the permanent fallback when any of these is unavailable:
 There is still one watcher process; the event reader is a bounded child of that watcher.
 See [fast watcher wake](configuration.md#fast-watcher-wake-configwatch-fast-wake) for early rescans from completion edges.
 
-`tests/fm-backend-herdr-eventwait-smoke.test.sh`, `tests/fm-transition-lib.test.sh`, and `tests/fm-supervision-events.test.sh` cover capability, subscribe-then-reconcile ordering, dedupe, exemptions, and polling fallback.
+`tests/fm-backend-herdr.test.sh`, `tests/fm-backend-herdr-eventwait-smoke.test.sh`, `tests/fm-transition-lib.test.sh`, and `tests/fm-supervision-events.test.sh` cover capability, subscribe-then-reconcile ordering, dedupe, exemptions, and polling fallback.
 
 ## Away-mode supervisor support
 
