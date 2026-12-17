@@ -261,6 +261,10 @@ fm_backend_t3code_probe() {  # <thread-id>
   printf '%s' "$out" | node -e '
 let d;
 try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { d = null; }
+const expectedWorktree = process.argv[2];
+const realOrRaw = (path) => {
+  try { return require("fs").realpathSync(path); } catch { return path; }
+};
 const word = () => {
   if (!d || d.ok !== true) return "http-failure";
   if (d.exists === false) return "http-404";
@@ -272,12 +276,16 @@ const word = () => {
     case "running": case "waiting": return "running";
     case "completed": return "ready";
     case "interrupted": case "cancelled": case "rolled_back": return "interrupted";
-    case "failed": return "error";
+    case "failed":
+      if (expectedWorktree !== undefined && (!expectedWorktree.startsWith("/") ||
+        typeof d.worktreePath !== "string" || !d.worktreePath.startsWith("/") ||
+        realOrRaw(d.worktreePath) !== realOrRaw(expectedWorktree))) return "http-failure";
+      return "error";
     default: return "http-failure";
   }
 };
 process.stdout.write(word());
-' 2>/dev/null || printf 'http-failure'
+' -- "$@" 2>/dev/null || printf 'http-failure'
 }
 
 # fm_backend_t3code_turn_age: whole seconds since the thread's latest run
@@ -307,8 +315,8 @@ fm_backend_t3code_state_row() {  # <probe-row>
   esac
 }
 
-fm_backend_t3code_read_states() {  # <thread-id>
-  fm_backend_t3code_state_row "$(fm_backend_t3code_probe "$1")"
+fm_backend_t3code_read_states() {
+  fm_backend_t3code_state_row "$(fm_backend_t3code_probe "$@")"
 }
 
 fm_backend_t3code_busy_state() {  # <thread-id>

@@ -4480,6 +4480,26 @@ test_control_park_exempts_direct_reports_until_cleared() {
   pass "the park record suppresses direct exit reports until cleared, even without the cadence flag"
 }
 
+test_pending_teardown_exempts_direct_reports_until_cleared() {
+  local dir marker
+  dir=$(liveness_fixture pending-teardown opencode 900)
+  marker="$dir/state/lane.backlog-close"
+  mkdir -p "$dir/data"
+  fm_write_meta "$marker" id=lane "data=$dir/data" spawn_gen=sg-1 cleanup_incomplete=0 mode=retain
+  endpoint_missing "$dir"
+  if ! liveness_round "$dir" absorb FM_HOME="$dir" FM_DATA_OVERRIDE="$dir/data"; then
+    [ "$(lane_wakes "$dir")" -eq 0 ] || fail "pending teardown queued an exit report"
+    fail "the watcher did not keep polling during pending teardown"
+  fi
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "pending teardown queued an exit report"
+  rm -f "$marker" || fail "could not clear the pending teardown"
+  liveness_round "$dir" exit FM_HOME="$dir" FM_DATA_OVERRIDE="$dir/data" \
+    || fail "the endpoint was not reported after pending teardown cleared"
+  [ "$(lane_wakes "$dir")" -eq 1 ] || fail "clearing pending teardown did not restore exit reporting"
+  endpoint_reset
+  pass "pending teardown suppresses direct exit reports until cleared"
+}
+
 # Each exemption against the vanished-endpoint fixture that fires without it.
 test_exempt_direct_reports_are_never_reported() {
   local dir case_name holder
@@ -4507,7 +4527,7 @@ test_exempt_direct_reports_are_never_reported() {
   pass "review-parked workers, secondmates, and launches in flight are exempt"
 }
 
-assert_stale_task_blocks_exit_report() {  # <removed|retargeted|rebound|relaunched|reused>
+assert_stale_task_blocks_exit_report() {
   local change=$1 dir state fakebin out pid poll_rc=0 backend=tmux target=test:fm-lane gen=sg-1
   dir=$(liveness_fixture "exempt-$change" opencode 900)
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
@@ -4550,7 +4570,7 @@ exec "${0%/*}/tmux-base" "$@"
 SH
   chmod +x "$fakebin/tmux"
   endpoint_missing "$dir"
-  FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config" FM_WATCH_HANDLING_SUCCESSOR=1 \
+  FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config" FM_DATA_OVERRIDE="$dir/data" FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_FAKE_TMUX_WINDOW=test:fm-lane FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
     FM_TEST_PROBE_CHANGE="$change" FM_TEST_PROBE_DIR="$dir" \
     FM_TEST_REPLACEMENT_WINDOW="${target#*:}" \
@@ -4560,11 +4580,12 @@ SH
   endpoint_reset
   if [ "$change" != reused ]; then
     wait_numeric_file "$dir/probe-entered" 150 || { reap "$pid"; fail "the watcher did not reach the blocked liveness probe"; }
-    if [ "$change" = removed ]; then
-      rm -f "$state/lane.meta" || { reap "$pid"; fail "could not remove the task record during the probe"; }
-    else
-      mv "$dir/replacement.meta" "$state/lane.meta" || { reap "$pid"; fail "could not replace the task record during the probe"; }
-    fi
+    case "$change" in
+      removed) rm -f "$state/lane.meta" ;;
+      pending-teardown)
+        mkdir -p "$dir/data" && fm_write_meta "$state/lane.backlog-close" id=lane "data=$dir/data" spawn_gen=sg-1 cleanup_incomplete=0 ;;
+      *) mv "$dir/replacement.meta" "$state/lane.meta" ;;
+    esac || { reap "$pid"; fail "could not apply $change during the probe"; }
     : > "$dir/probe-release"
   fi
   wait_poll_cycle "$state" "$pid" || poll_rc=$?
@@ -4581,7 +4602,7 @@ SH
 
 test_stale_task_binding_blocks_exit_reports() {
   local change
-  for change in removed retargeted rebound relaunched reused; do
+  for change in removed retargeted rebound relaunched reused pending-teardown; do
     assert_stale_task_blocks_exit_report "$change"
   done
   pass "the watcher requires a current task binding before probing and publishing an exit"
@@ -4739,6 +4760,7 @@ fm_test_run \
   test_dead_agent_under_launch_seed_reports_once \
   test_dead_agent_with_an_unchanged_display_is_rechecked \
   test_control_park_exempts_direct_reports_until_cleared \
+  test_pending_teardown_exempts_direct_reports_until_cleared \
   test_exempt_direct_reports_are_never_reported \
   test_stale_task_binding_blocks_exit_reports \
   test_declared_wait_does_not_hide_a_gone_agent

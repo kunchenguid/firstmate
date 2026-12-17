@@ -102,11 +102,11 @@ Other verdicts leave ordinary triage in charge.
 On the wedge path, the watcher uses the shared backend liveness probe, normally at the escalation threshold after the wait and worktree-write checks let escalation proceed.
 Before ordinary stale triage, the watcher also probes recorded ships and scouts when ordinary capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
 The [independent tmux capture check](tmux-backend.md#agent-liveness-probe) can also trigger that probe after a successful ordinary capture.
-After a successful capture of a recorded ship or scout, the [native T3 Code status read](t3code-backend.md#restart-and-liveness-behavior) supplies both busy state and liveness and can report `dead` or `missing` immediately, even after a display change or without a declared wait.
+After a successful capture of a recorded ship or scout, the [native T3 Code status read](t3code-backend.md#restart-and-liveness-behavior) supplies both busy state and liveness and can report a failed thread immediately, even after a display change or without a declared wait.
 The watcher can therefore report an exit before the worker writes its first status line.
 Only the supplemental liveness probe has a one-minute throttle, keyed to the launch and the last observation (the pane hash or a capture failure).
 The supplemental probe requires a current task record matching the observed backend and endpoint.
-It skips secondmates, tasks with an active spawn or control lock, and workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs).
+Direct exit checks skip secondmates, tasks with an active spawn or control lock, workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs), and tasks with a pending teardown for the current launch.
 Before queuing any direct report, the watcher rechecks the task record's backend, endpoint, and launch key, along with those exemptions, under the wake-queue lock.
 See the Herdr backend's [handoff check](herdr-backend.md#agent-liveness-probe).
 See the daemon's [classification policy](../.agents/skills/afk/SKILL.md#classification-policy) for routing exit reports in away and quiet mode.

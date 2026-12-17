@@ -1194,7 +1194,9 @@ assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidenc
   state="$CASE_DIR/state"; out="$CASE_DIR/watch.out"
   mkdir -p "$state" "$CASE_DIR/data"
   fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" \
-    "t3_thread_id=$thread" "harness=codex" "kind=ship" "spawn_gen=1"
+    "t3_thread_id=$thread" "worktree=$REPO" "harness=codex" "kind=ship" "spawn_gen=1"
+  FM_T3_WATCH_WORKTREE="$REPO" t3_world_set 'w.threads["thread-live"].worktreePath = process.env.FM_T3_WATCH_WORKTREE' \
+    || fail "could not bind the T3 thread to the task's worktree"
   printf '{}\n' > "$state/home-summary.json"
   hash=$(t3_run 'fm_backend_capture t3code "$1" 40' "$thread") || fail "could not seed the unchanged capture"
   printf '%s' "$hash" | { if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi; } \
@@ -1244,7 +1246,8 @@ assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidenc
       . "$ROOT/tests/watch-triage-helpers.sh" &&
         FM_HOME="$3" FM_CONFIG_OVERRIDE="$4" ack_stopped_cycle "$2"
     ' _ "$ROOT" "$state" "$CASE_DIR" "$CONFIG" >/dev/null || fail "could not acknowledge the first T3 exit"
-    t3_world "$(t3_thread_json "$thread" running false)" || fail "could not resume the same T3 thread"
+    t3_world_set 'const t = w.threads["thread-live"]; t.status = "running"; t.activeRunId = "run-2"' \
+      || fail "could not resume the same T3 thread"
     "${watch[@]}" > "$out" 2>&1 &
     WATCH_PID=$!
     for _ in $(seq 1 150); do
@@ -1253,7 +1256,8 @@ assert_t3_exit_during_busy_poll() {  # <read-that-fails-the-run> <report-evidenc
       sleep 0.1
     done
     assert_absent "$state/.dead-reported-$key" "the watcher must rearm after observing the original T3 thread running"
-    t3_world "$(t3_thread_json "$thread" failed false)" || fail "could not fail the resumed T3 thread"
+    t3_world_set 'const t = w.threads["thread-live"]; t.status = "failed"; t.activeRunId = null' \
+      || fail "could not fail the resumed T3 thread"
     for _ in $(seq 1 150); do
       kill -0 "$WATCH_PID" 2>/dev/null || break
       sleep 0.1
@@ -1269,6 +1273,64 @@ test_t3_exit_during_busy_poll() {
   assert_t3_exit_during_busy_poll 3 'its pane was read and T3 Code confirmed the worker exited'
   assert_t3_exit_during_busy_poll 4 'its pane reads busy but has not changed since the last poll'
   pass "T3 watcher reports statusless exits once and rearms after observed recovery"
+}
+
+test_t3_exit_requires_attributed_failure() {
+  local state out thread=thread-live key verdict
+  key=$(window_key "$thread")
+  t3_case watch-other-server running
+  state="$CASE_DIR/state"; out="$CASE_DIR/watch.out"
+  mkdir -p "$state" "$CASE_DIR/data"
+  fm_write_meta "$state/worker.meta" window=fm-worker backend=t3code \
+    "t3_thread_id=$thread" "worktree=$REPO" harness=codex kind=ship spawn_gen=1
+  printf '{}\n' > "$state/home-summary.json"
+  FM_T3_WATCH_WORKTREE="$REPO" t3_world_set 'w.threads["thread-live"].worktreePath = process.env.FM_T3_WATCH_WORKTREE' \
+    || fail "could not bind the original T3 thread"
+  assert_equals alive "$(t3_run 'fm_backend_t3code_agent_state "$1"' "$thread")" \
+    "the original T3 thread must be running before the server change"
+  t3_fake_case "$CASE_DIR/other-server" '{"environmentId":"env-fake-2"}'
+  t3_fake_credential "$CONFIG/t3code-token" env-fake-2
+
+  for verdict in missing foreign-worktree; do
+    if [ "$verdict" = foreign-worktree ]; then
+      mkdir -p "$CASE_DIR/other-worktree"
+      t3_world "$(t3_thread_json "$thread" failed false)" || fail "could not seed the other server's failed thread"
+      FM_T3_WATCH_WORKTREE="$CASE_DIR/other-worktree" t3_world_set '
+        w.environmentId = "env-fake-2";
+        w.threads["thread-live"].worktreePath = process.env.FM_T3_WATCH_WORKTREE;
+      ' || fail "could not bind the other server's thread to a different worktree"
+      assert_equals dead "$(t3_run 'fm_backend_t3code_agent_state "$1"' "$thread")" \
+        "ordinary backend reads still report this failed thread as dead"
+    else
+      assert_equals missing "$(t3_run 'fm_backend_t3code_agent_state "$1"' "$thread")" \
+        "the authenticated second T3 environment must return a lookup miss"
+    fi
+    FM_HOME="$CASE_DIR" FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$state" \
+      FM_DATA_OVERRIDE="$CASE_DIR/data" FM_WATCH_HANDLING_SUCCESSOR=1 \
+      FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_STALE_ESCALATE_SECS=99999 \
+      "$ROOT/bin/fm-watch.sh" > "$out" 2>&1 &
+    WATCH_PID=$!
+    if ! bash -c '
+      ROOT=$1
+      . "$ROOT/tests/watch-triage-helpers.sh" && wait_poll_cycle "$2" "$3"
+    ' _ "$ROOT" "$state" "$WATCH_PID"; then
+      if grep -Eq 'agent (missing|dead)' "$state/.wake-queue" 2>/dev/null; then
+        fail "T3 $verdict queued an unattributed exit"
+      fi
+      fail "the T3 $verdict poll did not complete"
+    fi
+    kill "$WATCH_PID" 2>/dev/null || true
+    wait "$WATCH_PID" 2>/dev/null || true
+    WATCH_PID=
+    case "$verdict" in
+      missing) assert_present "$state/.gone-probed-$key" "capture failure must reach the fallback probe" ;;
+      foreign-worktree) assert_present "$state/.hash-$key" "the readable capture must finish its native status check" ;;
+    esac
+    assert_absent "$state/.wake-queue" "T3 $verdict must leave the queue empty"
+    assert_absent "$state/.dead-reported-$key" "T3 $verdict must leave no exit marker"
+    assert_not_contains "$(cat "$out")" 'agent ' "T3 $verdict must not alert"
+  done
+  pass "T3 direct exit reporting requires an attributable failure"
 }
 
 test_control_lib_tables() {
@@ -2825,6 +2887,7 @@ test_reported_unknown_stall_is_not_escalated_again_when_idle
 test_t3_stale_watcher failed dead codex fresh
 test_unreadable_thread_defers_like_busy
 test_stale_classifier_resolves_t3_thread
+test_t3_exit_requires_attributed_failure
 test_t3_exit_during_busy_poll
 test_t3_stale_watcher running absorb
 test_t3_stale_watcher running absorb claude

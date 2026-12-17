@@ -2079,6 +2079,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
 # Returns 0 when it absorbs a repeat (the first wake exits instead).
 dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> [direct-task direct-backend]
   local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=${6-} backend=${7-} key marker detail reason rc=0
+  case "$backend:$agent_state" in t3code:missing) return 1 ;; esac
   key=$(window_key "$win")
   marker="$STATE/.dead-reported-$key"
   case "$agent_state" in
@@ -2250,7 +2251,7 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
 # control locks protect an endpoint that temporarily holds a bare shell.
 # A declared pause can explain a static display after the agent has exited.
 direct_report_exempt() {  # <window> <task> <backend>
-  local win=$1 task=$2 backend=$3 meta="$STATE/$2.meta" lock pid
+  local win=$1 task=$2 backend=$3 meta="$STATE/$2.meta" pending="$STATE/$2.backlog-close" lock pid
   [ -n "$task" ] || return 0
   [ -f "$meta" ] || return 0
   [ "$(fm_backend_of_meta "$meta")" = "$backend" ] || return 0
@@ -2264,6 +2265,12 @@ direct_report_exempt() {  # <window> <task> <backend>
     fi
   done
   [ ! -f "$STATE/$task.control-parked" ] || return 0
+  if [ -f "$pending" ] \
+    && fm_backlog_close_marker_validate "$pending" "$DATA" "$task" "$STATE" \
+    && fm_backlog_meta_spawn_gen "$meta" "$STATE" \
+    && [ "$FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN" = "$FM_BACKLOG_META_SPAWN_GEN" ]; then
+    return 0
+  fi
   [ -f "$STATE/$task.review-park" ] && [ "$(fm_meta_get "$STATE/$task.review-park" pending)" != 1 ]
 }
 
@@ -2284,8 +2291,16 @@ direct_report_current() {  # <window> <task> <backend> <incarnation>
   ! direct_report_exempt "$1" "$2" "$3" && [ "$(direct_report_incarnation "$2")" = "$4" ]
 }
 
+direct_report_t3code_states() {
+  local thread=$1 meta="$STATE/$2.meta" worktree=
+  if [ "$(fm_backend_meta_exact_value "$meta" t3_thread_id)" = "$thread" ]; then
+    worktree=$(fm_backend_meta_exact_value "$meta" worktree) || worktree=
+  fi
+  fm_backend_source t3code && fm_backend_t3code_read_states "$thread" "$worktree"
+}
+
 direct_report_agent_state() {  # <backend> <window> <task>
-  local recorded_server current_server
+  local recorded_server current_server row
   case "$1:$2" in
     tmux:?*:*) fm_backend_agent_state tmux "=${2#=}" ;;
     herdr:*) fm_backend_source herdr && fm_backend_herdr_watch_agent_state "$2" ;;
@@ -2295,6 +2310,9 @@ direct_report_agent_state() {  # <backend> <window> <task>
       current_server=$(FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_server_endpoint) || return 1
       [ "$current_server" = "$recorded_server" ] || return 1
       fm_backend_rex_agent_state "$2" ;;
+    t3code:*)
+      row=$(direct_report_t3code_states "$2" "$3") || return 1
+      printf '%s' "${row#* }" ;;
     *) fm_backend_agent_state "$1" "$2" ;;
   esac
 }
@@ -5495,10 +5513,9 @@ EOF
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
     if [ "$capture_backend" = t3code ] && { [ "$kind" = ship ] || [ "$kind" = scout ]; } \
-      && [ -n "$task" ] && t3_inc=$(direct_report_incarnation "$task") \
-      && [ "$(fm_backend_of_meta "$STATE/$task.meta")" = t3code ] \
-      && [ "$(fm_backend_target_of_meta "$STATE/$task.meta")" = "$w" ]; then
-      t3_state=$( { fm_backend_source t3code && fm_backend_t3code_read_states "$w"; } 2>/dev/null) || t3_state=''
+      && ! direct_report_exempt "$w" "$task" t3code; then
+      t3_inc=$(direct_report_incarnation "$task")
+      t3_state=$(direct_report_t3code_states "$w" "$task" 2>/dev/null) || t3_state=''
       case "$t3_state" in
         busy\ *) busy_now=0 ;;
         *) busy_now=1 ;;
