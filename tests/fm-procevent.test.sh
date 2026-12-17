@@ -3257,7 +3257,7 @@ SH
 chmod +x "$HOST_BIN/lavish-axi"
 # Re-reading the session makes its saved endpoint authoritative without a
 # Firstmate route record, even when the same artifact is subsequently reopened.
-for endpoint in '127.0.0.1:14387' 'board.example:24387' '[::1]:34387'; do
+for endpoint in '127.0.0.1:14387' 'localhost:24387' '[::1]:34387'; do
   lavish_session "$HOST_ART" "http://$endpoint/session/0123456789abcdef"
   : > "$HOST_SEEN"
   PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" LAVISH_AXI_HOST=wrong.example \
@@ -3268,6 +3268,24 @@ for endpoint in '127.0.0.1:14387' 'board.example:24387' '[::1]:34387'; do
     || fail "poll did not derive the endpoint from the Unicode-path board session"
 done
 pass "poll derives host and port from the artifact session, not ambient or configured routing"
+
+# Reverse proxies publish a browser link, including sometimes an explicit
+# external port. Neither part of that origin should route a local poll.
+while IFS="|" read -r origin port expected; do
+  lavish_session "$HOST_ART" "$origin/session/356eea6ff1c086b7"
+  : > "$HOST_SEEN"
+  PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" LAVISH_AXI_HOST=wrong.example \
+    LAVISH_AXI_PORT="$port" FM_HOME="$HOST_HOME" \
+    "$ROOT/bin/fm-procevent-lavish.sh" poll "$HOST_ART" >/dev/null \
+    || fail "poll rejected the public session URL for $origin"
+  [ "$(cat "$HOST_SEEN")" = "127.0.0.1:$expected" ] \
+    || fail "poll used the wrong local server for $origin"
+done <<'EOF'
+https://lavish.example.test|7777|7777
+http://board.example:24387|7777|7777
+https://lavish.example.test:8443||4387
+EOF
+pass "public Lavish links route to the configured or default loopback port"
 
 lavish_session "$HOST_ART"
 : > "$HOST_SEEN"
@@ -3284,18 +3302,19 @@ pass "quiet retries use the board session regardless of configuration changes"
 # session evidence never falls back to an unrelated daemon or loses the reply.
 BAD_STORE="$TMP_ROOT/bad-lavish-state"
 mkdir -p "$BAD_STORE"
-for shape in missing malformed no-session invalid-url; do
+for shape in missing malformed no-session invalid-url invalid-port; do
   rm -f "$BAD_STORE/state.json"
   case "$shape" in
     malformed) printf '{private_fixture_text' > "$BAD_STORE/state.json" ;;
     no-session) printf '{"sessions":{}}\n' > "$BAD_STORE/state.json" ;;
+    invalid-port) LAVISH_AXI_STATE_DIR="$BAD_STORE" lavish_session "$HOST_ART" 'https://lavish.example.test/session/356eea6ff1c086b7' ;;
     invalid-url) LAVISH_AXI_STATE_DIR="$BAD_STORE" lavish_session "$HOST_ART" 'not-a-url' ;;
   esac
   printf 'reply to preserve\n' > "$HOST_HOME/reply"
   : > "$HOST_SEEN"
   bad_status=0
   bad_out=$(PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" LAVISH_AXI_HOST=wrong.example \
-    LAVISH_AXI_STATE_DIR="$BAD_STORE" FM_HOME="$HOST_HOME" \
+    LAVISH_AXI_STATE_DIR="$BAD_STORE" LAVISH_AXI_PORT=65536 FM_HOME="$HOST_HOME" \
     "$ROOT/bin/fm-procevent-lavish.sh" poll "$HOST_ART" \
     --agent-reply-file "$HOST_HOME/reply" 2>&1) || bad_status=$?
   [ "$bad_status" -ne 0 ] || fail "$shape session evidence was accepted"
