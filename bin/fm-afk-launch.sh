@@ -160,14 +160,13 @@ if [ -n "${FM_STATE_OVERRIDE:-}" ]; then
 fi
 FM_AFK_LAUNCH_STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 FM_AFK_LAUNCH_RECORD="$FM_AFK_LAUNCH_STATE/.afk-daemon-terminal"
-FM_AFK_LAUNCH_LOCK="$FM_AFK_LAUNCH_STATE/.afk-launch.lock"
 FM_AFK_LAUNCH_WS_LABEL="firstmate-afk-daemon"
 
 # shellcheck source=bin/fm-backend.sh
 . "$FM_AFK_LAUNCH_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-supervisor-target-lib.sh
 . "$FM_AFK_LAUNCH_DIR/fm-supervisor-target-lib.sh"
-# fm-afk-start.sh provides the daemon-lock liveness helpers and
+# fm-afk-start.sh provides lock ownership helpers and
 # fm_afk_clear_stale_artifacts; it is sourceable (BASH_SOURCE guard) and its
 # main does not run on source. It sets `set -eu`, so turn errexit back off for
 # this script's best-effort flow immediately after.
@@ -184,15 +183,6 @@ FM_AFK_CONTRACT_CMD="$FM_AFK_LAUNCH_DIR/fm-afk-contract.sh"
 . "$FM_AFK_LAUNCH_DIR/fm-supervision-engine-lib.sh"
 
 fm_afk_launch_log() { printf 'fm-afk-launch: %s\n' "$*" >&2; }
-
-fm_afk_launch_lock_owned() {
-  local pid expected actual
-  [ -d "$FM_AFK_LAUNCH_LOCK" ] || return 1
-  pid=$(cat "$FM_AFK_LAUNCH_LOCK/pid" 2>/dev/null) || return 1
-  expected=$(cat "$FM_AFK_LAUNCH_LOCK/pid-identity" 2>/dev/null) || return 1
-  actual=$(fm_pid_identity "$pid" 2>/dev/null) || return 1
-  [ -n "$expected" ] && [ "$actual" = "$expected" ]
-}
 
 fm_afk_launch_lock_acquire() {
   local attempt=0 incomplete=0 identity
@@ -232,13 +222,6 @@ fm_afk_launch_lock_acquire() {
   done
   fm_afk_launch_log "timed out waiting for launcher lock"
   return 1
-}
-
-fm_afk_launch_lock_release() {
-  local pid
-  pid=$(cat "$FM_AFK_LAUNCH_LOCK/pid" 2>/dev/null || true)
-  [ "$pid" = "$$" ] || return 0
-  rm -rf "$FM_AFK_LAUNCH_LOCK"
 }
 
 fm_afk_launch_usage() {
@@ -909,7 +892,7 @@ fm_afk_launch_external_target_valid() {
 }
 
 fm_afk_launch_prepare_external() {
-  local target backend harness
+  local target backend harness cwd config=${FM_CONFIG_OVERRIDE:-}
   harness=$(fm_afk_launch_primary_harness)
   case "$harness" in
     codex) ;;
@@ -924,13 +907,26 @@ fm_afk_launch_prepare_external() {
     fm_afk_launch_log "could not resolve the T3 primary thread; prepare during its active turn or set FM_SUPERVISOR_BACKEND=t3code and FM_SUPERVISOR_TARGET"
     return 1
   fi
+  case "$config" in
+    ''|/*) ;;
+    *)
+      cwd=$(pwd -P) || return 1
+      config="$cwd/$config"
+      ;;
+  esac
   fm_afk_launch_start_native "$target" "t3code:$harness" "$harness" || return 1
-  printf 'Run in a separate operator terminal and keep it open:\n  env FM_HOME=%q %q run-external\n' \
-    "$FM_HOME" "$FM_AFK_LAUNCH_DIR/fm-afk-launch.sh"
+  printf 'Run in a separate operator terminal and keep it open:\n  env FM_HOME=%q' "$FM_HOME"
+  if [ -n "${FM_STATE_OVERRIDE:-}" ]; then
+    printf ' FM_STATE_OVERRIDE=%q' "$FM_AFK_LAUNCH_STATE"
+  fi
+  if [ -n "$config" ]; then
+    printf ' FM_CONFIG_OVERRIDE=%q' "$config"
+  fi
+  printf ' %q run-external\n' "$FM_AFK_LAUNCH_DIR/fm-afk-launch.sh"
 }
 
 fm_afk_launch_run_external() {
-  local target extra harness entry
+  local target extra harness entry result=0
   fm_afk_launch_record_read || {
     fm_afk_launch_log "run-external requires the T3 record written by prepare-external"
     return 1
@@ -947,12 +943,16 @@ fm_afk_launch_run_external() {
   fm_afk_launch_start_native "$target" "$extra" "$harness" || return 1
   daemon_lock_held_by_live_daemon && return 0
   entry=$(fm_afk_launch_entry_cmd)
-  # The daemon owns its own singleton lock. Release the short launcher lock
-  # before exec so stop/return can acquire it while this foreground job runs.
-  fm_afk_launch_lock_release || return 1
-  trap - EXIT INT TERM
-  exec env FM_HOME="$FM_HOME" FM_SUPERVISOR_TARGET="$target" FM_SUPERVISOR_BACKEND=t3code \
-    FM_DAEMON_PRIMARY_HARNESS="$harness" FM_AFK_STATE_PREPARED=1 "$entry"
+  # Keep the launcher lock until the foreground child can handle stop. If it
+  # exits during startup, the launcher still owns quiet-mode rollback.
+  trap 'fm_afk_launch_external_rollback 129; exit 129' HUP
+  trap 'fm_afk_launch_external_rollback 130; exit 130' INT
+  trap 'fm_afk_launch_external_rollback 143; exit 143' TERM
+  env FM_HOME="$FM_HOME" FM_SUPERVISOR_TARGET="$target" FM_SUPERVISOR_BACKEND=t3code \
+    FM_DAEMON_PRIMARY_HARNESS="$harness" FM_AFK_STATE_PREPARED=1 \
+    FM_AFK_EXTERNAL_LAUNCHER_PID="$$" "$entry" || result=$?
+  trap - HUP
+  return "$result"
 }
 
 fm_afk_launch_stop() {
@@ -1040,6 +1040,12 @@ fm_afk_launch_quiet_rollback() {  # <status>
   return "$status"
 }
 
+fm_afk_launch_external_rollback() {  # <status>
+  # After handoff a stop or a new launch may already own this home.
+  fm_afk_launch_lock_owned "$$" && fm_afk_launch_quiet_rollback "$1"
+  return "$1"
+}
+
 fm_afk_launch_main() {
   local result
   # Traps first, lock second. Acquiring before the handlers exist leaves a
@@ -1059,7 +1065,7 @@ fm_afk_launch_main() {
     start) fm_afk_launch_start || fm_afk_launch_quiet_rollback $? ;;
     start-native) fm_afk_launch_start_native || fm_afk_launch_quiet_rollback $? ;;
     prepare-external) fm_afk_launch_prepare_external || fm_afk_launch_quiet_rollback $? ;;
-    run-external) fm_afk_launch_run_external || fm_afk_launch_quiet_rollback $? ;;
+    run-external) fm_afk_launch_run_external || fm_afk_launch_external_rollback $? ;;
     stop) fm_afk_launch_stop ;;
     reconcile) fm_afk_launch_reconcile ;;
     quiet-check) fm_afk_launch_quiet_check ;;

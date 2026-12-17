@@ -2112,6 +2112,22 @@ fm_super_main() {
   }
   trap cleanup TERM INT
 
+  if [ -n "${FM_AFK_EXTERNAL_LAUNCHER_PID:-}" ]; then
+    # The operator's launcher serializes startup with stop. Release its lock
+    # only when this daemon owns its lock and can handle SIGTERM.
+    # shellcheck disable=SC2016 # Positional parameters belong to the child shell.
+    if [ "$FM_AFK_EXTERNAL_LAUNCHER_PID" != "$PPID" ] || ! FM_STATE_OVERRIDE="$STATE" bash -c '
+      . "$1"
+      fm_afk_launch_lock_owned "$2" && fm_afk_launch_lock_release "$2"
+    ' _ "$FM_DAEMON_DIR/fm-afk-start.sh" "$PPID"; then
+      echo "error: could not complete the external daemon launch handoff" >&2
+      fm_lock_release "$LOCK" 2>/dev/null || true
+      rm -f "$PIDFILE" 2>/dev/null || true
+      return 1
+    fi
+    unset FM_AFK_EXTERNAL_LAUNCHER_PID
+  fi
+
   # --- crash-loop guard -----------------------------------------------------
   local crash_times=() backoff_secs=$CRASH_NORMAL_SLEEP
   record_crash() {
