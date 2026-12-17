@@ -114,7 +114,7 @@ Codex dùng `$` thay cho `/`.
 ## Tài liệu
 
 - [Cấu hình](docs/configuration.md), [thuyền phó cấp hai từ xa](docs/remote-secondmates.md), [Calm](docs/calm.md), [giọng nói](docs/voice-relay.md), [cảnh báo](docs/wedge-alarm.md), [cảnh báo mức sử dụng](docs/usage-warner.md) và [nhật ký hoạt động](docs/fleet-ledger.md)
-- Môi trường chạy của đội: mặc định là [tmux](docs/tmux-backend.md), có [Herdr](docs/herdr-backend.md) và các lựa chọn thử nghiệm [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) và [hc](docs/hc-backend.md)
+- Môi trường chạy của đội: mặc định là [tmux](docs/tmux-backend.md), có [Herdr](docs/herdr-backend.md) và các lựa chọn thử nghiệm [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [Paradev](docs/paradev-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) và [hc](docs/hc-backend.md)
 - Dành cho người bảo trì: [từng trang và đối tượng đọc](docs/documentation-audiences.md)
 
 ## Đóng góp

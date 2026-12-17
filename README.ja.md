@@ -114,7 +114,7 @@ Codex では `/` の代わりに `$` を使います。
 ## ドキュメント
 
 - [設定](docs/configuration.md)、[リモートのセカンドメイト](docs/remote-secondmates.md)、[Calm](docs/calm.md)、[音声](docs/voice-relay.md)、[アラート](docs/wedge-alarm.md)、[使用量の警告](docs/usage-warner.md)、[活動記録](docs/fleet-ledger.md)
-- チームの実行環境: デフォルトは [tmux](docs/tmux-backend.md)、ほかに [Herdr](docs/herdr-backend.md)、実験的対応として [Zellij](docs/zellij-backend.md)、[Orca](docs/orca-backend.md)、[cmux](docs/cmux-backend.md)、[Paseo](docs/paseo-backend.md)、[Rex](docs/rex-backend.md)、[T3 Code](docs/t3code-backend.md)、[tern](docs/tern-backend.md)、[hc](docs/hc-backend.md)
+- チームの実行環境: デフォルトは [tmux](docs/tmux-backend.md)、ほかに [Herdr](docs/herdr-backend.md)、実験的対応として [Zellij](docs/zellij-backend.md)、[Orca](docs/orca-backend.md)、[Paradev](docs/paradev-backend.md)、[cmux](docs/cmux-backend.md)、[Paseo](docs/paseo-backend.md)、[Rex](docs/rex-backend.md)、[T3 Code](docs/t3code-backend.md)、[tern](docs/tern-backend.md)、[hc](docs/hc-backend.md)
 - メンテナー向け: [全ページとその対象読者](docs/documentation-audiences.md)
 
 ## コントリビュート
