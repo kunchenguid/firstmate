@@ -2044,7 +2044,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state backend id key
   backend=$(window_backend "$win")
   if [ "$backend" != t3code ]; then
-    id=$(direct_report_incarnation "$task" "$hash")
+    id=$(wedge_report_incarnation "$task" "$hash")
   fi
   agent_state=$(fm_backend_agent_state "$backend" "$win" 2>/dev/null) || agent_state=unreadable
   case "$agent_state" in
@@ -2260,32 +2260,37 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
 # See docs/architecture.md for the direct liveness contract. The launch and
 # control locks protect an endpoint that temporarily holds a bare shell.
 # A declared pause can explain a static display after the agent has exited.
-direct_report_exempt() {  # <window> <task> <backend>
-  local win=$1 task=$2 backend=$3 meta="$STATE/$2.meta" pending="$STATE/$2.backlog-close" lock pid
-  case "$backend" in tmux|herdr|rex|tern|hc) ;; *) return 0 ;; esac
-  [ -n "$task" ] || return 0
-  [ -f "$meta" ] || return 0
-  [ "$(fm_backend_of_meta "$meta")" = "$backend" ] || return 0
-  [ "$(fm_backend_target_of_meta "$meta")" = "$win" ] || return 0
-  [ "$(fm_meta_get "$meta" kind)" != secondmate ] || return 0
+direct_report_generation() {  # <window> <task> <backend>
+  local win=$1 task=$2 backend=$3 meta="$STATE/$2.meta" pending="$STATE/$2.backlog-close" lock pid gen
+  case "$backend" in tmux|herdr|rex|tern) ;; *) return 1 ;; esac
+  [ -n "$task" ] || return 1
+  [ -f "$meta" ] || return 1
+  [ "$(fm_backend_of_meta "$meta")" = "$backend" ] || return 1
+  [ "$(fm_backend_target_of_meta "$meta")" = "$win" ] || return 1
+  [ "$(fm_meta_get "$meta" kind)" != secondmate ] || return 1
   for lock in "$STATE/.spawn-$task.lock" "$STATE/.control-$task.lock"; do
     [ -e "$lock" ] || [ -L "$lock" ] || continue
     pid=$(cat "$lock/pid" 2>/dev/null || true)
     if fm_lock_holder_alive "$lock" "$pid" || fm_lock_mid_acquire_is_fresh "$lock" "$pid"; then
-      return 0
+      return 1
     fi
   done
-  [ ! -f "$STATE/$task.control-parked" ] || return 0
+  [ ! -f "$STATE/$task.control-parked" ] || return 1
   if [ -L "$pending" ] || [ -f "$pending" ]; then
-    return 0
+    return 1
   fi
-  [ -f "$STATE/$task.review-park" ] && [ "$(fm_meta_get "$STATE/$task.review-park" pending)" != 1 ]
+  if [ -f "$STATE/$task.review-park" ] && [ "$(fm_meta_get "$STATE/$task.review-park" pending)" != 1 ]; then
+    return 1
+  fi
+  gen=$(fm_backend_meta_exact_value "$meta" spawn_gen) || return 1
+  case "$gen" in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  printf '%s' "$gen"
 }
 
 # New task records name their launch. Older records keep the busy generation
 # when available and the caller's existing fallback otherwise.
-direct_report_incarnation() {  # <task> [fallback]
-  local task=$1 fallback=${2-} gen
+wedge_report_incarnation() {  # <task> <fallback>
+  local task=$1 fallback=$2 gen
   gen=$(fm_meta_get "$STATE/$task.meta" spawn_gen)
   if [ -z "$gen" ]; then
     gen=$(fm_busy_current_gen "$STATE" "$task") || gen=$fallback
@@ -2296,7 +2301,9 @@ direct_report_incarnation() {  # <task> [fallback]
 
 # Recheck the record after waiting on the queue lock to publish a direct report.
 direct_report_current() {  # <window> <task> <backend> <incarnation>
-  ! direct_report_exempt "$1" "$2" "$3" && [ "$(direct_report_incarnation "$2")" = "$4" ]
+  local gen
+  gen=$(direct_report_generation "$1" "$2" "$3") || return 1
+  [ "$gen" = "$4" ]
 }
 
 direct_report_agent_state() {  # <backend> <window> <task>
@@ -2320,8 +2327,7 @@ direct_report_agent_state() {  # <backend> <window> <task>
 # Exempt windows are not marked, so the probe runs once the exemption lapses.
 direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-marker> <observation>
   local win=$1 task=$2 backend=$3 seen=$4 probed=$5 observation=$6 inc token agent_state
-  direct_report_exempt "$win" "$task" "$backend" && return 1
-  inc=$(direct_report_incarnation "$task")
+  inc=$(direct_report_generation "$win" "$task" "$backend") || return 1
   token="$inc $observation"
   if [ "$(cat "$probed" 2>/dev/null || true)" = "$token" ] \
     && [ "$(age_of "$probed")" -lt 60 ]; then
@@ -2339,7 +2345,7 @@ direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-mark
 direct_report_tmux_capture_check() {
   local backend=$1 win=$2 task=$3 key=$4 WATCHER_CAPTURE
   case "$backend:$win" in tmux:?*:*) ;; *) return 0 ;; esac
-  direct_report_exempt "$win" "$task" "$backend" && return 0
+  direct_report_generation "$win" "$task" "$backend" >/dev/null || return 0
   watcher_capture tmux "=${win#=}" 40 \
     || direct_report_gone_check "$win" "$task" "$backend" "its pane could not be read" \
       "$STATE/.gone-probed-$key" capture-failed || true

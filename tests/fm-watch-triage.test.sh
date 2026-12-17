@@ -4214,6 +4214,54 @@ test_vanished_endpoint_without_status_reports_once() {
   pass "a vanished endpoint with no status file wakes firstmate once and stays quiet after"
 }
 
+test_legacy_task_skips_direct_exit_probe() {
+  local dir state key marker marker_time
+  dir=$(liveness_fixture legacy-vanished agy 300)
+  state="$dir/state"
+  key=$(watch_window_key test:fm-lane)
+  marker="$state/.dead-reported-$key"
+  fm_write_meta "$state/lane.meta" window=test:fm-lane kind=ship harness=agy backend=tmux "worktree=$dir/wt"
+  printf 'dead legacy-pane-hash\n' > "$marker"
+  set_mtime 100 "$marker" || fail "could not age the legacy exit marker"
+  marker_time=$(file_mtime "$marker")
+  endpoint_missing "$dir"
+  if ! liveness_round "$dir" absorb; then
+    [ "$(lane_wakes "$dir")" -eq 0 ] || fail "a legacy task queued a direct exit report"
+    fail "the watcher did not keep polling the legacy task"
+  fi
+  [ "$(cat "$dir/capture.count")" -ge 1 ] || fail "ordinary patrol did not attempt to capture the legacy endpoint"
+  assert_absent "$state/.gone-probed-$key" "a legacy task must skip the direct probe"
+  assert_absent "$state/.wake-queue" "a legacy task must not queue a direct exit report"
+  assert_equals 'dead legacy-pane-hash' "$(cat "$marker" 2>/dev/null)" "the legacy exit marker must remain"
+  assert_equals "$marker_time" "$(file_mtime "$marker")" "the legacy exit marker must not be rewritten"
+  endpoint_reset
+  pass "a task without a recorded launch keeps its ordinary patrol and exit marker"
+}
+
+test_hc_skips_direct_exit_probe() {
+  local dir state key window=fixture:t1
+  dir=$(liveness_fixture hc-vanished agy 300)
+  state="$dir/state"
+  key=$(watch_window_key "$window")
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=hc "worktree=$dir/wt" spawn_gen=sg-1
+  printf '{}\n' > "$state/home-summary.json"
+  cat > "$dir/fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = 'get --json t1' ] || exit 1
+printf 'get\n' >> "$FM_TEST_HC_CALLS"
+exit 3
+SH
+  chmod +x "$dir/fakebin/hc"
+  if ! liveness_round "$dir" absorb FM_HOME="$dir" FM_BACKEND=hc FM_HC_BIN="$dir/fakebin/hc" FM_TEST_HC_CALLS="$dir/calls"; then
+    [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] || fail "a vanished hc endpoint queued a direct exit report"
+    fail "the watcher did not keep polling the hc task"
+  fi
+  assert_present "$dir/calls" "ordinary hc capture must still read the endpoint"
+  assert_absent "$state/.gone-probed-$key" "hc must skip the direct probe"
+  assert_absent "$state/.wake-queue" "hc must not queue a direct exit report"
+  pass "hc keeps its ordinary capture without a direct exit probe"
+}
+
 test_unsupported_backend_skips_exit_probes() {
   local dir state shape harness title window=ws:surface key
   command -v jq >/dev/null || { pass "watcher skips cmux exit probes # SKIP jq not found"; return 0; }
@@ -4515,7 +4563,8 @@ test_dead_agent_under_launch_seed_reports_once() {
   recheck_lane_exit_after_cooldown "$dir" || fail "the dead agent re-alarmed: $(cat "$dir/watch.out")"
   endpoint_missing "$dir"
   liveness_round "$dir" absorb || fail "closing the dead agent's shell repeated its alert: $(cat "$dir/watch.out")"
-  printf 'spawn_gen=sg-2\n' >> "$dir/state/lane.meta"
+  fm_write_meta "$dir/state/lane.meta" window=test:fm-lane kind=ship harness=opencode backend=tmux \
+    "worktree=$dir/wt" spawn_gen=sg-2
   set_mtime "$(( $(date +%s) - 300 ))" "$dir/state/lane.meta"
   liveness_round "$dir" exit || fail "the next launch did not get its own alert: $(cat "$dir/watch.out")"
   [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the next launch did not queue exactly one wake"
@@ -4828,6 +4877,8 @@ fm_test_run \
   test_parked_human_gate_with_a_decision_record_does_not_wake \
   test_parked_gate_wake_skips_running_crewmate_owed_and_scout \
   test_vanished_endpoint_without_status_reports_once \
+  test_legacy_task_skips_direct_exit_probe \
+  test_hc_skips_direct_exit_probe \
   test_unsupported_backend_skips_exit_probes \
   test_t3code_skips_direct_exit_checks \
   test_vanished_tmux_session_reports_beside_refreshing_neighbor \

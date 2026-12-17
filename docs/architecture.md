@@ -97,14 +97,16 @@ Every absence of write evidence, including a missing worktree record, a torn-dow
 A secondmate's recorded worktree is never probed for write activity, because it is a provisioned firstmate home whose own supervision keeps writing inside it whether or not the mate produces anything, so its endpoint keeps escalating on the unchanged schedule.
 
 The watcher can queue a `stale:` wake carrying the backend's `dead` or `missing` verdict as `agent dead` or `agent missing`.
-Direct exit reporting covers only tmux, Herdr, Rex, Tern, and hc.
+Direct exit reporting covers only tmux, Herdr, Rex, and Tern.
+Direct exit notifications do not cover hc.
+Existing stale patrol still handles hc tasks.
 Other verdicts leave ordinary triage in charge.
 On the wedge path, the watcher uses the shared backend liveness probe, normally at the escalation threshold after the wait and worktree-write checks let escalation proceed.
 Before ordinary stale triage, the watcher also probes recorded ships and scouts when ordinary capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
 The [independent tmux capture check](tmux-backend.md#agent-liveness-probe) can also trigger that probe after a successful ordinary capture.
 The watcher can therefore report an exit before the worker writes its first status line.
 The direct liveness probe has a one-minute throttle, keyed to the launch and the last observation (the pane hash or a capture failure).
-It requires a current task record matching the observed backend and endpoint.
+It requires a current task record matching the observed backend and endpoint, with a valid launch key (`spawn_gen`).
 Direct exit checks skip secondmates, tasks with an active spawn or control lock, workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs), and tasks with a pending teardown marker in local state.
 Before queuing any direct report, the watcher rechecks the task record's backend, endpoint, and launch key, along with those exemptions, under the wake-queue lock.
 See the Herdr backend's [handoff check](herdr-backend.md#agent-liveness-probe).
@@ -112,8 +114,8 @@ See the daemon's [classification policy](../.agents/skills/afk/SKILL.md#classifi
 The watcher only reports the exit and leaves the task and worktree in place for [supervisor reconciliation](../.agents/skills/stuck-crewmate-recovery/SKILL.md#reconciling-an-ordinary-worker-exit).
 The [optional park recheck](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound) governs ordinary stale sightings for intentionally stopped workers.
 
-For backends with direct exit reporting, the wedge and direct checks share a report marker for each endpoint, keyed to the recorded launch (`spawn_gen`) or, for older records, the busy generation.
-Without either generation, the direct check uses the task record's modification time, and the wedge check prefers the pane hash when available.
+The wedge and direct checks share a report marker for each eligible endpoint, keyed to the recorded launch (`spawn_gen`).
+For older records on these backends, the wedge check uses the busy generation when available and otherwise prefers the pane hash.
 The watcher writes the marker after appending the wake, so a failed append can be retried.
 While that marker stands, another `dead` or `missing` verdict with the same key is absorbed, including a later disappearance of the pane with that key.
 A replacement launch gets its own key.
