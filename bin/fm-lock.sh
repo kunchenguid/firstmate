@@ -48,6 +48,9 @@
 # id, and refused otherwise. fm_session_lock_pid_blocks_reclaim in
 # bin/fm-session-lock-lib.sh owns that one verdict, and acquisition and the
 # status line below both apply it.
+# That reclaim moves task leases and the auto-arm rewake like a re-anchor, under
+# the same locks, and refuses without rewriting line 1 when the lease-command
+# lock stays busy past LEASE_LOCK_WAIT seconds.
 #
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
 #        fm-lock.sh status    print holder and liveness; always exits 0.
@@ -318,6 +321,19 @@ if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
     if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
       refuse_live_owner "$old"
     fi
+  fi
+  # The verdict above let this session reclaim a live owner whose identity
+  # cannot be read, so its task leases are still recorded against that pid and
+  # move to the anchor exactly as a re-anchor moves them. A busy lease-command
+  # lock leaves line 1 untouched and refuses, because the sidecar alone would
+  # not make this session own a lock whose pid it cannot read.
+  if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+    if ! fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
+      echo "error: the lease-command lock stayed busy, so the lock held by live pid $old was not reclaimed; operate read-only until resolved" >&2
+      exit 1
+    fi
+    LEASE_LOCK_HELD=1
+    REANCHOR=$old
   fi
 fi
 # The sidecar goes first: a fresh pid beside a previous session's id would let

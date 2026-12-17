@@ -2102,6 +2102,79 @@ test_e2e_unreadable_owner_status_and_acquire_agree() {
   pass "session-lock e2e: status and acquire agree on a live unreadable owner, and only its own session reclaims it"
 }
 
+# Reclaiming a live unreadable owner moves the task leases recorded against it
+# to the new anchor, as a re-anchor does, so the other actor still cannot claim
+# a held task. Oracle: the lease contract in bin/fm-lease-lib.sh (a lease is live
+# only while its pid is the lock holder) and the exit code 6 refusal a live
+# lease gives the other actor. A reclaim that leaves the lease on the old pid
+# reads it as stale, and the claim below would succeed with exit 0.
+test_e2e_unreadable_owner_reclaim_keeps_task_leases_live() {
+  local dir fakebin home victim real_ps anchor sid
+  dir="$TMP_ROOT/e2e-unreadable-owner-leases"
+  home="$dir/home"
+  mkdir -p "$home/state"
+  fakebin=$(fm_fakebin "$dir")
+  real_ps=$(command -v ps)
+  fm_fake_unreadable_pid_ps "$fakebin"
+  sleep 120 &
+  victim=$!
+  BG_FIXTURE_PIDS+=("$victim")
+  printf '%s\n' "$victim" > "$home/state/.lock"
+  printf 'S1\n' > "$home/state/.lock-session"
+  printf 'branch\t%s\t100\n' "$victim" > "$home/state/.lease-t1"
+  printf 'main\t%s\t200\n' "$victim" > "$home/state/.lease-t2"
+  printf 'branch\t%s\t300\n' "$$" > "$home/state/.lease-t3"
+  cp "$home/state/.lease-t1" "$dir/lease-t1-before"
+  cp "$home/state/.lease-t2" "$dir/lease-t2-before"
+  cp "$home/state/.lease-t3" "$dir/lease-t3-before"
+
+  # Control: a different session is refused and every lease stays untouched.
+  sid=S2
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    FM_HOME="$home" FM_LOCK="$ROOT/bin/fm-lock.sh" FM_TEST_REAL_PS="$real_ps" FM_TEST_UNREADABLE_PID="$victim" \
+    FM_TEST_SID="$sid" PATH="$fakebin:$PATH" \
+    "$NAMED_CLAUDE" -c '
+      export CLAUDE_CODE_SESSION_ID="$FM_TEST_SID" CLAUDE_PID=$$
+      "$FM_LOCK" > "$FM_HOME/state/lock.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/state/lock.rc"
+      exit 0
+    '
+  expect_code 1 "$(tr -d '[:space:]' < "$home/state/lock.rc")" "a different session reclaimed a live unreadable owner: $(cat "$home/state/lock.out")"
+  [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$victim" ] || fail "the refused acquisition rewrote the lock"
+  cmp -s "$dir/lease-t1-before" "$home/state/.lease-t1" || fail "a refused acquisition changed the branch lease: $(cat "$home/state/.lease-t1")"
+  cmp -s "$dir/lease-t2-before" "$home/state/.lease-t2" || fail "a refused acquisition changed the main lease: $(cat "$home/state/.lease-t2")"
+
+  # The recorded session reclaims; its leases follow the lock to the new anchor.
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_SUPERVISION_ACTOR -u FM_LEASE_HOLDER_PID \
+    FM_HOME="$home" FM_LOCK="$ROOT/bin/fm-lock.sh" FM_LEASE="$ROOT/bin/fm-lease.sh" \
+    FM_TEST_REAL_PS="$real_ps" FM_TEST_UNREADABLE_PID="$victim" PATH="$fakebin:$PATH" \
+    "$NAMED_CLAUDE" -c '
+      export CLAUDE_CODE_SESSION_ID=S1 CLAUDE_PID=$$
+      "$FM_LOCK" > "$FM_HOME/state/lock.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/state/lock.rc"
+      printf "%s\n" "$$" > "$FM_HOME/state/anchor"
+      "$FM_LEASE" claim t1 > "$FM_HOME/state/claim-t1.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/state/claim-t1.rc"
+      FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$$ "$FM_LEASE" claim t2 > "$FM_HOME/state/claim-t2.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/state/claim-t2.rc"
+      exit 0
+    '
+  expect_code 0 "$(tr -d '[:space:]' < "$home/state/lock.rc")" "the recorded session could not reclaim its own lock: $(cat "$home/state/lock.out")"
+  anchor=$(tr -d '[:space:]' < "$home/state/anchor")
+  [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$anchor" ] || fail "the reclaim left lock line 1 at $(cat "$home/state/.lock"), expected $anchor"
+  [ "$(cat "$home/state/.lease-t1")" = "$(printf 'branch\t%s\t100' "$anchor")" ] \
+    || fail "the branch lease was not moved to the new anchor: $(cat "$home/state/.lease-t1")"
+  [ "$(cat "$home/state/.lease-t2")" = "$(printf 'main\t%s\t200' "$anchor")" ] \
+    || fail "the main lease was not moved to the new anchor: $(cat "$home/state/.lease-t2")"
+  cmp -s "$dir/lease-t3-before" "$home/state/.lease-t3" || fail "a lease recorded against another pid changed: $(cat "$home/state/.lease-t3")"
+  # Still live: the other actor is refused while the lease is held (exit 6).
+  expect_code 6 "$(tr -d '[:space:]' < "$home/state/claim-t1.rc")" "main claimed the branch's task after the reclaim: $(cat "$home/state/claim-t1.out")"
+  expect_code 6 "$(tr -d '[:space:]' < "$home/state/claim-t2.rc")" "the branch claimed main's task after the reclaim: $(cat "$home/state/claim-t2.out")"
+  kill "$victim" 2>/dev/null
+  wait "$victim" 2>/dev/null
+  pass "session-lock e2e: reclaiming a live unreadable owner keeps task leases live, and a different session leaves them untouched"
+}
+
 # The Stop auto-arm applies the same verdict: with the recorded session it
 # delegates recovery to fm-lock.sh and arms, with any other it stays inert.
 test_e2e_autoarm_recovers_an_unreadable_owner_only_for_its_own_session() {
@@ -2196,4 +2269,5 @@ test_reanchor_keeps_autoarm_midturn_healthy
 test_omp_daemon_worker_is_never_the_session
 test_e2e_fm_lock_under_omp_daemon_worker
 test_e2e_unreadable_owner_status_and_acquire_agree
+test_e2e_unreadable_owner_reclaim_keeps_task_leases_live
 test_e2e_autoarm_recovers_an_unreadable_owner_only_for_its_own_session
