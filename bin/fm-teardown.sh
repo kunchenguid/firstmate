@@ -76,6 +76,12 @@
 # teardown refuses rather than risk discarding unlanded work.
 # A merge-tree option or execution error reports the content-landed proof as
 # unavailable. The merge-tree --write-tree proof requires Git 2.38 or newer.
+# Passing those proofs is not enough while the task's recorded pull request is
+# open: a pushed branch keeps the commits safe, but cleanup would end the merge
+# watch and record a landing that never happened. A ship whose recorded GitHub,
+# GitLab, or Forgejo pr= the forge reads as open therefore REFUSES too, including
+# one pushed to a fork. Only a positive open reading refuses; an unreadable forge
+# leaves the proofs above as the whole test.
 # Uncommitted changes are never landed. Before return, the dirty check explicitly
 # requests all untracked files, even when status.showUntrackedFiles hides them.
 # Dirty refusals distinguish untracked-only leftovers from tracked edits and list
@@ -213,10 +219,10 @@
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
 # Usage: fm-teardown.sh <task-id> [--force] [--legacy-record]
-#   --force skips ordinary-task dirty and landed-work checks, skips scout report
-#   checks and closes the scout as discarded with no report recorded, and
-#   discards secondmate child work for kind=secondmate. Only use it when the
-#   captain has explicitly said to discard the work.
+#   --force skips ordinary-task dirty, landed-work, and open-pull-request checks,
+#   skips scout report checks and closes the scout as discarded with no report
+#   recorded, and discards secondmate child work for kind=secondmate. Only use it
+#   when the captain has explicitly said to discard the work.
 #   --legacy-record accepts a task record that predates the spawn_gen field:
 #   teardown then proceeds only when the recorded endpoint is confirmed dead or
 #   agent-less (bin/fm-backend.sh's recovery-grade classifier), and without
@@ -3885,6 +3891,31 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
       exit 1
     fi
   fi
+fi
+
+# A pushed branch is safe to clean up, but it is not a landed pull request
+# (see the script header). Read last, so the forge is asked only when every
+# check above would let the cleanup proceed.
+if [ "$KIND" = ship ] && [ -n "$PR_URL" ] && [ "$FORCE" != "--force" ] &&
+  fm_pr_url_parse "$PR_URL"; then
+  # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
+  open_pr_state=$(fm_run_timed 10 bash -c '
+    . "$1"
+    case "$2" in
+      github) fm_pr_github_read_record "$3" "${4%%/*}" "${4#*/}" "$5" || exit 1 ;;
+      gitlab) fm_pr_gitlab_read_record "$3" "$4" "$5" || exit 1 ;;
+      forgejo) fm_pr_forgejo_read_record "$3" "$4" "$5" || exit 1 ;;
+      *) exit 1 ;;
+    esac
+    printf "%s\n" "$FM_PR_RECORD_STATE"
+  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" 2>/dev/null) || open_pr_state=
+  case "$open_pr_state" in
+    OPEN|open|opened)
+      echo "REFUSED: task $ID's pull request $PR_URL is still open, so its work has not landed." >&2
+      echo "Wait for the merge, close the pull request if the work is abandoned, or get the captain's explicit OK, then --force." >&2
+      exit 1
+      ;;
+  esac
 fi
 
 # A Herdr close may reposition shared workspace order, so the whole

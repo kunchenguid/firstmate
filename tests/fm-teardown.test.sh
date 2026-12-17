@@ -45,6 +45,8 @@
 #   (q6) GitLab MR merged by squash or train, main moved on, MR head unfetched,
 #        config/park-on-review or config/auto-land present -> ALLOW; open MR -> REFUSE;
 #        neither flag -> REFUSE without a glab read, as before the opt-in
+#   (q7) branch pushed, recorded PR or MR still open -> REFUSE; closed, unreadable,
+#        or --force -> ALLOW
 #
 # Also covers backlog teardown-lock-race: a git index.lock left in the worktree by a
 # killed crew process (bin/fm-teardown.sh's teardown_treehouse_return).
@@ -1618,6 +1620,53 @@ test_squash_merged_gitlab_mr_allows_when_main_moved_on() {
     fi
   done
   pass "teardown proves a squash- or train-merged GitLab MR landed from the MR head only with an opt-in flag, and refuses an open one"
+}
+
+# A pushed branch is safe, but it is not a landed pull request: an ordinary
+# cleanup of a ship whose recorded pull or merge request the forge still reads
+# as open refuses and keeps the record that carries its merge watch, with no
+# GitLab opt-in flag needed. A closed or unreadable one, or --force, proceeds.
+test_open_pr_with_pushed_branch_refuses_ordinary_cleanup() {
+  local case_dir rc scenario provider state force url expected
+  for scenario in github:OPEN: github:CLOSED: github:unreadable: github:OPEN:--force gitlab:opened: gitlab:closed:; do
+    IFS=: read -r provider state force <<EOF
+$scenario
+EOF
+    case_dir=$(make_case "open-pr-$provider-$state$force")
+    write_meta "$case_dir" no-mistakes ship
+    wt_commit_file "$case_dir" feature.txt hello "add feature"
+    git -C "$case_dir/wt" push -q origin fm/task-x1
+    if [ "$provider" = gitlab ]; then
+      url=https://gitlab.example.com/team/sub/repo/-/merge_requests/7
+      add_glab_mr_for_head "$case_dir" "$state" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+    else
+      url=https://github.com/example/repo/pull/7
+      cat > "$case_dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+[ "\${1:-} \${2:-}" = "api graphql" ] && [ "$state" != unreadable ] || exit 1
+printf '%s\n' "state=$state" merged=false
+SH
+    fi
+    printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
+
+    set +e
+    run_teardown "$case_dir" ${force:+"$force"} > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expected=0
+    case "$scenario" in github:OPEN:|gitlab:opened:) expected=1 ;; esac
+    expect_code "$expected" "$rc" "open-pr $scenario: teardown exit"$'\n'"$(cat "$case_dir/stderr")"
+    if [ "$expected" = 1 ]; then
+      grep -qF "$url is still open" "$case_dir/stderr" \
+        || fail "open-pr $scenario: the refusal did not name the open pull request: $(cat "$case_dir/stderr")"
+      [ -e "$case_dir/state/task-x1.meta" ] || fail "open-pr $scenario: the refusal erased the task record"
+      [ -d "$case_dir/wt" ] || fail "open-pr $scenario: the refusal removed the worktree"
+    else
+      [ ! -e "$case_dir/state/task-x1.meta" ] || fail "open-pr $scenario: cleanup kept the task record"
+    fi
+  done
+  pass "an ordinary cleanup refuses while the task's pull or merge request is still open, even with its branch pushed"
 }
 
 test_squash_merged_same_file_different_content_refuses() {
@@ -6826,6 +6875,7 @@ test_teardown_retires_v1_journal_when_projected_workspace_gone
 test_teardown_retains_v1_journal_when_projected_workspace_present
 test_teardown_retains_v1_journal_when_workspace_query_ambiguous
 test_squash_merged_branch_deleted_allows
+test_open_pr_with_pushed_branch_refuses_ordinary_cleanup
 test_squash_merged_pr_allows_when_head_ancestor_of_pr_head
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows
 test_squash_merged_pr_allows_replayed_unpushed_patch
