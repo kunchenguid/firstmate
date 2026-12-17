@@ -1,7 +1,9 @@
 ---
 name: stuck-crewmate-recovery
 description: >-
-  Load when the session-start digest reports an ordinary direct report's endpoint dead or its metadata has no window, after a stale wake, looping pane, repeated confusion, an answered-by-brief question, an unresponsive crewmate, or a failed steer, after observing a defeated Claude or Codex bypass, and when a live crewmate reports its no-mistakes pipeline dead, unreachable, or timed out.
+  Load if the session-start digest reports an ordinary direct report's dead endpoint or windowless metadata.
+  Load after a stale wake, looping pane, repeated confusion, answered-by-brief question, unresponsive crewmate, or failed steer, or after observing a defeated Claude or Codex bypass.
+  Load when a live crewmate reports its no-mistakes pipeline dead, unreachable, or timed out.
 user-invocable: false
 metadata:
   internal: true

@@ -1,7 +1,7 @@
 ---
 name: quota-array-dispatch
 description: >-
-  Load when a crew-dispatch rule or default resolves to more than one profile candidate, or a Claude or Codex ship or scout is dispatched from a home that declares config/claude-accounts or config/codex-accounts.
+  Load when a crew-dispatch rule or default yields multiple profile candidates, or a Claude or Codex ship or scout is dispatched from a home declaring config/claude-accounts or config/codex-accounts.
 user-invocable: false
 metadata:
   internal: true

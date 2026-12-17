@@ -1,9 +1,8 @@
 ---
 name: bearings
 description: >-
-  Generate a "pick up where I left off" fleet digest.
-  Use when the captain invokes /bearings (plain, file, or lavish) or asks for a bearings report, morning brief, status report, catch-up, "where did I leave off", or "what's in the works".
-  Also use on a contributions check wake, when filing work linked to an upstream issue, and on a procevent lavish wake whose source id is the bearings board's.
+  Generate a fleet digest for captain /bearings (plain, file, or lavish) or a request for a bearings report, morning brief, status report, catch-up, "where did I leave off", or "what's in the works".
+  Also use for contributions check wakes, filing upstream issue-linked work, or procevent lavish wakes from the bearings board's source id.
 user-invocable: true
 metadata:
   internal: true

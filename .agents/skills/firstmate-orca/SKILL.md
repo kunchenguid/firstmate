@@ -1,7 +1,7 @@
 ---
 name: firstmate-orca
 description: >-
-  Load when switching to Orca, spawning or supervising Orca-backed work, smoke-testing Orca backend behavior, debugging Orca task state, or reconciling Orca-backed task metadata.
+  Load when switching to Orca, spawning or supervising Orca-backed work, smoke-testing Orca's backend, debugging Orca task state, or reconciling Orca-backed task metadata.
 user-invocable: false
 metadata:
   internal: true

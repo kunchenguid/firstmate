@@ -1,8 +1,8 @@
 ---
 name: stow
 description: >-
-  Sweep the session for uncaptured durable knowledge and unfiled or wrong open work records, and curate startup memory.
-  Use when the captain invokes /stow (e.g. "/stow", "stow what you've learned"), before a session reset or context compaction, or periodically to keep operational memory current.
+  Capture the session's durable knowledge, file or correct its open work records, and curate startup memory.
+  Use on captain /stow (e.g. "stow what you've learned"), before session reset or context compaction, or periodically to keep operational memory current.
 user-invocable: true
 metadata:
   internal: true

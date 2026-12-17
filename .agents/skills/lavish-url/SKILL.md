@@ -1,9 +1,8 @@
 ---
 name: lavish-url
 description: >-
-  Capture a web page URL into an armed, annotatable Lavish review snapshot and route its feedback to the owning project's backlog.
-  Use when the captain invokes /lavish-url <url> [--mobile] or asks to review, annotate, or mark up a live or local website page in Lavish.
-  Also use on a procevent lavish wake whose source id `bin/fm-lavish-url.sh owns` accepts.
+  Arm an annotatable Lavish snapshot from a URL and route feedback to the owning project's backlog.
+  Use on captain /lavish-url <url> [--mobile], requests to review, annotate, or mark up live or local web pages in Lavish, or a procevent lavish wake with a source id accepted by `bin/fm-lavish-url.sh owns`.
 user-invocable: true
 metadata:
   internal: true

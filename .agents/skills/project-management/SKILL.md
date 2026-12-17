@@ -1,8 +1,7 @@
 ---
 name: project-management
 description: >-
-  Load before adding, creating, removing, or initializing a project.
-  Cloning or registering a project is add intake and uses the same trigger.
+  Load before adding (including cloning or registering), creating, removing, or initializing a project.
 user-invocable: false
 metadata:
   internal: true

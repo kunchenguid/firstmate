@@ -1,7 +1,7 @@
 ---
 name: ask-user-authority
 description: >-
-  Single owner of ask-user finding policy.
+  Sole ask-user finding policy owner.
   Load before deciding any ask-user finding.
 user-invocable: false
 metadata:
