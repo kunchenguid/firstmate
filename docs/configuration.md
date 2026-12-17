@@ -2489,6 +2489,10 @@ A wrapper that should run ships must expose the worktree's git metadata itself.
 That is the wrapper author's choice and risk: the host's git reads `commondir`, `config` and `hooks/` under the common dir, so a writable common dir lets the worker run code outside the sandbox through any host git call in that clone.
 A safe firstmate-provided bind for it is a follow-up.
 
+A sandboxed scout cannot save its own completion, because `bin/fm-captain-hold.sh complete <id> --none` replaces `state/<id>.meta`, which the sandbox hides and leaves unwritable.
+The scout writes its report and reports done, and firstmate attests completion on the host before teardown.
+A host-side completion route is a follow-up.
+
 ### Busy relay
 
 The omp busy extension cannot run `bin/fm-busy-event.sh` inside the sandbox, because that needs a writable `state/`, which would let the worker rewrite other workers' inboxes and extensions.
