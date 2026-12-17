@@ -663,6 +663,33 @@ fm_agy_sandbox_session_pid() {  # <pid>
   printf '%s\n' "$pid"
 }
 
+# Per-process memo of the ancestry walk. Each walk costs many ps calls, and on
+# a Cygwin-family host every process start can cost hundreds of milliseconds,
+# so a lock acquisition that walks three or four times can exceed the whole
+# session-start bound. A script opts in with fm_harness_ancestry_cache_prime in
+# its own top-level shell; the memo is keyed on $$, which a $(...) subshell
+# shares and a child process never does, and is never exported, so it can only
+# answer for the process tree position it was computed in.
+_FM_ANCESTRY_CACHE=
+_FM_ANCESTRY_CACHE_OWNER=
+_FM_ANCESTRY_CACHE_RC=1
+fm_harness_ancestry_cache_prime() {
+  _FM_ANCESTRY_CACHE_RC=0
+  _FM_ANCESTRY_CACHE=$(_fm_harness_ancestry_pids_walk) || _FM_ANCESTRY_CACHE_RC=1
+  _FM_ANCESTRY_CACHE_OWNER=$$
+}
+
+# Print this session's harness ancestry (see _fm_harness_ancestry_pids_walk),
+# answered from the memo when this shell primed it.
+fm_harness_ancestry_pids() {
+  if [ -n "$_FM_ANCESTRY_CACHE_OWNER" ] && [ "$_FM_ANCESTRY_CACHE_OWNER" = "$$" ]; then
+    [ "$_FM_ANCESTRY_CACHE_RC" -eq 0 ] || return 1
+    printf '%s\n' "$_FM_ANCESTRY_CACHE"
+    return 0
+  fi
+  _fm_harness_ancestry_pids_walk
+}
+
 # Walk the current process ancestry (up to 16 hops) and print this session's
 # contiguous verified-harness ancestry, innermost pid first.
 #
@@ -681,7 +708,7 @@ fm_agy_sandbox_session_pid() {  # <pid>
 # claude), with no non-harness process between them. Which pid in that run is the
 # session cannot be read off the ancestry at all, so the whole contiguous run is
 # reported and the callers below decide what they need from it.
-fm_harness_ancestry_pids() {
+_fm_harness_ancestry_pids_walk() {
   local pid=$$ extending=0 printed=0
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     fm_proc_info "$pid" || break

@@ -78,6 +78,7 @@ if [ "${1:-}" = "status" ]; then
   exit 0
 fi
 
+fm_harness_ancestry_cache_prime
 me=$(fm_session_lock_anchor_pid) || {
   if fm_win_boundary_applies; then
     # Here the parent link does not reach the harness at all, so "not in the
