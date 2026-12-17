@@ -101,7 +101,7 @@ config/usage-warner  optional Claude usage-window thresholds for the opt-in macO
 config/x-mode.env    generated Relay watcher cadence; LOCAL, gitignored; source before arming watcher when present
 data/                personal fleet records; LOCAL, gitignored as a whole
   backlog.md         task queue, dependencies, history
-  commitments.md .commitments.lock  native-commitment enrollment ledger (one home-scoped intake or cancel record per enrolled task id) and its serialization lock; bin/fm-commitment-review.sh's header owns the format and enrollment
+  commitments.md .commitments.lock  native-commitment enrollment ledger (one home-scoped intake or cancel record per enrolled task id) and its serialization lock; bin/fm-commitment-review.sh owns the format and enrollment
   commitment-audit/  weekly commitment audit summaries; written by bin/fm-commitment-review.sh audit
   captain.md         this home's domain-local captain preferences and working style; LOCAL, gitignored, canonical even if harness memory mirrors it, and updated with inspect-then-update
   captain-shared.md  main-authoritative shared captain preferences propagated read-only to secondmate homes; LOCAL, gitignored, owned by secondmate-provisioning

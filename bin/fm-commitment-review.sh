@@ -34,6 +34,12 @@
 # stays conservative there: with no trackable snapshot, an enrollment keeps
 # counting as supervision need until it is cancelled or the backend becomes
 # trackable, even after a scan observed its task done.
+# `needed` is the supervision-need predicate: it exits 0 while an enrollment
+# may still need review and 1 only when there is no enrollment, the backlog is
+# manual, or a full scan on a trackable backend proved every bound native task
+# done with the native snapshot unchanged, no scan resumable, and the marker
+# recording active=0. An unreadable ledger, snapshot, or marker stays
+# conservative at 0.
 # tests/fm-commitment-followup.test.sh exercises those scan decisions.
 # `accept-intake` is the supported enrollment command for this home's owner:
 # it proves the caller owns the session lock exactly as intake/cancel do,
@@ -68,7 +74,9 @@
 # state/.commitment-reminder/decisions.log when a reminder fires or evidence
 # changes the cycle; quiet scans are not logged. `audit` prunes those logs past
 # 30 days, summarizes the last 7 into data/commitment-audit/, and files findings
-# only for anomalies. A failed audit records no success, so the watcher retries
+# only for anomalies; a never-left-none commitment that is no longer enrolled,
+# or whose native row is unreadable, done, held, or blocked, is recorded as an
+# audit skip instead. A failed audit records no success, so the watcher retries
 # it within an hour. A manual backlog backend (whose definition
 # docs/configuration.md owns) makes scan, ready, and audit inert, makes needed
 # exit nonzero, and refuses show-target, accept-intake, intake, and
