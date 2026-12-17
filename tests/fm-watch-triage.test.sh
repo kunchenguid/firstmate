@@ -2376,6 +2376,17 @@ finished_parked_redraw_alarms() {  # <case> <status-line> <crew-state> <redraw-c
   key=$(watch_window_key "$window")
   printf '%s' "$(hash_text "$(cat "$capture_file")")" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
+  if [[ $status_line == done:* && $verdict == 'state: parked · source: run-step · '* ]]; then
+    watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+      FM_FAKE_CREW_STATE="$verdict"
+    pid=$!
+    wait_for_exit "$pid" 100 || { reap "$pid"; fail "$name: the parked gate did not wake"; }
+    grep -F "check: validation gate after done: parked ${verdict#*source: run-step · }" "$out" >/dev/null \
+      || fail "$name: the parked gate did not print its wake: $(cat "$out")"
+    ack_stopped_cycle "$state" || fail "$name: could not acknowledge the gate wake"
+    touch "$state/.last-check" "$state/.last-heartbeat"
+    : > "$out"
+  fi
   watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_FAKE_CREW_STATE="$verdict"
   pid=$!
@@ -2629,6 +2640,226 @@ test_stale_terminal_status_overridden_by_active_run() {
   grep -F "possible wedge" "$out" >/dev/null || fail "escalation did not flag a possible wedge"
   unset FM_FAKE_CREW_STATE
   pass "a stale terminal-looking status is overridden and absorbed while a run is actively working, then wedge-escalated"
+}
+
+# An idle ship whose stale pane was already surfaced on its done or paused line.
+make_wait_gate_case() {  # <name> <status-line> -> sets WG_DIR WG_WINDOW
+  local dir state window key
+  dir=$(make_case "$1"); state="$dir/state"
+  window="test:fm-wg"
+  printf 'finished, awaiting review' > "$dir/pane.txt"
+  printf 'window=%s\nkind=ship\n' "$window" > "$state/wg.meta"
+  printf '%s\n' "$2" > "$state/wg.status"
+  printf '%s' "$(seen_sig "$state/wg.status")" > "$state/.seen-wg_status"
+  key=$(watch_window_key "$window")
+  printf '%s' "$(hash_text "finished, awaiting review")" > "$state/.hash-$key"
+  printf '%s' "$(hash_text "finished, awaiting review")" > "$state/.stale-$key"
+  printf '3\n' > "$state/.count-$key"
+  WG_DIR=$dir WG_WINDOW=$window
+}
+
+wait_gate_watch_bg() {  # <dir> <window> <out> [extra env assignments...]
+  watch_bg "$1/state" "$1/fakebin" "$3" env FM_FAKE_TMUX_WINDOW="$2" FM_FAKE_TMUX_CAPTURE="$1/pane.txt" \
+    FM_STALE_ESCALATE_SECS=240 FM_FAKE_CREW_STATE_LOG="$1/crew-state.log" "${@:4}"
+}
+
+test_gate_after_done_or_paused_wakes_once_per_gate() {
+  local status wait dir state out pid gate
+  gate='state: parked · source: run-step · parked at test: 1 finding(s) · ask-user: authority decision · run: 01RUN'
+  for status in 'done: PR https://example.test/pr/3 checks green' \
+    'paused: PR https://example.test/pr/3 green, waits on the maintainer until 2099-01-01T00:00Z'; do
+    wait=${status%%:*}
+    make_wait_gate_case "wait-gate-$wait" "$status"
+    dir=$WG_DIR; state="$dir/state"; out="$dir/watch.out"
+    export FM_FAKE_CREW_STATE=$gate
+    wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+    pid=$!
+    wait_for_exit "$pid" 100 || { reap "$pid"; fail "$wait: a gate opened after the $wait line did not wake"; }
+    grep -Fx "check: validation gate after $wait: wg parked at test: 1 finding(s) · ask-user: authority decision · run: 01RUN" "$out" >/dev/null \
+      || fail "$wait: the wake does not name the gate: $(cat "$out")"
+    grep "$(printf '\tcheck\t')" "$state/.wake-queue" | grep -F "validation gate after $wait" >/dev/null \
+      || fail "$wait: the gate wake was not queued"
+    ack_stopped_cycle "$state" || fail "$wait: could not acknowledge the gate wake"
+
+    : > "$out"; : > "$dir/crew-state.log"
+    rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"
+    wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+    pid=$!
+    wait_poll_cycle "$state" "$pid" || fail "$wait: the same gate woke twice: $(cat "$out")"
+    wait_poll_cycle "$state" "$pid" || fail "$wait: the same gate woke on a later poll: $(cat "$out")"
+    reap "$pid"
+    ack_stopped_cycle "$state" || true
+
+    : > "$out"; : > "$dir/crew-state.log"
+    rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"
+    export FM_FAKE_CREW_STATE='state: unknown · source: run-step · run inventory unavailable'
+    wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+    pid=$!
+    for _ in $(seq 100); do [ -s "$dir/crew-state.log" ] && break; sleep 0.1; done
+    [ -s "$dir/crew-state.log" ] || fail "$wait: the unknown read never happened"
+    wait_poll_cycle "$state" "$pid" || fail "$wait: an unknown read woke: $(cat "$out")"
+    reap "$pid"
+    ack_stopped_cycle "$state" || true
+    rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"; : > "$dir/crew-state.log"
+    export FM_FAKE_CREW_STATE=$gate
+    wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+    pid=$!
+    for _ in $(seq 100); do [ -s "$dir/crew-state.log" ] && break; sleep 0.1; done
+    [ -s "$dir/crew-state.log" ] || fail "$wait: the parked read after the unknown read never happened"
+    wait_poll_cycle "$state" "$pid" || fail "$wait: the same gate woke again after an unknown read: $(cat "$out")"
+    reap "$pid"
+    [ ! -s "$out" ] || fail "$wait: the same gate woke again after an unknown read: $(cat "$out")"
+    [ "$wait" != "done" ] || [ "$(wc -l < "$dir/crew-state.log" | tr -d ' ')" = 1 ] \
+      || fail "done: the recheck spent more than one current-state read inside its interval"
+    unset FM_FAKE_CREW_STATE
+  done
+  pass "a gate that opens after a done or paused line wakes once per gate"
+}
+
+test_gate_reparked_after_answer_wakes_again() {
+  local dir state out pid gate
+  gate='state: parked · source: run-step · parked at test: 1 finding(s) · ask-user: authority decision · run: 01RUN'
+  make_wait_gate_case wait-gate-reparked 'done: PR https://example.test/pr/3 checks green'
+  dir=$WG_DIR; state="$dir/state"; out="$dir/watch.out"
+  export FM_FAKE_CREW_STATE=$gate
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "the first gate did not wake"; }
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first gate wake"
+
+  : > "$out"; : > "$dir/crew-state.log"
+  printf 'harness=grok\n' >> "$state/wg.meta"
+  printf 'answering the gate Ctrl+c:cancel' > "$dir/pane.txt"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "a busy pane woke: $(cat "$out")"
+  wait_poll_cycle "$state" "$pid" || fail "a busy pane woke: $(cat "$out")"
+  reap "$pid"
+  ack_stopped_cycle "$state" || true
+
+  : > "$out"; : > "$dir/crew-state.log"
+  printf 'finished, awaiting review' > "$dir/pane.txt"
+  rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "the same gate re-parked after an answer did not wake again"; }
+  grep -F "validation gate after done" "$out" >/dev/null || fail "the re-parked gate wake is wrong: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE
+  pass "a gate that re-parks after the worker acted on an answer wakes again"
+}
+
+set_gate_opened_at() {  # <nm-home> <run-id> <epoch>
+  python3 - "$1/state.sqlite" "$2" "$3" <<'PY'
+import sqlite3, sys
+database, run_id, opened = sys.argv[1:]
+db = sqlite3.connect(database)
+db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, awaiting_agent_since INTEGER)")
+db.execute("INSERT OR REPLACE INTO runs (id, awaiting_agent_since) VALUES (?, ?)", (run_id, int(opened)))
+db.commit()
+PY
+}
+
+test_gate_reparked_between_reads_wakes_again() {
+  local dir state out pid gate nm
+  gate='state: parked · source: run-step · parked at test: 1 finding(s) · ask-user: authority decision · run: 01RUN'
+  make_wait_gate_case wait-gate-reparked-unseen 'done: PR https://example.test/pr/3 checks green'
+  dir=$WG_DIR; state="$dir/state"; out="$dir/watch.out"; nm="$dir/nm"
+  mkdir -p "$dir/wt" "$nm"
+  printf 'worktree=%s\n' "$dir/wt" >> "$state/wg.meta"
+  set_gate_opened_at "$nm" 01RUN 1700000000
+  export FM_FAKE_CREW_STATE=$gate
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out" NM_HOME="$nm"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "the first gate did not wake"; }
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first gate wake"
+
+  : > "$out"; : > "$dir/crew-state.log"
+  rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out" NM_HOME="$nm"
+  pid=$!
+  for _ in $(seq 100); do [ -s "$dir/crew-state.log" ] && break; sleep 0.1; done
+  [ -s "$dir/crew-state.log" ] || fail "the second read of the same gate never happened"
+  wait_poll_cycle "$state" "$pid" || fail "the same gate opening woke twice: $(cat "$out")"
+  reap "$pid"
+  [ ! -s "$out" ] || fail "the same gate opening woke twice: $(cat "$out")"
+  ack_stopped_cycle "$state" || true
+
+  : > "$out"; : > "$dir/crew-state.log"
+  set_gate_opened_at "$nm" 01RUN 1700000600
+  rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out" NM_HOME="$nm"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a gate reopened between two reads with an identical line did not wake"; }
+  grep -Fx "check: validation gate after done: wg ${gate#*source: run-step · }" "$out" >/dev/null \
+    || fail "the reopened gate wake is wrong: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE
+  pass "a gate that resumes and parks again between two reads, with no busy poll, wakes again"
+}
+
+wait_gate_busy_poll() {  # <dir> <out> [extra env assignments...]
+  local dir=$1 out=$2 pid
+  shift 2
+  : > "$out"
+  printf 'reading the gate findings Ctrl+c:cancel' > "$dir/pane.txt"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out" "$@"
+  pid=$!
+  wait_poll_cycle "$dir/state" "$pid" || fail "a busy pane woke: $(cat "$out")"
+  wait_poll_cycle "$dir/state" "$pid" || fail "a busy pane woke: $(cat "$out")"
+  reap "$pid"
+  ack_stopped_cycle "$dir/state" || true
+  printf 'finished, awaiting review' > "$dir/pane.txt"
+}
+
+test_stamped_gate_survives_a_busy_poll() {
+  local dir state out pid gate nm
+  gate='state: parked · source: run-step · parked at test: 1 finding(s) · ask-user: authority decision · run: 01RUN'
+  make_wait_gate_case wait-gate-busy-stamped 'done: PR https://example.test/pr/3 checks green'
+  dir=$WG_DIR; state="$dir/state"; out="$dir/watch.out"; nm="$dir/nm"
+  mkdir -p "$dir/wt" "$nm"
+  printf 'worktree=%s\nharness=grok\n' "$dir/wt" >> "$state/wg.meta"
+  set_gate_opened_at "$nm" 01RUN 1700000000
+  export FM_FAKE_CREW_STATE=$gate
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out" NM_HOME="$nm"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "the first gate did not wake"; }
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first gate wake"
+
+  wait_gate_busy_poll "$dir" "$out" NM_HOME="$nm"
+  : > "$out"; : > "$dir/crew-state.log"
+  rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out" NM_HOME="$nm"
+  pid=$!
+  for _ in $(seq 100); do [ -s "$dir/crew-state.log" ] && break; sleep 0.1; done
+  [ -s "$dir/crew-state.log" ] || fail "the read after the busy poll never happened"
+  wait_poll_cycle "$state" "$pid" || fail "the same gate opening woke again after a busy poll: $(cat "$out")"
+  reap "$pid"
+  [ ! -s "$out" ] || fail "the same gate opening woke again after a busy poll: $(cat "$out")"
+  ack_stopped_cycle "$state" || true
+
+  wait_gate_busy_poll "$dir" "$out" NM_HOME="$nm"
+  set_gate_opened_at "$nm" 01RUN 1700000600
+  : > "$out"
+  rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out" NM_HOME="$nm"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a gate reopened after a busy poll did not wake"; }
+  grep -F "validation gate after done" "$out" >/dev/null || fail "the reopened gate wake is wrong: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE
+  pass "a stamped gate keeps its identity across a busy poll and wakes only when it reopens"
+}
+
+test_no_gate_after_done_stays_silent() {
+  local dir state out pid
+  make_wait_gate_case wait-gate-none 'done: PR https://example.test/pr/3 checks green'
+  dir=$WG_DIR; state="$dir/state"; out="$dir/watch.out"
+  export FM_FAKE_CREW_STATE='state: done · source: run-step · checks green: PR ready for review'
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "a done ship with no gate woke: $(cat "$out")"
+  reap "$pid"
+  [ ! -s "$state/.wake-queue" ] || fail "a done ship with no gate queued a wake"
+  unset FM_FAKE_CREW_STATE
+  pass "a done ship whose run is not parked stays silent"
 }
 
 # --- non-terminal stale, crew provably working: absorbed, then wedge-escalated ---
@@ -3820,7 +4051,7 @@ EOF
 
 test_parked_gate_wake_is_off_without_its_flag() {
   local dir r
-  dir=$(gate_wake_case gate-wake-unarmed 'paused [at=1]: waiting on CI' unarmed)
+  dir=$(gate_wake_case gate-wake-unarmed 'working [at=1]: waiting on CI' unarmed)
   r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
   [ "$r" = quiet ] || fail "an unarmed home woke on a parked gate: $(cat "$dir/watch.out")"
   [ ! -e "$dir/state/.parked-gate-wake-gate-task" ] \
@@ -3857,6 +4088,46 @@ test_parked_human_gate_wakes_once_per_gate() {
   r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNB review bbb222)")
   [ "$r" = woke ] || fail "the same gate on a new run did not wake"
   pass "a parked human-owed gate wakes once per run, step and findings checksum, past a paused: line"
+}
+
+test_parked_gate_reopened_in_an_armed_home_wakes_again() {
+  local dir state r
+  dir=$(gate_wake_case gate-wake-reopen 'paused [at=1]: waiting on CI' armed); state="$dir/state"
+  r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
+  [ "$r" = woke ] || fail "the first gate opening did not wake: $(cat "$dir/watch.out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first gate wake"
+  r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
+  [ "$r" = quiet ] || fail "one gate opening woke twice: $(cat "$dir/watch.out")"
+
+  rm -f "$state"/.wait-gate-checked-*
+  r=$(gate_wake_round "$dir" 'state: working · source: run-step · ci running · run: 01RUNA')
+  [ "$r" = quiet ] || fail "a resumed run woke: $(cat "$dir/watch.out")"
+  rm -f "$state"/.wait-gate-checked-*
+  r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
+  [ "$r" = woke ] || fail "a reopened gate stayed silent"
+  grep -F 'check: validation gate after paused: gate-task' "$dir/watch.out" >/dev/null \
+    || fail "the reopened gate wake did not name the task: $(cat "$dir/watch.out")"
+  pass "an armed home wakes once per gate opening, including an identical reopening"
+}
+
+test_parked_gate_reopened_before_the_report_is_consumed_wakes() {
+  local dir state r nm
+  dir=$(gate_wake_case gate-wake-reopen-unconsumed 'paused [at=1]: waiting on CI' armed); state="$dir/state"; nm="$dir/nm"
+  mkdir -p "$dir/wt" "$nm"
+  printf 'worktree=%s\n' "$dir/wt" >> "$state/gate-task.meta"
+  set_gate_opened_at "$nm" 01RUNA 1700000000
+  r=$(NM_HOME="$nm" gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
+  [ "$r" = woke ] || fail "the first gate opening did not wake: $(cat "$dir/watch.out")"
+  grep -F 'check: ask-user gate parked: task=gate-task' "$dir/watch.out" >/dev/null \
+    || fail "the first opening was not reported by the parked-gate notice: $(cat "$dir/watch.out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first gate wake"
+
+  set_gate_opened_at "$nm" 01RUNA "$(( $(date +%s) + 600 ))"
+  r=$(NM_HOME="$nm" gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
+  [ "$r" = woke ] || fail "a gate reopened before the report was consumed stayed silent"
+  grep -F 'check: validation gate after paused: gate-task' "$dir/watch.out" >/dev/null \
+    || fail "the reopened gate wake is wrong: $(cat "$dir/watch.out")"
+  pass "a parked-gate report does not cover a later opening of the same gate"
 }
 
 test_parked_gate_wake_keeps_a_durable_row_when_delivery_is_lost() {
@@ -4187,6 +4458,11 @@ fm_test_run \
   test_finished_parked_wedges_still_alarm \
   test_finished_parked_refusals_name_their_signal \
   test_stale_terminal_status_overridden_by_active_run \
+  test_gate_after_done_or_paused_wakes_once_per_gate \
+  test_gate_reparked_after_answer_wakes_again \
+  test_gate_reparked_between_reads_wakes_again \
+  test_stamped_gate_survives_a_busy_poll \
+  test_no_gate_after_done_stays_silent \
   test_nonterminal_stale_provably_working_absorbed_then_escalated \
   test_wedge_escalation_marks_demand_deep_inspection_after_threshold \
   test_wedge_escalation_resets_when_pane_becomes_active \
@@ -4204,6 +4480,8 @@ fm_test_run \
   test_parked_gate_partial_budget_is_fair_across_cycles_and_restarts \
   test_parked_gate_wake_is_off_without_its_flag \
   test_parked_human_gate_wakes_once_per_gate \
+  test_parked_gate_reopened_in_an_armed_home_wakes_again \
+  test_parked_gate_reopened_before_the_report_is_consumed_wakes \
   test_parked_gate_wake_keeps_a_durable_row_when_delivery_is_lost \
   test_parked_gate_wake_without_a_status_log_still_wakes \
   test_parked_gate_wake_skips_an_existing_symlinked_status \
