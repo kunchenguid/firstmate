@@ -3985,7 +3985,7 @@ test_working_spaceship_modes_and_selection() {
   # Every other node harness in this file already uses this shape.
   output_file="$fixture/node-output"
   (cd "$fixture" && EXT="$fixture/fm-calm.ts" FM_HOME="$fixture/home" PI_PACKAGE_DIR="$PI_PACKAGE_DIR" node --input-type=module) >"$output_file" 2>&1 <<'JS'
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const packageRoot = process.env.PI_PACKAGE_DIR;
@@ -4006,8 +4006,11 @@ const {
   CALM_WORKING_SPACESHIP_WORKING_PHASES_PER_TICK,
   CALM_WORKING_SPACESHIP_TICKS_PER_MOVE,
   CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES,
+  CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS,
+  CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP,
   createCalmWorkingSpaceshipAnimation,
   createCalmWorkingSpaceshipWidget,
+  readCalmPresenceMarkerCount,
 } = spaceship;
 const boatModule = await import(
   `${pathToFileURL(`${process.cwd()}/lib/fm-calm-working-ship.ts`).href}?boat=${Date.now()}`
@@ -4030,6 +4033,16 @@ const WARP = "=( * )";
 const saucerColumn = (frame) => strip(frame[0]).indexOf(SAUCER_IDLE);
 const hullColumn = (frame) => strip(frame[1]).indexOf(HULL);
 const warpColumn = (frame) => strip(frame[0]).indexOf(WARP);
+// Presence-mark marker columns, read off the rendered row exactly as a viewer sees
+// them: every `>` cell index in the plain text of the row, left to right.
+const presenceColumns = (row) => {
+  const plain = strip(row);
+  const columns = [];
+  for (let index = 0; index < plain.length; index += 1) {
+    if (plain[index] === ">") columns.push(index);
+  }
+  return columns;
+};
 
 // Cadence contract: a 220ms tick, an idle drift of one column per ~1.3-1.8s, a
 // two-phase star step per tick while working, one column of cruise every fourth tick
@@ -4058,6 +4071,15 @@ check(
 check(
   CALM_WORKING_SPACESHIP_TICK_MS * CALM_WORKING_SPACESHIP_TICKS_PER_MOVE === 880,
   "the cruise cadence is not 880ms per column",
+);
+// The presence read is deliberately slow.
+check(
+  CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS * CALM_WORKING_SPACESHIP_TICK_MS >= 10000,
+  `the presence read is not a slow tick: ${CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS * CALM_WORKING_SPACESHIP_TICK_MS}ms`,
+);
+check(
+  CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP >= 1,
+  "the presence markers are not spread out",
 );
 
 // --- Idle: continuous left-to-right marquee drift in the preserved pose -----------
@@ -4143,6 +4165,108 @@ check(
   check(starRow.includes("*"), "idle hull row rendered no star glyphs");
   check(starRow.includes("."), "idle hull row rendered no dot glyphs");
   check(!starRow.includes("-"), "idle hull row rendered warp streak glyphs");
+}
+
+// --- Idle presence markers: one `>` per working worker, right-aligned ----------------
+{
+  const animation = createCalmWorkingSpaceshipAnimation();
+  animation.setPresenceCount(4);
+  const frame = animation.render(44);
+  const columns = presenceColumns(frame[0]);
+  check(frame.length === 2, "presence markers did not keep the two-row resting pose");
+  check(columns.length === 4, `expected one marker per live worker, saw ${columns.length}`);
+  check(columns[0] > 20, `the presence band is not on the right side of the row: first at ${columns[0]}`);
+  check(
+    columns.every((column, index) => index === 0 || column - columns[index - 1] === CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP + 1),
+    `the presence markers are not spread evenly: ${columns.join(",")}`,
+  );
+  check(columns[columns.length - 1] === 43, `the band is not anchored to the right edge: last at ${columns[columns.length - 1]}`);
+  // The saucer's row keeps its quiet dots-only fill wherever no marker rides it.
+  const field = strip(frame[0]).replace(SAUCER_IDLE, "").replace(/>/g, "");
+  check(field.includes(".") && !field.includes("*"), "the presence row lost its dots-only fill");
+  check(
+    !frame[0].includes("\u001b[92m") && !frame[0].includes("\u001b[91m"),
+    "the presence markers took a bright green or red distinction",
+  );
+  // A working run renders no presence markers: the band is idle-only.
+  animation.setWorking(true);
+  const warp = animation.render(44);
+  check(warp.length === 1 && presenceColumns(warp[0]).length === 0, "the warp row drew idle presence markers");
+  animation.setWorking(false);
+}
+{
+  // The saucer always passes in front of a marker it crosses: drawn last, it hides the
+  // marker cell rather than being drawn behind it.
+  const overlap = createCalmWorkingSpaceshipAnimation();
+  overlap.setPresenceCount(2);
+  const narrowFrame = overlap.render(4);
+  check(narrowFrame.length === 2, "a narrow presence row lost the two-row resting pose");
+  check(strip(narrowFrame[0])[0] === "(", `the saucer did not draw in front of the marker band: ${strip(narrowFrame[0])}`);
+  check(presenceColumns(narrowFrame[0]).length === 1, "the overlapping marker was still drawn over the saucer");
+}
+{
+  // A row too narrow for every marker keeps the rightmost ones and drops the rest.
+  const fits = createCalmWorkingSpaceshipAnimation();
+  fits.setPresenceCount(4);
+  const fitsColumns = presenceColumns(fits.render(14)[0]);
+  check(
+    JSON.stringify(fitsColumns) === JSON.stringify([4, 7, 10, 13]),
+    `a row that fits every marker did not keep them all: ${fitsColumns.join(",")}`,
+  );
+  // Width 8 keeps the rightmost three of four markers. The first frame leaves the
+  // saucer over columns 0-2, so it covers the leftmost kept cell at column 1 and the
+  // two drawn cells are the last two kept states, in order.
+  const narrow = createCalmWorkingSpaceshipAnimation();
+  narrow.setPresenceCount(4);
+  const frame = narrow.render(8);
+  const columns = presenceColumns(frame[0]);
+  check(
+    JSON.stringify(columns) === JSON.stringify([4, 7]),
+    `a narrow row dropped the wrong markers: ${columns.join(",")}`,
+  );
+  // A home with nothing running draws no markers at all.
+  const empty = createCalmWorkingSpaceshipAnimation();
+  empty.setPresenceCount(0);
+  check(presenceColumns(empty.render(44)[0]).length === 0, "an empty marker list drew markers");
+}
+
+// --- Presence reader: each worker's semantic busy-state record -------------------
+{
+  const stateDir = `${process.cwd()}/presence-state`;
+  mkdirSync(stateDir, { recursive: true });
+  const record = (id, state, suffix = "") =>
+    `v1 gen=g-${id} seq=1 state=${state} source=pi-ext event=agent_start ts=1700000000${suffix}\n`;
+  // bin/fm-busy-lib.sh owns this one-line contract. A live turn is exactly state=busy
+  // bound to the armed gen; idle, unknown, missing, unreadable, malformed, unrecognised,
+  // and gen-mismatched records draw none.
+  writeFileSync(`${stateDir}/alpha.busy-state`, record("alpha", "busy"));
+  writeFileSync(`${stateDir}/alpha.busy-gen`, "g-alpha\n");
+  writeFileSync(`${stateDir}/bravo.busy-state`, record("bravo", "busy"));
+  writeFileSync(`${stateDir}/bravo.busy-gen`, "g-bravo\n");
+  writeFileSync(`${stateDir}/charlie.busy-state`, record("charlie", "idle"));
+  writeFileSync(`${stateDir}/delta.busy-state`, record("delta", "unknown"));
+  // Each malformed fixture is armed with its matching gen, so only the record's own
+  // grammar can keep it off the band: echo misses ts, foxtrot carries an unknown
+  // field, and golf carries an unrecognised state.
+  writeFileSync(`${stateDir}/echo.busy-state`, "v1 gen=g-echo seq=1 state=busy source=pi-ext event=agent_start\n");
+  writeFileSync(`${stateDir}/echo.busy-gen`, "g-echo\n");
+  writeFileSync(`${stateDir}/foxtrot.busy-state`, record("foxtrot", "busy", " extra=1"));
+  writeFileSync(`${stateDir}/foxtrot.busy-gen`, "g-foxtrot\n");
+  writeFileSync(`${stateDir}/golf.busy-state`, record("golf", "parked"));
+  writeFileSync(`${stateDir}/golf.busy-gen`, "g-golf\n");
+  writeFileSync(`${stateDir}/juliet.busy-state`, record("juliet", "busy"));
+  writeFileSync(`${stateDir}/kilo.busy-state`, record("kilo", "busy"));
+  writeFileSync(`${stateDir}/kilo.busy-gen`, "g-other\n");
+  mkdirSync(`${stateDir}/hotel.busy-state`);
+  writeFileSync(`${stateDir}/india.txt`, record("india", "busy"));
+  check(
+    readCalmPresenceMarkerCount(stateDir) === 2,
+    `the presence reader misclassified busy-state records: saw ${readCalmPresenceMarkerCount(stateDir)} of two`,
+  );
+  check(
+    readCalmPresenceMarkerCount(`${process.cwd()}/no-such-state`) === 0,
+    "a missing state directory did not yield an empty marker count",
+  );
 }
 
 // --- Working: single-row compact warp sprite, faster twinkle, streaks stream left --
@@ -4450,6 +4574,72 @@ check(
       parked.position() === 0 && parked.starPhase() === 0,
       "unpainted ticks leaked into the frozen idle state",
     );
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+  }
+}
+
+// --- Presence source: read at install and on the slow tick, never per frame -------
+{
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const callbacks = [];
+  const handles = new Set();
+  globalThis.setInterval = (callback) => {
+    callbacks.push(callback);
+    const handle = { unref() {} };
+    handles.add(handle);
+    return handle;
+  };
+  globalThis.clearInterval = (handle) => {
+    handles.delete(handle);
+  };
+  const tick = () => callbacks[callbacks.length - 1]();
+  try {
+    let calls = 0;
+    const source = () => {
+      calls += 1;
+      return 1;
+    };
+    const presenceTui = { requestRender() {} };
+    const animation = createCalmWorkingSpaceshipAnimation();
+    const widget = createCalmWorkingSpaceshipWidget(presenceTui, animation, source);
+    check(calls === 1, `the source was not read once at install: saw ${calls} reads`);
+    const installed = widget.render(44);
+    widget.render(44);
+    widget.render(44);
+    check(calls === 1, `drawing a frame read the state again: saw ${calls} reads`);
+    check(presenceColumns(installed[0]).length === 1, "the markers read at install were not drawn on the idle banner");
+    for (let step = 1; step < CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS; step += 1) tick();
+    check(
+      calls === 1,
+      `the source was read before ${CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS} ticks: saw ${calls} reads`,
+    );
+    tick();
+    check(
+      calls === 2,
+      `the source was not refreshed on tick ${CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS}: saw ${calls} reads`,
+    );
+    // A source that fails must not break the banner or lose the markers it already had.
+    let failNow = false;
+    const flaky = () => {
+      if (failNow) throw new Error("state read failed");
+      return 1;
+    };
+    const guarded = createCalmWorkingSpaceshipAnimation();
+    const guardedWidget = createCalmWorkingSpaceshipWidget(presenceTui, guarded, flaky);
+    failNow = true;
+    for (let step = 0; step < CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS; step += 1) tick();
+    check(
+      presenceColumns(guardedWidget.render(44)[0]).length === 1,
+      "a failed state read dropped the markers the banner already had",
+    );
+    // A disposed widget stops reading the state altogether.
+    widget.dispose();
+    guardedWidget.dispose();
+    check(handles.size === 0, "disposing a presence-backed widget left its timer scheduled");
+    check(calls === 2, `a disposed widget read the state again: saw ${calls} reads`);
   } finally {
     globalThis.setInterval = realSetInterval;
     globalThis.clearInterval = realClearInterval;
@@ -4917,6 +5107,83 @@ check(
 await fire("agent_settled");
 check(liveTimers === 0 && ui.widgets.size === 0, "the default-boat cycle did not clean up");
 
+// The idle banner draws its presence markers from this home's own semantic busy-state
+// records: one `>` per worker whose record reads busy and is bound to that worker's
+// armed gen, read at install and then on the slow refresh tick. Idle, unknown,
+// gen-mismatched, and unarmed workers stay off it. bin/fm-busy-lib.sh owns that
+// binding: a record with no armed gen or a different gen classifies unknown, so it
+// draws no mark.
+reset();
+writeFileSync(`${process.env.FM_HOME}/config/calm-ship`, "spaceship\n");
+mkdirSync(`${process.env.FM_HOME}/state`, { recursive: true });
+const writeBusyState = (id, state, gen = `g-${id}`) => {
+  writeFileSync(
+    `${process.env.FM_HOME}/state/${id}.busy-state`,
+    `v1 gen=${gen} seq=1 state=${state} source=pi-ext event=agent_start ts=1700000000\n`,
+  );
+  writeFileSync(`${process.env.FM_HOME}/state/${id}.busy-gen`, `${gen}\n`);
+};
+for (const [id, state] of [
+  ["alpha", "busy"],
+  ["bravo", "busy"],
+  ["charlie", "idle"],
+  ["delta", "unknown"],
+  ["echo", "busy"],
+]) {
+  writeBusyState(id, state);
+}
+// A record whose gen no longer matches its armed gen, and one with no armed gen at all,
+// are both unbound and draw nothing.
+writeBusyState("golf", "busy");
+writeFileSync(`${process.env.FM_HOME}/state/golf.busy-gen`, "g-rearmed\n");
+writeFileSync(
+  `${process.env.FM_HOME}/state/hotel.busy-state`,
+  "v1 gen=g-hotel seq=1 state=busy source=pi-ext event=agent_start ts=1700000000\n",
+);
+await fire("session_start", { reason: "new" });
+const presenceFrame = widgetOf(boatKey).render(44);
+const wiredColumns = presenceColumns(presenceFrame[0]);
+check(
+  wiredColumns.length === 3,
+  `the home's busy-state records produced ${wiredColumns.length} presence markers instead of one per armed busy worker`,
+);
+// FM_STATE_OVERRIDE moves the records: the banner reads the override directory, not
+// the home's own state directory.
+const previousStateOverride = process.env.FM_STATE_OVERRIDE;
+const overrideState = `${process.cwd()}/presence-override-state`;
+mkdirSync(overrideState, { recursive: true });
+writeFileSync(
+  `${overrideState}/india.busy-state`,
+  "v1 gen=g-india seq=1 state=busy source=pi-ext event=agent_start ts=1700000000\n",
+);
+writeFileSync(`${overrideState}/india.busy-gen`, "g-india\n");
+process.env.FM_STATE_OVERRIDE = overrideState;
+await fire("session_shutdown", { reason: "new" });
+reset();
+await fire("session_start", { reason: "new" });
+check(
+  presenceColumns(widgetOf(boatKey).render(44)[0]).length === 1,
+  "the banner did not read its markers from FM_STATE_OVERRIDE",
+);
+if (previousStateOverride === undefined) delete process.env.FM_STATE_OVERRIDE;
+else process.env.FM_STATE_OVERRIDE = previousStateOverride;
+rmSync(overrideState, { recursive: true, force: true });
+// A home with nothing running shows the bare banner.
+await fire("session_shutdown", { reason: "new" });
+rmSync(`${process.env.FM_HOME}/state`, { recursive: true, force: true });
+reset();
+await fire("session_start", { reason: "new" });
+check(
+  presenceColumns(widgetOf(boatKey).render(44)[0]).length === 0,
+  "a home with nothing running did not show the bare banner",
+);
+check(
+  strip(widgetOf(boatKey).render(44)[0]).includes(SAUCER_IDLE),
+  "the empty presence case lost the saucer",
+);
+await fire("session_shutdown", { reason: "new" });
+check(liveTimers === 0 && ui.widgets.size === 0, "the presence-marker sessions did not clean up");
+
 globalThis.setInterval = realSetInterval;
 globalThis.clearInterval = realClearInterval;
 JS
@@ -4924,7 +5191,7 @@ JS
   out=$(cat "$output_file")
   [ "$status" -eq 0 ] || fail "Pi Calm working-spaceship checks failed: $out"
   [ -z "$out" ] || fail "Pi Calm working-spaceship test printed output: $out"
-  pass "Pi Calm spaceship variant drifts slowly left to right across the banner in the two-row resting pose, the three-cell (|) saucer directly over the three-cell |^| hull, with a starfield that slides left past it and a marquee wrap at the right edge; warps as the single-row compact =( * ) saucer sweeping continuously across the full track at one column per 880ms with a two-phase-per-tick streak field, never parking while thinking; eases back into the drift within its bounded settle window without teleporting; freezes and resumes across hide/show including mid-drift and mid-warp; clamps visible and hidden resizes; degrades to a bare streak field when narrow; installs as an ambient banner under the shared Calm working-row slot while config/calm-ship names spaceship, so a dual Calm install still shows one animation, and is present while idle; drives its mode from the run signal and clears on session shutdown; and keeps the boat, run-scoped, for every other value"
+  pass "Pi Calm spaceship variant drifts slowly left to right across the banner in the two-row resting pose, the three-cell (|) saucer directly over the three-cell |^| hull, with a starfield that slides left past it and a marquee wrap at the right edge; warps as the single-row compact =( * ) saucer sweeping continuously across the full track at one column per 880ms with a two-phase-per-tick streak field, never parking while thinking; eases back into the drift within its bounded settle window without teleporting; freezes and resumes across hide/show including mid-drift and mid-warp; clamps visible and hidden resizes; degrades to a bare streak field when narrow; draws one > presence marker per live worker in the home on its idle top row, from the home's own busy-state records read on a slow tick rather than per frame, with a bare banner when nothing is running; installs as an ambient banner under the shared Calm working-row slot while config/calm-ship names spaceship, so a dual Calm install still shows one animation, and is present while idle; drives its mode from the run signal and clears on session shutdown; and keeps the boat, run-scoped, for every other value"
 }
 
 # The rendered-DOM assertions below depend on a real browser, so the render step
