@@ -56,6 +56,10 @@ esac
 SH
 cat > "$FAKE/sysctl" <<'SH'
 #!/usr/bin/env bash
+case "$*" in
+  *vm.compressor.segment.total*) printf '%s\n' "$FM_FAKE_COMP_USED"; exit 0 ;;
+  *vm.compressor.segment.limit*) printf '1000\n'; exit 0 ;;
+esac
 [ "${FM_FAKE_SWAP_MODE:-ok}" = ok ] || exit 1
 printf 'total = 32768.00M  used = %s  free = 1.00M  (encrypted)\n' "$FM_FAKE_SWAP_USED"
 SH
@@ -78,6 +82,7 @@ new_home() {  # [config-lines]
   : > "$H/ps.log"
   [ -z "${1:-}" ] || printf '%s\n' "$1" > "$H/config/memory-guard"
   SWAP_USED=0.00M
+  COMP_USED=100
 }
 
 # etime_of <secs>: [[dd-]hh:]mm:ss as ps prints it.
@@ -102,7 +107,7 @@ guard() {  # <now> [check args...]
   shift
   RC=0
   OUT=$(PATH="$FAKE:$BASE_PATH" FM_FAKE_BASE_PATH="$BASE_PATH" FM_FAKE_PS_DIR="$H/ps" FM_FAKE_PS_LOG="$H/ps.log" \
-    FM_FAKE_PS_MODE="${PS_MODE:-ok}" FM_FAKE_SWAP_MODE="${SWAP_MODE:-ok}" FM_FAKE_SWAP_USED="$SWAP_USED" \
+    FM_FAKE_PS_MODE="${PS_MODE:-ok}" FM_FAKE_SWAP_MODE="${SWAP_MODE:-ok}" FM_FAKE_SWAP_USED="$SWAP_USED" FM_FAKE_COMP_USED="$COMP_USED" \
     FM_TEST_SEAM=1 FM_HOME="$H" FM_MEMORY_GUARD_NOW="$now" FM_MEMORY_GUARD_OS="${OS:-Darwin}" \
     FM_MEMORY_GUARD_MEMINFO="$H/meminfo" "$GUARD" check "$@" 2>&1) || RC=$?
 }
@@ -271,6 +276,42 @@ test_swap_threshold_and_config() {
   assert_contains "$OUT" "memory-guard: config: mode=kill is not observe or reap-scratch; using observe" "bad mode note"
   assert_contains "$(summary)" "mode=observe" "an unknown mode is observe"
   pass "the swap limit is inclusive, deduplicated, and configurable"
+}
+
+test_compressor_threshold_and_config() {
+  new_home
+  proc 5 "$MYUID" 1 10 5 sh sh
+  COMP_USED=699
+  guard "$NOW0"
+  assert_contains "$(summary)" "status=ok" "compressor occupancy just under 70% is ok"
+  COMP_USED=700
+  guard $((NOW0 + 120))
+  assert_equals 3 "$RC" "compressor occupancy at 70% is an alarm"
+  assert_contains "$OUT" "MEMORY_GUARD_ALARM: the memory compressor holds 70% of its segment limit, at or over 70%" "the alarm names the occupancy"
+  OS=Linux
+  : > "$H/meminfo"
+  guard $((NOW0 + 240))
+  OS=
+  assert_equals 0 "$(alarms)" "compressor occupancy is read only on macOS"
+  new_home 'compressor_warn_pct=90'
+  proc 5 "$MYUID" 1 10 5 sh sh
+  COMP_USED=899
+  guard "$NOW0"
+  assert_contains "$(summary)" "status=ok" "compressor_warn_pct raises the limit"
+  new_home
+  COMP_USED=700
+  SWAP_MODE=fail PS_MODE=fail guard "$NOW0"
+  assert_equals 3 "$RC" "a readable compressor alarm survives failed swap and process reads"
+  assert_contains "$(summary)" "status=alarm swap_used_mb=unknown top_pid=- " "the text summary reports the compressor alarm"
+  assert_contains "$OUT" "MEMORY_GUARD_ALARM: the memory compressor holds 70%" "the text alarm reaches the watchdog"
+  assert_contains "$(cat "$H/state/memory-guard.tsv")" $'unknown\t-\t-\t-\talarm\tnone' "the sample records the alarm"
+  new_home
+  COMP_USED=700
+  SWAP_MODE=fail PS_MODE=fail guard "$NOW0" --json
+  assert_equals 3 "$RC" "the JSON alarm survives failed swap and process reads"
+  assert_contains "$OUT" '"status":"alarm"' "the JSON status reports the alarm"
+  assert_contains "$OUT" '"alarms":["the memory compressor holds 70%' "the JSON alarm remains visible"
+  pass "the compressor limit is inclusive, macOS only, and configurable"
 }
 
 test_log_is_bounded() {
@@ -547,6 +588,7 @@ fm_test_run \
   test_unreadable_sources \
   test_sustained_window \
   test_swap_threshold_and_config \
+  test_compressor_threshold_and_config \
   test_log_is_bounded \
   test_alarm_survives_a_failed_record \
   test_state_save_failure_exits_1 \

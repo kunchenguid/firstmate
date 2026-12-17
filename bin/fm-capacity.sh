@@ -130,7 +130,11 @@
 # one held for an open decision or captain hold - to reserve room for paused
 # workers. An unreadable load or core
 # probe imposes no load hold; a malformed config/load-relief makes the gate
-# exit 1. Otherwise it exits 75 with one `deferred:` line naming the cause.
+# exit 1. Otherwise it exits 75 with one `deferred:` line naming the cause;
+# `deferred: memory-start:` marks a memory hold that --priority cannot bypass.
+# With min-mem-free-pct or max-swap-mb set it also requires
+# bin/fm-memory-gate.sh, which owns that memory start check, to admit with
+# those limits (an unset one keeps that script's default).
 # The memory, disk, pressure, reserve, battery, and report-only cpu holds
 # stay advisory in the report, the document, and --admit;
 # bin/fm-disk-alarm.sh owns the spawn disk gate.
@@ -245,6 +249,8 @@ target_error=
 min_avail_gb=
 min_disk_gb=
 max_load1=
+min_mem_free_pct=
+max_swap_mb=
 captain_idle=
 quota_provider=
 pressure_files=
@@ -279,7 +285,7 @@ parse_lane_config() {
     [ "$key" = "$line" ] || rest=$(printf '%s' "${line#* }" | sed 's/^ *//')
     value=${rest%% *}
     case "$key" in
-      min-avail-gb|min-disk-gb|max-load1|captain-idle|quota-provider|pressure-file|reserve-flag) ;;
+      min-avail-gb|min-disk-gb|max-load1|min-mem-free-pct|max-swap-mb|captain-idle|quota-provider|pressure-file|reserve-flag) ;;
       *) config_error "$lineno" "unknown key" "'$key'"; return 1 ;;
     esac
     case "$key" in
@@ -298,6 +304,13 @@ parse_lane_config() {
           min-avail-gb) min_avail_gb=$value ;;
           min-disk-gb) min_disk_gb=$value ;;
           max-load1) max_load1=$value ;;
+        esac
+        ;;
+      min-mem-free-pct|max-swap-mb)
+        is_uint "$value" && [ "${#value}" -le 9 ] || { config_error "$lineno" "$key needs a non-negative whole number"; return 1; }
+        case "$key" in
+          min-mem-free-pct) min_mem_free_pct=$((10#$value)) ;;
+          max-swap-mb) max_swap_mb=$((10#$value)) ;;
         esac
         ;;
       captain-idle)
@@ -330,7 +343,7 @@ if [ -e "$LANE_CONFIG" ]; then
     target_error="config/lane-capacity: $target_error"
     target_reason="config/lane-capacity: $target_reason"
     target=invalid
-    min_avail_gb='' min_disk_gb='' max_load1='' captain_idle='' quota_provider='' pressure_files='' reserve_flags=''
+    min_avail_gb='' min_disk_gb='' max_load1='' min_mem_free_pct='' max_swap_mb='' captain_idle='' quota_provider='' pressure_files='' reserve_flags=''
   fi
 fi
 
@@ -368,8 +381,17 @@ if [ "$mode" = spawn-gate ]; then
       gate_reasons="${gate_reasons:+$gate_reasons; }load: $load1 at or over its ceiling $gate_ceiling ($gate_basis)"
     fi
   fi
+  memory_hold=0
+  if [ -n "$min_mem_free_pct$max_swap_mb" ]; then
+    mem_gate_err=$("$SCRIPT_DIR/fm-memory-gate.sh" ${min_mem_free_pct:+--min-free-pct "$min_mem_free_pct"} ${max_swap_mb:+--max-swap-mb "$max_swap_mb"} 2>&1 >/dev/null) \
+      || { memory_hold=1; gate_reasons="${gate_reasons:+$gate_reasons; }${mem_gate_err#deferred: }"; }
+  fi
   [ -n "$gate_reasons" ] || exit 0
-  echo "deferred: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $gate_reasons" >&2
+  if [ "$memory_hold" = 1 ]; then
+    echo "deferred: memory-start: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $gate_reasons" >&2
+  else
+    echo "deferred: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $gate_reasons" >&2
+  fi
   exit 75
 fi
 

@@ -1573,6 +1573,8 @@ reserve-flag /var/run/fm-reserved.flag host reserved by the captain   # repeatab
 captain-idle 300       # opt-in, macOS: the captain counts as present when input was idle under 300 s
 quota-provider claude  # opt-in: publish that provider's quota runway
 max-load1 20           # keep a raw 1-minute load rule while beats replace it
+min-mem-free-pct 25    # spawn gate: defer while system-wide free memory is under 25%
+max-swap-mb 4096       # spawn gate: defer while swap used is at or over 4096 MB
 ```
 
 `pressure-file` and `reserve-flag` may repeat and take an absolute or `~/` path; a `reserve-flag` path may be followed by the label it is reported by.
@@ -1588,7 +1590,9 @@ Publishing is best-effort and never changes what the watcher does.
 `bin/fm-capacity.sh --admit` is the same verdict as an exit status: it exits 0 when the verdict admits or the file is absent, and reports the reasons on stderr with exit 75 when it does not.
 `bin/fm-spawn.sh` instead runs the narrower `bin/fm-capacity.sh --spawn-gate` for every fresh ship or scout spawn: an ordinary spawn past the lane cap, counting only lanes that hold a place and never the spawning task's own record, or on a host whose load is at or over the load relief's ceiling - `ceiling` in `config/load-relief`, else `max-load1`, else the logical core count - is deferred with exit 75 before anything is created and its backlog item stays queued.
 While any worker is paused for load, the spawn gate holds at the resume level instead, so an ordinary spawn never takes the room a paused worker is waiting for.
-A fresh spawn with an explicit `--priority` is admitted past that deferral, as it is past project capacity, and stops no live lane; a malformed or unreadable `config/lane-capacity` or `config/load-relief` still refuses it, because an unreadable limit is not permission.
+A fresh spawn with an explicit `--priority` is admitted past lane-cap and load deferrals, as it is past project capacity, and stops no live lane; a malformed or unreadable `config/lane-capacity` or `config/load-relief` still refuses it, because an unreadable limit is not permission.
+With `min-mem-free-pct` or `max-swap-mb` set, the spawn gate also defers a spawn, including `--priority`, when [`bin/fm-memory-gate.sh`](../bin/fm-memory-gate.sh), the memory start check, does not admit with those limits or cannot read either memory probe.
+The capacity gate marks that exit-75 hold with `deferred: memory-start:` so `bin/fm-spawn.sh` can distinguish it from load and lane-cap holds.
 The other holds in the verdict stay advisory for spawns.
 The watcher also runs `bin/fm-load-relief.sh check` detached beside the publish while the file exists.
 After load stays at or over the ceiling for the sustained window, that check interrupts exactly one lowest-priority live worker in place per pass - never killing it or touching its work - records the pause under `state/load-relief/paused/`, and, while a later check reads load below the resume level (75% of the ceiling unless set), steers one paused worker per pass to resume, highest priority first.
@@ -1649,8 +1653,8 @@ The 15 GiB warn and 10 GiB pause lines stay on `bin/fm-disk-alarm.sh`.
 
 ## Host memory guard (config/memory-guard)
 
-[`bin/fm-memory-guard.sh`](../bin/fm-memory-guard.sh) samples swap use and the largest processes once per [watchdog](watchdog.md) pass, and `check` runs one sample by hand.
-The optional local, gitignored `config/memory-guard` sets its swap and process limits, the sustained window, the alarm repeat time, the sample log cap, and `mode`.
+[`bin/fm-memory-guard.sh`](../bin/fm-memory-guard.sh) samples swap use, macOS compressor occupancy, and the largest processes once per [watchdog](watchdog.md) pass, and `check` runs one sample by hand.
+The optional local, gitignored `config/memory-guard` sets its swap, compressor, and process limits, the sustained window, the alarm repeat time, the sample log cap, and `mode`.
 The guard never signals a process in any mode.
 The default `mode=observe` only reports alarms.
 An explicit `mode=reap-scratch` also names each sustained process as `would-stop` scratch or as spared, and still stops nothing, so an operator decides what to end.

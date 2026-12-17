@@ -45,6 +45,7 @@ case "\$2" in
   kern.memorystatus_level) [ -n "$3" ] && echo "$3" ;;
   hw.logicalcpu) [ -n "$4" ] && echo "$4" ;;
   hw.memsize) [ -f "$fakebin/memsize" ] && cat "$fakebin/memsize" ;;
+  vm.swapusage) [ -f "$fakebin/swapusage" ] && cat "$fakebin/swapusage" ;;
   kern.boottime) [ -f "$fakebin/boottime" ] && echo "{ sec = \$(cat "$fakebin/boottime"), usec = 0 } Thu Oct  8 21:11:00 2026" ;;
 esac
 SH
@@ -474,6 +475,68 @@ test_spawn_gate_uses_one_load_ceiling() {
   pass "the spawn gate holds only on the lane cap and one load ceiling, and never counts the spawner's own record"
 }
 
+# The memory terms are opt-in keys; with either set the spawn gate defers on
+# the memory start check's verdict, read here from fake memory_pressure and
+# vm.swapusage probes.
+test_spawn_gate_enforces_memory_terms() {
+  local home fakebin out rc
+  home=$(make_home memgate 1 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-memgate" 0.50 60 16 20971520)
+  printf '#!/usr/bin/env bash\ncat "%s/pressure"\n' "$fakebin" > "$fakebin/memory_pressure"
+  chmod +x "$fakebin/memory_pressure"
+  printf 'System-wide memory free percentage: 20%%\n' > "$fakebin/pressure"
+  printf 'total = 8192.00M  used = 100.00M  free = 8092.00M  (encrypted)\n' > "$fakebin/swapusage"
+  printf '4\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "without the memory keys low free memory stays advisory: $out"
+  printf '4\nmin-mem-free-pct 25\nmax-swap-mb 4096\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "20% free under min-mem-free-pct 25 must defer a spawn"
+  assert_contains "$out" 'deferred: memory-start:' "memory deferrals must be distinguishable from load holds"
+  assert_contains "$out" 'memory: free memory 20% is under 25%' "the deferral must name the free-memory term"
+  printf 'System-wide memory free percentage: 25%%\n' > "$fakebin/pressure"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "25% free with little swap must admit: $out"
+  printf 'total = 8192.00M  used = 4.00G  free = 4096.00M  (encrypted)\n' > "$fakebin/swapusage"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "4 GiB of swap used must defer a spawn"
+  assert_contains "$out" 'swap used 4096 MB is at or over 4096 MB' "the deferral must name the swap term"
+  printf '4\nmin-mem-free-pct 2x\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 1 "$rc" "a malformed memory key must refuse"
+  pass "the spawn gate enforces the opt-in memory and swap terms and refuses a malformed one"
+}
+
+test_priority_spawn_honors_memory_but_bypasses_load() {
+  local home fakebin project out rc
+  home=$(make_home priority-memory 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-priority-memory" 24.00 60 16 20971520)
+  project="$home/projects/alpha"
+  mkdir -p "$project" "$home/data"
+  git -C "$project" init -q
+  git -c user.name=test -c user.email=test@example.com -C "$project" commit -q --allow-empty -m init
+  printf '#!/usr/bin/env bash\necho "System-wide memory free percentage: 20%%"\n' > "$fakebin/memory_pressure"
+  chmod +x "$fakebin/memory_pressure"
+  printf 'total = 8192.00M  used = 100.00M  free = 8092.00M  (encrypted)\n' > "$fakebin/swapusage"
+  printf '4\nmax-load1 40\nmin-mem-free-pct 25\n' > "$home/config/lane-capacity"
+  rc=0
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_CONFIG_OVERRIDE='' FM_PROJECTS_OVERRIDE='' \
+    FM_SPAWN_NO_GUARD=1 PATH="$fakebin:$PATH" "$ROOT/bin/fm-spawn.sh" prio-memory "$project" codex \
+    --priority 4 --mode no-mistakes --yolo off 2>&1) || rc=$?
+  expect_code 75 "$rc" "priority must not bypass a memory hold: $out"
+  assert_contains "$out" 'deferred: memory-start:' "priority refusal names the memory hold"
+  assert_absent "$home/state/prio-memory.meta" "memory refusal creates no task record"
+  printf '4\nmax-load1 10\n' > "$home/config/lane-capacity"
+  rc=0
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_CONFIG_OVERRIDE='' FM_PROJECTS_OVERRIDE='' \
+    FM_SPAWN_NO_GUARD=1 PATH="$fakebin:$PATH" "$ROOT/bin/fm-spawn.sh" prio-load "$project" codex \
+    --priority 4 --mode no-mistakes --yolo off 2>&1) || rc=$?
+  expect_code 1 "$rc" "priority must pass a load-only hold and reach brief validation: $out"
+  assert_contains "$out" 'admitted past the lane capacity deferral' "priority passes the load-only capacity hold"
+  assert_contains "$out" 'has no brief' "admitted spawn reaches the next validation boundary"
+  pass "priority spawns stop on memory holds and pass load-only holds"
+}
+
 test_spawn_gate_follows_load_relief_levels() {
   local home fakebin out rc
   home=$(make_home relieflevels 1 0)
@@ -636,6 +699,11 @@ test_watcher_publishes_only_when_opted_in() {
   pass "the watcher publishes lane facts only for an opted-in home"
 }
 
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit 0
+fi
+
 test_no_target_prints_counts_only
 test_no_target_never_prints_constrained_line
 test_target_yields_open_lanes_and_full
@@ -653,6 +721,8 @@ test_pr_ready_lanes_free_their_place
 test_finished_lanes_release_their_place
 test_spawn_gate_uses_one_load_ceiling
 test_spawn_gate_follows_load_relief_levels
+test_spawn_gate_enforces_memory_terms
+test_priority_spawn_honors_memory_but_bypasses_load
 test_publish_document
 test_captain_and_quota
 test_watcher_publishes_only_when_opted_in

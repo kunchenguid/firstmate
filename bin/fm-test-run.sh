@@ -985,6 +985,7 @@ tests/fm-fleet-sync.test.sh 40304
 tests/fm-forge-detect.test.sh 271
 tests/fm-formal-fleet-lock.test.sh 1000
 tests/fm-fork-free-helpers.test.sh 920
+tests/fm-gate-fixture-lib.test.sh 2526
 tests/fm-gate-refuse.test.sh 15587
 tests/fm-gemini-harness.test.sh 1167
 tests/fm-git-push-guard.test.sh 1333
@@ -1032,6 +1033,8 @@ tests/fm-live-lab.test.sh 81645
 tests/fm-load-relief.test.sh 12302
 tests/fm-mail-check.test.sh 8048
 tests/fm-mail.test.sh 11504
+tests/fm-mcp-reap.test.sh 31753
+tests/fm-memory-gate.test.sh 1079
 tests/fm-memory-guard.test.sh 12464
 tests/fm-merge-gate.test.sh 45000
 tests/fm-merge-local.test.sh 8251
