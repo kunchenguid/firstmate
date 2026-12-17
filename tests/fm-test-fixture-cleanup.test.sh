@@ -8,8 +8,11 @@
 # that exact pattern and assert the fixture root is actually gone once the
 # owning process's guarded teardown has run - on a normal exit and on a
 # terminating signal - plus that a stale marked fixture from a killed prior
-# run gets reaped on the next source. Nothing here inspects tests/lib.sh's
-# source text; it only observes filesystem state around the real helper.
+# run gets reaped on the next source. It also covers a failed load of
+# tests/lib.sh (cleanup-registry, process-event-registry, or treehouse-root
+# creation): the sourcing suite must stop with the reason and leave no registry
+# behind. Nothing here inspects tests/lib.sh's source text; it only observes
+# filesystem state around the real helper.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -77,6 +80,78 @@ test_cleanup_registry_resists_precreation() {
   assert_present "$victim" \
     "a precreated predictable cleanup registry injected an arbitrary deletion target"
   pass "the cleanup registry cannot be injected through path precreation"
+}
+
+# A registry that cannot be created ends the sourcing suite with the reason
+# before any of its statements run, and leaves no registry this load created.
+test_load_failure_ends_the_suite() {
+  local harness fakebin failure_tmp real_mktemp out rc leftover
+  harness=$(fm_test_tmproot fm-test-cleanup-load-failure-harness)
+  fakebin="$harness/fakebin"
+  failure_tmp="$harness/tmp"
+  mkdir -p "$fakebin" "$failure_tmp"
+  real_mktemp=$(command -v mktemp)
+  printf '#!/bin/sh\ncase "$*" in *.fm-test-procevent.*) exit 1 ;; esac\nexec "%s" "$@"\n' "$real_mktemp" > "$fakebin/mktemp"
+  chmod +x "$fakebin/mktemp"
+
+  out=$(cd "$harness" && TMPDIR="$failure_tmp" PATH="$fakebin:$PATH" bash -c '
+    . "$1"
+    printf "suite body ran\n"
+  ' _ "$LIB" 2>&1)
+  rc=$?
+  expect_code 1 "$rc" "a suite whose tests/lib.sh load failed must exit 1: $out"
+  assert_contains "$out" "not ok - tests/lib.sh could not load: could not create the process-event registry" \
+    "the load failure must name its reason"
+  assert_not_contains "$out" "suite body ran" "the suite kept running after tests/lib.sh failed to load"
+  for leftover in "$failure_tmp"/.fm-test-*; do
+    [ ! -e "$leftover" ] || fail "a failed load left its registry behind: $leftover"
+  done
+  pass "a tests/lib.sh load failure ends the suite and removes its registries"
+}
+
+# Run a child suite that sources tests/lib.sh with a mktemp shim failing for
+# any invocation matching <pattern>; assert it ends with <reason> before the
+# suite body and leaves no registry in its TMPDIR.
+assert_load_failure_for_mktemp() {  # <label> <mktemp-case-pattern> <reason>
+  local label=$1 pattern=$2 reason=$3
+  local harness fakebin failure_tmp real_mktemp out rc leftover
+  harness=$(fm_test_tmproot "fm-test-cleanup-$label-harness")
+  fakebin="$harness/fakebin"
+  failure_tmp="$harness/tmp"
+  mkdir -p "$fakebin" "$failure_tmp"
+  real_mktemp=$(command -v mktemp)
+  printf '#!/bin/sh\ncase "$*" in %s) exit 1 ;; esac\nexec "%s" "$@"\n' "$pattern" "$real_mktemp" > "$fakebin/mktemp"
+  chmod +x "$fakebin/mktemp"
+
+  out=$(cd "$harness" && TMPDIR="$failure_tmp" PATH="$fakebin:$PATH" bash -c '
+    set -u
+    . "$1"
+    printf "suite body ran\n"
+  ' _ "$LIB" 2>&1)
+  rc=$?
+  expect_code 1 "$rc" "a suite whose tests/lib.sh load failed must exit 1: $out"
+  assert_contains "$out" "not ok - tests/lib.sh could not load: $reason" \
+    "the load failure must name its reason"
+  assert_not_contains "$out" "suite body ran" "the suite kept running after tests/lib.sh failed to load"
+  for leftover in "$failure_tmp"/.fm-test-*; do
+    [ ! -e "$leftover" ] || fail "a failed load left its registry behind: $leftover"
+  done
+}
+
+# The first registry cannot be created, so the abort runs with an empty
+# registry list under `set -u`.
+test_load_failure_before_any_registry_ends_the_suite() {
+  assert_load_failure_for_mktemp cleanup-registry-failure '*.fm-test-cleanup.*' \
+    "could not create the cleanup registry"
+  pass "a cleanup-registry creation failure ends the suite with no registry left"
+}
+
+# The EXIT trap is already armed when the treehouse root fails, so the abort
+# also runs the full cleanup.
+test_load_failure_after_exit_trap_ends_the_suite() {
+  assert_load_failure_for_mktemp treehouse-root-failure '*fm-treehouse-pool*' \
+    "could not create the treehouse pool root"
+  pass "a treehouse-root creation failure ends the suite and removes its registries"
 }
 
 test_fixture_registration_failure_rolls_back_root() {
@@ -251,3 +326,6 @@ test_orphan_sweep_respects_fixture_ownership
 test_orphan_sweep_reaps_read_only_package_tree
 test_registries_avoid_git_worktree_root
 test_cleanup_reaps_orphaned_poller_naming_its_root
+test_load_failure_ends_the_suite
+test_load_failure_before_any_registry_ends_the_suite
+test_load_failure_after_exit_trap_ends_the_suite
