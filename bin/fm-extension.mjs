@@ -78,6 +78,7 @@ import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TextDecoder, promisify } from "node:util";
+import { ExtensionDeadline } from "./fm-extension-deadline.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const CODE_ROOT = path.dirname(path.dirname(SELF));
@@ -130,10 +131,11 @@ const fstatAsync = promisify(fstat);
 const readAsync = promisify(read);
 
 class HostError extends Error {
-  constructor(code, message) {
+  constructor(code, message, deadline = null) {
     super(message);
     this.name = "HostError";
     this.code = code;
+    this.deadline = deadline;
   }
 }
 
@@ -687,7 +689,11 @@ async function installPackage(home, sourceInfo) {
       fail("integrity-mismatch", "package changed while it was copied into the managed store");
     }
     try {
+      // macOS refuses to rename a directory without owner write permission.
+      // Publish the complete tree first, then make its root read-only.
+      await chmod(temporary, 0o700);
       await rename(temporary, destination);
+      await chmod(destination, 0o555);
       return { packageInfo: await validatePackage(destination, { installed: true }) };
     } catch (error) {
       if (!error || !["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
@@ -1237,13 +1243,13 @@ async function finalizeInvocation(invocation) {
   if (activeInvocation === invocation) activeInvocation = null;
 }
 
-async function reserveInvocation(home, record, verb, request, statePath) {
+async function reserveInvocation(home, record, verb, request, statePath, callerSourceId = null) {
   if (process.platform === "win32") fail("platform-unsupported", "extension launch cleanup requires POSIX process groups");
   const root = await invocationRoot(home, true);
   const token = makeRequestId();
   const paths = invocationPaths(root, token);
   const hostIdentity = await selfIdentity();
-  const sourceId = request?.input?.source_id || null;
+  const sourceId = request?.input?.source_id || callerSourceId || null;
   const owner = {
     schema: INVOCATION_OWNER_SCHEMA,
     token,
@@ -1301,9 +1307,9 @@ async function reserveInvocation(home, record, verb, request, statePath) {
 }
 
 async function publishInvocationGroup(invocation, owner) {
-  const deadline = Date.now() + LAUNCH_READY_WAIT_MS;
+  const deadline = new ExtensionDeadline("launch-ready", LAUNCH_READY_WAIT_MS, owner.operation);
   let ready = null;
-  while (Date.now() < deadline) {
+  while (!deadline.expired()) {
     const value = await readPrivateJson(invocation.readyFile, "extension invocation readiness");
     if (value) {
       ready = validateInvocationReady(value, invocation.token);
@@ -1312,7 +1318,7 @@ async function publishInvocationGroup(invocation, owner) {
     if (!pidAlive(invocation.pid)) fail("entrypoint-missing", "extension launch barrier exited before publishing ownership");
     await sleep(INVOCATION_POLL_MS);
   }
-  if (!ready) fail("timeout", "extension launch barrier did not publish ownership in time");
+  if (!ready) throw new HostError("timeout", "extension launch barrier did not publish ownership in time", deadline.evidence());
   if (ready.group_pid !== invocation.pid) fail("process-cleanup-failed", "extension launch barrier published a different process group");
   // The tracked barrier is the exact detached child this host just created.
   // Package code cannot run until after this ready record is accepted and the
@@ -1356,6 +1362,27 @@ async function cleanupRecordedInvocations(home, { sourceId = null, bindingDigest
     await clearInvocationFiles(invocation);
     cleaned += 1;
   }
+  // A readiness record can outlive its owner after interrupted finalization.
+  // It carries no source/binding authority and must never authorize signalling.
+  // Reclaim only the core barrier's exact token after both PID and group are gone.
+  for (const name of (await readdir(root)).filter((entry) => /^[0-9a-f]{64}\.ready\.json$/u.test(entry)).sort()) {
+    const token = `sha256:${name.slice(0, -".ready.json".length)}`;
+    const paths = invocationPaths(root, token);
+    if (await maybeLstat(paths.ownerFile)) continue;
+    const readyValue = await readPrivateJson(paths.readyFile, "extension invocation readiness");
+    if (!readyValue) continue;
+    const ready = validateInvocationReady(readyValue, token);
+    if (ready.group_identity !== `barrier-token:${token}`
+        || await processGroupState(ready.group_pid, ready.group_identity) !== 1) {
+      fail("process-cleanup-failed", "ownerless extension readiness process group cannot be proved gone");
+    }
+    const rechecked = await readPrivateJson(paths.readyFile, "extension invocation readiness");
+    if (canonicalJson(rechecked) !== canonicalJson(ready) || await maybeLstat(paths.ownerFile)) {
+      fail("process-cleanup-failed", "ownerless extension readiness changed before cleanup");
+    }
+    await unlink(paths.readyFile);
+    cleaned += 1;
+  }
   const remaining = await readdir(root);
   const known = new Set();
   for (const name of remaining.filter((entry) => /^[0-9a-f]{64}\.owner\.json$/u.test(entry))) {
@@ -1374,26 +1401,28 @@ async function cleanupRecordedInvocations(home, { sourceId = null, bindingDigest
   return cleaned;
 }
 
-async function runExtensionProcess(home, record, verb, request, timeoutMs, statePath = "") {
+async function runExtensionProcess(home, record, verb, request, timeoutMs, statePath = "", callerSourceId = null) {
   const requestBytes = Buffer.from(`${canonicalJson(request)}\n`, "utf8");
   if (requestBytes.length > MAX_JSON_BYTES) fail("request-oversized", `extension request exceeds ${MAX_JSON_BYTES} bytes`);
   const entryInfo = await lstat(record.packageInfo.entrypoint).catch(() => fail("entrypoint-missing", "bound extension entrypoint is missing"));
   if (!entryInfo.isFile() || entryInfo.isSymbolicLink() || entryInfo.nlink !== 1 || entryInfo.uid !== currentUid()) {
     fail("entrypoint-invalid", "bound extension entrypoint identity is unsafe");
   }
-  const { invocation, owner } = await reserveInvocation(home, record, verb, request, statePath);
+  const { invocation, owner } = await reserveInvocation(home, record, verb, request, statePath, callerSourceId);
   const { child } = invocation;
   let stdoutBytes = 0;
   let stderrBytes = 0;
   const stdout = [];
   let forcedCode = "";
   let forcedMessage = "";
+  let forcedDeadline = null;
   let killTimer = null;
 
-  const forceStop = (code, message) => {
+  const forceStop = (code, message, deadline = null) => {
     if (forcedCode) return;
     forcedCode = code;
     forcedMessage = message;
+    forcedDeadline = deadline;
     signalProcessGroup(invocation, "SIGTERM");
     killTimer = setTimeout(() => signalProcessGroup(invocation, "SIGKILL"), TERMINATE_GRACE_MS);
   };
@@ -1421,7 +1450,8 @@ async function runExtensionProcess(home, record, verb, request, timeoutMs, state
     await finalizeInvocation(invocation);
     throw error;
   }
-  const timeout = setTimeout(() => forceStop("timeout", `extension ${verb} exceeded ${timeoutMs} ms`), timeoutMs);
+  const timeout = new ExtensionDeadline(verb, timeoutMs, verb === "handshake" ? verb : request.operation)
+    .arm((deadline) => forceStop("timeout", `extension ${verb} exceeded ${timeoutMs} ms`, deadline));
   child.stdin.on("error", () => {});
   child.stdin.end(requestBytes);
 
@@ -1429,16 +1459,16 @@ async function runExtensionProcess(home, record, verb, request, timeoutMs, state
   try {
     outcome = await completion;
   } catch (error) {
-    clearTimeout(timeout);
+    timeout.cancel();
     if (killTimer) clearTimeout(killTimer);
     await finalizeInvocation(invocation);
     throw error;
   }
-  clearTimeout(timeout);
+  timeout.cancel();
   if (killTimer) clearTimeout(killTimer);
   const leakedProcessGroup = !forcedCode && groupAlive(invocation.pid);
   await finalizeInvocation(invocation);
-  if (forcedCode) fail(forcedCode, forcedMessage);
+  if (forcedCode) throw new HostError(forcedCode, forcedMessage, forcedDeadline);
   if (leakedProcessGroup) fail("process-leak", `extension ${verb} left a background process in its invocation group`);
   if (outcome.signal || outcome.code !== 0) fail("process-failed", `extension ${verb} exited nonzero`);
   return parseStrictJson(Buffer.concat(stdout), `extension ${verb} response`);
@@ -1479,7 +1509,9 @@ function validateHandshakeResponse(response, request, binding) {
   }
 }
 
-async function handshake(home, record, statePath = "") {
+// A handshake opened for one process-event source records that source as its
+// owner, so source-scoped cleanup reclaims it like the invocation it precedes.
+async function handshake(home, record, statePath = "", callerSourceId = null) {
   const binding = record.binding;
   const request = {
     schema: HANDSHAKE_REQUEST_SCHEMA,
@@ -1494,7 +1526,7 @@ async function handshake(home, record, statePath = "") {
       adapter_names: binding.capabilities[0].adapter_names,
     },
   };
-  const response = await runExtensionProcess(home, record, "handshake", request, HANDSHAKE_TIMEOUT_MS, statePath);
+  const response = await runExtensionProcess(home, record, "handshake", request, HANDSHAKE_TIMEOUT_MS, statePath, callerSourceId);
   validateHandshakeResponse(response, request, binding);
 }
 
@@ -1729,6 +1761,18 @@ function assertExpectedRecord(record, expected) {
   }
 }
 
+// The source a process-event call serves: the polled source, or the source
+// named by a captured result's inbox filename. Null when neither is present,
+// in which case the later input validation reports the problem.
+function processEventCallerSourceId(operation, options) {
+  if (operation === "source.poll") {
+    const value = options["--source-id"];
+    return typeof value === "string" && /^[A-Za-z0-9._-]{1,64}$/u.test(value) ? value : null;
+  }
+  const match = path.basename(String(options["--result-file"] || "")).match(/^([A-Za-z0-9._-]{1,64})\.[0-9]+\.result$/u);
+  return match ? match[1] : null;
+}
+
 async function invokeProcessEvent(home, adapter, operation, options) {
   boundedString(adapter, 32, "adapter", ADAPTER_RE);
   if (!["source.poll", "result.classify", "result.terminal", "result.silent"].includes(operation)) {
@@ -1738,7 +1782,7 @@ async function invokeProcessEvent(home, adapter, operation, options) {
   const record = selectAdapter(bindings, adapter);
   assertExpectedRecord(record, options);
   const statePath = await ensureExtensionState(home, record.binding);
-  await handshake(home, record, statePath);
+  await handshake(home, record, statePath, processEventCallerSourceId(operation, options));
   let input;
   if (operation === "source.poll") {
     const sourceId = boundedString(options["--source-id"], 64, "source id", /^[A-Za-z0-9._-]+$/);
@@ -1778,6 +1822,7 @@ function errorEvidence(error, extensionId, operation) {
     extension_id: safeExtensionId,
     operation,
     code: allowedCode,
+    ...(error instanceof HostError && error.deadline ? { deadline: error.deadline } : {}),
   })}\n`;
 }
 
@@ -2098,6 +2143,8 @@ async function releaseLifecycleLock() {
   const { lockPath, ownerPath } = activeLifecycleLock;
   await unlink(lockPath);
   await unlink(path.join(ownerPath, "pid"));
+  // The holder's start time, which fm_lock_prepare_owner records beside the pid.
+  await unlink(path.join(ownerPath, "pid-start")).catch((error) => error?.code === "ENOENT" ? null : Promise.reject(error));
   await rmdir(ownerPath);
   activeLifecycleLock = null;
 }

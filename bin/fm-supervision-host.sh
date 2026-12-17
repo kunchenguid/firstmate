@@ -14,7 +14,8 @@
 # (bin/fm-turnend-guard-cursor.sh), the OpenCode TUI plugin
 # (.opencode/plugins/fm-primary-watch-arm.js), the omp watch extension
 # (.omp/extensions/fm-primary-omp-watch.ts), Grok's model-owned background arm
-# (docs/supervision-protocols/grok.md), and Codex's foreground checkpoint
+# (docs/supervision-protocols/grok.md), Codex's opt-in native Stop park
+# (bin/fm-codex-stop-park.sh), and Codex's foreground checkpoint
 # (bin/fm-watch-checkpoint.sh). To that owner it IS an arm: it prints the
 # arm's own lines and exits only when main is needed, and stays parked across
 # every close it handled itself. Each owner passes its harness as
@@ -111,6 +112,14 @@
 # verified arm for the next park to take over. Its header owns retry delivery
 # and limits. Without the flag all hand-back paths below are unchanged.
 #
+# MID-TURN SWEEP (Claude only, config/supervision-midturn-sweep). With that
+# opt-in and without the acknowledged hand-back, a main-only pass-through,
+# before the engine turn or after handle_wake finds the close main-only, leaves
+# the same detached owner in --sweep mode in place of its one-shot
+# successor: it replaces each closed cycle while main's turn lasts, queues and
+# delivers nothing of its own, and the next park takes it over as above.
+# Without the flag the pass-through is unchanged.
+#
 # THE LATCH. An opted-in host persists engine health across short-lived
 # parks; docs/supervision-host.md "The broken-session latch" owns the policy.
 #
@@ -122,7 +131,10 @@
 # 27000, under the tracked 28800-second registration) it stops this home's
 # watcher and exits with one "supervision-host: cycle boundary" line, which the
 # owner delivers as an ordinary wake; main drains, acknowledges, and ends its
-# turn, and that turn end starts the next park. The boundary is checked on
+# turn, and that turn end starts the next park. The verified Codex asynchronous owner sets
+# FM_CODEX_MODEL_FREE_PARK=1: its boundary resets the quiet timer while keeping
+# the watcher and recovery generation alive, with no output to the model.
+# All other owners keep the bounded lifecycle. The boundary is checked on
 # every loop pass, however many closes are already waiting, and an away close
 # whose engine turn could still be running at the turn limit (the turn bound
 # plus the engine grace), judged when the close arrives and again just before
@@ -249,6 +261,10 @@ PRIMARY=${FM_SUPERVISION_HOST_PRIMARY:-}
 OWNER_PREDECESSOR=${FM_WATCH_PREDECESSOR_ARM_PID:-}
 case "$OWNER_PREDECESSOR" in *[!0-9]*) OWNER_PREDECESSOR= ;; esac
 unset FM_WATCH_PREDECESSOR_ARM_PID FM_SUPERVISION_ACTOR FM_BRANCH_REPORT_TURN
+# The agy rewaker's verified lock owner and its fd-8 delegate secret reach this
+# host only, never the arms, handoff owner, or engine session it starts.
+fm_session_lock_agy_delegate_adopt
+export -n FM_AGY_SESSION_OWNER_PID FM_AGY_SESSION_OWNER_IDENTITY 2>/dev/null || true
 
 HOST_RECORD="$STATE/.supervision-host"
 ENGINE_RECORD="$STATE/.supervision-host-engine"
@@ -520,12 +536,24 @@ park_elapsed() {  # Sets PARK_ELAPSED without a production clock/helper fork.
 
 boundary_reached() {
   park_elapsed
+  # The verified Codex async owner has no short hook deadline. Its quiet
+  # checkpoint keeps the same watcher alive; stopping it would create a real
+  # downtime generation and force an otherwise empty model turn.
+  if [ "$PRIMARY" = codex ] && [ "${FM_CODEX_MODEL_FREE_PARK:-0}" = 1 ] \
+    && [ "$PARK_ELAPSED" -ge "$PARK_SECONDS" ]; then
+    log_line "quiet-boundary\tafter ${PARK_ELAPSED}s; watcher retained"
+    HOST_STARTED_SECONDS=$SECONDS
+    PARK_ELAPSED=0
+    WARM_COMPACT_LAST_TICK=-1
+    return 1
+  fi
   [ "$PARK_ELAPSED" -ge "$PARK_SECONDS" ]
 }
 
 # True when an engine turn started now could still be running at the turn
 # limit (the boundary unless the owner set a later one).
 turn_crosses_boundary() {
+  if [ "$PRIMARY" = codex ] && [ "${FM_CODEX_MODEL_FREE_PARK:-0}" = 1 ]; then return 1; fi
   park_elapsed
   [ $((PARK_ELAPSED + TURN_TIMEOUT + ENGINE_GRACE)) -ge "$PARK_LIMIT" ]
 }
@@ -716,7 +744,7 @@ exit_to_main() {  # <why> [further lines]
 acknowledged_handback() {  # [extra output lines]; returns only when disabled
   [ "$PRIMARY" = claude ] && [ -e "$CONFIG/supervision-handoff-ack" ] || return 1
   host_still_owner || stand_down "this session no longer owns supervision"
-  local predecessor=${SUCCESSOR_PID:-${ARM_PID:-${CLOSED_ARM_PID:-$HOST_PID}}} pid out deadline tmp
+  local predecessor=${SUCCESSOR_PID:-${ARM_PID:-${CLOSED_ARM_PID:-$HOST_PID}}} tmp
   retire_arm "$ARM_PID" "$ARM_OUT"
   ARM_PID=''
   ARM_OUT=''
@@ -729,10 +757,47 @@ acknowledged_handback() {  # [extra output lines]; returns only when disabled
     emit "$@" 'supervision-host: the acknowledged hand-back could not be recorded'
     exit 1
   fi
+  start_detached_owner "$GEN" "$predecessor" "handoff	$GEN" \
+    'supervision-host: the acknowledged hand-back successor could not be verified' "$@"
+}
+
+# The opt-in mid-turn sweep (config/supervision-midturn-sweep): a main-only
+# pass-through leaves a detached owner that keeps replacing the closed one-shot
+# successor until the next park takes it over, so check sweeps keep running
+# while main's turn lasts. It queues nothing and delivers nothing. Before the
+# engine turn it publishes downtime as leave_successor_for_main does; after a
+# confirmed handling handoff it hands the downtime back as already announced.
+# Returns only when disabled.
+midturn_sweep() {  # <publish|handback>
+  [ "$PRIMARY" = claude ] && [ -e "$CONFIG/supervision-midturn-sweep" ] || return 1
+  host_still_owner || stand_down "this session no longer owns supervision"
+  local predecessor=${SUCCESSOR_PID:-${ARM_PID:-${CLOSED_ARM_PID:-$HOST_PID}}}
+  retire_arm "$ARM_PID" "$ARM_OUT"
+  ARM_PID=''
+  ARM_OUT=''
+  retire_successor
+  if [ "$1" = handback ]; then
+    [ -z "$SUCCESSOR_GENERATION" ] || fm_recovery_marker_handback "$STATE/.watcher-down" >/dev/null 2>&1
+  else
+    fm_recovery_marker_publish "$STATE/.watcher-down" downtime >/dev/null 2>&1
+  fi || {
+    log_line "pass-through	downtime-unrestored	$(printf '%s\n' "$REASON" | head -n 1)"
+    printf 'watcher: FAILED - the main-only hand-back could not restore watcher downtime\n'
+    exit 1
+  }
+  start_detached_owner --sweep "$predecessor" "pass-through	midturn-sweep" \
+    'supervision-host: the mid-turn sweep successor could not be verified'
+}
+
+# Start bin/fm-supervision-handoff.sh and verify its watcher before emitting
+# the close; exits either way.
+start_detached_owner() {  # <token|--sweep> <predecessor> <log line> <failure line> [extra output lines]
+  local arg=$1 predecessor=$2 logged=$3 failed=$4 pid out deadline
+  shift 4
   out=$(mktemp "$STATE/.supervision-handoff-start.XXXXXX") || exit 1
   set -m
   FM_SUPERVISION_HOST_READY_TIMEOUT="$READY_TIMEOUT" \
-    nohup "$SCRIPT_DIR/fm-supervision-handoff.sh" "$GEN" "$predecessor" > "$out" 2>&1 </dev/null &
+    nohup "$SCRIPT_DIR/fm-supervision-handoff.sh" "$arg" "$predecessor" > "$out" 2>&1 </dev/null &
   pid=$!
   set +m
   record_process handoff "$pid"
@@ -743,7 +808,7 @@ acknowledged_handback() {  # [extra output lines]; returns only when disabled
       disown "$pid" 2>/dev/null || true
       forget_process "$pid"
       rm -f "$out"
-      log_line "handoff	$GEN"
+      log_line "$logged"
       emit "$@"
       exit 0
     fi
@@ -751,7 +816,7 @@ acknowledged_handback() {  # [extra output lines]; returns only when disabled
   done
   kill -TERM "$pid" 2>/dev/null || true
   rm -f "$out"
-  emit "$@" 'supervision-host: the acknowledged hand-back successor could not be verified'
+  emit "$@" "$failed"
   exit 1
 }
 
@@ -1263,6 +1328,7 @@ while :; do
       log_line "pass-through	attended	$ATTENDED_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
       acknowledged_handback
       if [ "$ATTENDED_WHY" = main-only ]; then
+        midturn_sweep publish
         leave_successor_for_main
         PASS_THROUGH_RC=$?
         if [ "$PASS_THROUGH_RC" -eq 2 ]; then
@@ -1311,6 +1377,7 @@ while :; do
   if [ "$HANDLE_RC" -eq 2 ]; then
     log_line "pass-through	attended	$ATTENDED_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
     acknowledged_handback
+    [ "$ATTENDED_WHY" != main-only ] || midturn_sweep handback
     # The successor this turn already started and confirmed stays up. Retiring
     # it is what left no watcher after a close that became main-only.
     detach_successor

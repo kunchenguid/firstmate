@@ -67,6 +67,16 @@ esac
 [ -n "$SEEDED_TAB_ID" ] || fail "the first container_ensure in a brand-new isolated session must CREATE the workspace and report its seeded default tab id"
 pass "real herdr: container_ensure starts the isolated session's server, creates the firstmate workspace ($CONTAINER), and reports its seeded default tab id ($SEEDED_TAB_ID)"
 
+# herdr reports whether the server it is talking to leads its own session, and
+# `herdr machine add` refuses one that does not; a herdr too old to report the
+# capability has nothing to check.
+DETACHED=$(fm_backend_herdr_cli "$SESSION" status --json 2>/dev/null | jq -r '.server.capabilities.detached_server_daemon | if type == "boolean" then tostring else "absent" end')
+case "$DETACHED" in
+  true) pass "real herdr: the server Firstmate started reports detached_server_daemon=true, so saved SSH machines accept it" ;;
+  absent) pass "real herdr: this herdr does not report detached_server_daemon, so there is no session-leader capability to check" ;;
+  *) fail "real herdr: the server Firstmate started reports detached_server_daemon=$DETACHED, so herdr machine add would refuse it" ;;
+esac
+
 # --- client selection: the real status shape the selection reads ------------
 # bin/backends/herdr.sh "client selection" steps around a client the running
 # server refuses by reading .server.running/.server.compatible per session; a
@@ -262,14 +272,35 @@ fm_backend_herdr_kill "$SESSION:$SM_PANE_ID"
 
 # --- send_text_line (atomic run) ---------------------------------------------
 
-fm_backend_herdr_send_text_line "$TARGET" "echo captain-on-deck-line" \
+wait_for_capture_text() {  # <target> <text> [samples]
+  local target=$1 text=$2 samples=${3:-100} out i=0
+  while [ "$i" -lt "$samples" ]; do
+    out=$(fm_backend_herdr_capture "$target" 20 2>/dev/null || true)
+    case "$out" in *"$text"*) return 0 ;; esac
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# The restart above gave the pane a fresh shell. Input sent before its startup
+# files and line editor are ready is discarded, so prove the shell executes a
+# harmless probe before testing send_text_line.
+SHELL_READY=false
+for _ in $(seq 1 30); do
+  herdr pane send-keys "$PANE_ID" ctrl+c --session "$SESSION" >/dev/null 2>&1 || true
+  herdr pane run "$PANE_ID" "printf 'shell-%s\\n' ready" --session "$SESSION" >/dev/null 2>&1 || true
+  if wait_for_capture_text "$TARGET" "shell-ready" 10; then
+    SHELL_READY=true
+    break
+  fi
+done
+[ "$SHELL_READY" = true ] || fail "the restored herdr pane's shell did not become ready"
+
+fm_backend_herdr_send_text_line "$TARGET" "printf 'captain-on-deck-%s\\n' line" \
   || fail "send_text_line failed"
-sleep 0.5
-out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_text_line"
-case "$out" in
-  *captain-on-deck-line*) : ;;
-  *) fail "real herdr: send_text_line did not run and echo the line"$'\n'"$out" ;;
-esac
+wait_for_capture_text "$TARGET" "captain-on-deck-line" \
+  || fail "real herdr: send_text_line did not run and echo the line"$'\n'"$(fm_backend_herdr_capture "$TARGET" 20)"
 pass "real herdr: send_text_line runs a command atomically (pane run) and its output is capturable"
 
 # --- send_literal + send_key(Enter), the two-step launch-command form -------

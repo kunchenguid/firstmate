@@ -89,9 +89,11 @@ triage_log() {
 }
 
 # Exit after reporting one actionable wake. Tests override this callback.
+# An optional cadence kind lets actionable work retain heartbeat delivery while
+# resetting idle backoff; omitted kinds keep the wake reason's existing accounting.
 wake() {
   local output_status=0
-  case "$1" in
+  case "${2:-$1}" in
     heartbeat*) echo $(( $(cat "$STATE/.heartbeat-streak" 2>/dev/null || echo 0) + 1 )) > "$STATE/.heartbeat-streak" ;;
     *) echo 0 > "$STATE/.heartbeat-streak" ;;
   esac
@@ -151,6 +153,18 @@ handle_push_transition() {  # <backend> <session> <record>
   [ -n "$pane_id" ] || { sleep 1; return; }
   window=$(fm_backend_transition_target "$backend" "$session" "$pane_id")
   task=$(window_to_task "$window" "$STATE")
+  # An endpoint no surviving task record owns belongs to retired work: its
+  # task was torn down while the bounded wait was open, or the backend
+  # streamed an edge for a pane outside the subscribed set. There is no
+  # worker to recover, so the edge is only logged and never raises a stall.
+  # Opt-in: only a home with config/orphan-terminal-alarms (docs/configuration.md)
+  # gets this skip; without it every edge keeps the unchanged stall path.
+  if [ -n "${CONFIG:-}" ] && [ -e "$CONFIG/orphan-terminal-alarms" ] &&
+    [ "$(fm_backend_target_of_meta "$STATE/$task.meta" 2>/dev/null)" != "$window" ]; then
+    triage_log "absorbed push $to (leftover endpoint, no task record): $window"
+    fm_backend_commit_transition "$backend" "$STATE" "$session" "$record" || exit 1
+    return
+  fi
   # A declared wait already names the human this transition would report: an
   # external dependency, or the captain a verified hold transferred the work to.
   # Either way the wait is durably recorded, so absorb the immediate escalation

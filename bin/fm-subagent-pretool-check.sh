@@ -54,8 +54,10 @@ set -u
 
 # Lowercase substrings that mark a tool name as delegation-shaped: it creates
 # work, an agent, a schedule, or an isolated workspace that firstmate would not
-# know about. This list is the single owner of the shipped classification.
-DELEGATION_STEMS='agent subagent task workflow cron schedul worktree delegate spawn dispatch handoff remote sendmessage monitor'
+# know about. Includes `swarm` for Antigravity CLI's native `swarm` delegation
+# tool (verified on agy 1.5.18 and 1.5.19). This list is the single owner of
+# the shipped classification.
+DELEGATION_STEMS='agent subagent task workflow cron schedul worktree delegate spawn dispatch handoff remote sendmessage monitor swarm'
 
 # Exact lowercase tool names that match a stem above but only OBSERVE or STOP
 # work that already exists. Reading or ending unaccounted work is not creating
@@ -63,7 +65,7 @@ DELEGATION_STEMS='agent subagent task workflow cron schedul worktree delegate sp
 # or end it. A local Claude deny list may still remove these from the
 # schema; this shipped guard deliberately stays narrower so it can never be the
 # reason a runaway task cannot be stopped.
-OBSERVE_ONLY_TOOLS='taskoutput taskstop taskget tasklist cronlist bashoutput killshell'
+OBSERVE_ONLY_TOOLS='taskoutput taskstop taskget tasklist cronlist bashoutput killshell managesubagents managetask'
 
 # Exact lowercase tool names that match a stem above but create no RUNNABLE
 # work. These write only the harness's session-local todo list, which has no
@@ -81,13 +83,14 @@ PLAN_ONLY_TOOLS='taskcreate taskupdate'
 TOOL=""
 TOOL_SET=0
 CLAUDE_MODE=0
+AGY_MODE=0
 
 usage() {
   cat <<'EOF'
-Usage: fm-subagent-pretool-check.sh [--tool <tool-name>] [--claude]
+Usage: fm-subagent-pretool-check.sh [--tool <tool-name>] [--claude|--agy]
 
 With no --tool, reads a PreToolUse-style JSON payload on stdin (Claude/Codex
-tool_name, or Grok toolName).
+tool_name, Grok toolName, or Antigravity toolCall.name).
 Denies a delegation-SHAPED tool name in a genuine primary home.
 Claude primaries may also add an untracked per-home permissions.deny list that
 removes known delegation tools from the model schema before this hook is needed.
@@ -99,6 +102,7 @@ Fires only in a genuine firstmate primary home; it is a silent no-op in a
 crewmate/scout task worktree or any non-firstmate repo, where a worker using
 delegation tools is legitimate.
 Exits 0 to allow and 2 to deny, naming the real crewmate dispatch path instead.
+With --agy, exits 0 on deny and emits a JSON decision object on stdout.
 Set FM_ALLOW_SUBAGENT=1 in the session environment to allow deliberately.
 Malformed transport fails open.
 EOF
@@ -121,6 +125,10 @@ while [ "$#" -gt 0 ]; do
       CLAUDE_MODE=1
       shift
       ;;
+    --agy)
+      AGY_MODE=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -133,16 +141,69 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# Return 0 unless raw JSON payload $1 provably names no delegation-shaped tool,
+# so the common case allows before any jq fork. The normalized tool name keeps
+# only ASCII letters and digits, case-folded. In the raw text each of those is a
+# literal byte unless \u-escaped, which delegates, and every byte normalization
+# drops is a non-alphanumeric byte or one of the escapes \b \f \n \r \t.
+# So any stem in the normalized name appears in the raw payload with only such
+# gaps between its letters, and a payload with no such appearance cannot deny.
+# A control byte also delegates, because jq may re-render raw text it accepts
+# with inserted escapes, and so does a payload over 64 KiB, where one jq fork
+# costs less than this scan.
+raw_may_name_delegation() {  # <payload>
+  local LC_ALL=C stem re="" alt gap='([^A-Za-z0-9]|\\[bfnrt])*' i rc
+  [ "${#1}" -le 65536 ] || return 0
+  case "$1" in
+    *'\u'*|*[[:cntrl:]]*) return 0 ;;
+  esac
+  for stem in $DELEGATION_STEMS; do
+    alt=${stem:0:1}
+    for ((i = 1; i < ${#stem}; i++)); do
+      alt="$alt$gap${stem:i:1}"
+    done
+    re="${re:+$re|}$alt"
+  done
+  shopt -s nocasematch
+  [[ $1 =~ $re ]]; rc=$?
+  shopt -u nocasematch
+  return "$rc"
+}
+
 if [ "$TOOL_SET" -eq 0 ]; then
   PAYLOAD=$(cat 2>/dev/null || true)
   [ -n "$PAYLOAD" ] || exit 0
+  raw_may_name_delegation "$PAYLOAD" || exit 0
   command -v jq >/dev/null 2>&1 || exit 0
-  TOOL=$(printf '%s' "$PAYLOAD" | jq -r '(.tool_name // .toolName // empty)' 2>/dev/null) || exit 0
+  TOOL=$(jq -r '(.toolCall.name // .tool_name // .toolName // empty)' 2>/dev/null <<<"$PAYLOAD") || exit 0
 fi
 
 [ -n "$TOOL" ] || exit 0
 
-LC_ALL=C NORMALIZED=$(printf '%s' "$TOOL" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
+# Set MATCHED to the delegation stem tool name $1 matches, if any, after
+# normalizing it byte-wise to ASCII letters and digits and folding ASCII case,
+# with no fork. Each byte is kept or dropped on its own, so a multibyte
+# character only ever loses bytes, never becomes a letter.
+MATCHED=""
+match_delegation_stem() {  # <tool-name>
+  local LC_ALL=C normalized allowed stem
+  normalized=${1//[^A-Za-z0-9]/}
+  shopt -s nocasematch
+  for allowed in $OBSERVE_ONLY_TOOLS $PLAN_ONLY_TOOLS; do
+    if [[ $normalized == "$allowed" ]]; then
+      shopt -u nocasematch
+      return 0
+    fi
+  done
+  for stem in $DELEGATION_STEMS; do
+    if [[ $normalized == *"$stem"* ]]; then
+      shopt -u nocasematch
+      MATCHED=$stem
+      return 0
+    fi
+  done
+  shopt -u nocasematch
+}
 
 # An MCP tool belongs to an external integration, not to the harness's own
 # delegation surface, and its name is chosen by that server. Never classify one
@@ -152,16 +213,7 @@ case "$TOOL" in
   mcp__*) exit 0 ;;
 esac
 
-for allowed in $OBSERVE_ONLY_TOOLS $PLAN_ONLY_TOOLS; do
-  [ "$NORMALIZED" != "$allowed" ] || exit 0
-done
-
-MATCHED=""
-for stem in $DELEGATION_STEMS; do
-  case "$NORMALIZED" in
-    *"$stem"*) MATCHED=$stem; break ;;
-  esac
-done
+match_delegation_stem "$TOOL"
 [ -n "$MATCHED" ] || exit 0
 
 # The single deliberate escape hatch. It is an environment variable rather than
@@ -202,6 +254,14 @@ json_escape() {
 }
 
 ESCAPED=$(json_escape "$REASON")
+if [ "$AGY_MODE" -eq 1 ]; then
+  if command -v jq >/dev/null 2>&1; then
+    jq -cn --arg r "$REASON" '{decision:"deny",reason:$r}'
+  else
+    printf '{"decision":"deny","reason":"%s"}\n' "$ESCAPED"
+  fi
+  exit 0
+fi
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"%s"}\n' "$ESCAPED" >&2
 [ "$CLAUDE_MODE" -eq 1 ] || printf '{"decision":"deny","reason":"%s"}\n' "$ESCAPED"
 exit 2

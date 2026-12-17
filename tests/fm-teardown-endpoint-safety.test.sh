@@ -114,6 +114,93 @@ test_invalid_endpoint_records_refuse_before_mutation() {
   pass "fm-teardown: missing, empty, malformed, ambiguous, and task-mismatched endpoints refuse before every mutation or runtime call"
 }
 
+# A record whose worktree identity is unusable refuses, and that refusal has to
+# leave the operator somewhere: a message that only says what is missing sends
+# the next reader hunting for a cause instead of restoring the line, and the
+# refusal is unconditional, so no flag gets them out of it either.
+# The refusal itself does not change: it still names what is wrong first, still
+# preserves the record, and still refuses under --force.
+test_worktree_identity_refusal_names_the_repair_path() {
+  local dir id=repair-hint err printed shape
+
+  dir=$(make_case repair-hint)
+  fm_write_meta "$dir/home/state/$id.meta" \
+    "window=isolated:fm-$id" "endpoint_task_id=$id" \
+    "project=$dir/project" "branch=fm/$id" "kind=ship"
+  printf 'worktree=%s\n' "$dir/worktree" > "$dir/home/state/$id.control-relaunch.meta-prior"
+  assert_refused_without_mutation "$dir" "$id" "worktree identity without a repair path"
+
+  err=$(cat "$dir/stderr")
+  assert_contains "$err" "REFUSED: task $id has a missing, empty, or ambiguous worktree identity; preserving task state." \
+    "the refusal must still name what is wrong and that the record is kept"
+  assert_contains "$err" "exactly one worktree= line" \
+    "the repair must name the end state all three refused shapes share"
+  assert_contains "$err" "add it, fill it in, or keep only the right one of several" \
+    "the repair must cover a line that is missing, empty, or duplicated, not only a missing one"
+  assert_contains "$err" "git -C $dir/project worktree list" \
+    "the repair path must name the listing that maps the recorded branch back to its copy"
+  assert_contains "$err" "recorded branch fm/$id" \
+    "the repair path must name the branch to look for"
+  assert_contains "$err" "$dir/home/state/$id.control-relaunch.meta-prior" \
+    "the repair path must name the preserved pre-relaunch record when one exists"
+  assert_contains "$err" ".fm-slot-owner" \
+    "the repair path must say how a reassigned pool slot is proved and why restoring stays safe"
+
+  # Exercise the other two unusable shapes through the public teardown CLI.
+  # In each case the refusal must preserve the exact hand-edited record and
+  # explain how to reduce it to one correct worktree identity.
+  for shape in empty duplicate; do
+    dir=$(make_case "repair-hint-$shape")
+    if [ "$shape" = empty ]; then
+      fm_write_meta "$dir/home/state/$id.meta" \
+        "window=isolated:fm-$id" "endpoint_task_id=$id" \
+        "worktree=" "project=$dir/project" "branch=fm/$id" "kind=ship"
+    else
+      fm_write_meta "$dir/home/state/$id.meta" \
+        "window=isolated:fm-$id" "endpoint_task_id=$id" \
+        "worktree=$dir/worktree" "worktree=$dir/other-worktree" \
+        "project=$dir/project" "branch=fm/$id" "kind=ship"
+    fi
+    cp "$dir/home/state/$id.meta" "$dir/meta.before"
+    assert_refused_without_mutation "$dir" "$id" "$shape worktree identity"
+    cmp -s "$dir/meta.before" "$dir/home/state/$id.meta" \
+      || fail "$shape worktree refusal changed the record"
+    err=$(cat "$dir/stderr")
+    assert_contains "$err" "REFUSED: task $id has a missing, empty, or ambiguous worktree identity; preserving task state." \
+      "$shape worktree refusal must stay unchanged"
+    assert_contains "$err" "exactly one worktree= line" \
+      "$shape worktree repair must name the required end state"
+    assert_contains "$err" "add it, fill it in, or keep only the right one of several" \
+      "$shape worktree repair must explain how to fix this shape"
+    assert_contains "$err" "git -C $dir/project worktree list" \
+      "$shape worktree repair must identify the listing to inspect"
+    assert_contains "$err" "recorded branch fm/$id" \
+      "$shape worktree repair must identify the recorded branch"
+    assert_contains "$err" ".fm-slot-owner" \
+      "$shape worktree repair must explain reassigned-slot safety"
+  done
+
+  # The listing is only useful if it can be copied and run as printed, which a
+  # project path with a space breaks unless the command is quoted. Prove it by
+  # running exactly what the refusal printed, against exactly such a path.
+  dir=$(make_case repair-hint-spaced)
+  mv "$dir/project" "$dir/project dir"
+  fm_write_meta "$dir/home/state/$id.meta" \
+    "window=isolated:fm-$id" "endpoint_task_id=$id" \
+    "project=$dir/project dir" "branch=fm/$id" "kind=ship"
+  set +e
+  run_case "$dir" "$id" > "$dir/stdout" 2> "$dir/stderr"
+  set -e
+  printed=$(sed -n '/^git -C .* worktree list$/p' "$dir/stderr")
+  [ "$(printf '%s\n' "$printed" | wc -l | tr -d ' ')" = 1 ] \
+    || fail "the refusal did not print exactly one standalone worktree listing: $(cat "$dir/stderr")"
+  eval "$printed" > "$dir/listing" 2> "$dir/listing-err" \
+    || fail "the printed listing did not run as printed: $printed"$'\n'"$(cat "$dir/listing-err")"
+  assert_contains "$(cat "$dir/listing")" "$dir/project dir" \
+    "the printed listing must inspect the project the record names"
+  pass "fm-teardown: an unusable worktree identity refuses as before and names a repair path that runs as printed"
+}
+
 test_control_lock_contention_refuses_before_mutation() {
   local dir id=locked-task lock holder i=0 rc
   dir=$(make_case control-lock)
@@ -1474,6 +1561,47 @@ test_orca_close_failure_refuses_even_under_force() {
   pass "fm-teardown: an Orca close its missing CLI never attempted refuses even under --force, keeping the record naming the terminal"
 }
 
+test_kept_hc_label_mismatch_preserves_worktree_process() (
+  local dir id=kept-task worker hometag rc=0
+  command -v lsof >/dev/null 2>&1 || { pass "skip: lsof is required to exercise the worktree reaper"; return 0; }
+  dir=$(make_case kept-hc-label-mismatch)
+  mark_case_as_treehouse_pool "$dir"
+  claim_pool_slot "$dir" "$id"
+  fm_write_meta "$dir/home/state/$id.meta" \
+    "window=lab:t1" "endpoint_task_id=$id" "backend=hc" \
+    "hc_session=lab" "hc_terminal=t1" "hc_keep=1" \
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+  hometag=$(FM_HOME="$dir/home" FM_ROOT="$ROOT" bash -c \
+    '. "$1"; fm_backend_hometag' _ "$ROOT/bin/fm-backend-hometag-lib.sh")
+
+  # Model a terminal relabeled to another task. The process is real so an
+  # early worktree reap cannot hide behind a simulated terminal response.
+  cat > "$dir/fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  --version) echo 'hc 0.1.15' ;;
+  get) printf '{"state":"live","labels":{"firstmate.task":"fm-other-task","firstmate.home":"%s"}}\n' "$FM_TEST_HC_HOME" ;;
+  *) printf 'hc <%s>\n' "$*" >> "${FM_RUNTIME_LOG:?}"; exit 1 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/hc"
+  ( cd "$dir/worktree" && exec sleep 120 ) &
+  worker=$!
+  trap 'kill "$worker" 2>/dev/null || true; wait "$worker" 2>/dev/null || true' EXIT
+  kill -0 "$worker" 2>/dev/null || fail "kept terminal fixture process did not start"
+
+  FM_HC_BIN="$dir/fakebin/hc" FM_TEST_HC_HOME="$hometag" \
+    run_case "$dir" "$id" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
+  expect_code 1 "$rc" "forced teardown must refuse a kept terminal with a mismatched task label"
+  assert_grep "does not carry this task's labels" "$dir/stderr" \
+    "forced teardown must reach the hc label guard: $(cat "$dir/stderr")"
+  kill -0 "$worker" 2>/dev/null || fail "label refusal killed the worktree process: $(cat "$dir/stderr")"
+  assert_present "$dir/home/state/$id.meta" "label refusal removed the task record"
+  assert_present "$dir/pool/1/.fm-slot-owner" "label refusal removed the slot claim"
+  [ ! -s "$dir/runtime.log" ] || fail "label refusal attempted endpoint or slot cleanup: $(cat "$dir/runtime.log")"
+  pass "fm-teardown: forced teardown of a mismatched kept hc terminal preserves its process and slot"
+)
+
 test_already_gone_endpoint_still_completes_without_a_refusal() {
   local dir socket session='already gone' id=gone-task
   [ -n "$REAL_TMUX" ] || { echo "skip - tmux not installed"; return 0; }
@@ -1517,6 +1645,7 @@ test_already_gone_endpoint_still_completes_without_a_refusal() {
 }
 
 test_invalid_endpoint_records_refuse_before_mutation
+test_worktree_identity_refusal_names_the_repair_path
 test_control_lock_contention_refuses_before_mutation
 test_non_pool_teardown_ignores_task_set_lock
 test_metadata_lock_serializes_destructive_cleanup
@@ -1530,6 +1659,7 @@ test_forced_teardown_continues_past_a_close_it_could_not_make
 test_unreadable_close_read_refuses_while_a_definitive_absence_completes
 test_forced_secondmate_child_close_failure_still_refuses
 test_orca_close_failure_refuses_even_under_force
+test_kept_hc_label_mismatch_preserves_worktree_process
 test_already_gone_endpoint_still_completes_without_a_refusal
 test_bare_relative_origin_shares_project_lock_with_clone
 test_reused_pool_slot_refuses_before_touching_the_other_task

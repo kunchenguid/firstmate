@@ -130,13 +130,17 @@
 #   error: Lavish Editor poll response was interrupted
 #   code: SERVER_ERROR
 #
+# Newer lavish-axi releases append exactly one `help[N]: ...` line of
+# recovery suggestions to it, which is the same interruption.
+#
 # That is an internal retry, not news, so registering the raw poll made the
 # generic runner capture it and wake the whole fleet. `poll` therefore re-runs
 # the published poll up to POLL_RETRY_LIMIT times for that exact response, with
 # attempt starts at least POLL_RETRY_DELAY_DEFAULT seconds apart. The match is exact and
 # deliberately narrow: real feedback, ended and missing sessions, any other
-# SERVER_ERROR, and the same interruption still standing after the bound is
-# spent are all printed straight through and captured normally. The retry is a
+# SERVER_ERROR, anything after the one optional help line, and the same
+# interruption still standing after the bound is spent are all printed straight
+# through and captured normally. The retry is a
 # Lavish fact, so the generic runner in bin/fm-procevent.sh stays
 # adapter-agnostic and learns nothing about it.
 #
@@ -321,16 +325,18 @@ POLL_RETRY_DELAY_DEFAULT=5
 POLL_RETRY_DELAY_MIN=1
 POLL_RETRY_DELAY_MAX=60
 
-# Exit 0 only for the exact two-line interruption, and nothing else. The whole
-# response must be those two lines with those exact bytes: whitespace variants,
-# a longer response that merely opens with them, and any other SERVER_ERROR are
-# genuine errors this adapter must never swallow.
+# Exit 10 only for the exact two-line interruption, optionally followed by one
+# `help[N]: ...` line, and nothing else. Those two lines must carry those exact
+# bytes: whitespace variants, any second help line or other trailing output, and
+# any other SERVER_ERROR are genuine errors this adapter must never swallow.
 poll_response_filter() {  # <response-file>
   perl -e '
     use strict;
     use warnings;
     my ($stage) = @ARGV;
     my $expected = "error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\n";
+    # The optional help line is bounded so a long response always streams.
+    my $limit = length($expected) + 4096;
     open my $staged, ">", $stage or exit 2;
     binmode STDIN;
     binmode STDOUT;
@@ -345,6 +351,19 @@ poll_response_filter() {  # <response-file>
         $offset += $written;
       }
     }
+    sub could_match {
+      my ($bytes) = @_;
+      return substr($expected, 0, length $bytes) eq $bytes
+        if length $bytes <= length $expected;
+      return 0 unless substr($bytes, 0, length $expected) eq $expected;
+      return substr($bytes, length $expected) =~ /\A[^\n]*\n?\z/;
+    }
+    sub matches {
+      my ($bytes) = @_;
+      return 1 if $bytes eq $expected;
+      return 0 unless substr($bytes, 0, length $expected) eq $expected;
+      return substr($bytes, length $expected) =~ /\Ahelp\[[0-9]+\]: [^\n]*\n\z/;
+    }
     while (1) {
       my $count = sysread STDIN, my $chunk, 65536;
       exit 2 unless defined $count;
@@ -353,20 +372,28 @@ poll_response_filter() {  # <response-file>
         write_all(*STDOUT, $chunk);
         next;
       }
-      my $room = length($expected) + 1 - length($candidate);
-      my $take = length($chunk) < $room ? length($chunk) : $room;
-      my $prefix = substr($chunk, 0, $take);
-      $candidate .= $prefix;
-      write_all($staged, $prefix);
-      my $matches_prefix = length($candidate) <= length($expected)
-        && substr($expected, 0, length($candidate)) eq $candidate;
-      if (!$matches_prefix) {
-        write_all(*STDOUT, $candidate);
-        write_all(*STDOUT, substr($chunk, $take));
-        $streaming = 1;
+      # Stage the fixed lines first and only then the help line, so a
+      # response that never opens with the interruption stages at most one
+      # byte past those lines before it streams.
+      my $offset = 0;
+      while (!$streaming && $offset < length $chunk) {
+        my $room = length($candidate) < length($expected)
+          ? length($expected) + 1 - length($candidate)
+          : $limit + 1 - length($candidate);
+        my $rest = length($chunk) - $offset;
+        my $take = $rest < $room ? $rest : $room;
+        my $prefix = substr($chunk, $offset, $take);
+        $offset += $take;
+        $candidate .= $prefix;
+        write_all($staged, $prefix);
+        if (length($candidate) > $limit || !could_match($candidate)) {
+          write_all(*STDOUT, $candidate);
+          write_all(*STDOUT, substr($chunk, $offset));
+          $streaming = 1;
+        }
       }
     }
-    exit 10 if !$streaming && $candidate eq $expected;
+    exit 10 if !$streaming && matches($candidate);
     write_all(*STDOUT, $candidate) unless $streaming;
   ' "$1"
 }
