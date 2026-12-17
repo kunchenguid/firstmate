@@ -64,12 +64,18 @@ fm_omp_daemon_worker() {  # <args>
   return 1
 }
 
-# Codex app-server hosts conversations without a session-long process per one.
-# Its parent may have started it for a different conversation; never walk past
-# it or use its continued existence as proof that a session still owns a home.
-# Match the subcommand position, not prompt text, preserving paths with spaces.
-fm_codex_app_server() {  # <comm> <args> [argv0]
-  local comm=$1 args=$2 argv0=${3:-} rest
+# True when the process is Codex's shared app-server daemon: an `app-server`
+# started with --managed-daemon or listening on a non-stdio transport
+# (`codex app-server --listen unix:// --managed-daemon`). It hosts every
+# client's conversations, outlives each session, and its parent may have started
+# it for a different conversation; never walk past it or use its continued
+# existence as proof that a session still owns a home. A per-client stdio
+# app-server (`--stdio`, `--listen stdio://`, the default) lives and dies with
+# its one client and stays a session. Match the subcommand position, not prompt
+# text, preserving paths with spaces.
+fm_codex_shared_app_server() {  # <comm> <args> [argv0]
+  local comm=$1 args=$2 argv0=${3:-} rest i=1
+  local -a words
   if [ -z "$argv0" ]; then
     case "$args" in
       "$comm "*) argv0=$comm ;;
@@ -84,7 +90,19 @@ fm_codex_app_server() {  # <comm> <args> [argv0]
     "$argv0 "*) rest=${args#"$argv0 "} ;;
     *) return 1 ;;
   esac
-  case "$rest" in app-server|app-server\ *) return 0 ;; esac
+  read -r -a words <<< "$rest"
+  [ "${words[0]:-}" = app-server ] || return 1
+  while [ "$i" -lt "${#words[@]}" ]; do
+    case "${words[i]}" in
+      --managed-daemon) return 0 ;;
+      --listen=*) [ "${words[i]#--listen=}" = stdio:// ] || return 0 ;;
+      --listen)
+        i=$((i + 1))
+        [ "${words[i]:-}" = stdio:// ] || return 0
+        ;;
+    esac
+    i=$((i + 1))
+  done
   return 1
 }
 
@@ -209,7 +227,7 @@ fm_harness_process_matches() {  # <comm> <args> [argv0]
   local comm=$1 args=$2 real_argv0=${3:-} base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   fm_omp_daemon_worker "$args" && return 1
-  fm_codex_app_server "$comm" "$args" "$real_argv0" && return 1
+  fm_codex_shared_app_server "$comm" "$args" "$real_argv0" && return 1
   base=$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')
   if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
     case "$base" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
@@ -714,7 +732,7 @@ fm_harness_ancestry_pids() {
     # belongs to whichever omp launched that shared worker, not to the session
     # that asked for this command (see fm_omp_daemon_worker).
     fm_omp_daemon_worker "$FM_PROC_ARGS" && break
-    fm_codex_app_server "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" && break
+    fm_codex_shared_app_server "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" && break
     if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
       if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
         fm_agy_sandbox_session_pid "$pid"

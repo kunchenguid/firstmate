@@ -1928,23 +1928,53 @@ SH
   pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
 }
 
-test_codex_server_subcommand_is_not_prompt_text() {
-  local exe
+test_codex_shared_server_is_not_a_session() {
+  local exe flags
   # shellcheck source=bin/fm-session-lock-lib.sh
   . "$LIB"
   for exe in codex /opt/bin/codex '/opt/install with spaces/codex' Codex; do
-    if fm_harness_process_matches "$exe" "$exe app-server --listen unix:// --managed-daemon"; then
-      fail "Codex app-server was accepted as a session: $exe"
-    fi
-    if fm_harness_process_matches codex "$exe app-server --listen stdio://" "$exe"; then
-      fail "Linux argv0 evidence accepted a Codex app-server: $exe"
-    fi
+    for flags in '--listen unix:// --managed-daemon' '--managed-daemon' \
+      '--listen unix:///tmp/codex.sock' '--listen=ws://127.0.0.1:4500'; do
+      if fm_harness_process_matches "$exe" "$exe app-server $flags"; then
+        fail "a shared Codex app-server was accepted as a session: $exe app-server $flags"
+      fi
+      if fm_harness_process_matches codex "$exe app-server $flags" "$exe"; then
+        fail "Linux argv0 evidence accepted a shared Codex app-server: $exe app-server $flags"
+      fi
+    done
+    for flags in '' ' --stdio' ' --listen stdio://' ' --listen=stdio://'; do
+      fm_harness_process_matches "$exe" "$exe app-server$flags" \
+        || fail "a per-client Codex app-server was rejected as a session: $exe app-server$flags"
+      fm_harness_process_matches codex "$exe app-server$flags" "$exe" \
+        || fail "Linux argv0 evidence rejected a per-client Codex app-server: $exe app-server$flags"
+    done
     fm_harness_process_matches "$exe" "$exe exec explain app-server --managed-daemon" \
       || fail "server text inside a Codex prompt rejected a regular session"
   done
-  fm_harness_process_matches claude 'claude app-server' \
+  fm_harness_process_matches claude 'claude app-server --managed-daemon' \
     || fail "a different harness with server text was rejected"
-  pass "session-lock: Codex server subcommands are rejected without matching prompt text"
+  pass "session-lock: only a shared Codex app-server is rejected, never per-client stdio or prompt text"
+}
+
+test_e2e_codex_stdio_server_takes_lock() {
+  local home="$TMP_ROOT/codex stdio fixture" rc=0
+  mkdir -p "$home/state"
+  ln -s "$BASH" "$home/codex"
+  cat > "$home/app-server" <<'SH'
+bash "$FM_LOCK" > "$FM_HOME/state/server.out" 2>&1
+rc=$?
+printf '%s\n' "$$" > "$FM_HOME/state/server.pid"
+exit "$rc"
+SH
+  (
+    cd "$home" || exit 1
+    unset CLAUDE_PID CLAUDE_CODE_SESSION_ID FM_STATE_OVERRIDE FM_ROOT_OVERRIDE
+    FM_HOME="$home" FM_LOCK="$ROOT/bin/fm-lock.sh" "$home/codex" app-server --stdio
+  ) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a per-client Codex stdio app-server could not take the lock: $(cat "$home/state/server.out")"
+  [ "$(cat "$home/state/.lock")" = "$(cat "$home/state/server.pid")" ] \
+    || fail "the stdio app-server lock does not name that server: $(cat "$home/state/.lock")"
+  pass "session-lock e2e: a per-client Codex stdio app-server anchors its own session lock"
 }
 
 test_e2e_codex_daemon_reclaim_preserves_live_session() {
@@ -2011,8 +2041,9 @@ PY
   pass "session-lock e2e: daemon cannot acquire or bridge ancestry; recovery preserves live session exclusion"
 }
 
-test_codex_server_subcommand_is_not_prompt_text
+test_codex_shared_server_is_not_a_session
 test_e2e_codex_daemon_reclaim_preserves_live_session
+test_e2e_codex_stdio_server_takes_lock
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
 test_capitalized_claude_launch_is_identified
