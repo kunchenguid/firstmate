@@ -243,16 +243,11 @@ async function callTool(w, name, a) {
     case "t3_thread_read": {
       if (!t) return [notFound(a.threadId), false];
       if ((a.limit ?? 0) > 100) return [err("invalid_request", "limit must be <= 100"), false];
-      const scheduledFailure = w.failRunOnRead > 0;
-      if (scheduledFailure && --w.failRunOnRead === 0) {
-        const run = latestActiveRun(t);
-        if (run) endRun(t, run, "failed");
-      }
       // T3 pages forward from afterPosition (exclusive), oldest first.
       const matching = (t.items ?? []).map((it, position) => ({ ...it, position })).filter((it) => it.position > (a.afterPosition ?? -1));
       const items = matching.slice(0, a.limit ?? 50);
       const thread = { ...detail(t), itemCount: (t.items ?? []).length };
-      return [ok({ thread, recentRuns: byOrdinal(t).slice(0, a.runLimit ?? 5), items, nextPosition: items.at(-1)?.position ?? null, hasMore: matching.length > items.length }), scheduledFailure];
+      return [ok({ thread, recentRuns: byOrdinal(t).slice(0, a.runLimit ?? 5), items, nextPosition: items.at(-1)?.position ?? null, hasMore: matching.length > items.length }), false];
     }
     case "t3_thread_list": {
       if ((a.limit ?? 0) > 100) return [err("invalid_request", "limit must be <= 100"), false];

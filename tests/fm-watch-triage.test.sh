@@ -4258,6 +4258,81 @@ SH
   pass "cmux retains ordinary capture and patrol without scheduling exit probes"
 }
 
+test_t3code_skips_direct_exit_checks() {
+  local dir state shape node_bin key marker marker_time output thread=thread-live
+  node_bin=$(command -v node) || { pass "T3 Code exit coverage # SKIP node not found"; return 0; }
+  key=$(watch_window_key "$thread")
+  for shape in missing unreadable failed running paused; do
+    dir=$(liveness_fixture "t3code-$shape" agy 300)
+    state="$dir/state"; marker="$state/.dead-reported-$key"
+    fm_write_meta "$state/lane.meta" window=fm-lane kind=ship harness=codex backend=t3code \
+      "t3_thread_id=$thread" "worktree=$dir/wt" spawn_gen=sg-1
+    printf '{}\n' > "$state/home-summary.json"
+    case "$shape" in
+      running|paused)
+        printf 'dead sg-1\n' > "$marker"
+        set_mtime 100 "$marker" || fail "could not age the report marker"
+        marker_time=$(file_mtime "$marker")
+        ;;
+    esac
+    if [ "$shape" = paused ]; then
+      printf 'paused: waiting for review\n' > "$state/lane.status"
+      prime_status_seen "$state" "$state/lane.status" || fail "could not mark the pause as seen"
+    fi
+    cat > "$dir/fakebin/node" <<'SH'
+#!/usr/bin/env bash
+[ "${1##*/}" = fm-t3-mcp.mjs ] || exec "$FM_TEST_NODE_BIN" "$@"
+case "$2:$FM_TEST_T3_SHAPE" in
+  capture:*)
+    printf 'capture\n' >> "$FM_TEST_T3_CALLS"
+    case "$FM_TEST_T3_SHAPE" in missing|unreadable) exit 1 ;; esac
+    printf 'idle prompt\n'
+    ;;
+  state:*)
+    printf 'state\n' >> "$FM_TEST_T3_CALLS"
+    case "$FM_TEST_T3_SHAPE" in
+      missing) printf '{"ok":true,"exists":false}\n' ;;
+      unreadable) exit 1 ;;
+      paused) printf '{"ok":true,"exists":true,"status":"completed"}\n' ;;
+      *) printf '{"ok":true,"exists":true,"status":"%s","worktreePath":"%s"}\n' \
+        "$FM_TEST_T3_SHAPE" "$FM_TEST_T3_WORKTREE" ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$dir/fakebin/node"
+    liveness_round "$dir" absorb FM_HOME="$dir" FM_BACKEND=t3code FM_TEST_NODE_BIN="$node_bin" \
+      FM_TEST_T3_SHAPE="$shape" FM_TEST_T3_CALLS="$dir/calls" FM_TEST_T3_WORKTREE="$dir/wt" \
+      FM_BUSY_TURN_MAX_SECS=99999 \
+      || fail "T3 Code $shape woke firstmate before ordinary expiry"
+    case "$shape" in
+      missing|unreadable)
+        awk '$0 != "capture" { bad = 1 } END { exit (bad || NR < 2) }' "$dir/calls" \
+          || fail "T3 Code $shape made a state probe after capture failed"
+        ;;
+      *)
+        awk 'NR % 2 { if ($0 != "capture") bad = 1; next }
+             $0 != "state" { bad = 1 }
+             END { exit (bad || NR < 4) }' "$dir/calls" \
+          || fail "T3 Code $shape made a state probe beyond the ordinary busy read"
+        ;;
+    esac
+    assert_absent "$state/.gone-probed-$key" "T3 Code $shape must leave no direct probe marker"
+    case "$shape" in
+      running|paused)
+        assert_equals 'dead sg-1' "$(cat "$marker" 2>/dev/null)" "T3 Code $shape must keep the report marker"
+        assert_equals "$marker_time" "$(file_mtime "$marker")" "T3 Code $shape must not rewrite the report marker"
+        ;;
+      *) assert_absent "$marker" "T3 Code $shape must not write a report marker" ;;
+    esac
+    assert_absent "$state/.wake-queue" "T3 Code $shape must not queue an exit before ordinary expiry"
+    output=$(cat "$dir/watch.out")
+    assert_not_contains "$output" 'agent ' "T3 Code $shape must not report an exit before ordinary expiry"
+  done
+  pass "T3 Code uses ordinary patrol without direct exit probes or marker changes"
+}
+
 test_vanished_tmux_session_reports_beside_refreshing_neighbor() {
   (
     local dir lab socket_dir before after i tmux_client
@@ -4753,6 +4828,7 @@ fm_test_run \
   test_parked_gate_wake_skips_running_crewmate_owed_and_scout \
   test_vanished_endpoint_without_status_reports_once \
   test_unsupported_backend_skips_exit_probes \
+  test_t3code_skips_direct_exit_checks \
   test_vanished_tmux_session_reports_beside_refreshing_neighbor \
   test_rex_direct_exit_requires_matching_server \
   test_herdr_handoff_does_not_report_missing_endpoint \

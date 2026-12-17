@@ -2041,13 +2041,20 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
 # whether there is still an endpoint to inspect.
 # Returns 0 when it has handled the window, 1 to escalate on the unchanged path.
 wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-hash> <task>
-  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state id key
-  id=$(direct_report_incarnation "$task" "$hash")
-  agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
+  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state backend id key
+  backend=$(window_backend "$win")
+  if [ "$backend" != t3code ]; then
+    id=$(direct_report_incarnation "$task" "$hash")
+  fi
+  agent_state=$(fm_backend_agent_state "$backend" "$win" 2>/dev/null) || agent_state=unreadable
   case "$agent_state" in
     dead|missing) ;;
-    alive) rm -f "$STATE/.dead-reported-$(window_key "$win")"; return 1 ;;
-    *) return 1 ;;
+    *)
+      if [ "$agent_state" = alive ] || [ "$backend" = t3code ]; then
+        rm -f "$STATE/.dead-reported-$(window_key "$win")"
+      fi
+      return 1
+      ;;
   esac
   # Re-arm the idle timer on BOTH paths below, so the backend probe above stays on
   # its once-per-STALE_ESCALATE_SECS budget instead of running on every poll.
@@ -2068,28 +2075,31 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
     wake "$STALE_PARK_REASON"
     return 0
   fi
-  dead_endpoint_report "$win" "$agent_state" "idle ${age}s" "$id" "$label (idle ${age}s)"
+  if [ "$backend" = t3code ]; then
+    id=$(fm_busy_current_gen "$STATE" "$task") || id=$hash
+  fi
+  dead_endpoint_report "$win" "$agent_state" "idle ${age}s" "$id" "$label (idle ${age}s)" '' "$backend"
 }
 
 # The report-once half of wedge_dead_record, shared with the direct-report
-# liveness probe. Both routes use the same marker and reason shape, and each
-# passes an incarnation key from direct_report_incarnation.
+# liveness probe.
 # <agent-state> must already be the recovery-grade `dead` or `missing`.
-# A shell's later disappearance is part of the same episode.
 # Returns 0 when it absorbs a repeat (the first wake exits instead).
-dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> [direct-task direct-backend]
-  local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=${6-} backend=${7-} key marker detail reason rc=0
-  case "$backend:$agent_state" in t3code:missing) return 1 ;; esac
+dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> <direct-task-or-empty> <backend>
+  local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=$6 backend=$7 key marker detail reported reason rc=0
   key=$(window_key "$win")
   marker="$STATE/.dead-reported-$key"
   case "$agent_state" in
     dead) detail='the endpoint is still there with no agent running in it' ;;
     *) detail='the recorded endpoint is gone' ;;
   esac
-  case "$(cat "$marker" 2>/dev/null || true)" in
+  reported=$(cat "$marker" 2>/dev/null || true)
+  case "$reported" in
     "dead $id"|"missing $id")
-      triage_log "absorbed $label (agent $agent_state, already reported once): $win"
-      return 0
+      if [ "$backend" != t3code ] || [ "$reported" = "$agent_state $id" ]; then
+        triage_log "absorbed $label (agent $agent_state, already reported once): $win"
+        return 0
+      fi
       ;;
   esac
   reason="stale: $win ($seen, agent $agent_state - $detail, so this is not a wedge; reported once and not re-escalated while it stays that way - reconcile this record, and check for unlanded work before any cleanup)"
@@ -2252,6 +2262,7 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
 # A declared pause can explain a static display after the agent has exited.
 direct_report_exempt() {  # <window> <task> <backend>
   local win=$1 task=$2 backend=$3 meta="$STATE/$2.meta" pending="$STATE/$2.backlog-close" lock pid
+  case "$backend" in tmux|herdr|rex|tern|hc) ;; *) return 0 ;; esac
   [ -n "$task" ] || return 0
   [ -f "$meta" ] || return 0
   [ "$(fm_backend_of_meta "$meta")" = "$backend" ] || return 0
@@ -2291,16 +2302,8 @@ direct_report_current() {  # <window> <task> <backend> <incarnation>
   ! direct_report_exempt "$1" "$2" "$3" && [ "$(direct_report_incarnation "$2")" = "$4" ]
 }
 
-direct_report_t3code_states() {
-  local thread=$1 meta="$STATE/$2.meta" worktree=
-  if [ "$(fm_backend_meta_exact_value "$meta" t3_thread_id)" = "$thread" ]; then
-    worktree=$(fm_backend_meta_exact_value "$meta" worktree) || worktree=
-  fi
-  fm_backend_source t3code && fm_backend_t3code_read_states "$thread" "$worktree"
-}
-
 direct_report_agent_state() {  # <backend> <window> <task>
-  local recorded_server current_server row
+  local recorded_server current_server
   case "$1:$2" in
     tmux:?*:*) fm_backend_agent_state tmux "=${2#=}" ;;
     herdr:*) fm_backend_source herdr && fm_backend_herdr_watch_agent_state "$2" ;;
@@ -2310,9 +2313,6 @@ direct_report_agent_state() {  # <backend> <window> <task>
       current_server=$(FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_server_endpoint) || return 1
       [ "$current_server" = "$recorded_server" ] || return 1
       fm_backend_rex_agent_state "$2" ;;
-    t3code:*)
-      row=$(direct_report_t3code_states "$2" "$3") || return 1
-      printf '%s' "${row#* }" ;;
     *) fm_backend_agent_state "$1" "$2" ;;
   esac
 }
@@ -2322,12 +2322,8 @@ direct_report_agent_state() {  # <backend> <window> <task>
 # A recent marker with the same observation throttles the probe for a minute.
 # Exempt windows are not marked, so the probe runs once the exemption lapses.
 direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-marker> <observation>
-  local win=$1 task=$2 backend=$3 seen=$4 probed=$5 observation=$6 inc token agent_state marker
+  local win=$1 task=$2 backend=$3 seen=$4 probed=$5 observation=$6 inc token agent_state
   direct_report_exempt "$win" "$task" "$backend" && return 1
-  case "$backend" in
-    tern|hc) ;;
-    *) fm_backend_capable "$backend" state-verified 2>/dev/null || return 1 ;;
-  esac
   inc=$(direct_report_incarnation "$task")
   token="$inc $observation"
   if [ "$(cat "$probed" 2>/dev/null || true)" = "$token" ] \
@@ -2339,15 +2335,6 @@ direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-mark
   agent_state=$WATCHER_CAPTURE
   case "$agent_state" in
     dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" "$backend" ;;
-    alive)
-      if [ "$backend" = t3code ]; then
-        marker="$STATE/.dead-reported-$(window_key "$win")"
-        if [ -e "$marker" ] && direct_report_current "$win" "$task" "$backend" "$inc"; then
-          rm -f "$marker"
-        fi
-      fi
-      return 1
-      ;;
     *) return 1 ;;
   esac
 }
@@ -5512,30 +5499,7 @@ EOF
     # harness renders its busy indicator) so busy-looking strings in displayed
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
-    if [ "$capture_backend" = t3code ] && { [ "$kind" = ship ] || [ "$kind" = scout ]; } \
-      && ! direct_report_exempt "$w" "$task" t3code; then
-      t3_inc=$(direct_report_incarnation "$task")
-      t3_state=$(direct_report_t3code_states "$w" "$task" 2>/dev/null) || t3_state=''
-      case "$t3_state" in
-        busy\ *) busy_now=0 ;;
-        *) busy_now=1 ;;
-      esac
-      case "${t3_state#* }" in
-        dead|missing)
-          dead_endpoint_report "$w" "${t3_state#* }" "its pane was read and T3 Code confirmed the worker exited" \
-            "$t3_inc" "direct T3 Code report" "$task" t3code && continue
-          ;;
-        alive)
-          if [ -e "$STATE/.dead-reported-$key" ] && direct_report_current "$w" "$task" t3code "$t3_inc"; then
-            rm -f "$STATE/.dead-reported-$key"
-          fi
-          ;;
-      esac
-    elif window_is_busy "$w" "$tail40"; then
-      busy_now=0
-    else
-      busy_now=1
-    fi
+    if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
     if [ "$kind" != secondmate ]; then
       # A busy verdict on an unchanged display may be a record nothing will ever
       # settle over a dead agent, and a declared `paused:` wait parks an unchanged
