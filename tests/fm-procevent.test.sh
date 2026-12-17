@@ -3306,7 +3306,7 @@ pass "quiet retries use the board session regardless of configuration changes"
 # session evidence never falls back to an unrelated daemon or loses the reply.
 BAD_STORE="$TMP_ROOT/bad-lavish-state"
 mkdir -p "$BAD_STORE"
-for shape in missing malformed no-session invalid-url invalid-port; do
+while IFS='|' read -r shape route_port refusal; do
   rm -f "$BAD_STORE/state.json"
   case "$shape" in
     malformed) printf '{private_fixture_text' > "$BAD_STORE/state.json" ;;
@@ -3318,15 +3318,22 @@ for shape in missing malformed no-session invalid-url invalid-port; do
   : > "$HOST_SEEN"
   bad_status=0
   bad_out=$(PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" LAVISH_AXI_HOST=wrong.example \
-    LAVISH_AXI_STATE_DIR="$BAD_STORE" LAVISH_AXI_PORT=65536 FM_HOME="$HOST_HOME" \
+    LAVISH_AXI_STATE_DIR="$BAD_STORE" LAVISH_AXI_PORT="$route_port" FM_HOME="$HOST_HOME" \
     "$ROOT/bin/fm-procevent-lavish.sh" poll "$HOST_ART" \
     --agent-reply-file "$HOST_HOME/reply" 2>&1) || bad_status=$?
   [ "$bad_status" -ne 0 ] || fail "$shape session evidence was accepted"
+  assert_contains "$bad_out" "$refusal" "$shape must fail during route lookup"
   [ ! -s "$HOST_SEEN" ] || fail "$shape session evidence reached the CLI"
   [ "$(cat "$HOST_HOME/reply")" = 'reply to preserve' ] \
     || fail "$shape session evidence consumed the staged reply"
   assert_not_contains "$bad_out" private_fixture_text "JSON errors must not print session content"
-done
+done <<'EOF'
+missing|7777|cannot read Lavish session store
+malformed|7777|invalid Lavish session store
+no-session|7777|board must have one saved Lavish session
+invalid-url|7777|invalid saved Lavish session URL
+invalid-port|65536|invalid local Lavish port
+EOF
 pass "missing or unreadable session routing preserves replies and never guesses another server"
 
 # The adapter, not the runner, decides which results end a Lavish source. A
