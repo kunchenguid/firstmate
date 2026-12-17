@@ -11,21 +11,13 @@
 #        fm-commitment-review.sh intake-revoke < <exact-v1-tuple>
 #        fm-commitment-review.sh report-failure <scan-status>
 #        fm-commitment-review.sh record-ack <task-id> <fingerprint>
-#        fm-commitment-review.sh audit [--scheduled]
+#        fm-commitment-review.sh audit
 # A successful main or branch wake-queue ACK records an owner-only receipt in
 # state/.commitment-review-acks; the 300-second follow-up interval starts from
 # that receipt. A pending, unconsumed queue row remains one pending notice.
 # The watcher publishes a deduplicated check wake for a scan failure episode;
 # the next healthy scan clears its failure marker. The scan subprocess has one
 # cumulative deadline, capped at 180 seconds.
-# Optional Linux scan evidence: an owner-only regular
-# state/.commitment-review-diagnostic-enable of at most 4096 bytes with exactly
-# three lines (v1, task=<enrolled-id>, task=<other-enrolled-id>) selects two
-# distinct native commitments; the producer validates enrollment during its
-# existing scan. Malformed, unenrolled, or disabled selections publish nothing.
-# Scan writes at most 16 bounded decision lines to the owner-only regular
-# state/.commitment-review-diagnostic; no task bodies or extra row reads are
-# retained, and disabled or unsafe output cannot change queue decisions.
 # The scan budget is 180 seconds and an unchanged notification is due for
 # re-review after 300 seconds, not guaranteed delivery at 300 seconds.
 # On a non-markdown backend the change snapshot cannot track the backing
@@ -104,9 +96,6 @@ REMINDER_DECISION_LOG="$REMINDER_STATE_DIR/decisions.log"
 REMINDER_FAILURE_LOG="$REMINDER_STATE_DIR/scan-failures.log"
 REMINDER_AUDIT_WINDOW_SECS=604800
 REMINDER_LOG_RETENTION_SECS=2592000
-DIAGNOSTIC_ENABLE="$STATE/.commitment-review-diagnostic-enable"
-DIAGNOSTIC_OUTPUT="$STATE/.commitment-review-diagnostic"
-DIAGNOSTIC_MAX_LINES=16
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
@@ -127,14 +116,10 @@ DIAGNOSTIC_MAX_LINES=16
 if [ "$(uname 2>/dev/null)" = Darwin ]; then
   stat_mode() { /usr/bin/stat -f %Lp "$1" 2>/dev/null; }
   stat_uid() { /usr/bin/stat -f %u "$1" 2>/dev/null; }
-  stat_links() { /usr/bin/stat -f %l "$1" 2>/dev/null; }
-  stat_size() { /usr/bin/stat -f %z "$1" 2>/dev/null; }
   stat_mtime() { /usr/bin/stat -f %m "$1" 2>/dev/null; }
 else
   stat_mode() { stat -c %a "$1" 2>/dev/null; }
   stat_uid() { stat -c %u "$1" 2>/dev/null; }
-  stat_links() { stat -c %h "$1" 2>/dev/null; }
-  stat_size() { stat -c %s "$1" 2>/dev/null; }
   stat_mtime() { stat -c %Y "$1" 2>/dev/null; }
 fi
 
@@ -540,99 +525,6 @@ write_marker() {
 marker_matches() {
   [ -f "$MARKER" ] && [ ! -L "$MARKER" ] && grep -Fxq "snapshot_hash=$1" "$MARKER"
 }
-DIAGNOSTIC_IDS=
-DIAGNOSTIC_ROWS=
-DIAGNOSTIC_MARKER_AGE=not_evaluated
-DIAGNOSTIC_MARKER_MATCH=not_evaluated
-DIAGNOSTIC_DUE_SCAN=not_evaluated
-diagnostic_select() {  # <enrolled-ids>
-  local enrolled=$1 line id count=0 first='' second='' content size
-  DIAGNOSTIC_IDS=
-  [ -f "$DIAGNOSTIC_ENABLE" ] && [ ! -L "$DIAGNOSTIC_ENABLE" ] || return 0
-  [ "$(stat_mode "$DIAGNOSTIC_ENABLE" 2>/dev/null || true)" = 600 ] || return 0
-  [ "$(stat_uid "$DIAGNOSTIC_ENABLE" 2>/dev/null || true)" = "$(id -u)" ] || return 0
-  [ "$(stat_links "$DIAGNOSTIC_ENABLE" 2>/dev/null || true)" = 1 ] || return 0
-  size=$(stat_size "$DIAGNOSTIC_ENABLE" 2>/dev/null) || return 0
-  case "$size" in ''|*[!0-9]*) return 0 ;; esac
-  [ "${#size}" -le 4 ] && [ "$size" -le 4096 ] || return 0
-  content=$(head -c 4097 "$DIAGNOSTIC_ENABLE" 2>/dev/null || true; printf '\001') 2>/dev/null
-  content=${content%$'\001'}
-  [ "${#content}" -eq "$size" ] || return 0
-  content=${content%$'\n'}
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      v1) [ "$count" -eq 0 ] || return 0; count=1 ;;
-      task=[A-Za-z0-9._-]*)
-        [ "$count" -eq 1 ] || return 0
-        id=${line#task=}
-        case " $first $second " in *" $id "*) return 0 ;; esac
-        if [ -z "$first" ]; then first=$id; elif [ -z "$second" ]; then second=$id; else return 0; fi
-        ;;
-      *) return 0 ;;
-    esac
-  done <<< "$content"
-  [ "$count" -eq 1 ] && [ -n "$first" ] && [ -n "$second" ] || return 0
-  printf '%s\n' "$enrolled" | grep -Fxq -- "$first" || return 0
-  printf '%s\n' "$enrolled" | grep -Fxq -- "$second" || return 0
-  DIAGNOSTIC_IDS="$first $second"
-}
-diagnostic_selected() {  # <task-id>
-  case " $DIAGNOSTIC_IDS " in *" $1 "*) return 0 ;; *) return 1 ;; esac
-}
-diagnostic_set() {  # <task-id> <complete sanitized record>
-  local id=$1 record=$2 line retained=''
-  diagnostic_selected "$id" || return 0
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    case "$line" in "task=$id "*) ;; *) retained="${retained:+$retained$'\n'}$line" ;; esac
-  done <<< "$DIAGNOSTIC_ROWS"
-  DIAGNOSTIC_ROWS="${retained:+$retained$'\n'}$record"
-}
-diagnostic_outcome() {  # <task-id> <pending-state> <outcome>
-  local id=$1 pending_state=$2 outcome=$3 line record='' before after
-  diagnostic_selected "$id" || return 0
-  while IFS= read -r line; do
-    case "$line" in "task=$id "*) record=$line; break ;; esac
-  done <<< "$DIAGNOSTIC_ROWS"
-  [ -n "$record" ] || return 0
-  record=${record% outcome=*}
-  before=${record%% pending=*}
-  after=${record#* pending=}
-  after=${after#* }
-  diagnostic_set "$id" "$before pending=$pending_state $after outcome=$outcome"
-}
-diagnostic_context() {
-  printf 'scan_epoch=%s marker_age=%s marker_match=%s due_scan=%s' \
-    "$1" "$DIAGNOSTIC_MARKER_AGE" "$DIAGNOSTIC_MARKER_MATCH" "$DIAGNOSTIC_DUE_SCAN"
-}
-diagnostic_publish() {
-  local output=$DIAGNOSTIC_OUTPUT tmp retained keep
-  [ -n "$DIAGNOSTIC_IDS" ] && [ -n "$DIAGNOSTIC_ROWS" ] || return 0
-  if { [ -e "$output" ] || [ -L "$output" ]; } && { [ ! -f "$output" ] || [ -L "$output" ] \
-      || [ "$(stat_mode "$output" 2>/dev/null || true)" != 600 ] \
-      || [ "$(stat_uid "$output" 2>/dev/null || true)" != "$(id -u)" ] \
-      || [ "$(stat_links "$output" 2>/dev/null || true)" != 1 ]; }; then
-    return 0
-  fi
-  keep=$((DIAGNOSTIC_MAX_LINES - 2))
-  tmp=$(umask 077; mktemp "$STATE/.commitment-review-diagnostic.XXXXXX") || return 0
-  if ! {
-    [ ! -f "$output" ] || tail -n "$keep" "$output" 2>/dev/null || true
-    printf '%s\n' "$DIAGNOSTIC_ROWS"
-  } > "$tmp" || ! chmod 600 "$tmp"; then
-    rm -f "$tmp"
-    return 0
-  fi
-  if { [ -e "$output" ] || [ -L "$output" ]; } && { [ ! -f "$output" ] || [ -L "$output" ] \
-      || [ "$(stat_mode "$output" 2>/dev/null || true)" != 600 ] \
-      || [ "$(stat_uid "$output" 2>/dev/null || true)" != "$(id -u)" ] \
-      || [ "$(stat_links "$output" 2>/dev/null || true)" != 1 ]; }; then
-    rm -f "$tmp"
-    return 0
-  fi
-  mv -f "$tmp" "$output" 2>/dev/null || rm -f "$tmp"
-  return 0
-}
 set_observation() {
   local id=$1 receipt=$2 line retained=''
   while IFS= read -r line; do
@@ -853,7 +745,7 @@ task_fields() {
 scan() {
   local ids id row priority fingerprint snapshot key payload observations='' previous='' receipt pending='' rank now scan_ids historical_ids
   local previous_receipt acknowledged_at needs_followup due_scan=0 marker_mtime receipt_id receipt_fingerprint
-  local eligible created due blocked_by blocker blockers='' count candidate remaining='' state held blocked working marker_age_value due_at active_native=0 native_read_failure=0
+  local eligible created due blocked_by blocker blockers='' count candidate remaining='' state held blocked marker_age_value due_at active_native=0 native_read_failure=0
   local cursor='' progress_snapshot progress_cursor progress_active progress_failure progress_ids progress_extra progress_tmp ids_digest processed=0 partial=0 skipping=0
   local repo_head artifacts_snapshot artifacts_paths artifacts_contents action_snapshot spawn_snapshot prev_interval next_interval tier evidence
   local struct_changed anchor_base interval_for_due decision_iso day still_seconds cap_flag fired_flag base_dir row_tmp decision_next cap_notices=''
@@ -897,13 +789,8 @@ scan() {
   prune_observations "$ids"
   now=$(date +%s)
   [[ "$now" =~ ^[0-9]+$ ]] || return 1
-  diagnostic_select "$ids"
   marker_age_value=$(marker_age)
-  DIAGNOSTIC_MARKER_AGE=$marker_age_value
-  if [ "$marker_age_value" -lt "$REVIEW_SECS" ]; then
-    if marker_matches "$snapshot"; then DIAGNOSTIC_MARKER_MATCH=yes; else DIAGNOSTIC_MARKER_MATCH=no; fi
-  fi
-  if [ ! -f "$PROGRESS" ] && [ "$marker_age_value" -lt "$REVIEW_SECS" ] && [ "$DIAGNOSTIC_MARKER_MATCH" = yes ]; then
+  if [ ! -f "$PROGRESS" ] && [ "$marker_age_value" -lt "$REVIEW_SECS" ] && marker_matches "$snapshot"; then
     marker_mtime=$(stat_mtime "$MARKER") || return 1
     while IFS= read -r receipt; do
       if [[ "$receipt" =~ ^notified=([A-Za-z0-9._-]+):([a-f0-9]{32}):[0-9]+$ ]]; then
@@ -918,17 +805,11 @@ scan() {
         fi
       fi
     done <<< "$previous"
-    DIAGNOSTIC_DUE_SCAN=$due_scan
     if [ "$due_scan" -eq 0 ]; then
-      for id in $DIAGNOSTIC_IDS; do
-        diagnostic_set "$id" "task=$id $(diagnostic_context "$now") native=not_evaluated eligible=not_evaluated work=not_evaluated pending=not_evaluated receipt_epoch=not_evaluated due_at=not_evaluated outcome=deferred_scan_budget"
-      done
-      diagnostic_publish
       [ ! -f "$MARKER" ] || ! grep -Fxq 'native_failure=1' "$MARKER" || return 2
       return 0
     fi
   fi
-  DIAGNOSTIC_DUE_SCAN=$due_scan
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     if [ "$skipping" -eq 1 ]; then
@@ -949,13 +830,11 @@ scan() {
       rm -f "$row_tmp"
       active_native=1
       native_read_failure=1
-      diagnostic_set "$id" "task=$id $(diagnostic_context "$now") native=unavailable eligible=not_evaluated work=not_evaluated pending=not_evaluated receipt_epoch=not_evaluated due_at=not_evaluated outcome=deferred_native_unavailable"
       continue
     fi
     IFS=$'\t' read -r eligible priority fingerprint created due blocked_by state held blocked <<< "$row"
     set_observation "$id" ''
     if [ "$state" = 'done' ]; then
-      diagnostic_set "$id" "task=$id $(diagnostic_context "$now") native=read state=done held=$held blocked=$blocked eligible=0 work=not_evaluated pending=not_evaluated receipt_epoch=not_evaluated due_at=not_evaluated outcome=retired_done"
       fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
       remove_review_wakes_locked "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
       fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -963,9 +842,7 @@ scan() {
       continue
     fi
     active_native=1
-    working=no
     if [ -f "$STATE/$id.meta" ] && crew_is_provably_working "$id"; then
-      diagnostic_set "$id" "task=$id $(diagnostic_context "$now") native=read state=$state held=$held blocked=$blocked eligible=$eligible work=yes pending=not_evaluated receipt_epoch=not_evaluated due_at=not_evaluated outcome=deferred_working"
       continue
     fi
     if [ "$blocked_by" != none ]; then
@@ -982,7 +859,6 @@ scan() {
       fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
       remove_review_wakes_locked "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
       fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-      diagnostic_set "$id" "task=$id $(diagnostic_context "$now") native=read state=$state held=$held blocked=$blocked eligible=0 work=$working pending=not_evaluated receipt_epoch=not_evaluated due_at=not_evaluated outcome=deferred_ineligible"
       continue
     fi
     receipt="notified=$id:$fingerprint"
@@ -1102,7 +978,6 @@ scan() {
     fi
     write_commitment_state "$id" || return 1
     if [ "$needs_followup" -eq 1 ]; then
-      diagnostic_set "$id" "task=$id $(diagnostic_context "$now") native=read state=$state held=$held blocked=$blocked eligible=1 work=$working pending=not_evaluated receipt_epoch=$acknowledged_at due_at=$due_at outcome=candidate"
       rank=$priority
       [ "$rank" != - ] || rank=5
       pending="${pending:+$pending$'\n'}$rank"$'\t'"$due"$'\t'"$created"$'\t'"$id"$'\t'"$priority"$'\t'"$key"$'\t'"$receipt:$now"$'\t'"$tier"$'\t'"$evidence"$'\t'"$prev_interval"$'\t'"$next_interval"$'\t'"$acknowledged_at"$'\t'"$interval_for_due"
@@ -1113,7 +988,6 @@ scan() {
         decision_iso=$(epoch_iso "$now")
         log_decision "$id" "$now" "$decision_iso" "$tier" "$evidence" "$prev_interval" "$next_interval" 0 0 || return 1
       fi
-      diagnostic_set "$id" "task=$id $(diagnostic_context "$now") native=read state=$state held=$held blocked=$blocked eligible=1 work=$working pending=not_evaluated receipt_epoch=$acknowledged_at due_at=$due_at outcome=deferred_not_due"
     fi
   done <<< "$scan_ids"
   if [ -n "$pending" ]; then
@@ -1127,7 +1001,8 @@ scan() {
     while IFS=$'\t' read -r rank due count created id priority key receipt tier evidence prev_interval next_interval ack_at due_interval; do
       [ -n "$id" ] || continue
       if ! printf '%s\n' "$ids" | grep -Fxq -- "$id"; then
-        diagnostic_outcome "$id" not_evaluated deferred_not_enrolled
+        set_observation "$id" ''
+        forget_cadence "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 1; }
         continue
       fi
       # The scan read the receipt before it took this lock. A worker can
@@ -1137,20 +1012,17 @@ scan() {
       fingerprint=${key#commitment-review:}
       current_ack=$(ack_epoch "$id" "$fingerprint") || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 2; }
       if [ "$current_ack" -gt "$ack_at" ] && [ "$now" -lt "$((current_ack + due_interval))" ]; then
-        diagnostic_outcome "$id" present deferred_acknowledged
         continue
       fi
       cap_flag=0
       fired_flag=0
       if fm_wake_queued_keys_locked check | grep -Fxq -- "$key"; then
-        diagnostic_outcome "$id" present deferred_pending
         set_observation "$id" "$receipt"
       else
         remove_review_wakes_locked "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 1; }
         payload="commitment review due: task=$id priority=$priority - inspect current native activity and task evidence before continuing authorized work"
         fm_wake_append_locked check "$key" "$payload" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; send_cap_notices "$cap_notices"; return 1; }
         set_observation "$id" "$receipt"
-        diagnostic_outcome "$id" absent published
         printf 'actionable: %s\n' "$payload"
         fired_flag=1
       fi
@@ -1189,7 +1061,6 @@ scan() {
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     send_cap_notices "$cap_notices"
   fi
-  diagnostic_publish
   if [ "$partial" -eq 1 ] || [ -f "$PROGRESS" ] || [ "$due_scan" -eq 1 ] || [ "$observations" != "$previous" ] || ! marker_matches "$snapshot" || [ "$(marker_age)" -ge "$REVIEW_SECS" ]; then
     if [ "$partial" -eq 1 ]; then
       write_marker "$progress_snapshot" "$observations" 1 "$native_read_failure" || return 1
@@ -1508,6 +1379,7 @@ intake() {
       if [ "$status" -eq 0 ]; then
         [ ! -s "$tmp" ] || [ "$(tail -c 1 "$tmp" | od -An -tu1 | tr -d '[:space:]')" = 10 ] || printf '\n' >> "$tmp"
         printf '%s\n' "$record" >> "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$LEDGER" || status=2
+        if [ "$status" -eq 0 ]; then forget_cadence "$id" || status=2; fi
       fi
     fi
     if [ "$status" -eq 0 ] || [ "$status" -eq 4 ]; then
@@ -1828,9 +1700,7 @@ case "${1:-}" in
     fm_run_timed 180 bash "$0" scan-work && clear_failure
     ;;
   scan-work) [ "$#" -eq 1 ] || exit 2; scan ;;
-  audit)
-    { [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = --scheduled ]; }; } || exit 2
-    run_audit ;;
+  audit) [ "$#" -eq 1 ] || exit 2; run_audit ;;
   report-failure) [ "$#" -eq 2 ] || exit 2; report_failure "$2" ;;
   record-ack) [ "$#" -eq 3 ] || exit 2; record_ack "$2" "$3" ;;
   needed) [ "$#" -eq 1 ] || exit 2; needed ;;

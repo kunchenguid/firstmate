@@ -5013,7 +5013,7 @@ while :; do
   if [ "$(age_of "$STATE/.commitment-audit")" -ge "$COMMITMENT_AUDIT_INTERVAL" ]; then
     commitment_audit_out=
     if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-        run_check_capture "$SCRIPT_DIR/fm-commitment-review.sh" audit --scheduled \
+        run_check_capture "$SCRIPT_DIR/fm-commitment-review.sh" audit \
         && [ "$FM_CHECK_STATUS" -eq 0 ]; then
       commitment_audit_out=$FM_CHECK_RESULT
       : > "$STATE/.commitment-audit"

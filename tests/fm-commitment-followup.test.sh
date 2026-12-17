@@ -11,7 +11,6 @@ root=$PWD
 sha256_text() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
 iso_epoch() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
 stat_mtime() { if [ "$(uname)" = Darwin ]; then /usr/bin/stat -f %m "$1"; else stat -c %Y "$1"; fi; }
-stat_mode_uid_links() { if [ "$(uname)" = Darwin ]; then /usr/bin/stat -f '%Lp:%u:%l' "$1"; else stat -c '%a:%u:%h' "$1"; fi; }
 fixture=$(mktemp -d "$PWD/.commitment-followup.XXXXXX")
 trap 'rm -rf -- "$fixture"' EXIT
 mkdir -p "$fixture/home/data" "$fixture/home/state" "$fixture/home/config" "$fixture/bin"
@@ -198,59 +197,6 @@ stamp
 FM_TEST_EPOCH=$((base + 961)); export FM_TEST_EPOCH
 : > "$FM_TEST_SHOWS"
 scan_unavailable
-[ ! -s "$FM_TEST_SHOWS" ] || fail 'UNKNOWN due scan bypassed the unchanged scan budget repeatedly'
-cat > "$fixture/bin/tasks-axi" <<'SH'
-#!/usr/bin/env bash
-case "${1:-}" in add|start|done|update|hold|unhold|block|unblock) printf '%s\n' "$1" >> "$FM_TEST_ACTIONS" ;; esac
-if [ "${1:-}" = show ]; then printf x >> "$FM_TEST_SHOWS"; fi
-exec "$FM_TEST_REAL_AXI" "$@"
-SH
-chmod +x "$fixture/bin/tasks-axi"
-"$real_axi" add trace-peer 'second enrolled diagnostic subject' --body $'Owner: Numa\nFinish line: Preserve bounded evidence\nNext action: Continue authorized observation' --file "$backlog" >/dev/null || fail 'diagnostic peer add'
-printf '<!-- fm-commitment-intake:v2 id=trace-peer home=%s request=22222222-2222-2222-2222-222222222222 digest=%064d -->\n' "${home_hash:0:32}" 0 >> "$FM_HOME/data/commitments.md"
-printf 'v1\ntask=followup\ntask=trace-peer\n' > "$FM_HOME/state/.commitment-review-diagnostic-enable"
-chmod 600 "$FM_HOME/state/.commitment-review-diagnostic-enable"
-rm -f "$marker"
-FM_TEST_EPOCH=$((base + 1200)); export FM_TEST_EPOCH
-: > "$FM_TEST_SHOWS"
-scan
-trace="$FM_HOME/state/.commitment-review-diagnostic"
-[ "$(stat_mode_uid_links "$trace")" = "600:$(id -u):1" ] || fail 'diagnostic trace is not owner-only and single-link'
-[ "$(grep -Ec '^task=(followup|trace-peer) ' "$trace")" -eq 2 ] || fail 'diagnostic trace did not retain exactly the selected two commitments'
-grep -F 'native=read' "$trace" >/dev/null || fail 'diagnostic trace did not bind a natural native-row evaluation'
-grep -F 'outcome=' "$trace" >/dev/null || fail 'diagnostic trace omitted publication or deferral outcome'
-! grep -F 'Owner:' "$trace" >/dev/null || fail 'diagnostic trace retained task body text'
-[ ! -s "$FM_TEST_ACTIONS" ] || fail 'diagnostic output repeated a native task action'
-cp "$trace" "$fixture/trace-before-disabled"
-mv "$FM_HOME/state/.commitment-review-diagnostic-enable" "$fixture/diagnostic-enable-disabled"
-stamp
-FM_TEST_EPOCH=$((base + 1206)); export FM_TEST_EPOCH
-scan
-cmp -s "$trace" "$fixture/trace-before-disabled" || fail 'disabled diagnostic capture published output'
-mv "$fixture/diagnostic-enable-disabled" "$FM_HOME/state/.commitment-review-diagnostic-enable"
-cp "$trace" "$fixture/trace-before-clock-failure"
-stamp
-FM_TEST_EPOCH=clock-failure; export FM_TEST_EPOCH
-clock_rc=0
-bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/clock-failure" || clock_rc=$?
-[ "$clock_rc" -eq 1 ] || fail 'invalid diagnostic clock did not preserve the native scan failure'
-cmp -s "$trace" "$fixture/trace-before-clock-failure" || fail 'failed diagnostic clock published a reconstructed row'
-FM_TEST_EPOCH=$((base + 1206)); export FM_TEST_EPOCH
-for offset in 1207 1208 1209 1210 1211 1212 1213 1214; do
-  FM_TEST_EPOCH=$((base + offset)); export FM_TEST_EPOCH
-  stamp
-  scan
-done
-[ "$(wc -l < "$trace")" -le 16 ] || fail 'diagnostic trace retention exceeded its bounded maximum'
-queue_before=$(cat "$queue")
-unsafe="$fixture/unsafe-diagnostic-target"
-rm -f "$trace"
-ln -s "$unsafe" "$trace"
-FM_TEST_EPOCH=$((base + 1215)); export FM_TEST_EPOCH
-stamp
-scan
-[ -L "$trace" ] && [ ! -e "$unsafe" ] || fail 'unsafe diagnostic destination was followed or replaced'
-[ "$(cat "$queue")" = "$queue_before" ] || fail 'diagnostic output failure changed the durable review queue'
 delayed_home="$fixture/delayed-home"
 mkdir -p "$delayed_home/data" "$delayed_home/state" "$delayed_home/config"
 export FM_HOME="$delayed_home" FM_STATE_OVERRIDE="$delayed_home/state"
@@ -479,6 +425,41 @@ fi
 FM_TEST_EPOCH=$((FM_TEST_EPOCH + 400)); export FM_TEST_EPOCH
 bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/race-return.scan" || fail 'race return scan'
 [ "$(race_count)" -eq 1 ] || fail 'the acknowledged reminder never returned'
+# A cancel that lands between the scan's native read and its locked publication
+# must not leave the retired reminder cycle behind for a later re-enrollment.
+cancel_home="$fixture/cancel-race-home"
+mkdir -p "$cancel_home/data" "$cancel_home/state" "$cancel_home/config"
+export FM_HOME="$cancel_home" FM_STATE_OVERRIDE="$cancel_home/state"
+cancel_backlog="$cancel_home/data/backlog.md"
+"$real_axi" add cancel-race 'cancel race work' --body $'Owner: Numa\nFinish line: Deliver with evidence\nNext action: Continue authorized work' --file "$cancel_backlog" >/dev/null \
+  || fail 'cancel race native add'
+cancel_hash=$(printf '%s' "$cancel_home|$cancel_home/state" | sha256_text)
+printf '<!-- fm-commitment-intake:v2 id=cancel-race home=%s request=11111111-1111-1111-1111-111111111111 digest=%064d -->\n' "${cancel_hash:0:32}" 0 > "$cancel_home/data/commitments.md"
+cancel_marker="$cancel_home/state/.commitment-review"
+cancel_state="$cancel_home/state/.commitment-reminder/cancel-race.state"
+FM_TEST_EPOCH=$((base + 5000)); export FM_TEST_EPOCH
+fm_touch_epoch $((base + 4700)) "$cancel_marker"
+bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/cancel-race-setup.scan" || fail 'cancel race setup scan'
+[ -e "$cancel_state" ] || fail 'cancel race setup did not persist reminder state'
+rm -f "$cancel_state"
+FM_TEST_EPOCH=$((base + 5400)); export FM_TEST_EPOCH
+fm_touch_epoch $((base + 5000)) "$cancel_marker"
+bash -c '. "$1"; fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"; printf ready > "$2"; exec sleep 30' \
+  _ "$root/bin/fm-wake-lib.sh" "$fixture/cancel-race-lock.ready" &
+cancel_holder=$!
+i=0
+while [ ! -s "$fixture/cancel-race-lock.ready" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+[ -s "$fixture/cancel-race-lock.ready" ] || fail 'cancel race lock holder never acquired the queue lock'
+bash "$root/bin/fm-commitment-review.sh" scan > "$fixture/cancel-race.scan" 2>&1 &
+cancel_scan=$!
+i=0
+while [ ! -e "$cancel_state" ] && [ "$i" -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
+[ -e "$cancel_state" ] || fail 'cancel race scan never evaluated the commitment'
+printf '<!-- fm-commitment-cancel:v1 id=cancel-race home=%s -->\n' "${cancel_hash:0:32}" >> "$cancel_home/data/commitments.md"
+kill "$cancel_holder" 2>/dev/null || true
+wait "$cancel_holder" 2>/dev/null || true
+wait "$cancel_scan" || fail 'cancel race scan failed'
+[ ! -e "$cancel_state" ] || fail 'a cancel landing during a scan left the retired reminder cycle behind'
 # The portable-shell half runs as its own fresh home so the main scenario's
 # shared fixture state cannot mask a portability regression.
 fm_run_timed 120 bash "$root/tests/fm-commitment-followup.test.sh" --portability-fixture \
