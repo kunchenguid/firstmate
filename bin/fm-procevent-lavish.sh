@@ -30,7 +30,8 @@
 #            selector, tag, and text. A non-choice freeform comment (`prompt`)
 #            is printed as its own field even when a selector is also present
 #            and even when that comment matches the element text, so typed
-#            words are never dropped. Choice Context data is not a comment.
+#            words are never dropped. Choice Context data is not a comment,
+#            but its nonempty `note` is printed as a choice's own note field.
 #            Captain-supplied body lines are visibly prefixed so they cannot
 #            forge structural labels. Empty message and annotation sections
 #            are reported explicitly.
@@ -897,14 +898,15 @@ cmd_reconciles() { cmd_choice_rows reconciles "$@"; }
 # A non-choice annotation that carries a freeform `prompt` prints that comment
 # as its own field; a selector must not hide the typed words, even when the
 # comment matches the captured element text. Choice rows keep Context data
-# out of that field. A pure annotation has no prompt.
+# out of that field and print only its nonempty `note` as their own field. A
+# pure annotation has no prompt.
 cmd_read() {
   local file=${1-} lifecycle session_ended
   [ -n "$file" ] || usage
   [ -f "$file" ] && [ ! -L "$file" ] || die "result file does not exist: $file"
   lifecycle=$(cmd_classify "$file")
   session_ended=$(session_field "$file" session_ended)
-  perl -e "$(lavish_result_parser)"'
+  perl -MJSON::PP -e "$(lavish_result_parser)"'
     use strict; use warnings;
     my ($path, $lifecycle, $session_ended) = @ARGV;
     my ($form, $want, $items, $malformed) = lavish_result($path, "prompts|feedback");
@@ -978,6 +980,28 @@ cmd_read() {
         if ($tag ne "choice" && length $comment) {
           print "prompt:\n";
           emit_body($comment);
+        }
+        # A choice keeps its Context data out of the comment field, but the
+        # note a captain typed with the choice is captain words, not context.
+        # The note itself may contain the marker, and Lavish repeats it both
+        # before the block and inside it, so use the marker whose remainder
+        # decodes as one JSON object.
+        my $data;
+        if ($tag eq "choice") {
+          while ($comment =~ /Context data:\s*/g) {
+            my $d = eval { decode_json(substr($comment, pos($comment))) };
+            if (ref($d) eq "HASH") { $data = $d; last; }
+          }
+        }
+        if (defined $data && defined $data->{note} && !ref($data->{note})
+            && length $data->{note}) {
+          # decode_json returns characters, while every other field here
+          # is UTF-8 bytes straight from the result file, so encode the note
+          # to match.
+          my $note = $data->{note};
+          utf8::encode($note);
+          print "note:\n";
+          emit_body($note);
         }
       }
       print "END ANNOTATIONS\n";
