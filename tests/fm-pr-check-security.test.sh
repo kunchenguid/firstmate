@@ -259,7 +259,7 @@ case " $* " in
       printf '%s\n' "$probe" >> "$FM_TEST_GLAB_LOG.probe"
     fi
     [ -z "${FM_TEST_GLAB_STATE_AFTER:-}" ] || [ ! -e "$FM_TEST_GLAB_LOG.train" ] || FM_TEST_GLAB_STATE=$FM_TEST_GLAB_STATE_AFTER
-    printf '%s\n' "{\"state\":\"${FM_TEST_GLAB_STATE:-opened}\",\"detailed_merge_status\":\"${FM_TEST_GLAB_DETAIL:-mergeable}\",\"sha\":\"11568153bd75a30fd956da9ba7c1172ae556ada7\",\"head_pipeline\":{\"id\":${FM_TEST_GLAB_PIPELINE_ID:-941},\"status\":\"${FM_TEST_GLAB_PIPELINE:-success}\",\"sha\":\"37cf1cd139d2810616986b103feb45fead258fe4\"}}"
+    printf '%s\n' "{\"state\":\"${FM_TEST_GLAB_STATE:-opened}\",\"detailed_merge_status\":\"${FM_TEST_GLAB_DETAIL:-mergeable}\",\"sha\":\"${FM_TEST_GLAB_SHA:-11568153bd75a30fd956da9ba7c1172ae556ada7}\",\"head_pipeline\":{\"id\":${FM_TEST_GLAB_PIPELINE_ID:-941},\"status\":\"${FM_TEST_GLAB_PIPELINE:-success}\",\"sha\":\"37cf1cd139d2810616986b103feb45fead258fe4\"}}"
     ;;
   *" api "*)
     [ "${FM_TEST_GLAB_API_FAIL:-0}" = 0 ] || exit 1
@@ -868,7 +868,7 @@ test_direct_pr_unpushed_commit_refuses_registration() {
 }
 
 # bin/fm-pr-merge.sh re-records through fm-pr-check.sh (FM_PR_CHECK_MERGE=1).
-# A GitLab merge request records no pr_head, so that re-record's gate reads the
+# With no GitLab head recorded and the forge's head unreadable, its gate reads the
 # copy's own refs: it refreshes them first, accepting a head origin holds
 # through the no-mistakes gate clone that the copy never fetched, and still
 # refuses a head that only the copy and the local gate mirror hold.
@@ -886,7 +886,7 @@ test_merge_rerecord_refreshes_before_refusing() {
   sha=$(git -C "$dir/wt" rev-parse HEAD)
   git -C "$dir/wt" update-ref refs/remotes/no-mistakes/fm/task-a "$sha"
 
-  FM_PR_CHECK_MERGE=1 run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+  FM_PR_CHECK_MERGE=1 FM_TEST_GLAB_FAIL=1 run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
     && fail "the merge-time re-record registered an unpushed head"
   grep -Fq "named head $sha is unreachable outside the worker copy" "$dir/stderr" \
     || fail "the merge-time refusal did not name the unpushed head: $(cat "$dir/stderr")"
@@ -897,12 +897,71 @@ test_merge_rerecord_refreshes_before_refusing() {
   git -C "$origin" fetch -q "$dir/wt" "HEAD:refs/heads/fm/task-a"
   ! git -C "$dir/wt" rev-parse -q --verify refs/remotes/origin/fm/task-a >/dev/null \
     || fail "fixture: the copy already tracks origin's branch"
-  FM_PR_CHECK_MERGE=1 run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+  FM_PR_CHECK_MERGE=1 FM_TEST_GLAB_FAIL=1 run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
     || fail "the merge-time re-record refused a head origin holds: $(cat "$dir/stderr")"
   grep -qxF "pr=$url" "$state/task-a.meta" || fail "the merge-time re-record did not record pr="
   [ "$(git -C "$dir/wt" rev-parse refs/remotes/origin/fm/task-a)" = "$sha" ] \
     || fail "the merge-time re-record did not leave origin's head in the copy's refs"
   pass "the merge-time re-record refreshes before refusing: origin's unfetched head is accepted, an unpushed one refused"
+}
+
+# After a no-mistakes run rebases a GitLab branch, or once its source branch is
+# deleted, no remote branch contains the copy's HEAD, so a refresh cannot show
+# it. The forge's own reading of the head still records the merge request.
+test_gitlab_no_mistakes_head_registers_from_the_forge_reading() {
+  local dir sha url attempt
+  dir=$(make_case gitlab-nm-unfetched-head)
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  write_task_meta "$dir"
+  git -C "$dir/wt" commit -q --allow-empty -m 'pushed by the no-mistakes gate'
+  sha=$(git -C "$dir/wt" rev-parse HEAD)
+  url=https://gitlab.example/group/project/-/merge_requests/7
+  FM_TEST_GLAB_FAIL=1 run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+    && fail "a GitLab head unreadable from the forge was registered"
+  grep -Fq "named head $sha is unreachable outside the worker copy" "$dir/stderr" \
+    || fail "the refusal did not name the unfetched head: $(cat "$dir/stderr")"
+  FM_TEST_GLAB_TRAIN=gone FM_TEST_GLAB_SHA=$sha run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+    || fail "a no-mistakes GitLab head the forge reports was refused: $(cat "$dir/stderr")"
+  grep -qxF "pr=$url" "$dir/home/state/task-a.meta" || fail "the GitLab merge request was not recorded"
+  grep -qxF "pr_head=$sha" "$dir/home/state/task-a.meta" || fail "the forge's GitLab head was not recorded"
+  grep -qF -- "mr view 7 -R https://gitlab.example/group/project -F json" "$dir/glab.log" \
+    || fail "the GitLab head was not read by project URL and merge request number"
+  # A merge attempt keeps a recorded head without a forge read, so a retried one
+  # must still find it.
+  for attempt in first second; do
+    FM_PR_CHECK_MERGE=1 FM_TEST_GLAB_FAIL=1 run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+      || fail "the $attempt merge-time re-record refused the registered GitLab head: $(cat "$dir/stderr")"
+    grep -qxF "pr_head=$sha" "$dir/home/state/task-a.meta" || fail "the $attempt merge-time re-record dropped the GitLab head"
+  done
+  pass "a no-mistakes GitLab merge request records the forge's head without a fetch in the worker copy"
+}
+
+# A merge can be the first registration of a merge request, or follow one for a
+# different merge request whose recorded head proves nothing about this one.
+test_merge_rerecord_reads_an_unrecorded_gitlab_head() {
+  local dir meta sha url recorded
+  url=https://gitlab.example/group/project/-/merge_requests/7
+  for recorded in none other-mr no-head; do
+    dir=$(make_case "merge-rerecord-unrecorded-$recorded")
+    meta="$dir/home/state/task-a.meta"
+    ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+    write_task_meta "$dir"
+    case "$recorded" in
+      other-mr) printf 'pr=%s\npr_head=%040d\n' "${url%7}6" 1 >> "$meta" ;;
+      no-head) printf 'pr=%s\n' "$url" >> "$meta" ;;
+    esac
+    git -C "$dir/wt" commit -q --allow-empty -m 'pushed by the no-mistakes gate'
+    sha=$(git -C "$dir/wt" rev-parse HEAD)
+    : > "$dir/glab.log"
+    FM_PR_CHECK_MERGE=1 FM_TEST_GLAB_SHA=$sha run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+      || fail "$recorded: the merge-time re-record refused the head the forge reports: $(cat "$dir/stderr")"
+    grep -qxF "pr=$url" "$meta" || fail "$recorded: the merge-time re-record did not record pr="
+    [ "$(grep '^pr_head=' "$meta")" = "pr_head=$sha" ] \
+      || fail "$recorded: the merge-time re-record did not record exactly the forge's head: $(grep '^pr_head=' "$meta")"
+    [ "$(cat "$dir/glab.log")" = 'mr view 7 -R https://gitlab.example/group/project -F json' ] \
+      || fail "$recorded: the merge-time re-record did not make exactly one head read: $(cat "$dir/glab.log")"
+  done
+  pass "the merge-time re-record reads a GitLab head once when none is recorded for that merge request"
 }
 
 # A PR a task reported on a canonical ready line is recorded by the scan, so its
@@ -2108,7 +2167,12 @@ test_degraded_watch_opt_in_absent_preserves_merged_only_behavior() {
     run_check_entry "$dir" task-a https://gitlab.example/group/subgroup/project/-/merge_requests/7 \
       > "$dir/register.out" 2> "$dir/register.err" \
     || fail "flag-absent GitLab registration failed: $(cat "$dir/register.err")"
-  [ ! -s "$dir/glab.log" ] || fail "flag-absent registration performed a GitLab baseline read"
+  # The only read allowed is the merge request head bin/fm-pr-check.sh records
+  # as pr_head; a pipeline, train, or second JSON read is a baseline read.
+  if grep -vxF 'mr view 7 -R https://gitlab.example/group/subgroup/project -F json' "$dir/glab.log" >/dev/null \
+    || [ "$(grep -c . "$dir/glab.log")" -gt 1 ]; then
+    fail "flag-absent registration performed a GitLab baseline read: $(cat "$dir/glab.log")"
+  fi
   [ -e "$dir/home/state/task-a.check.sh" ] || fail "flag-absent registration did not preserve the merged poll"
   pass "degraded wake reads are opt-in; absent flag keeps GitHub and GitLab polls merged-only, silent, and baseline-free"
 }
@@ -2401,8 +2465,12 @@ test_arming_baselines_an_already_degraded_change() {
   FM_TEST_GLAB_ARMING_PROBE="$state" FM_TEST_GLAB_STATE=opened FM_TEST_GLAB_PIPELINE=failed FM_TEST_GLAB_TRAIN=car \
     run_check_entry "$dir" task-a "$url" >/dev/null 2>&1 \
     || fail "arming a GitLab watch for the baseline order failed"
-  [ "$(cat "$dir/glab.log.probe")" = 'published=no locked=yes' ] \
-    || fail "the arming baseline was not read before publishing under the control lock: $(cat "$dir/glab.log.probe")"
+  # The pr_head read (bin/fm-pr-check.sh) also reads the MR's JSON, earlier and
+  # outside the lock; only the last read is the baseline.
+  if [ "$(tail -n 1 "$dir/glab.log.probe")" != 'published=no locked=yes' ] \
+    || grep -q 'published=yes' "$dir/glab.log.probe"; then
+    fail "the arming baseline was not read before publishing under the control lock: $(cat "$dir/glab.log.probe")"
+  fi
   [ -f "$state/task-a.check.sh" ] || fail "arming did not publish the poll after its baseline"
   [ ! -e "$state/.control-task-a.lock" ] || fail "arming left the task's control lock held"
   fm_pr_poll_degraded_already_notified "$state" task-a gitlab gitlab.example group/subgroup/project 7 pipeline=941 \
@@ -2519,7 +2587,7 @@ test_arming_baselines_an_already_degraded_change() {
   [ -e "$state/task-a.check.sh" ] || fail "an unreadable GitHub baseline read did not publish a poll"
   pass "an unreadable baseline read permits arming with an unknown baseline"
 
-  # The merge-time re-record makes no forge read of its own, so an unreadable
+  # With the head recorded, the merge-time re-record reads no forge, so an unreadable
   # forge cannot fail it before the merge's own live reads, and the watch's
   # marker for that same PR stays exactly as the watcher left it.
   dir=$(make_case degraded-baseline-merge-record)
@@ -5749,6 +5817,8 @@ test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_direct_pr_unpushed_commit_refuses_registration
 test_merge_rerecord_refreshes_before_refusing
+test_gitlab_no_mistakes_head_registers_from_the_forge_reading
+test_merge_rerecord_reads_an_unrecorded_gitlab_head
 test_scan_records_a_pr_reported_in_a_done_line
 test_scan_reports_a_refusal_once_and_retries
 test_scan_retries_refused_task_behind_a_hanging_registration

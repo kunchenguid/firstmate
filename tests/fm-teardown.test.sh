@@ -43,8 +43,8 @@
 #   (q4) no-mistakes + squash-merged rebased local plus extra commit -> REFUSE
 #   (q5) gh down + squash-merged stale local, content not in default -> REFUSE
 #   (q6) GitLab MR merged by squash or train, main moved on, MR head unfetched,
-#        config/park-on-review or config/auto-land present -> ALLOW; open MR -> REFUSE;
-#        neither flag -> REFUSE without a glab read, as before the opt-in
+#        with or without config/park-on-review or config/auto-land -> ALLOW;
+#        open MR -> REFUSE
 #
 # Also covers backlog teardown-lock-race: a git index.lock left in the worktree by a
 # killed crew process (bin/fm-teardown.sh's teardown_treehouse_return).
@@ -1557,11 +1557,10 @@ SH
 # A GitLab merge request squash-merged (or merged by a merge train) lands a
 # commit on main that is not the MR head, and main then moved on over the same
 # lines, so the content check is inconclusive. The MR's own head is published
-# only as refs/merge-requests/<n>/head, which this copy never fetched. With
-# config/park-on-review or config/auto-land present, teardown must read the MR
-# through glab, fetch that ref, and accept the merged record; the same history
-# with the MR still open refuses. With neither flag the merged MR is never read
-# through glab and teardown refuses on the inconclusive content check.
+# only as refs/merge-requests/<n>/head, which this copy never fetched. With or
+# without the park-on-review flags, teardown must read the MR through glab,
+# fetch that ref, and accept the merged record; the same history with the MR
+# still open refuses.
 test_squash_merged_gitlab_mr_allows_when_main_moved_on() {
   local case_dir rc local_head pr_head tmp scenario state expected
   for scenario in merged:park-on-review merged:auto-land opened:park-on-review merged:; do
@@ -1598,13 +1597,6 @@ test_squash_merged_gitlab_mr_allows_when_main_moved_on() {
     rc=$?
     set -e
 
-    if [ -z "${scenario#*:}" ]; then
-      expect_code 1 "$rc" "gitlab-mr-no-flag: teardown exit"$'\n'"$(cat "$case_dir/stderr")"
-      [ ! -e "$case_dir/glab.log" ] || fail "gitlab-mr-no-flag: teardown read the merge request through glab without an opt-in flag"
-      grep -q REFUSED "$case_dir/stderr" || fail "gitlab-mr-no-flag: no REFUSED line in stderr"
-      assert_refusal_retained_task_state "$case_dir" gitlab-mr-no-flag "$local_head"
-      continue
-    fi
     expected=1
     [ "$state" != merged ] || expected=0
     expect_code "$expected" "$rc" "gitlab-mr-$scenario: teardown exit"$'\n'"$(cat "$case_dir/stderr")"
@@ -1617,7 +1609,7 @@ test_squash_merged_gitlab_mr_allows_when_main_moved_on() {
       assert_refusal_retained_task_state "$case_dir" gitlab-mr-opened "$local_head"
     fi
   done
-  pass "teardown proves a squash- or train-merged GitLab MR landed from the MR head only with an opt-in flag, and refuses an open one"
+  pass "teardown proves a squash- or train-merged GitLab MR landed from the MR head, with or without an opt-in flag, and refuses an open one"
 }
 
 test_squash_merged_same_file_different_content_refuses() {
