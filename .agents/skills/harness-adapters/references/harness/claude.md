@@ -9,6 +9,7 @@ These command-line and terminal facts apply to pane-backed sessions; for T3 Code
 | Fact | Value |
 |---|---|
 | Busy | Owned hooks: `UserPromptSubmit` opens while `Stop`, `StopFailure`, and `SessionEnd` close; a secondmate gets no `Stop` busy hook, because its home's tracked Stop guard is its only Stop writer, unless that guard predates `.fm-busy-stop` and the launch keeps the `Stop` idle hook (`../../../docs/turnend-guard.md` owns that); manual interrupt emits no hook, so control reports delivered keys and live endpoint only, publishes no idle event or cancellation claim, and usually leaves `claude-hook` busy. |
+| Compaction | A ship or scout also gets `PreCompact` and `SessionStart` (matcher `compact`) hooks running `../../../bin/fm-precompact-capture.sh`, which snapshots the newest assistant prose into the task's data directory and asks the model to write what it still holds into its deliverable; a secondmate gets neither. |
 | Exit | `/exit`. |
 | Interrupt | Single Escape. |
 | Skill | `/<skill>`, for example `/no-mistakes`. |
