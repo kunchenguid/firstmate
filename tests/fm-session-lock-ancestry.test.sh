@@ -2026,6 +2026,8 @@ try:
                              (p.poll(), read("server.out")))
         time.sleep(0.1)
     assert read("server.rc") == "1", read("server.out")
+    assert "shared app-server daemon" in read("server.out"), read("server.out")
+    assert "codex --no-daemon" in read("server.out"), read("server.out")
     assert read("session.rc") == "0", read("session.out")
     assert read(".lock") == str(p.pid), read(".lock")
     os.kill(int(read("server.pid")), 0)  # Recovery must not depend on server death.
@@ -2038,7 +2040,7 @@ finally:
     os.killpg(p.pid, signal.SIGKILL)
     p.wait(timeout=5)
 PY
-  pass "session-lock e2e: daemon cannot acquire or bridge ancestry; recovery preserves live session exclusion"
+  pass "session-lock e2e: daemon cannot acquire or bridge ancestry and says why; recovery preserves live session exclusion"
 }
 
 test_codex_shared_server_is_not_a_session

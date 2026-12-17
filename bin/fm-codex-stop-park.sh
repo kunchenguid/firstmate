@@ -14,9 +14,12 @@
 # Registration also requires the native transcript's codex-tui originator;
 # headless exec sessions have no persistent interactive input surface.
 # A session resumed in a replaced Codex process (for example a restarted or
-# upgraded app-server) only gets the session-start nudge, so its registration
-# names this process's own lock anchor and takes effect once the requested
-# manual digest takes the lock there.
+# upgraded per-client stdio app-server) only gets the session-start nudge, so
+# its registration names this process's own lock anchor and takes effect once
+# the requested manual digest takes the lock there. A session hosted by Codex's
+# shared app-server daemon (--managed-daemon or a non-stdio --listen) can never
+# take the lock (see fm_codex_shared_app_server in bin/fm-session-lock-lib.sh),
+# so it never parks; it needs its own process (`codex --no-daemon`).
 # Homes without the opt-in, unsupported versions, manual session starts with
 # no native registration, workers, and foreign session owners retain the
 # existing foreground checkpoint and turn-end guard.

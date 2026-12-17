@@ -780,6 +780,22 @@ fm_harness_ancestry_under_omp_worker() {
   return 1
 }
 
+# True when this process's ancestry reaches Codex's shared app-server daemon
+# before any harness, i.e. the session's hooks and tools run inside the shared
+# server rather than a process of its own (see fm_codex_shared_app_server).
+fm_harness_ancestry_under_codex_shared_server() {
+  local pid=$$
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    fm_proc_info "$pid" || return 1
+    fm_codex_shared_app_server "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" && return 0
+    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" && return 1
+    pid=$FM_PROC_PPID
+    case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+    [ "$pid" -ge 1 ] || return 1
+  done
+  return 1
+}
+
 # Print the outermost pid of this session's contiguous harness run for callers
 # that need that ancestry identity. This is not necessarily the pid written to
 # the session lock: fm_session_lock_anchor_pid owns that choice and uses a
