@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Retire an intentional custom watcher check and its trust binding.
 # Usage: fm-check-unregister.sh <id>
-# Pass only the id. An unset FM_STATE_OVERRIDE selects FM_HOME/state; an
-# explicitly empty override, an invalid id, or a resolved state path that is
-# not an existing non-symlink directory is refused before removal.
+# Pass only the id. An unset or empty FM_STATE_OVERRIDE selects FM_HOME/state,
+# the same directory fm-check-register.sh writes to; an invalid id, or a
+# resolved state path that is not an existing non-symlink directory, is refused
+# before removal.
 # Each existing named artifact must be an ordinary single-link file on the
 # state directory's device; only <id>.check.sh and <id>.check-trust are removed.
 set -u
@@ -11,7 +12,7 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
-STATE="${FM_STATE_OVERRIDE-$FM_HOME/state}"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
