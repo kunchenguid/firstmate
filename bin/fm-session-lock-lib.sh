@@ -94,7 +94,14 @@ _fm_codex_argv_class() {  # <argv0> <arg>...
           shift; continue ;;
         --config=*|--enable=*|--disable=*|--remote=*|--remote-auth-token-env=*|\
         --env=*|--model=*|--local-provider=*|--profile=*|--sandbox=*|\
-        --ask-for-approval=*|--cd=*|--add-dir=*|-c?*|-m?*|-p?*|-s?*|-a?*|-C?*) continue ;;
+        --ask-for-approval=*|--cd=*|--add-dir=*|--image=*|-c?*|-m?*|-p?*|-s?*|-a?*|-C?*|-i?*) continue ;;
+        -i|--image)
+          [ "$#" -gt 0 ] || return 2
+          while [ "$#" -gt 0 ]; do
+            case "$1" in -*) break ;; esac
+            shift
+          done
+          continue ;;
         --no-daemon|--strict-config|--cloud|--oss|--approve-for-me|\
         --dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|\
         --worktree|--search|--no-alt-screen) continue ;;
@@ -137,7 +144,7 @@ _fm_codex_argv_class() {  # <argv0> <arg>...
 # Read only the already identified Codex candidate's argv. Reuse the existing
 # procfs/kernel reader; do not introduce another process-identity provider.
 _fm_codex_proc_class() {  # <pid>; FM_PROC_* already contains the ps snapshot
-  local element='' codex_argc last joined expected0
+  local element='' codex_argc last expected0
   local proc_file="${FM_PROC_ROOT_OVERRIDE:-/proc}/$1/cmdline"
   local -a codex_argv=() codex_record=()
   if [ -r "$proc_file" ]; then
@@ -174,9 +181,6 @@ PY
   [ "${#codex_argv[@]}" -gt 0 ] || return 1
   expected0=${FM_PROC_ARGV0:-$FM_PROC_COMM}
   [ "${codex_argv[0]}" = "$expected0" ] || return 1
-  local IFS=' '
-  joined="${codex_argv[*]}"
-  [ "$joined" = "$FM_PROC_ARGS" ] || return 1
   FM_PROC_CODEX_CLASS=$(_fm_codex_argv_class "${codex_argv[@]}") || return 1
 }
 
@@ -988,16 +992,12 @@ fm_session_lock_pid_verdict() {
     if fm_proc_info "$pid"; then
       FM_SESSION_LOCK_PID_VERDICT=readable
     fi
-  elif fm_proc_info "$pid"; then
+  elif fm_proc_info "$pid" || [ "${FM_PROC_CODEX_CLASS:-}" = unreadable ]; then
     # The process exists - this session simply may not signal it - so
     # it is not a dead owner, but it is not a harness this session can
     # prove either. The base contract treats that as "no live harness
     # owner", and the lock stays reclaimable.
     FM_SESSION_LOCK_PID_VERDICT=unknown
-  elif [ "${FM_PROC_CODEX_CLASS:-}" = unreadable ]; then
-    # ps saw this Codex process, but stronger argv evidence was unavailable.
-    # That does not make a live owner dead, even when kill -0 is also denied.
-    FM_SESSION_LOCK_PID_VERDICT=unreadable
   else
     # Nothing can see the pid: it is gone.
     FM_SESSION_LOCK_PID_VERDICT=dead

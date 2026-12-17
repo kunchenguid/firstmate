@@ -1963,7 +1963,14 @@ test_codex_shared_server_is_not_a_session() {
     check_codex_argv_class stdio "$exe" app-server -c 'developer_instructions=prefix --listen unix:// --managed-daemon'
     check_codex_argv_class normal "$exe" --no-daemon -m model 'app-server --managed-daemon is prompt text'
     check_codex_argv_class normal "$exe" exec explain app-server --managed-daemon
+    check_codex_argv_class normal "$exe" --no-daemon $'charter line\nmentions app-server\tand --managed-daemon'
+    check_codex_argv_class normal "$exe" -i shot.png 'prompt mentions app-server'
+    check_codex_argv_class normal "$exe" --image shot.png other.png app-server
+    check_codex_argv_class shared "$exe" -i shot.png --strict-config app-server --listen unix://
+    check_codex_argv_class shared "$exe" --image=shot.png app-server --managed-daemon
+    check_codex_argv_class shared "$exe" -ishot.png app-server --listen unix://
   done
+  ! _fm_codex_argv_class codex -i >/dev/null || fail "missing image value was classified"
   ! _fm_codex_argv_class codex app-server --listen >/dev/null || fail "missing listener value was classified"
   ! _fm_codex_argv_class codex app-server --future-option --managed-daemon >/dev/null || fail "unknown arity was classified"
   ! _fm_codex_argv_class codex -c >/dev/null || fail "missing config value was classified"
@@ -1984,10 +1991,12 @@ stdio = ['codex', 'app-server', '-c', 'developer_instructions=prefix --listen un
 shared = ['codex', 'app-server', '-c', 'developer_instructions=prefix', '--listen', 'unix://', '--managed-daemon']
 for pid, argv in [(701, stdio), (702, shared), (703, shared + ['--future-option']),
                   (704, shared), (705, shared), (706, ['claude', '--resume']),
-                  (708, shared), (800, ['codex', '-c', 'true'])]:
+                  (708, shared), (709, ['codex', '--no-daemon', 'charter\nmentions\tapp-server']),
+                  (710, ['codex', '-i', 'shot.png', 'prompt\nmentions app-server']),
+                  (800, ['codex', '-c', 'true'])]:
     path = root / str(pid)
     path.mkdir(parents=True)
-    (path / 'args').write_text(' '.join(argv))
+    (path / 'args').write_text(' '.join(argv).replace('\n', '\\012').replace('\t', '\\011'))
     (path / 'comm').write_text(argv[0])
     data = b'\0'.join(arg.encode() for arg in argv) + b'\0'
     if pid == 704:
@@ -2025,8 +2034,20 @@ SH
     FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" "uname() { printf 'Linux\\n'; }; fm_session_lock_pid_blocks_reclaim $pid" \
       || fail "unverified argv owner $pid was reclaimable"
   done
-  FM_PROC_ROOT_OVERRIDE="$dir" FM_TEST_KILL_RC=1 lib_eval "$fakebin" \
-    'fm_session_lock_pid_blocks_reclaim 703' || fail "unverified present owner was called dead when kill was denied"
+  for pid in 709 710; do
+    got=$(FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" "fm_proc_info $pid && printf '%s' \"\$FM_PROC_CODEX_CLASS\"") \
+      || fail "Codex session $pid with control bytes or an image in argv was unreadable"
+    [ "$got" = normal ] || fail "Codex session $pid classified $got, expected normal"
+    FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" "fm_session_lock_pid_blocks_reclaim $pid" \
+      || fail "live Codex session $pid with ps-escaped argv became reclaimable"
+  done
+  for pid in 701 703; do
+    got=$(FM_PROC_ROOT_OVERRIDE="$dir" FM_TEST_KILL_RC=1 lib_eval "$fakebin" \
+      "fm_session_lock_pid_verdict $pid; printf '%s' \"\$FM_SESSION_LOCK_PID_VERDICT\"")
+    [ "$got" = unknown ] || fail "kill-denied present Codex owner $pid verdict $got, expected unknown"
+    ! FM_PROC_ROOT_OVERRIDE="$dir" FM_TEST_KILL_RC=1 lib_eval "$fakebin" \
+      "fm_session_lock_pid_blocks_reclaim $pid" || fail "kill-denied Codex owner $pid blocked reclaim"
+  done
   ! FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" \
     'uname() { printf "Linux\n"; }; fm_harness_ancestry_pid' \
     || fail "unreadable argv allowed ancestry to cross into another Codex"
@@ -2104,7 +2125,7 @@ env = os.environ.copy()
 for key in ("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "FM_STATE_OVERRIDE", "FM_ROOT_OVERRIDE"):
     env.pop(key, None)
 env.update(FM_HOME=home, FM_LOCK=root + "/bin/fm-lock.sh")
-p = subprocess.Popen([home + "/codex", home + "/session.sh", "prompt mentions app-server"],
+p = subprocess.Popen([home + "/codex", home + "/session.sh", "prompt\nmentions\tapp-server"],
                      cwd=home, env=env, start_new_session=True)
 def read(name):
     with open(home + "/state/" + name) as f:
