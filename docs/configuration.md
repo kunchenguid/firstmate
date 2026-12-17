@@ -2898,6 +2898,15 @@ It uses the same live secondmate discovery and propagation helper as bootstrap; 
 - That live discovery starts from `state/*.meta` records with `kind=secondmate`; `data/secondmates.md` only backfills `home=` for older or incomplete meta records.
 - Skipped items, such as a destination checkout that does not yet gitignore the item, are visible warnings but not hard failures.
 
+## jj-managed worktrees (data/projects.md `jj` token)
+
+Append the standalone `jj` token immediately after a project's mode bracket to opt that project into jj-managed worktrees, for example `[no-mistakes] jj`.
+The token is orthogonal to the delivery mode and does not belong in the project description or in a legacy registry row.
+`bin/fm-project-mode.sh --jj-managed <name>` reads the opt-in for fresh ship briefs and scout promotion.
+Both paths refuse a jj-managed project unless `jj` and `jjhouse` are available on the host.
+Their worker instructions require both commands in the worker environment before creating the bookmark with `jj bookmark create` using the resolved ship-branch name.
+There is no raw-Git fallback for a jj-managed project, because the opt-in's purpose is to preserve the project's version-control policy.
+
 ## Forge selection (data/projects.md forge= token)
 
 A project with no `forge=` token is served by the GitHub tooling, `gh` and `gh-axi`, exactly as before the token existed, and the token changes nothing for existing entries.
