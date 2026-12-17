@@ -21,10 +21,6 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/rex-fake-fixture.sh"
 
 CONTROL="$ROOT/bin/fm-control.sh"
-SPAWN="$ROOT/bin/fm-spawn.sh"
-PROMOTE="$ROOT/bin/fm-promote.sh"
-BRIEF="$ROOT/bin/fm-brief.sh"
-X_LINK="$ROOT/bin/fm-x-link.sh"
 # fm_test_tmproot's own cleanup trap fires when its command substitution exits,
 # so recreate the root before resolving it and clean it up from this file's trap.
 TMP_ROOT=$(fm_test_tmproot fm-control-relaunch)
