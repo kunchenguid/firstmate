@@ -4312,9 +4312,10 @@ SH
           || fail "T3 Code $shape made a state probe after capture failed"
         ;;
       *)
-        awk 'NR % 2 { if ($0 != "capture") bad = 1; next }
-             $0 != "state" { bad = 1 }
-             END { exit (bad || NR < 4) }' "$dir/calls" \
+        awk '$0 == "capture" && NR % 2 == 1 { next }
+             $0 == "state" && NR % 2 == 0 { completed++; next }
+             { bad = 1 }
+             END { exit (bad || completed < 3) }' "$dir/calls" \
           || fail "T3 Code $shape made a state probe beyond the ordinary busy read"
         ;;
     esac
@@ -4559,7 +4560,6 @@ test_pending_teardown_exempts_direct_reports_until_cleared() {
   local dir marker
   dir=$(liveness_fixture pending-teardown opencode 900)
   marker="$dir/state/lane.backlog-close"
-  mkdir -p "$dir/data"
   fm_write_meta "$marker" id=lane "data=$dir/data" spawn_gen=sg-1 cleanup_incomplete=0 mode=retain
   endpoint_missing "$dir"
   if ! liveness_round "$dir" absorb FM_HOME="$dir" FM_DATA_OVERRIDE="$dir/data"; then
@@ -4567,6 +4567,7 @@ test_pending_teardown_exempts_direct_reports_until_cleared() {
     fail "the watcher did not keep polling during pending teardown"
   fi
   [ "$(lane_wakes "$dir")" -eq 0 ] || fail "pending teardown queued an exit report"
+  assert_absent "$dir/state/.gone-probed-$(watch_window_key test:fm-lane)" "pending teardown must skip the direct probe"
   rm -f "$marker" || fail "could not clear the pending teardown"
   liveness_round "$dir" exit FM_HOME="$dir" FM_DATA_OVERRIDE="$dir/data" \
     || fail "the endpoint was not reported after pending teardown cleared"
@@ -4658,7 +4659,7 @@ SH
     case "$change" in
       removed) rm -f "$state/lane.meta" ;;
       pending-teardown)
-        mkdir -p "$dir/data" && fm_write_meta "$state/lane.backlog-close" id=lane "data=$dir/data" spawn_gen=sg-1 cleanup_incomplete=0 ;;
+        fm_write_meta "$state/lane.backlog-close" id=lane "data=$dir/data" spawn_gen=sg-1 cleanup_incomplete=0 ;;
       *) mv "$dir/replacement.meta" "$state/lane.meta" ;;
     esac || { reap "$pid"; fail "could not apply $change during the probe"; }
     : > "$dir/probe-release"

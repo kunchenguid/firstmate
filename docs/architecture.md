@@ -105,7 +105,7 @@ The [independent tmux capture check](tmux-backend.md#agent-liveness-probe) can a
 The watcher can therefore report an exit before the worker writes its first status line.
 The direct liveness probe has a one-minute throttle, keyed to the launch and the last observation (the pane hash or a capture failure).
 It requires a current task record matching the observed backend and endpoint.
-Direct exit checks skip secondmates, tasks with an active spawn or control lock, workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs), and tasks with a pending teardown for the current launch.
+Direct exit checks skip secondmates, tasks with an active spawn or control lock, workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs), and tasks with a pending teardown marker in local state.
 Before queuing any direct report, the watcher rechecks the task record's backend, endpoint, and launch key, along with those exemptions, under the wake-queue lock.
 See the Herdr backend's [handoff check](herdr-backend.md#agent-liveness-probe).
 See the daemon's [classification policy](../.agents/skills/afk/SKILL.md#classification-policy) for routing exit reports in away and quiet mode.

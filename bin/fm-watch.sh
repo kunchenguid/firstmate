@@ -2276,10 +2276,7 @@ direct_report_exempt() {  # <window> <task> <backend>
     fi
   done
   [ ! -f "$STATE/$task.control-parked" ] || return 0
-  if [ -f "$pending" ] \
-    && fm_backlog_close_marker_validate "$pending" "$DATA" "$task" "$STATE" \
-    && fm_backlog_meta_spawn_gen "$meta" "$STATE" \
-    && [ "$FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN" = "$FM_BACKLOG_META_SPAWN_GEN" ]; then
+  if [ -L "$pending" ] || [ -f "$pending" ]; then
     return 0
   fi
   [ -f "$STATE/$task.review-park" ] && [ "$(fm_meta_get "$STATE/$task.review-park" pending)" != 1 ]
