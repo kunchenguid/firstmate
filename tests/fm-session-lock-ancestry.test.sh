@@ -14,7 +14,7 @@
 set -u
 
 # shellcheck source=tests/lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh" || exit 1
 
 TMP_ROOT=$(fm_test_tmproot fm-session-lock-ancestry)
 fm_git_identity fmtest fmtest@example.invalid
@@ -1928,32 +1928,117 @@ SH
   pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
 }
 
+check_codex_argv_class() {  # <expected> <argv0> <args...>
+  local expected=$1 exe=$2 got flat IFS=' '
+  shift 2
+  got=$(_fm_codex_argv_class "$exe" "$@") || fail "unreadable Codex argv: $exe $*"
+  [ "$got" = "$expected" ] || fail "Codex argv class $got, expected $expected: $exe $*"
+  flat="$exe $*"
+  if [ "$expected" = shared ]; then
+    ! fm_harness_process_matches "$exe" "$flat" "$exe" "$got" || fail "shared server accepted as a session"
+    ! fm_harness_process_matches codex "$flat" "$exe" "$got" || fail "Linux shared server accepted as a session"
+  else
+    fm_harness_process_matches "$exe" "$flat" "$exe" "$got" || fail "live Codex session rejected"
+    fm_harness_process_matches codex "$flat" "$exe" "$got" || fail "Linux live Codex session rejected"
+  fi
+}
+
 test_codex_shared_server_is_not_a_session() {
-  local exe flags
+  local exe
   # shellcheck source=bin/fm-session-lock-lib.sh
   . "$LIB"
   for exe in codex /opt/bin/codex '/opt/install with spaces/codex' Codex; do
-    for flags in '--listen unix:// --managed-daemon' '--managed-daemon' \
-      '--listen unix:///tmp/codex.sock' '--listen=ws://127.0.0.1:4500'; do
-      if fm_harness_process_matches "$exe" "$exe app-server $flags"; then
-        fail "a shared Codex app-server was accepted as a session: $exe app-server $flags"
-      fi
-      if fm_harness_process_matches codex "$exe app-server $flags" "$exe"; then
-        fail "Linux argv0 evidence accepted a shared Codex app-server: $exe app-server $flags"
-      fi
-    done
-    for flags in '' ' --stdio' ' --listen stdio://' ' --listen=stdio://'; do
-      fm_harness_process_matches "$exe" "$exe app-server$flags" \
-        || fail "a per-client Codex app-server was rejected as a session: $exe app-server$flags"
-      fm_harness_process_matches codex "$exe app-server$flags" "$exe" \
-        || fail "Linux argv0 evidence rejected a per-client Codex app-server: $exe app-server$flags"
-    done
-    fm_harness_process_matches "$exe" "$exe exec explain app-server --managed-daemon" \
-      || fail "server text inside a Codex prompt rejected a regular session"
+    check_codex_argv_class shared "$exe" app-server --listen unix:// --managed-daemon
+    check_codex_argv_class shared "$exe" app-server --managed-daemon
+    check_codex_argv_class shared "$exe" app-server --listen=ws://127.0.0.1:4500
+    check_codex_argv_class shared "$exe" app-server -c developer_instructions=prefix --listen unix:// --managed-daemon
+    check_codex_argv_class shared "$exe" -c model=x app-server --listen unix://
+    check_codex_argv_class shared "$exe" app-server --config=model=x --listen unix://
+    check_codex_argv_class shared "$exe" app-server -cmodel=x --listen unix://
+    check_codex_argv_class stdio "$exe" app-server
+    check_codex_argv_class stdio "$exe" app-server --stdio
+    check_codex_argv_class stdio "$exe" app-server --listen stdio://
+    check_codex_argv_class stdio "$exe" app-server --listen=stdio://
+    check_codex_argv_class stdio "$exe" app-server --stdio -c 'developer_instructions="mention --managed-daemon in help"'
+    check_codex_argv_class stdio "$exe" app-server -c 'developer_instructions=prefix --listen unix:// --managed-daemon'
+    check_codex_argv_class normal "$exe" --no-daemon -m model 'app-server --managed-daemon is prompt text'
+    check_codex_argv_class normal "$exe" exec explain app-server --managed-daemon
   done
-  fm_harness_process_matches claude 'claude app-server --managed-daemon' \
-    || fail "a different harness with server text was rejected"
-  pass "session-lock: only a shared Codex app-server is rejected, never per-client stdio or prompt text"
+  ! _fm_codex_argv_class codex app-server --listen >/dev/null || fail "missing listener value was classified"
+  ! _fm_codex_argv_class codex app-server --future-option --managed-daemon >/dev/null || fail "unknown arity was classified"
+  ! _fm_codex_argv_class codex -c >/dev/null || fail "missing config value was classified"
+  fm_harness_process_matches claude 'claude app-server --managed-daemon' '' shared \
+    || fail "Codex metadata affected another harness"
+  pass "session-lock: real argv boundaries distinguish shared/config/stdio and preserve prompt text"
+}
+
+test_codex_argv_snapshot_isolated_and_fail_closed() {
+  local dir fakebin got pid expr
+  dir="$TMP_ROOT/codex-argv"
+  fakebin=$(fm_fakebin "$dir/fake")
+  python3 - "$dir" <<'PYFIX'
+import pathlib
+import sys
+root = pathlib.Path(sys.argv[1])
+stdio = ['codex', 'app-server', '-c', 'developer_instructions=prefix --listen unix:// --managed-daemon']
+shared = ['codex', 'app-server', '-c', 'developer_instructions=prefix', '--listen', 'unix://', '--managed-daemon']
+for pid, argv in [(701, stdio), (702, shared), (703, shared + ['--future-option']),
+                  (704, shared), (705, shared), (706, ['claude', '--resume']),
+                  (708, shared), (800, ['codex', '-c', 'true'])]:
+    path = root / str(pid)
+    path.mkdir(parents=True)
+    (path / 'args').write_text(' '.join(argv))
+    (path / 'comm').write_text(argv[0])
+    data = b'\0'.join(arg.encode() for arg in argv) + b'\0'
+    if pid == 704:
+        data = data.replace(b'codex', b'other', 1)
+    if pid == 705:
+        data = data[:-1]
+    if pid != 708:
+        (path / 'cmdline').write_bytes(data)
+PYFIX
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) field=$2; shift 2 ;; -p) pid=$2; shift 2 ;; *) shift ;; esac
+done
+[ -f "$FM_PROC_ROOT_OVERRIDE/$pid/args" ] || pid=708
+case "$field" in
+  comm=) cat "$FM_PROC_ROOT_OVERRIDE/$pid/comm" ;;
+  args=) cat "$FM_PROC_ROOT_OVERRIDE/$pid/args" ;;
+  ppid=) printf '800\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+  expr='fm_proc_info 702 || exit 1; printf "%s:" "$FM_PROC_CODEX_CLASS";
+        fm_proc_info 701 || exit 2; printf "%s:" "$FM_PROC_CODEX_CLASS";
+        fm_proc_info 706 || exit 3; printf "%s" "$FM_PROC_CODEX_CLASS"'
+  got=$(FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" "$expr") || fail "Codex snapshot reads failed"
+  [ "$got" = 'shared:stdio:' ] || fail "Codex class was cached or leaked between PIDs: $got"
+  FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 701' \
+    || fail "stdio config owner became reclaimable"
+  ! FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 702' \
+    || fail "configured shared daemon still blocks recovery"
+  for pid in 703 704 705 708; do
+    FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" "uname() { printf 'Linux\\n'; }; fm_session_lock_pid_blocks_reclaim $pid" \
+      || fail "unverified argv owner $pid was reclaimable"
+  done
+  FM_PROC_ROOT_OVERRIDE="$dir" FM_TEST_KILL_RC=1 lib_eval "$fakebin" \
+    'fm_session_lock_pid_blocks_reclaim 703' || fail "unverified present owner was called dead when kill was denied"
+  ! FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" \
+    'uname() { printf "Linux\n"; }; fm_harness_ancestry_pid' \
+    || fail "unreadable argv allowed ancestry to cross into another Codex"
+  for expr in \
+    'python3() { return 127; }' \
+    "python3() { printf '4\\0codex\\0app-server\\0'; }" \
+    "python3() { printf '2\\0other\\0app-server\\0FM_ARGV_COMPLETE\\0'; }"; do
+    FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" \
+      "uname() { printf 'Darwin\\n'; }; $expr; fm_session_lock_pid_blocks_reclaim 708" \
+      || fail "unavailable/truncated/mismatched Darwin argv made the owner reclaimable"
+  done
+  pass "session-lock: equal ps text uses per-PID argv; incomplete or unavailable argv preserves owner and stops ancestry"
 }
 
 test_e2e_codex_stdio_server_takes_lock() {
@@ -1964,17 +2049,23 @@ test_e2e_codex_stdio_server_takes_lock() {
 bash "$FM_LOCK" > "$FM_HOME/state/server.out" 2>&1
 rc=$?
 printf '%s\n' "$$" > "$FM_HOME/state/server.pid"
+# shellcheck source=/dev/null
+. "$FM_LIB"
+fm_session_lock_pid_blocks_reclaim "$$" || rc=3
 exit "$rc"
 SH
   (
     cd "$home" || exit 1
     unset CLAUDE_PID CLAUDE_CODE_SESSION_ID FM_STATE_OVERRIDE FM_ROOT_OVERRIDE
-    FM_HOME="$home" FM_LOCK="$ROOT/bin/fm-lock.sh" "$home/codex" app-server --stdio
+    # A real config argument boundary: option text inside the -c value must not
+    # make this per-client server look like the shared daemon.
+    FM_HOME="$home" FM_LOCK="$ROOT/bin/fm-lock.sh" FM_LIB="$LIB" "$home/codex" app-server --stdio \
+      -c 'developer_instructions="mention --managed-daemon in help"'
   ) || rc=$?
-  [ "$rc" -eq 0 ] || fail "a per-client Codex stdio app-server could not take the lock: $(cat "$home/state/server.out")"
+  [ "$rc" -eq 0 ] || fail "a per-client Codex stdio app-server could not take or keep the lock (rc=$rc): $(cat "$home/state/server.out")"
   [ "$(cat "$home/state/.lock")" = "$(cat "$home/state/server.pid")" ] \
     || fail "the stdio app-server lock does not name that server: $(cat "$home/state/.lock")"
-  pass "session-lock e2e: a per-client Codex stdio app-server anchors its own session lock"
+  pass "session-lock e2e: a per-client Codex stdio app-server with daemon text in -c anchors and keeps its own session lock"
 }
 
 test_e2e_codex_daemon_reclaim_preserves_live_session() {
@@ -2044,6 +2135,7 @@ PY
 }
 
 test_codex_shared_server_is_not_a_session
+test_codex_argv_snapshot_isolated_and_fail_closed
 test_e2e_codex_daemon_reclaim_preserves_live_session
 test_e2e_codex_stdio_server_takes_lock
 test_version_named_session_is_identified_on_both_platforms

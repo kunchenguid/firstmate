@@ -64,46 +64,120 @@ fm_omp_daemon_worker() {  # <args>
   return 1
 }
 
-# True when the process is Codex's shared app-server daemon: an `app-server`
-# started with --managed-daemon or listening on a non-stdio transport
-# (`codex app-server --listen unix:// --managed-daemon`). It hosts every
-# client's conversations, outlives each session, and its parent may have started
-# it for a different conversation; never walk past it or use its continued
-# existence as proof that a session still owns a home. A per-client stdio
-# app-server (`--stdio`, `--listen stdio://`, the default) lives and dies with
-# its one client and stays a session. Match the subcommand position, not prompt
-# text, preserving paths with spaces.
-fm_codex_shared_app_server() {  # <comm> <args> [argv0]
-  local comm=$1 args=$2 argv0=${3:-} rest i=1
-  local -a words
-  if [ -z "$argv0" ]; then
-    case "$args" in
-      "$comm "*) argv0=$comm ;;
-      *) argv0=${args%% *} ;;
-    esac
-  fi
-  case "${argv0##*/}" in
-    [Cc][Oo][Dd][Ee][Xx]|codex.exe) ;;
-    *) return 1 ;;
-  esac
-  case "$args" in
-    "$argv0 "*) rest=${args#"$argv0 "} ;;
-    *) return 1 ;;
-  esac
-  read -r -a words <<< "$rest"
-  [ "${words[0]:-}" = app-server ] || return 1
-  while [ "$i" -lt "${#words[@]}" ]; do
-    case "${words[i]}" in
-      --managed-daemon) return 0 ;;
-      --listen=*) [ "${words[i]#--listen=}" = stdio:// ] || return 0 ;;
-      --listen)
-        i=$((i + 1))
-        [ "${words[i]:-}" = stdio:// ] || return 0
-        ;;
-    esac
-    i=$((i + 1))
-  done
+# Shared servers outlive their clients; never use their parent as a session.
+# Only a verified argv snapshot can distinguish a server flag from the same
+# text inside a config value. Three flattened identity fields are insufficient.
+fm_codex_shared_app_server() {  # <comm> <args> [argv0] [codex-class]
+  [ "${4:-}" = shared ] || return 1
+  local executable=${3:-$1}
+  case "${executable##*/}" in [Cc][Oo][Dd][Ee][Xx]|codex.exe) return 0 ;; esac
   return 1
+}
+
+# Classify actual argv, not ps words. Unknown option arity is an unreadable
+# identity, not permission to reclaim or climb past a possible shared server.
+_fm_codex_argv_class() {  # <argv0> <arg>...
+  local server=0 managed=0 transport=stdio arg value
+  [ "$#" -gt 0 ] || return 2
+  case "${1##*/}" in [Cc][Oo][Dd][Ee][Xx]|codex.exe) ;; *) return 2 ;; esac
+  shift
+  while [ "$#" -gt 0 ]; do
+    arg=$1
+    shift
+    if [ "$server" -eq 0 ]; then
+      case "$arg" in
+        app-server) server=1; continue ;;
+        -c|--config|--enable|--disable|--remote|--remote-auth-token-env|--env|\
+        -m|--model|--local-provider|-p|--profile|-s|--sandbox|-a|--ask-for-approval|\
+        -C|--cd|--add-dir)
+          [ "$#" -gt 0 ] || return 2
+          shift; continue ;;
+        --config=*|--enable=*|--disable=*|--remote=*|--remote-auth-token-env=*|\
+        --env=*|--model=*|--local-provider=*|--profile=*|--sandbox=*|\
+        --ask-for-approval=*|--cd=*|--add-dir=*|-c?*|-m?*|-p?*|-s?*|-a?*|-C?*) continue ;;
+        --no-daemon|--strict-config|--cloud|--oss|--approve-for-me|\
+        --dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|\
+        --worktree|--search|--no-alt-screen) continue ;;
+        -*) return 2 ;;
+        *) printf 'normal\n'; return 0 ;;
+      esac
+    fi
+    case "$arg" in
+      --managed-daemon) managed=1 ;;
+      --stdio) transport=stdio ;;
+      --listen|--listen=*)
+        if [ "$arg" = --listen ]; then
+          [ "$#" -gt 0 ] || return 2
+          value=$1; shift
+        else value=${arg#--listen=}; fi
+        case "$value" in
+          stdio://) transport=stdio ;;
+          unix://*|ws://*|off) transport=shared ;;
+          *) return 2 ;;
+        esac
+        ;;
+      -c|--config|--enable|--disable|--startup-client-info|--cloud-skills-snapshot|\
+      --code-mode-host|--ws-auth|--ws-token-file|--ws-token-sha256|\
+      --ws-shared-secret-file|--ws-issuer|--ws-audience|--ws-max-clock-skew-seconds)
+        [ "$#" -gt 0 ] || return 2
+        shift ;;
+      --config=*|-c?*|--enable=*|--disable=*|--startup-client-info=*|\
+      --cloud-skills-snapshot=*|--code-mode-host=*|--ws-auth=*|--ws-token-file=*|\
+      --ws-token-sha256=*|--ws-shared-secret-file=*|--ws-issuer=*|--ws-audience=*|\
+      --ws-max-clock-skew-seconds=*) ;;
+      --startup-sign-out|--startup-oauth|--strict-config|--analytics-default-enabled) ;;
+      *) return 2 ;;
+    esac
+  done
+  if [ "$server" -eq 0 ]; then printf 'normal\n'
+  elif [ "$managed" -eq 1 ]; then printf 'shared\n'
+  else printf '%s\n' "$transport"; fi
+}
+
+# Read only the already identified Codex candidate's argv. Reuse the existing
+# procfs/kernel reader; do not introduce another process-identity provider.
+_fm_codex_proc_class() {  # <pid>; FM_PROC_* already contains the ps snapshot
+  local element='' codex_argc last joined expected0
+  local proc_file="${FM_PROC_ROOT_OVERRIDE:-/proc}/$1/cmdline"
+  local -a codex_argv=() codex_record=()
+  if [ -r "$proc_file" ]; then
+    while IFS= read -r -d '' element; do codex_argv+=("$element"); done < "$proc_file"
+    [ -z "$element" ] || return 1  # A non-NUL-terminated tail is incomplete.
+  else
+    [ "$(uname -s 2>/dev/null)" = Darwin ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    while IFS= read -r -d '' element; do codex_record+=("$element"); done < <(
+      python3 - "$(dirname -- "${BASH_SOURCE[0]}")/fm-procinfo.py" "$1" <<'PY' 2>/dev/null
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("fm_codex_procinfo", sys.argv[1])
+provider = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(provider)
+pid = int(sys.argv[2])
+if provider.ppid_of(pid, provider._self_kinfo()) is None:
+    sys.exit(1)
+argv = provider._procargs(pid)
+if not argv or not argv[0]:
+    sys.exit(1)
+sys.stdout.buffer.write(str(len(argv)).encode() + b"\0" + b"\0".join(argv) + b"\0FM_ARGV_COMPLETE\0")
+PY
+    )
+    [ -z "$element" ] || return 1
+    codex_argc=${codex_record[0]:-}
+    case "$codex_argc" in ''|*[!0-9]*|0|0?*) return 1 ;; esac
+    [ "${#codex_argc}" -le 4 ] && [ "$codex_argc" -gt 0 ] && [ "$codex_argc" -le 4096 ] || return 1
+    last=$((codex_argc + 1))
+    [ "${#codex_record[@]}" -eq "$((codex_argc + 2))" ] && [ "${codex_record[last]}" = FM_ARGV_COMPLETE ] || return 1
+    codex_argv=("${codex_record[@]:1:codex_argc}")
+  fi
+  [ "${#codex_argv[@]}" -gt 0 ] || return 1
+  expected0=${FM_PROC_ARGV0:-$FM_PROC_COMM}
+  [ "${codex_argv[0]}" = "$expected0" ] || return 1
+  local IFS=' '
+  joined="${codex_argv[*]}"
+  [ "$joined" = "$FM_PROC_ARGS" ] || return 1
+  FM_PROC_CODEX_CLASS=$(_fm_codex_argv_class "${codex_argv[@]}") || return 1
 }
 
 # The same harnesses as exact executable names. Keep in sync with
@@ -223,11 +297,11 @@ fm_ps_ppid() {  # <pid> -> parent pid
 #   6. agy's structural identity, owned by bin/fm-agy-process-lib.sh, which
 #      covers the `antigravity` and sandbox-init `exe` process names.
 FM_HARNESS_IS_CLAUDE=0
-fm_harness_process_matches() {  # <comm> <args> [argv0]
+fm_harness_process_matches() {  # <comm> <args> [argv0] [codex-class]
   local comm=$1 args=$2 real_argv0=${3:-} base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   fm_omp_daemon_worker "$args" && return 1
-  fm_codex_shared_app_server "$comm" "$args" "$real_argv0" && return 1
+  fm_codex_shared_app_server "$comm" "$args" "$real_argv0" "${4:-}" && return 1
   base=$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')
   if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
     case "$base" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
@@ -554,6 +628,9 @@ _fm_ps_exec_denied() {
 # Read the identity fields of pid $1 into FM_PROC_COMM, FM_PROC_ARGS, and
 # FM_PROC_PPID, plus FM_PROC_ARGV0: the unflattened argv[0] from procfs when it
 # is readable, otherwise empty so the matcher falls back to splitting args.
+# FM_PROC_CODEX_CLASS is fresh normal/stdio/shared evidence for Codex commands
+# mentioning app-server. Unavailable argv stops this read, preserving a live
+# owner as unreadable rather than guessing from the flattened identity fields.
 #
 # ps stays primary everywhere it runs: while it executes, its output is
 # used verbatim, so behavior is byte-identical to every session that ever
@@ -571,10 +648,24 @@ _fm_ps_exec_denied() {
 # exactly as a dead pid always has: nothing here ever fabricates a field.
 fm_proc_info() {  # <pid>
   FM_PROC_ARGV0=''
+  FM_PROC_CODEX_CLASS=''
   _fm_proc_info_fields "$1" || return 1
   if [ -r "${FM_PROC_ROOT_OVERRIDE:-/proc}/$1/cmdline" ]; then
     IFS= read -r -d '' FM_PROC_ARGV0 < "${FM_PROC_ROOT_OVERRIDE:-/proc}/$1/cmdline" || true
   fi
+  case "${FM_PROC_COMM##*/}:${FM_PROC_ARGV0##*/}" in
+    [Cc][Oo][Dd][Ee][Xx]:*|codex.exe:*|*:[Cc][Oo][Dd][Ee][Xx]|*:codex.exe)
+      case "$FM_PROC_ARGS" in
+        *app-server*)
+          if ! _fm_codex_proc_class "$1"; then
+            FM_PROC_CODEX_CLASS=unreadable
+            fm_os_proc_diag_once 'cannot verify complete Codex app-server argv; session-lock identity reads fail closed'
+            return 1
+          fi
+          ;;
+      esac
+      ;;
+  esac
   return 0
 }
 
@@ -732,8 +823,8 @@ fm_harness_ancestry_pids() {
     # belongs to whichever omp launched that shared worker, not to the session
     # that asked for this command (see fm_omp_daemon_worker).
     fm_omp_daemon_worker "$FM_PROC_ARGS" && break
-    fm_codex_shared_app_server "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" && break
-    if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
+    fm_codex_shared_app_server "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "${FM_PROC_CODEX_CLASS:-}" && break
+    if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "${FM_PROC_CODEX_CLASS:-}"; then
       if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
         fm_agy_sandbox_session_pid "$pid"
         printed=1
@@ -772,7 +863,7 @@ fm_harness_ancestry_under_omp_worker() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     fm_proc_info "$pid" || return 1
     fm_omp_daemon_worker "$FM_PROC_ARGS" && return 0
-    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" && return 1
+    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "${FM_PROC_CODEX_CLASS:-}" && return 1
     pid=$FM_PROC_PPID
     case "$pid" in '' | *[!0-9]*) return 1 ;; esac
     [ "$pid" -ge 1 ] || return 1
@@ -787,8 +878,8 @@ fm_harness_ancestry_under_codex_shared_server() {
   local pid=$$
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     fm_proc_info "$pid" || return 1
-    fm_codex_shared_app_server "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" && return 0
-    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" && return 1
+    fm_codex_shared_app_server "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "${FM_PROC_CODEX_CLASS:-}" && return 0
+    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "${FM_PROC_CODEX_CLASS:-}" && return 1
     pid=$FM_PROC_PPID
     case "$pid" in '' | *[!0-9]*) return 1 ;; esac
     [ "$pid" -ge 1 ] || return 1
@@ -869,7 +960,7 @@ fm_session_lock_pid_verdict() {
   if winpid=$(fm_win_untag_pid "$pid"); then
     comm=$(fm_win_command "$winpid") || rc=$?
     case $rc in
-      0) FM_PROC_COMM=$comm FM_PROC_ARGS=$comm FM_PROC_PPID='' FM_PROC_ARGV0=''; FM_SESSION_LOCK_PID_VERDICT=readable ;;
+      0) FM_PROC_COMM=$comm FM_PROC_ARGS=$comm FM_PROC_PPID='' FM_PROC_ARGV0='' FM_PROC_CODEX_CLASS=''; FM_SESSION_LOCK_PID_VERDICT=readable ;;
       1) FM_SESSION_LOCK_PID_VERDICT=dead ;;
     esac
     return 0
@@ -903,6 +994,10 @@ fm_session_lock_pid_verdict() {
     # prove either. The base contract treats that as "no live harness
     # owner", and the lock stays reclaimable.
     FM_SESSION_LOCK_PID_VERDICT=unknown
+  elif [ "${FM_PROC_CODEX_CLASS:-}" = unreadable ]; then
+    # ps saw this Codex process, but stronger argv evidence was unavailable.
+    # That does not make a live owner dead, even when kill -0 is also denied.
+    FM_SESSION_LOCK_PID_VERDICT=unreadable
   else
     # Nothing can see the pid: it is gone.
     FM_SESSION_LOCK_PID_VERDICT=dead
@@ -917,7 +1012,7 @@ fm_session_lock_pid_verdict() {
 fm_harness_pid_alive() {
   fm_session_lock_pid_verdict "$1"
   [ "$FM_SESSION_LOCK_PID_VERDICT" = readable ] || return 1
-  fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"
+  fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "${FM_PROC_CODEX_CLASS:-}"
 }
 
 # Liveness and identity of a session-lock pid for readers outside this file:
@@ -974,7 +1069,7 @@ fm_session_lock_pid_blocks_reclaim() {
     dead) return 1 ;;
     unreadable) return 0 ;;
     unknown) return 1 ;;
-    readable) fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" ;;
+    readable) fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "${FM_PROC_CODEX_CLASS:-}" ;;
   esac
 }
 
@@ -1020,7 +1115,7 @@ fm_session_lock_trusted_session_id() {  # [<ancestry-pids>]
     case "$pid" in
       "$claude_pid")
         fm_proc_info "$pid" || return 1
-        fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || return 1
+        fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "${FM_PROC_CODEX_CLASS:-}" || return 1
         ;;
       "$FM_WIN_PID_PREFIX$claude_pid")
         fm_harness_pid_alive "$pid" || return 1
@@ -1226,7 +1321,7 @@ fm_session_lock_inspect() {  # <state>
       FM_LOCK_INSPECT_LIVE_HARNESS=false
       ;;
     readable)
-      if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
+      if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "${FM_PROC_CODEX_CLASS:-}"; then
         # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
         FM_LOCK_INSPECT_STATE=held
         # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
