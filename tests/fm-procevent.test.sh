@@ -3243,12 +3243,17 @@ HOST_ART="$TMP_ROOT/board, '评审'.html"
 printf '<h1>session routing</h1>\n' > "$HOST_ART"
 HOST_SEEN="$TMP_ROOT/session-route-seen"
 HOST_BIN=$(fm_fakebin "$TMP_ROOT/session-route-bin")
-cat > "$HOST_BIN/lavish-axi" <<'SH'
-#!/usr/bin/env bash
+printf '%s\n' '#!/usr/bin/env bash' > "$HOST_BIN/lavish-axi"
+declare -f lavish_session >> "$HOST_BIN/lavish-axi"
+cat >> "$HOST_BIN/lavish-axi" <<'SH'
 printf '%s:%s\n' "${LAVISH_AXI_HOST-unset}" "${LAVISH_AXI_PORT-unset}" >> "$HOST_SEEN"
 [ "${1-}" = poll ] || exit 2
 if [ -n "${HOST_RETRY-}" ] && [ "$(wc -l < "$HOST_SEEN" | tr -d ' ')" = 1 ]; then
-  rm -f "$HOST_CONFIG_FILE"
+  if [ "$HOST_RETRY" = public ]; then
+    lavish_session "$2" "https://lavish.example.test/session/0123456789abcdef" || exit 1
+  else
+    rm -f "$HOST_CONFIG_FILE"
+  fi
   printf 'error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\n'
 else
   printf 'session:\n  status: ended\n  ended_by: user\n'
@@ -3301,6 +3306,17 @@ printf '%s\n%s\n' '127.0.0.1:14387' '127.0.0.1:14387' > "$HOST_HOME/expected"
 cmp -s "$HOST_HOME/expected" "$HOST_SEEN" \
   || fail "a retry switched away from the session server after config removal"
 pass "quiet retries use the board session regardless of configuration changes"
+
+lavish_session "$HOST_ART" "http://localhost:14387/session/0123456789abcdef"
+: > "$HOST_SEEN"
+PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" HOST_RETRY=public \
+  LAVISH_AXI_PORT=44387 FM_LAVISH_POLL_RETRY_DELAY=1 FM_HOME="$HOST_HOME" \
+  "$ROOT/bin/fm-procevent-lavish.sh" poll "$HOST_ART" >/dev/null \
+  || fail "poll failed after the session switched to a public link"
+printf '%s\n' 'localhost:14387' '127.0.0.1:44387' > "$HOST_HOME/expected"
+cmp -s "$HOST_HOME/expected" "$HOST_SEEN" \
+  || fail "retry did not restore the configured loopback endpoint after a direct poll"
+pass "a retry uses the original configured port when a direct session becomes public"
 
 # Route lookup is read-only and precedes reply consumption. Bad or absent
 # session evidence never falls back to an unrelated daemon or loses the reply.
