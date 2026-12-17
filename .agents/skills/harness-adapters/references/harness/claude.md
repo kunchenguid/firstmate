@@ -71,6 +71,13 @@ A Claude task worker's launch brief and Firstmate steering-inbox messages arrive
 A `--secondmate` launch omits the statement because a secondmate operates under its own supervisor contract instead of a task worker's.
 On the t3code backend, follow the [per-directory worker-channel contract](../../../../../docs/t3code-backend.md#per-directory-harness-environment).
 
+## Firstmate-repo worker context
+
+A Claude ship or scout whose worktree is firstmate's own repository would otherwise auto-load the root `AGENTS.md` supervisor contract its brief tells it not to follow, plus the operator's per-repository auto-memory index.
+Its inline `--settings` therefore excludes that worktree's root `CLAUDE.md` and `AGENTS.md` through `claudeMdExcludes` and sets `autoMemoryEnabled` false; workers in other projects, secondmates, and the primary session load their usual context.
+Firstmate-repo briefs still name `firstmate-coding-guidelines`, which the worker loads as a skill.
+`spawn_claude_self_repo_context_keys()` in `../../../../../bin/fm-spawn.sh` owns the lineage test and exact keys.
+
 ## Skill listing budget
 
 Claude Code lists every skill name but keeps descriptions only within a budget of 1% of the model's context window, and on overflow it drops descriptions from the least-invoked skills first ([skills](https://code.claude.com/docs/en/skills#skill-descriptions-are-cut-short), read 2026-10-19).
