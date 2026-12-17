@@ -295,7 +295,7 @@ peer_message_allowed() {
 PEER_CONFIG_DIR=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
 peer_scope_is_primary() {
   local dir
-  for dir in "$FM_ROOT" "$FM_HOME" "${PEER_CONFIG_DIR%/*}"; do
+  for dir in "$FM_ROOT" "$FM_HOME" "$PEER_CONFIG_DIR/.."; do
     ! fm_root_is_secondmate_home "$dir" || return 1
   done
 }

@@ -504,7 +504,7 @@ test_peer_file_with_nul_byte_allows_nothing() {
 }
 
 test_peer_split_home_secondmate_cannot_use_exception() {
-  local second="$TMP_ROOT/second" opshome="$TMP_ROOT/split-sm-home" rc
+  local second="$TMP_ROOT/second" opshome="$TMP_ROOT/split-sm-home" rc dir
   # FM_ROOT is the primary checkout while FM_HOME (or FM_CONFIG_OVERRIDE)
   # names a secondmate's operational home: the peer file there must not count.
   mkdir -p "$opshome/state" "$opshome/config"
@@ -514,6 +514,10 @@ test_peer_split_home_secondmate_cannot_use_exception() {
   [ "$rc" = 2 ] || fail "FM_HOME at a secondmate's home must not use the peer exception, got $rc"
   rc=$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")" FM_CONFIG_OVERRIDE="$opshome/config")
   [ "$rc" = 2 ] || fail "FM_CONFIG_OVERRIDE inside a secondmate's home must not use the peer exception, got $rc"
+  for dir in "$opshome/config/" "$opshome/config//" "$opshome/config/."; do
+    rc=$(claude_stdin_rc "$PRIMARY" "$(send_payload "$PEER_ADDR")" FM_CONFIG_OVERRIDE="$dir")
+    [ "$rc" = 2 ] || fail "FM_CONFIG_OVERRIDE=$dir inside a secondmate's home must not use the peer exception, got $rc"
+  done
   # The same split layout without the marker is a primary and still allows,
   # so the denials above come from the secondmate check, not the layout.
   rm -f "$opshome/.fm-secondmate-home"
