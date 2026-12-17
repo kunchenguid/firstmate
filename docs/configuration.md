@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch profile](#worker-launch-profile-configcrew-launch-profile), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
@@ -2062,7 +2062,57 @@ An unmatched entry is reported as **unverified**, not valid: Pi versions that om
 Names present in the registry produce no report; unknown or unverified names do not refuse the launch.
 Each relaunch installs a fresh worker extension with the home's current list, so the replacement performs the same check.
 
+Hiding `ToolSearch` is a special case: without it, a Claude worker loads every configured MCP server's full tool schema up front instead of deferring the search, so the launch refuses unless this same launch already confines MCP servers to an explicit, empty `--mcp-config` (true only under an active [Worker launch profile](#worker-launch-profile-configcrew-launch-profile) below).
+The measured regression is in [Trimming Claude tool schemas](#trimming-claude-tool-schemas) above; the refusal names both configuration files.
+
 [`bin/fm-exclude-tools-lib.sh`](../bin/fm-exclude-tools-lib.sh) implements parsing and pre-launch validation for this contract; [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch-flag mechanics.
+
+## Worker launch profile (config/crew-launch-profile)
+
+The optional local, gitignored `config/crew-launch-profile` starts this home's Claude ship and scout workers from a minimal, declared environment instead of the operator's whole personal one: no user, project, or local Claude settings, no ambient MCP servers, and no tool firstmate did not explicitly allow.
+Measured on Claude Code 2.1.351: an ordinary crewmate launch's first turn starts at about 108.5k tokens (81.5k with [`config/crew-exclude-tools`](#worker-tool-exclusions-configcrew-exclude-tools) also active), because it loads user settings, plugins, hooks, every skill, and every configured MCP server; a launch under this profile with a workable tool list started at 4k-15k in the same environment.
+That prefix is reread on every turn, so the saving compounds across a long-lived worker.
+With no file, every launch is unchanged.
+It applies only to Claude ship and scout launches; it does not apply to a secondmate's own agent, which neither reads nor refuses on it, matching `config/crew-exclude-tools`.
+`backend=t3code` refuses while the file is active, because T3 starts Claude itself and carries the task-worker system prompt through the worktree's `CLAUDE.local.md`, not these launch flags.
+
+### File format
+
+Create `config/crew-launch-profile` with one allowed tool name per line, in the same format as `config/crew-exclude-tools`: blank lines and `#` comment lines are allowed, surrounding whitespace on a line is trimmed, and each name may use only `A-Z`, `a-z`, `0-9`, `_`, `.`, and `-`.
+The file must list at least one tool; a present file with no entries refuses the launch rather than silently denying every tool.
+Two optional sibling files, also local and gitignored, extend the profile and are inert without it:
+
+| File | Holds | Effect |
+| --- | --- | --- |
+| `config/crew-launch-profile-plugin-dir` | One line: an absolute path to an existing directory. | Reaches the launch as `--plugin-dir '<path>'`. |
+| `config/crew-launch-profile-system-prompt` | Free text. | Its content is prepended to firstmate's mandatory task-channel statement inside the launch's single `--append-system-prompt` value; see [Task-channel statement](#task-channel-statement) below for why it is never a second occurrence of that flag. |
+
+An unreadable or nonregular file, a path inspection error, a plugin directory that is relative or does not exist, or a malformed tool entry refuses the launch before its endpoint, worktree, or task record exists, the same guarantee [Worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools) makes.
+
+### Launch flags and settings
+
+An active profile adds to a Claude ship or scout launch:
+
+- `--setting-sources ''`, so no user, project, or local Claude settings load.
+- `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, so no MCP server, personal or project-configured, is reachable; the worker starts with zero MCP tools.
+- `--allowedTools '<comma-joined names>'` from the file, replacing the operator's full tool surface with exactly this declared list.
+- `--plugin-dir '<path>'` when `config/crew-launch-profile-plugin-dir` is present.
+
+It coexists with [`config/crew-exclude-tools`](#worker-tool-exclusions-configcrew-exclude-tools): both configs' flags reach the same launch, so a name can be in the allowed list and still be hidden from it.
+
+`disableBundledSkills: true` is set in the generated Claude settings when the profile is active, removing the built-in skill schemas `--setting-sources ''` alone does not.
+
+### Task-channel statement
+
+A crewmate or scout always gets firstmate's mandatory task-channel trust statement through `--append-system-prompt` (`bin/fm-spawn.sh`'s `spawn_claude_task_channel_statement`).
+Claude Code's `--append-system-prompt` is not documented as cumulative across repeats, so `config/crew-launch-profile-system-prompt`'s content is folded into that same single flag value, ahead of the mandatory statement, rather than added as a second `--append-system-prompt` that could silently displace it.
+
+### Settings file and hooks
+
+`--setting-sources ''` also stops Claude from loading the worktree's `.claude/settings.local.json`, which is where an ordinary crewmate or scout launch writes its busy-state hooks.
+An active profile writes those hooks, plus `feedbackDrafts`, `attribution`, and `disableBundledSkills`, into the same firstmate-owned `state/<task-id>.claude-settings.json` file a secondmate uses, passed through `--settings`, which loads independently of `--setting-sources` (verified; [`docs/verification/runtime-backends.md`](verification/runtime-backends.md#claude-worker-launch-profile)).
+
+[`bin/fm-launch-profile-lib.sh`](../bin/fm-launch-profile-lib.sh) implements parsing and pre-launch validation for this contract; [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch-flag mechanics.
 
 ## Worker account pin (config/claude-account, config/pi-account)
 

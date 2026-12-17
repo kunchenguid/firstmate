@@ -100,9 +100,11 @@
 #              A replacement omp secondmate likewise passes its per-secondmate
 #              omp profile pin (bin/fm-omp-profile-lib.sh) before the old agent
 #              stops.
-#              The same pre-stop refusal applies to this home's worker tool
-#              exclusions (bin/fm-exclude-tools-lib.sh): a malformed list, or a
-#              replacement runtime that cannot hide the listed tools.
+#              The same pre-stop refusal applies to this home's worker launch
+#              profile (bin/fm-launch-profile-lib.sh) and worker tool
+#              exclusions (bin/fm-exclude-tools-lib.sh): a malformed file, or a
+#              replacement runtime that cannot honor it or hide the listed
+#              tools.
 #              Refused on t3code before anything is stopped: a T3 thread
 #              keeps its conversation, so a new turn or a provider change on
 #              it continues the same agent rather than a fresh one
@@ -220,6 +222,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
+# shellcheck source=bin/fm-launch-profile-lib.sh
+. "$SCRIPT_DIR/fm-launch-profile-lib.sh"
 # shellcheck source=bin/fm-abacusai-lib.sh
 . "$SCRIPT_DIR/fm-abacusai-lib.sh"
 
@@ -1266,11 +1270,15 @@ resolve_relaunch_profile() {
         | grep -qxF "$(fm_polytoken_hooks_file "$WT")" \
       || fm_polytoken_require_hooks_free "$WT" || return 1
   fi
+  # Likewise config/crew-launch-profile: a malformed file, or a replacement
+  # runtime that cannot honor it, refuses here, before the old agent stops.
+  # Secondmate agents are not covered.
+  fm_launch_profile_check "$TARGET_HARNESS" "$KIND" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" || return 1
   # Likewise config/crew-exclude-tools: a malformed file, or a replacement
   # runtime that cannot hide the listed tools, refuses here, before the old
   # agent stops. Secondmate agents are not covered.
   if [ "$KIND" != secondmate ]; then
-    fm_exclude_tools_check "$TARGET_HARNESS" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" >/dev/null || return 1
+    fm_exclude_tools_check "$TARGET_HARNESS" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$FM_LAUNCH_PROFILE_ACTIVE" >/dev/null || return 1
   fi
 }
 

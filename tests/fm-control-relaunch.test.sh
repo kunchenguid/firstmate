@@ -1506,6 +1506,52 @@ test_exclude_tools_refusals_happen_before_the_agent_stops() {
   pass "fm-control relaunch: exclusion-list refusals happen before the running agent stops"
 }
 
+test_claude_launch_profile_follows_the_relaunch() {
+  local dir out rc id=rl-claude-profile
+  dir=$(new_case claude-profile "$id")
+  add_ship_task "$dir" "$id" claude
+  printf claude > "$dir/fake/command"
+  printf claude > "$dir/fake/becomes"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' 'Read' 'Edit' > "$dir/home/config/crew-launch-profile"
+  out=$(run_control "$dir" "$id" relaunch --note "keep launch profile"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch with an active launch profile should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" "--setting-sources '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --allowedTools 'Read,Edit'" \
+    "the relaunched Claude worker must keep the home's launch profile"
+  rm "$dir/home/config/crew-launch-profile"
+  : > "$dir/fake/literal"
+  printf claude > "$dir/fake/command"
+  out=$(run_control "$dir" "$id" relaunch --note "profile removed"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch after the file is removed should succeed"$'\n'"$out"
+  assert_not_contains "$(cat "$dir/fake/literal")" "--setting-sources" \
+    "a relaunch without the file must launch with no launch profile"
+  pass "fm-control relaunch: a Claude replacement keeps the home's launch profile"
+}
+
+test_launch_profile_refusals_happen_before_the_agent_stops() {
+  local dir out rc id=rl-profile-refuse
+  dir=$(new_case profile-refuse "$id")
+  add_ship_task "$dir" "$id" pi
+  printf pi > "$dir/fake/command"
+  printf pi > "$dir/fake/becomes"
+  printf '#!/usr/bin/env bash\nprintf "Options: --tui-mode\\n"\n' > "$dir/fakebin/pi"
+  chmod +x "$dir/fakebin/pi"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' 'Read' > "$dir/home/config/crew-launch-profile"
+  out=$(run_control "$dir" "$id" relaunch --note "wrong runtime"); rc=$?
+  expect_code 1 "$rc" "relaunching an active launch profile onto a non-claude runtime must refuse"
+  assert_contains "$out" "config/crew-launch-profile is active" "refusal must name the config file"
+  [ "$(cat "$dir/fake/command")" = pi ] || fail "an unhonorable launch profile stopped the running agent"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
+  printf '%s\n' '# nothing yet' '' > "$dir/home/config/crew-launch-profile"
+  out=$(run_control "$dir" "$id" relaunch --harness claude --note "empty list"); rc=$?
+  expect_code 1 "$rc" "relaunching with an empty launch profile must refuse"
+  assert_contains "$out" "config/crew-launch-profile is present but lists no tools" "refusal must name the entry"
+  [ "$(cat "$dir/fake/command")" = pi ] || fail "an empty launch profile stopped the running agent"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
+  pass "fm-control relaunch: launch-profile refusals happen before the running agent stops"
+}
+
 test_explicit_model_wins_over_the_recorded_one() {
   local dir out rc
   dir=$(new_case explicit rl7)
@@ -3676,6 +3722,8 @@ test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops
+test_claude_launch_profile_follows_the_relaunch
+test_launch_profile_refusals_happen_before_the_agent_stops
 test_explicit_model_wins_over_the_recorded_one
 test_relaunch_onto_an_unverified_harness_is_refused
 test_prior_harness_turnend_registry_entry_is_cleared

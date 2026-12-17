@@ -761,6 +761,35 @@ The token-free live guard refreshes the per-version evidence and fails naming th
 bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ```
 
+## Claude worker launch profile
+
+[Worker launch profile](../configuration.md#worker-launch-profile-configcrew-launch-profile) owns the contract; this record owns the two facts the proposal behind it flagged as unverified: whether a busy/turn-ended hook delivered through `--settings` still fires once `--setting-sources ''` stops the worktree's `.claude/settings.local.json` from loading, and whether `--strict-mcp-config` with an empty `--mcp-config` actually leaves the request free of MCP tool schemas.
+
+Verified 2026-12-17 with Claude Code 2.1.351 on macOS, interactive `claude` binary run in `-p` mode, against the same capture-only local server (`ANTHROPIC_BASE_URL`) `fm-claude-tool-exclude-live.test.sh` uses, so no model is called.
+No `.claude/settings.local.json` exists anywhere under the launch's isolated `HOME`, so a hook firing can only come from the explicit `--settings` file.
+The server always answers `529`, which drives Claude Code's `StopFailure` hook (API-error turn end), not its ordinary `Stop`:
+
+```sh
+claude -p "say hi" --max-turns 1 \
+  --setting-sources "" --settings "$SETTINGS" \
+  --strict-mcp-config --mcp-config '{"mcpServers":{}}' --allowedTools Bash \
+  --dangerously-skip-permissions
+```
+
+```text
+submit
+stopfailure
+```
+
+Both `UserPromptSubmit` and `StopFailure` hooks in `$SETTINGS` fired, and the captured request's `tools` array carried only `Bash`, with no `mcp__*` entry.
+A second manual run against the real API (one real turn, outside this repo's token-free guards) confirmed the ordinary `Stop` hook also fires the same way once a turn completes normally rather than erroring.
+
+The token-free live guard refreshes this evidence and fails naming the Claude Code version if a release stops honoring these flags:
+
+```sh
+bin/fm-test-run.sh tests/fm-claude-launch-profile-live.test.sh
+```
+
 ## Secondmate busy contract
 
 Verified 2026-09-22 on this host with Claude Code 2.1.278, OpenCode 1.18.31, Pi 0.86.1, and Grok 1.0.40.
