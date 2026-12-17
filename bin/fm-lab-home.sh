@@ -12,9 +12,11 @@
 #   fm-lab-home.sh tmux-dir <dir>     create or print its private tmux socket dir
 #   fm-lab-home.sh teardown <dir>     remove its private tmux socket dir
 #
-# A lab home is the stock layout only - state/, data/, config/, projects/ - and
-# callers remove it with ordinary rm -rf when done. Drive it with plain
-# FM_HOME=<dir>; bin/fm-gate-refuse-lib.sh owns permitted supervision overrides.
+# A lab home contains the stock state/, data/, config/, and projects/ directories.
+# Callers are responsible for lab-home cleanup where their execution context permits it.
+# See the Test instructions in .no-mistakes.yaml for gate placement and cleanup.
+# Drive it with plain FM_HOME=<dir>. The bin/fm-gate-refuse-lib.sh header owns
+# permitted supervision overrides.
 # tmux-dir is the single owner of the short private socket directory: callers
 # use TMUX_TMPDIR=<printed-dir> and call teardown from their cleanup trap after
 # killing only their own server by its explicit socket,
