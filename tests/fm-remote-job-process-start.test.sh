@@ -6,8 +6,11 @@
 # matching, ensure treated a healthy worker as dead, and every remote command
 # nohup-started another supervisor. fm_remote_job_process_start now reads the
 # clock-stable /proc starttime when it exists. Pre-update workers still carry
-# bare lstart cookies; fm_remote_job_start_matches accepts that legacy form so
-# the code-identity path can replace them once instead of piling supervisors.
+# bare lstart cookies; fm_remote_job_start_matches accepts that legacy form, and
+# a lock record whose legacy cookie has since drifted verifies by its exact
+# command, so the code-identity path can replace them once instead of piling
+# supervisors. A serving loop that lost its lock stops instead of serving beside
+# the new owner.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -201,6 +204,56 @@ test_pre_update_worker_lock_verifies_then_code_identity_replaces() {
   pass "pre-update lock start verifies; code-identity replace yields one supervisor"
 }
 
+# The WSL2 upgrade case: the pre-update owner's lstart re-rendered after it was
+# recorded, so the legacy comparison alone can never verify it again. Its exact
+# command still identifies it, so ensure replaces it once and never steals the
+# lock while it keeps serving beside a second supervisor.
+test_drifted_pre_update_worker_lock_is_replaced_once() {
+  local old new i
+  has_proc || { pass "drifted pre-update worker upgrade skipped without /proc"; return; }
+  stop_fixture_worker
+  ensure_worker
+  old=$(cat "$LOCK/pid")
+  printf '%s\n' 'Mon Jan  1 00:00:00 2001' > "$LOCK/start"
+  fm_remote_job_start_matches 'Mon Jan  1 00:00:00 2001' "$old" \
+    && fail "the drifted legacy start unexpectedly matched; the case is vacuous"
+  fm_remote_job_recorded_owner_alive "$LOCK" \
+    || fail "a drifted pre-update lock start did not verify the live owner"
+  cp "$LOCK/command" "$TMP_ROOT/command.saved"
+  printf '%s\n' '/bin/bash /elsewhere/bin/fm-remote-job-worker.sh --serve' > "$LOCK/command"
+  fm_remote_job_recorded_owner_alive "$LOCK" \
+    && fail "a drifted legacy start verified a process whose command differs"
+  cp "$TMP_ROOT/command.saved" "$LOCK/command"
+  printf 'stale-pre-update-identity\n' > "$STATE_ROOT/worker.identity"
+  ensure_worker
+  new=$(cat "$LOCK/pid")
+  [ "$new" != "$old" ] || fail "code-identity path did not replace the drifted pre-update worker"
+  wait_gone "$old" || fail "the drifted pre-update worker kept serving beside its replacement"
+  [ "$(supervisor_count)" = 1 ] || fail "upgrade left $(supervisor_count) supervisors"
+  i=0
+  while [ "$i" -lt 3 ]; do
+    i=$((i + 1))
+    ensure_worker
+    [ "$(supervisor_count)" = 1 ] || fail "ensure call $i after upgrade left $(supervisor_count) supervisors"
+  done
+  [ "$(cat "$LOCK/pid")" = "$new" ] || fail "repeated ensure replaced the upgraded worker"
+  pass "a drifted pre-update lock is verified by command and replaced exactly once"
+}
+
+# A serving loop whose lock another owner took must stop rather than keep
+# claiming and reclaiming jobs beside that owner.
+test_serving_loop_that_lost_its_lock_stops() {
+  local old
+  stop_fixture_worker
+  ensure_worker
+  old=$(cat "$LOCK/pid")
+  printf '%s\n' "$$" > "$LOCK/pid"
+  wait_gone "$old" || fail "a serving loop kept running after its lock named another owner"
+  [ "$(supervisor_count)" = 0 ] || fail "the supervisor restarted a loop that lost its lock"
+  [ "$(cat "$LOCK/pid")" = "$$" ] || fail "the stopping loop rewrote the new owner's lock"
+  pass "a serving loop that lost its lock stops and leaves the new owner's lock alone"
+}
+
 # Wait for a fresh worker.ready heartbeat that the current code identity owns.
 ensure_worker() {
   fm_remote_job_ensure_worker "$FIXTURE_ROOT" "$ACCOUNT_HOME" || fail "ensure failed: ${FM_REMOTE_JOB_ERROR:-no diagnostic}"
@@ -255,5 +308,7 @@ test_c_locale_cookie_verifies_under_localized_ps
 test_dead_owner_with_stale_ready_gets_one_replacement
 test_pre_update_worker_lock_verifies_then_code_identity_replaces
 test_repeated_ensure_never_piles_supervisors
+test_drifted_pre_update_worker_lock_is_replaced_once
+test_serving_loop_that_lost_its_lock_stops
 
 echo "ALL TESTS PASSED"

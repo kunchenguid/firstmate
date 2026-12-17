@@ -33,8 +33,9 @@
 # serving process is alive and its recorded lock ownership still verifies.
 # The heartbeat recreates a missing ready file with the serving process's PID
 # and mode 0600 after verifying ownership, without waiting for the serving loop.
-# Losing lock ownership stops heartbeat refresh; losing the heartbeat process
-# while still owning the lock stops the serving loop on its next pass.
+# Losing lock ownership stops heartbeat refresh and stops the serving loop,
+# with its active lanes, on its next pass; losing the heartbeat process while
+# still owning the lock also stops the serving loop on its next pass.
 # The stale sweep, whose state preparation also re-applies the queue directories' 0700
 # modes, runs at startup and then at most every 60 seconds, never more rarely
 # than the shortest record reap age.
@@ -1241,6 +1242,12 @@ main() {
   WORKER_FAST_REMAINING=0
   WORKER_ACTIVITY=1
   while :; do
+    # A loop whose lock now names another owner must not keep claiming and
+    # reclaiming jobs beside it.
+    if ! worker_shutdown_owns_lock; then
+      worker_error "worker ownership moved to another process; stopping this serving loop"
+      worker_exit_lost_lock
+    fi
     # The independent heartbeat keeps readiness fresh through slow serving
     # passes while ownership remains verifiable.
     if ! kill -0 "$WORKER_HEARTBEAT_PID" 2>/dev/null &&

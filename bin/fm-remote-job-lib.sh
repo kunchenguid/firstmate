@@ -1004,6 +1004,8 @@ fm_remote_job_process_start() {
 # proc-starttime= prefix; compare them against both C-locale and ambient-locale
 # ps lstart so a healthy pre-update worker still verifies and the
 # code-identity path can stop and replace it once, instead of piling supervisors.
+# A lock record whose legacy lstart has drifted on a /proc host is verified by
+# fm_remote_job_recorded_owner_alive's exact command check instead.
 fm_remote_job_start_matches() { # <recorded-start> <pid>
   local recorded=$1 pid=$2 actual ps_bin value
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
@@ -1123,7 +1125,14 @@ fm_remote_job_recorded_owner_alive() { # <dir>
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   [ "$pid" -gt 1 ] || return 1
   recorded_start=$(fm_remote_job_read_single_line "$dir/start" 256 2>/dev/null) || return 1
-  fm_remote_job_start_matches "$recorded_start" "$pid" || return 1
+  if ! fm_remote_job_start_matches "$recorded_start" "$pid"; then
+    # A pre-update Linux owner recorded ps lstart, whose rendering drifts on
+    # hosts such as WSL2 and so can never be re-verified there. Where /proc
+    # proves this is such a host, the exact recorded command alone identifies
+    # it, so ensure replaces it once instead of piling supervisors beside it.
+    case "$recorded_start" in proc-starttime=*) return 1 ;; esac
+    case "$(fm_remote_job_process_start "$pid" 2>/dev/null)" in proc-starttime=*) ;; *) return 1 ;; esac
+  fi
   recorded_command=$(fm_remote_job_read_single_line "$dir/command" 8192 2>/dev/null) || return 1
   actual_command=$(fm_remote_job_process_command "$pid") || return 1
   [ "$recorded_command" = "$actual_command" ] || return 1
