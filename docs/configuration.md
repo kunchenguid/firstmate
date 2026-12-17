@@ -1055,13 +1055,16 @@ This never touches a secondmate home's own pool, a slot leased by another task, 
 The optional local, gitignored `config/park-on-review` presence flag opts this home into stopping the idle agent of a ship lane whose GitHub PR or GitLab merge request only awaits human review.
 Create an empty `config/release-on-review` file to enable automatic parking and release in this home.
 Release requires a confirmed park and an owned Treehouse lease on tmux, Herdr, or Rex.
+On tmux, release also requires the live endpoint to match its recorded launch identity.
+A parked lane with an older tmux record that lacks this identity can still resume on its existing copy.
 Before returning a worktree, Firstmate verifies that the agent has stopped, the steering inbox is empty, and the owned checkout is clean on the recorded branch at the current, review-ready forge head.
 Release closes the worker's endpoint and keeps the task record, branch, PR or merge request, and brief, so the backlog item stays open.
 The returned slot keeps its number and becomes available to another lane.
 The same events that wake a parked lane, such as new comments, requested changes, a conflict, or a new push, wake a released lane.
 Firstmate can reacquire a different slot, checks out the retained branch, verifies it against the current forge head, and includes the trigger in the replacement worker's instructions.
 If allocation is blocked by the project lock or Treehouse fails to supply a slot, crew state reports that review activity is waiting for a free copy and the watcher retries while the trigger still applies.
-If the branch moved locally or the new forge head cannot be fast-forwarded, Firstmate preserves the branch and waits for an operator to resolve the mismatch and resume the lane.
+If the branch moved locally or Firstmate cannot fetch and fast-forward to the new forge head, it preserves the branch and waits for a manual resume.
+A stalled fetch times out and follows the same manual resume path.
 Use the `release` command to release an eligible parked lane manually, including with the flag absent, and `resume` to supply a manual trigger.
 [`bin/fm-park.sh --help`](../bin/fm-park.sh) lists the command arguments.
 On merge, the watcher runs normal teardown without touching the released worktree.

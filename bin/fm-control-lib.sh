@@ -544,13 +544,8 @@ fm_control_release_closed() {  # <meta> <backend> <target>
 #     on the verified server, while an unreachable server reads `unreadable`.
 #     The proof re-reads the thread, but exit and relaunch refuse before it:
 #     V2 has no session stop and a thread cannot host a replacement.
-#   tmux CANNOT. `list-windows -a` describes only the server the CURRENT
-#     process addresses (its TMUX_TMPDIR/socket), and a task's record does not
-#     carry the endpoint's socket identity - so a different but running server
-#     would answer "not anywhere" about a window it was never able to see.
-#     There is no read available here that closes that gap, so tmux always
-#     returns `unproven`. See fm_control_release_closed for the review-resume
-#     path, which relies on a recorded close instead of a live absence check.
+#   tmux always returns `unproven` here. See docs/agent-control.md for the
+#     absence rules and fm_control_release_closed for the review-resume proof.
 fm_control_endpoint_absence_verdict() {  # <backend> <target> [meta]
   local backend=${1-} target=${2-} meta=${3-}
   fm_backend_source "$backend" \

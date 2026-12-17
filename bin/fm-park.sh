@@ -149,9 +149,9 @@
 # published as state/.review-park-report-<id>-<epoch>-<pid> (a park refusal
 # prints none), and the next tick reports it.
 # Forge reads are bounded by FM_PARK_READ_SECS (default 15). Each lifecycle
-# call an action makes (bin/fm-control.sh exit or relaunch, bin/fm-teardown.sh)
-# is bounded by FM_PARK_ACTION_SECS (default 900), a hang backstop well above
-# the bounded waits those owners keep themselves. A whole tick holds only reads
+# call (bin/fm-control.sh exit or relaunch, bin/fm-teardown.sh) and the resume
+# fetch under the project lock are bounded by FM_PARK_ACTION_SECS (default 900).
+# A whole tick holds only reads
 # and action starts and ends within FM_PARK_TICK_SECS (default 180), well under
 # the watcher's stale grace: every read is cut to what the tick has left. A tick
 # that runs out of time saves the lane it did not reach

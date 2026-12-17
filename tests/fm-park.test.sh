@@ -1620,10 +1620,21 @@ test_reacquire_times_out_a_hung_fetch() {
   gh_fixture "$w/gh.1.json" "head=$next" "review_oid=$next"
   printf 'pr=%s\nhead=%s\nparked_at=1\nslot_leased=no\nbranch=fm/lane\nendpoint_closed=1\nclosed_backend=tmux\nclosed_target=fm:fm-lane\nreleased_at=1\n' "$GH_URL" "$head" > "$w/state/lane.review-park"
   real_git=$(command -v git)
-  printf '#!/usr/bin/env bash\nif [ "$3" = fetch ]; then sleep 30; else exec "%s" "$@"; fi\n' "$real_git" > "$w/fakebin/git"
+  cat > "$w/fakebin/git" <<SH
+#!/usr/bin/env bash
+if [ "\${3:-}" = fetch ]; then
+  : > "$w/fetch.started"
+  sleep 30
+  : > "$w/fetch.finished"
+  exit 1
+fi
+exec "$real_git" "\$@"
+SH
   chmod +x "$w/fakebin/git"
   out=$(FM_PARK_ACTION_SECS=1 run_park "$w" resume lane --trigger 'new push' 2>&1) || rc=$?
   [ "$rc" != 0 ] || fail "hung fetch was accepted: $out"
+  [ -e "$w/fetch.started" ] || fail "resume did not reach the fetch: $out"
+  [ ! -e "$w/fetch.finished" ] || fail "resume waited for the stalled fetch to finish"
   case "$out" in *'cannot fast-forward to the forge head'*) ;; *) fail "fetch timeout was not reported: $out" ;; esac
   grep -q '^resume_error=' "$w/state/lane.review-park" || fail "fetch timeout did not preserve the recovery record"
   [ ! -e "$w/control.log" ] || fail "fetch timeout launched an agent"
