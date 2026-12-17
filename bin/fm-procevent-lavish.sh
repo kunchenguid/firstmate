@@ -171,6 +171,7 @@ apply_session_host() {  # <artifact>
   endpoint=$(perl -MJSON::PP -MCwd=realpath -MEncode=decode,FB_CROAK -e '
     use strict;
     use warnings;
+    use Socket qw(AF_INET AF_INET6 inet_pton IN6ADDR_LOOPBACK);
     my ($path, $artifact) = @ARGV;
     my $real = realpath($artifact) // die "cannot resolve board artifact\n";
     $real = decode("UTF-8", $real, FB_CROAK);
@@ -186,16 +187,19 @@ apply_session_host() {  # <artifact>
     } values %{$state->{sessions}};
     @sessions == 1 or die "board must have one saved Lavish session\n";
     my $url = $sessions[0]->{url} // "";
-    $url =~ m{\A(https?)://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::([0-9]+))?/session/[0-9a-f]{16}(?:\?[^\s#]*)?\z}
+    $url =~ m{\A(https?)://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(?::([0-9]+))?/session/[0-9a-f]{16}(?:\?[^\s#]*)?\z}
       or die "invalid saved Lavish session URL\n";
     my ($scheme, $host, $port) = ($1, lc $2, $3);
-    $host =~ s/^\[|\]$//g;
-    $host ne "0.0.0.0" && $host ne "::" && (!defined($port) || ($port >= 1 && $port <= 65535))
+    my $ipv6 = $host =~ s/^\[(.+)\]$/$1/;
+    my $address = inet_pton($ipv6 ? AF_INET6 : AF_INET, $host) // "";
+    my $loopback = $ipv6 ? $address eq IN6ADDR_LOOPBACK
+                         : $host eq "localhost" || substr($address, 0, 1) eq "\x7f";
+    (!$ipv6 || length $address) && $host ne "0.0.0.0" && $host ne "::" &&
+      (!defined($port) || ($port >= 1 && $port <= 65535))
       or die "invalid saved Lavish server address\n";
 
     # A reverse proxy publishes a browser origin unrelated to the local bind.
-    if ($scheme ne "http" || !defined($port) ||
-        ($host ne "127.0.0.1" && $host ne "::1" && $host ne "localhost")) {
+    if ($scheme ne "http" || !defined($port) || !$loopback) {
       $host = "127.0.0.1";
       $port = $ENV{LAVISH_AXI_PORT} // "";
       $port = 4387 if $port eq "";

@@ -3245,8 +3245,8 @@ HOST_SEEN="$TMP_ROOT/session-route-seen"
 HOST_BIN=$(fm_fakebin "$TMP_ROOT/session-route-bin")
 cat > "$HOST_BIN/lavish-axi" <<'SH'
 #!/usr/bin/env bash
-[ "${1-}" = poll ] || exit 2
 printf '%s:%s\n' "${LAVISH_AXI_HOST-unset}" "${LAVISH_AXI_PORT-unset}" >> "$HOST_SEEN"
+[ "${1-}" = poll ] || exit 2
 if [ -n "${HOST_RETRY-}" ] && [ "$(wc -l < "$HOST_SEEN" | tr -d ' ')" = 1 ]; then
   rm -f "$HOST_CONFIG_FILE"
   printf 'error: Lavish Editor poll response was interrupted\ncode: SERVER_ERROR\n'
@@ -3257,7 +3257,8 @@ SH
 chmod +x "$HOST_BIN/lavish-axi"
 # Re-reading the session makes its saved endpoint authoritative without a
 # Firstmate route record, even when the same artifact is subsequently reopened.
-for endpoint in '127.0.0.1:14387' 'localhost:24387' '[::1]:34387'; do
+for endpoint in '127.0.0.1:14387' '127.0.0.2:14387' '127.255.255.255:14387' 'localhost:24387' \
+  '[::1]:34387' '[0:0:0:0:0:0:0:1]:34387' '[::0.0.0.1]:34387'; do
   lavish_session "$HOST_ART" "http://$endpoint/session/0123456789abcdef"
   : > "$HOST_SEEN"
   PATH="$HOST_BIN:$PATH" HOST_SEEN="$HOST_SEEN" LAVISH_AXI_HOST=wrong.example \
@@ -3283,6 +3284,9 @@ while IFS="|" read -r origin port expected; do
 done <<'EOF'
 https://lavish.example.test|7777|7777
 http://board.example:24387|7777|7777
+http://127.0.0.2.example:24387|7777|7777
+http://128.0.0.1:24387|7777|7777
+http://[::2]:24387|7777|7777
 https://lavish.example.test:8443||4387
 EOF
 pass "public Lavish links route to the configured or default loopback port"

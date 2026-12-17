@@ -3541,7 +3541,7 @@ A long-polling external process is registered as a *source* through its adapter,
 **Open the Lavish artifact first**
 
 Before arming any Lavish source, open its artifact with `lavish-axi`.
-Polls and replies use the saved port for direct HTTP links to `127.0.0.1`, `localhost`, or `[::1]`.
+Polls and replies use the saved host and port for direct HTTP links with an explicit port and a host of `localhost`, an IPv4 loopback address (`127.0.0.0/8`), or IPv6 loopback (`[::1]` or an equivalent spelling).
 For public links, set `LAVISH_AXI_PORT` to the local server port (default `4387`). The listener connects to `127.0.0.1` and ignores the public host and port.
 Missing or invalid session evidence stops delivery before a staged reply is posted or consumed.
 
