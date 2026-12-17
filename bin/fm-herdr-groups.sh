@@ -470,7 +470,7 @@ rows = [
 
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", { token = "$fm_group", bold = true }, "$fm_state", "$fm_task"],
+  ["state_icon", "agent", { token = "$fm_group", bold = true }, "$fm_state", "$fm_task"],
 ]
 EOF
 }
