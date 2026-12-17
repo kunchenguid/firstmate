@@ -284,6 +284,8 @@ tests/fm-sessionstart-instruction-refresh-live-e2e.test.sh	97
 tests/fm-sessionstart-nudge.test.sh	66726
 tests/fm-shared-captain-inheritance.test.sh	10520
 tests/fm-spawn-batch.test.sh	4448
+tests/fm-spawn-browser-relay-live-e2e.test.sh	167
+tests/fm-spawn-browser-relay.test.sh	9042
 tests/fm-spawn-compact-adviser-disable-remote.test.sh	71801
 tests/fm-spawn-compact-adviser-disable.test.sh	43157
 tests/fm-spawn-dispatch-profile.test.sh	447843
