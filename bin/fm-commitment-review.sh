@@ -692,7 +692,7 @@ clear_ack() {  # <task-id>
 REVIEW_REPO=
 REVIEW_BODY=
 review_row() {
-  local id=$1 out=${2-} state held blocked priority created blocked_by body deadline='' due=9999999999 now eligible=0 fingerprint=-
+  local id=$1 out=${2-} state held blocked priority created blocked_by body deadline='' due=9999999999 eligible=0 fingerprint=-
   if [ "$#" -eq 1 ]; then out=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 2; fi
   state=$(printf '%s\n' "$out" | sed -n 's/^  state: *//p' | head -1)
   held=$(printf '%s\n' "$out" | sed -n 's/^  held: *//p' | head -1)
@@ -720,11 +720,10 @@ review_row() {
         *) due=$(fm_utc_iso_to_epoch "$deadline" 2>/dev/null || printf 9999999999) ;;
       esac
     fi
-    now=$(date +%s)
     # Fingerprint only durable native task structure. Free-text body, status
     # logs, progress notes, turn markers, heartbeats and file mtimes are not
     # evidence of progress and must never change the review key.
-    fingerprint=$(hash_sha256 "$id|$state|$held|$blocked|$blocked_by|$priority|$created|$due|$([ "$due" -le "$((now + 86400))" ] && printf urgent || true)" | cut -c1-32) || return 2
+    fingerprint=$(hash_sha256 "$id|$state|$held|$blocked|$blocked_by|$priority|$created|$due" | cut -c1-32) || return 2
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$eligible" "$priority" "$fingerprint" "$created" "$due" "$blocked_by" "$state" "$held" "$blocked"
 }
@@ -1086,7 +1085,7 @@ scan() {
   [ "$native_read_failure" -eq 0 ] || return 2
 }
 ready() {
-  local ids id row eligible priority fingerprint created due blocked_by blocker blockers='' rank count candidate pending='' fields state uncertain=''
+  local ids id row eligible priority fingerprint created due blocked_by blocker blockers='' rank count candidate pending='' fields state uncertain='' deadline_display
   fm_backlog_backend_manual "$CONFIG" && return 0
   ids=$(enrolled_ids) || return $?
   while IFS= read -r id; do
@@ -1113,7 +1112,9 @@ ready() {
     printf 'COMMITMENT NEXT WORK (current native task evidence; choose from this order, not wake FIFO; inspect current activity before action):\n'
     while IFS=$'\t' read -r rank due count created id priority; do
       if fields=$(task_fields "$id"); then
-        printf 'task=%s priority=%s created=%s deadline=%s\n%s\n' "$id" "$priority" "$created" "$([ "$due" = 9999999999 ] && printf none || printf '%s' "$due")" "$fields"
+        deadline_display=none
+        [ "$due" = 9999999999 ] || deadline_display=$(epoch_iso "$due")
+        printf 'task=%s priority=%s created=%s deadline=%s\n%s\n' "$id" "$priority" "$created" "$deadline_display" "$fields"
       else
         case $? in
           3) printf 'task=%s needs native Owner, Finish line, Next action clarification before continuation\n' "$id" ;;
@@ -1160,12 +1161,6 @@ owner_session() {
 }
 owner_marker_path() {
   local lock_pid marker candidate selected=''
-  if [ -n "${FM_COMMITMENT_OWNER_MARKER:-}" ]; then
-    case "$FM_COMMITMENT_OWNER_MARKER" in
-      .pi-watch-extension-loaded|.omp-watch-extension-loaded) printf '%s\n' "$STATE/$FM_COMMITMENT_OWNER_MARKER"; return 0 ;;
-    esac
-    return 1
-  fi
   [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] || return 1
   lock_pid=$(sed -n '1p' "$STATE/.lock" 2>/dev/null) || return 1
   fm_session_pid_valid "$lock_pid" || return 1

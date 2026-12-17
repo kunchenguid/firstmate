@@ -323,6 +323,23 @@ expect_decision holdme 'tier=none evidence=baseline previous=300 next=300 fired=
 set_time $((t + 200)); scan
 [ ! -e "$reminder_dir/holdme.state" ] || fail 'a completed commitment kept its cycle state'
 
+# A deadline crossing the 24-hour boundary is a wall-clock change, not native
+# evidence: the review key, cadence, and pending reminder must not change.
+use_home deadline
+deadline_at=$(( (base + 1000000) / 86400 * 86400 ))
+add_task deadline-task "$(printf 'Owner: Numa\nFinish line: Deliver with evidence\nNext action: Continue authorized work\nDeadline: %s' "$(date_epoch "$deadline_at")")"
+d=$((deadline_at - 86400 - 100))
+set_time "$d"; scan
+deadline_key=$(awk -F '\t' '$3 == "check" && $5 ~ /task=deadline-task / { print $4 }' "$FM_HOME/state/.wake-queue")
+[ -n "$deadline_key" ] || fail 'deadline baseline did not queue a review'
+grep -Fxq 'cycle_interval=300' "$reminder_dir/deadline-task.state" || fail 'deadline baseline did not start at 300 seconds'
+rm -f "$marker"
+set_time $((d + 101)); scan
+[ "$(awk -F '\t' '$3 == "check" && $5 ~ /task=deadline-task / { print $4 }' "$FM_HOME/state/.wake-queue")" = "$deadline_key" ] \
+  || fail 'crossing the 24-hour deadline boundary changed the review key'
+grep -Fxq 'cycle_interval=300' "$reminder_dir/deadline-task.state" || fail 'crossing the 24-hour deadline boundary tripled the cycle'
+! grep -q '^actionable: ' "$fixture/scan" || fail 'crossing the 24-hour deadline boundary re-fired the reminder'
+
 # Weekly audit: anomalies are reported and filed, the summary is durable, the
 # enrollment ledger is untouched, and a clean home is silent.
 aud=$((base + 680000))

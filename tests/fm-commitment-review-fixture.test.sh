@@ -20,8 +20,10 @@ backlog="$home/data/backlog.md"
 for id in settled unreadable urgent; do
   priority=4
   [ "$id" != urgent ] || priority=0
+  body=$(printf 'Owner: Numa\nFinish line: Complete %s\nNext action: Work on %s' "$id" "$id")
+  [ "$id" != urgent ] || body="$body"$'\nDeadline: 2030-01-01'
   TASKS_AXI_BACKEND=markdown tasks-axi add "$id" "Native $id work" --priority "$priority" \
-    --body "$(printf 'Owner: Numa\nFinish line: Complete %s\nNext action: Work on %s' "$id" "$id")" \
+    --body "$body" \
     --file "$backlog" >/dev/null || fail "native add $id"
 done
 digest=$(printf '%s' "$home|$home/state" | sha256_text)
@@ -67,6 +69,7 @@ PATH="$fixture/fakebin:$PATH" FM_TEST_REAL_AXI="$real_axi" bash bin/fm-commitmen
 [ "$scan_status" -eq 2 ] || fail 'scan with a timed-out native read did not report failure'
 PATH="$fixture/fakebin:$PATH" FM_TEST_REAL_AXI="$real_axi" bash bin/fm-commitment-review.sh ready > "$fixture/selected" || fail 'ready with unknown rows'
 grep -F 'task=urgent priority=0 ' "$fixture/selected" >/dev/null || fail 'ready dropped urgent work'
+grep -F 'deadline=2030-01-01T00:00:00Z' "$fixture/selected" >/dev/null || fail 'ready did not render the deadline as readable UTC time'
 grep -F 'task=unreadable native evidence unavailable' "$fixture/selected" >/dev/null || fail 'ready hid an unreadable enrollment'
 grep -F 'task=vanished native evidence unavailable' "$fixture/selected" >/dev/null || fail 'ready hid a vanished enrollment'
 PATH="$fixture/fakebin:$PATH" FM_TEST_REAL_AXI="$real_axi" bash bin/fm-wake-drain.sh > "$fixture/drained" 2> "$fixture/drain-errors" || fail 'drain'
