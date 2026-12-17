@@ -2174,6 +2174,13 @@ fm_treehouse_slot_owner_claim() {  # <worktree> <task-id> <home>
   mv -f "$tmp" "$marker" 2>/dev/null || { rm -f "$tmp"; return 1; }
 }
 
+fm_treehouse_review_lease_holder() {  # <id> [home]
+  local home hash
+  home=$(CDPATH='' cd -- "${2:-$FM_HOME}" && pwd -P) || return 1
+  hash=$(printf '%s' "$home" | git hash-object --stdin) || return 1
+  printf 'review-%s-%s\n' "$hash" "$1"
+}
+
 # Read the claim on a pool slot and compare it with a task id.
 # Sets FM_TREEHOUSE_SLOT_OWNER to one of:
 #   mine   - the claim names this task

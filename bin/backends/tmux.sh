@@ -104,6 +104,7 @@ fm_backend_tmux_container_ensure() {
 # duplicate-check-then-new-window sequence, including the exact error text
 # (session:window, matching how fm-spawn.sh composed its own $T). Prints the
 # created window's stable window id on stdout for the caller to target.
+# Returns 2 when the caller can safely retry a failed creation attempt.
 #
 # Robustness (fm-spawn tmux window handling under a non-default captain config):
 #   - Capture a STABLE window id with -P -F '#{window_id}', and let tmux append
@@ -115,12 +116,27 @@ fm_backend_tmux_container_ensure() {
 # The returned window id lets callers target the window even if its name is ever
 # lost, so worktree discovery cannot fall back to the active client's window.
 fm_backend_tmux_create_task() {  # <session> <window-name> <proj-abs> -> prints window id
-  local ses=$1 wname=$2 proj_abs=$3 wid
+  local ses=$1 wname=$2 proj_abs=$3 wid diagnostics rc=0
   if tmux list-windows -t "$ses" -F '#{window_name}' | grep -qx "$wname"; then
     echo "error: window $ses:$wname already exists" >&2
     return 1
   fi
-  wid=$(tmux new-window -dP -F '#{window_id}' -t "$ses:" -n "$wname" -c "$proj_abs") || return 1
+  diagnostics=$(mktemp "${TMPDIR:-/tmp}/fm-tmux-create.XXXXXX") || return 2
+  wid=$(LC_ALL=C tmux new-window -dP -F '#{window_id}' -t "$ses:" -n "$wname" -c "$proj_abs" 2>"$diagnostics") || rc=$?
+  cat "$diagnostics" >&2
+  if [ "$rc" = 1 ] && [ -z "$wid" ]; then
+    # These replies precede dispatch or creation. A disconnect after submission
+    # can lose the reply even when the window was created.
+    case "$(cat "$diagnostics")" in
+      "can't find session: $ses"|"can't find session: $ses:"|"no server running on "*|\
+      "error connecting to "*" (No such file or directory)"|"error connecting to "*" (Connection refused)") rc=2 ;;
+      *) rc=1 ;;
+    esac
+  elif [ "$rc" != 0 ]; then
+    rc=1
+  fi
+  rm -f "$diagnostics"
+  [ "$rc" = 0 ] || return "$rc"
   tmux set-window-option -t "$wid" automatic-rename off 2>/dev/null || true
   tmux set-window-option -t "$wid" allow-rename off 2>/dev/null || true
   printf '%s\n' "$wid"

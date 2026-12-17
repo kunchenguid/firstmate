@@ -1556,21 +1556,40 @@ test_release_opt_in_drives_park_and_release() {
 }
 
 test_interrupted_tmux_release_settles_by_server_identity() {
-  local variant=$1 w wt head birth out socket=/tmp/fake
+  local variant=$1 w wt head birth out socket=/tmp/fake server=$$
   w=$(make_world "release-interrupted-$variant" "$GH_URL"); gh_fixture "$w/gh.1.json"
   case "$variant" in
-    original) echo '@1' > "$w/tmux.window"; : > "$w/agent.stopped" ;;
+    merged|original) echo '@1' > "$w/tmux.window"; : > "$w/agent.stopped" ;;
     replacement) echo '@9' > "$w/tmux.window"; : > "$w/agent.stopped" ;;
     wrong-server) socket=/tmp/other ;;
+    stopped-server)
+      sleep 30 & server=$!
+      echo '@1' > "$w/tmux.window"; : > "$w/agent.stopped" ;;
   esac
   wt="$w/root/.treehouse/repo-1/3/repo"; head=$(cat "$w/head")
-  birth=$(FM_HOME="$w" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_start_time "$2"' _ "$ROOT" "$$") || fail "cannot read test process birth"
-  printf 'pr=%s\nhead=%s\nparked_at=1\nslot_leased=yes\nbranch=fm/lane\nreleasing=1\nrelease_wt=%s\nrelease_project=%s\nclosed_backend=tmux\nclosed_target=fm:fm-lane\ntmux_socket=%s\ntmux_server=%s\ntmux_window=@1\ntmux_birth=%s\n' "$GH_URL" "$head" "$wt" "$w/project" "$socket" "$$" "$birth" > "$w/state/lane.review-park"
+  birth=$(FM_HOME="$w" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_start_time "$2"' _ "$ROOT" "$server") || fail "cannot read test process birth"
+  if [ "$variant" = stopped-server ]; then
+    printf 'tmux_endpoint=%s|%s|@1|%s\n' "$socket" "$server" "$birth" >> "$w/state/lane.meta"
+  fi
+  printf 'pr=%s\nhead=%s\nparked_at=1\nslot_leased=yes\nbranch=fm/lane\nreleasing=1\nrelease_wt=%s\nrelease_project=%s\nclosed_backend=tmux\nclosed_target=fm:fm-lane\ntmux_socket=%s\ntmux_server=%s\ntmux_window=@1\ntmux_birth=%s\n' "$GH_URL" "$head" "$wt" "$w/project" "$socket" "$server" "$birth" > "$w/state/lane.review-park"
   printf 'task=lane\nhome=%s\n' "$w" > "$(dirname "$wt")/.fm-slot-owner"
   printf '[{"path":"%s","status":"leased","lease_holder":"lane"}]\n' "$wt" > "$w/treehouse.status.json"
+  if [ "$variant" = stopped-server ]; then
+    if out=$(run_park "$w" release lane 2>&1); then fail "release trusted a replacement while the recorded server was still alive: $out"; fi
+    [ ! -e "$w/treehouse.log" ] || fail "release touched the slot while the recorded server was still alive"
+    kill "$server" || fail "cannot stop recorded test process"
+    wait "$server" 2>/dev/null || true
+  fi
   if [ "$variant" = wrong-server ]; then
     if out=$(run_park "$w" release lane 2>&1); then fail "release trusted absence on another server: $out"; fi
     [ ! -e "$w/treehouse.log" ] || fail "interrupted release returned a slot without proving closure"
+    return 0
+  fi
+  if [ "$variant" = merged ]; then
+    gh_fixture "$w/gh.1.json" state=MERGED
+    out=$(run_park "$w" land lane 2>&1) || fail "merged interrupted release: $out"
+    [ "$(cat "$w/teardown.log")" = lane ] || fail "merged rollback did not reach normal teardown"
+    [ -e "$w/agent.stopped" ] && [ ! -e "$w/treehouse.log" ] || fail "release closed or returned the copy before ordinary teardown"
     return 0
   fi
   out=$(run_park "$w" release lane 2>&1) || fail "interrupted release: $out"
@@ -1578,7 +1597,7 @@ test_interrupted_tmux_release_settles_by_server_identity() {
   ! grep -q '^releasing=' "$w/state/lane.review-park" || fail "interrupted release journal was retained"
   case "$variant" in
     original) [ ! -e "$w/agent.stopped" ] || fail "interrupted release left the original idle window open" ;;
-    replacement) [ -e "$w/agent.stopped" ] || fail "interrupted release closed the replacement window" ;;
+    replacement|stopped-server) [ -e "$w/agent.stopped" ] || fail "interrupted release closed the replacement window" ;;
   esac
 }
 
@@ -1588,6 +1607,16 @@ test_interrupted_tmux_release_recovery() {
   test_interrupted_tmux_release_settles_by_server_identity replacement
   test_interrupted_tmux_release_settles_by_server_identity wrong-server
   pass "interrupted tmux release settles its recorded window and preserves a same-named replacement"
+}
+
+test_interrupted_release_recovers_after_server_exit() {
+  test_interrupted_tmux_release_settles_by_server_identity stopped-server
+  pass "interrupted release returns the slot after the recorded server process exits"
+}
+
+test_merged_interrupted_release_continues_teardown() {
+  test_interrupted_tmux_release_settles_by_server_identity merged
+  pass "merged interrupted release rolls back and reaches ordinary teardown"
 }
 
 test_reacquire_refuses_a_moved_branch() {
@@ -1719,6 +1748,8 @@ fm_test_run \
   test_reacquire_fast_forwards_a_new_forge_head \
   test_reacquire_recovers_an_interrupted_fast_forward \
   test_interrupted_tmux_release_recovery \
+  test_interrupted_release_recovers_after_server_exit \
+  test_merged_interrupted_release_continues_teardown \
   test_reacquire_refuses_a_moved_branch \
   test_custom_pool_paths_have_distinct_owner_claims \
   test_release_refuses_unsafe_copies \

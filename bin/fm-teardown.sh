@@ -597,7 +597,8 @@ if [ -f "$META" ] && [ ! -L "$META" ]; then
   TEARDOWN_LOCK_PROJECT=$(fm_meta_get "$META" project)
   if [ "$TEARDOWN_LOCK_KIND" != secondmate ] \
      && [ "$TEARDOWN_LOCK_BACKEND" != orca ] \
-     && fm_treehouse_pool_slot "$TEARDOWN_LOCK_PROJECT" "$TEARDOWN_LOCK_WT"; then
+     && { [ -n "$(fm_meta_get "$STATE/$ID.review-park" released_at)" ] ||
+          fm_treehouse_pool_slot "$TEARDOWN_LOCK_PROJECT" "$TEARDOWN_LOCK_WT"; }; then
     TREEHOUSE_SLOT_LOCK_REQUIRED=1
     TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$TEARDOWN_LOCK_PROJECT") || {
       echo "REFUSED: cannot resolve the shared Treehouse project lock for ${TEARDOWN_LOCK_PROJECT:-<missing>}; nothing was changed" >&2
@@ -1325,7 +1326,8 @@ KIND=$TEARDOWN_META_KIND
 TEARDOWN_POOL_SLOT_LOST=0
 EXPECTED_TREEHOUSE_PROJECT_LOCK=
 if [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] \
-   && fm_treehouse_pool_slot "$PROJ" "$WT"; then
+   && { [ -n "$(fm_meta_get "$STATE/$ID.review-park" released_at)" ] ||
+        fm_treehouse_pool_slot "$PROJ" "$WT"; }; then
   EXPECTED_TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$PROJ") || {
     echo "REFUSED: cannot resolve the shared Treehouse project lock for ${PROJ:-<missing>}; nothing was changed" >&2
     exit 1
@@ -1953,6 +1955,45 @@ worktree_registered_for_project() {
 $listed
 EOF
   return 1
+}
+
+# A relaunch may have acquired a lease before it could publish the new copy in
+# the task record. Settle it under the caller's Treehouse project lock.
+return_interrupted_lease() {  # <meta> <task-id> <owning-home>
+  local meta=$1 id=$2 home=$3 record project old pool root slots wt dirty tip unpushed holder
+  local -a root_arg=()
+  record="${meta%.meta}.review-park"
+  [ -n "$(fm_meta_get "$record" released_at)" ] || return 0
+  project=$(fm_meta_get "$meta" project); old=$(fm_meta_get "$meta" worktree)
+  pool=$(dirname "$(dirname "$old")")
+  if [ -f "$pool/treehouse-state.json" ] && [ "$(basename "$(dirname "$pool")")" = .treehouse ]; then
+    root=$(dirname "$(dirname "$pool")"); root_arg=(--root "$root")
+  fi
+  holder=$(fm_treehouse_review_lease_holder "$id" "$home") || return 1
+  slots=$(cd "$project" && treehouse status --json ${root_arg[@]+"${root_arg[@]}"}) || return 1
+  wt=$(printf '%s\n' "$slots" | jq -er --arg id "$holder" \
+    'select(type == "array") | [.[] | select(.status == "leased" and .lease_holder == $id) | .path] | if length == 1 then .[0] elif length == 0 then "" else error("multiple leases") end') || return 1
+  if [ -n "$wt" ]; then
+    fm_treehouse_pool_slot "$project" "$wt" probe-custom || return 1
+    fm_treehouse_slot_owner_state "$wt" "$id"
+    if [ "$wt" = "$old" ] && [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ]; then
+      return 0
+    fi
+    [ "$(fm_meta_get "$record" endpoint_closed)" = 1 ] || return 1
+    [ "$(fm_meta_get "$record" pr)" = "$(fm_meta_get "$meta" pr)" ] || return 1
+    case "$FM_TREEHOUSE_SLOT_OWNER" in absent|mine) ;; *) return 1 ;; esac
+    dirty=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null) || return 1
+    [ -z "$dirty" ] || return 1
+    tip=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
+    # Resume journals the verified forge head before advancing the branch.
+    if [ "$tip" != "$(fm_meta_get "$record" head)" ] &&
+       [ "$tip" != "$(fm_meta_get "$record" advance_to)" ]; then
+      unpushed=$(git -C "$wt" log --format=%H "$tip" --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null) || return 1
+      [ -z "$unpushed" ] || return 1
+    fi
+    (cd "$project" && treehouse return --force --if-lease-holder "$holder" "$wt" ${root_arg[@]+"${root_arg[@]}"}) || return 1
+    fm_treehouse_slot_owner_release "$wt" "$id"
+  fi
 }
 
 # Mirror Git's branch-in-use check before the expected-tip ref deletion.
@@ -3383,7 +3424,8 @@ preflight_descendant_treehouse_slots() {
     if [ "$kind" = secondmate ] || [ "$backend" = orca ]; then
       continue
     fi
-    if ! fm_treehouse_pool_slot "$project" "$worktree"; then
+    if [ -z "$(fm_meta_get "$state/$task_id.review-park" released_at)" ] &&
+       ! fm_treehouse_pool_slot "$project" "$worktree"; then
       continue
     fi
     lock_path=$(fm_treehouse_project_lock_path "$project") || {
@@ -3695,6 +3737,12 @@ cleanup_firstmate_home_children() {
           || { endpoint_close_refusal "child $child_id" "$child_backend" "$child_t" 0; return 1; }
       fi
     fi
+    if [ "$child_kind" = ship ] && [ "$child_backend" != orca ]; then
+      return_interrupted_lease "$child_meta" "$child_id" "$home" || {
+        echo "REFUSED: interrupted review lease for child $child_id could not be settled" >&2
+        return 1
+      }
+    fi
     teardown_export_records "$sub_state" "$child_id" || return 1
     if [ "$child_kind" = secondmate ]; then
       child_home=$(meta_value "$child_meta" home)
@@ -3841,6 +3889,13 @@ if [ "$TEARDOWN_RELEASED" = 1 ]; then
 else
   require_exclusive_task_worktree_slot || exit 1
   require_owned_task_worktree_slot || exit 1
+fi
+
+if [ "$KIND" = ship ] && [ "$BACKEND" != orca ]; then
+  return_interrupted_lease "$META" "$ID" "$FM_HOME" || {
+    echo "REFUSED: interrupted review lease for $ID could not be settled" >&2
+    exit 1
+  }
 fi
 
 validate_pr_poll_cleanup "$STATE" "$ID" || exit 1

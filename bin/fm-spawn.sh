@@ -5204,7 +5204,14 @@ if [ "$RELAUNCH" -eq 1 ]; then
     # creation must never let a later attempt treat that endpoint as absent.
     printf 'relaunch_started=1\n' >> "$STATE/$ID.review-park" || exit 1
     SES=${RELAUNCH_TARGET%%:*}
-    WID=$(fm_backend_tmux_create_task "$SES" "$W" "$WT") || exit 1
+    tmux_create_rc=0
+    WID=$(fm_backend_tmux_create_task "$SES" "$W" "$WT") || tmux_create_rc=$?
+    if [ "$tmux_create_rc" != 0 ]; then
+      if [ "$tmux_create_rc" = 2 ]; then
+        printf 'relaunch_started=\n' >> "$STATE/$ID.review-park" || exit 1
+      fi
+      exit 1
+    fi
     T="$SES:$W"
     WT_TARGET=$WID
   elif [ "$BACKEND" = rex ]; then

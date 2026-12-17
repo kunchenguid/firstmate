@@ -111,7 +111,8 @@ make_case() {
   # run; the ALLOW cases need them so the script can complete cleanly.
   cat > "$fakebin/treehouse" <<'SH'
 #!/usr/bin/env bash
-# `treehouse return --force <wt>`: succeed silently.
+# Unconfigured fixtures have no outstanding leases.
+if [ "${1:-} ${2:-}" = "status --json" ]; then printf '[]\n'; fi
 exit 0
 SH
   cat > "$fakebin/tmux" <<'SH'
@@ -6809,6 +6810,35 @@ SH
   pass "released teardown requires proof that work was pushed or landed and preserves a reassigned copy"
 }
 
+test_released_teardown_returns_an_unpublished_replacement() {
+  local case_dir head replacement holder pr=https://github.com/example/repo/pull/7 FM_HOME
+  case_dir=$(make_case released-replacement)
+  export FM_HOME="$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  git -C "$case_dir/wt" checkout --detach -q
+  replacement="$case_dir/next"
+  git -C "$case_dir/project" worktree add -q --detach "$replacement" main
+  printf 'branch=fm/task-x1\npr=%s\n' "$pr" >> "$case_dir/state/task-x1.meta"
+  printf 'branch=fm/task-x1\npr=%s\nhead=%s\nendpoint_closed=1\nreleased_at=1\n' "$pr" "$head" > "$case_dir/state/task-x1.review-park"
+  holder="review-$(printf '%s' "$(cd "$case_dir" && pwd -P)" | git hash-object --stdin)-task-x1"
+  printf '[{"path":"%s","status":"leased","lease_holder":"%s"}]\n' "$replacement" "$holder" > "$case_dir/pool.json"
+  cat > "$case_dir/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  'status --json') cat "$case_dir/pool.json" ;;
+  'return --force --if-lease-holder $holder $replacement')
+    [ -f "$case_dir/state/task-x1.meta" ] && git show-ref --verify --quiet refs/heads/fm/task-x1 || exit 1
+    printf '[]\n' > "$case_dir/pool.json" ;;
+  *) exit 1 ;;
+esac
+SH
+  run_teardown "$case_dir" > "$case_dir/out" 2>&1 || fail "interrupted lease: $(cat "$case_dir/out")"
+  jq -e 'length == 0' "$case_dir/pool.json" >/dev/null || fail "interrupted lease survived teardown"
+  assert_absent "$case_dir/state/task-x1.meta" "released task record survived teardown"
+  pass "direct teardown returns a replacement lease before retiring its task or branch"
+}
+
 test_released_lane_does_not_block_the_slot_claimants_teardown() {
   local case_dir rc FM_HOME
   case_dir=$(make_case released-slot-reuse)
@@ -6848,6 +6878,7 @@ test_stale_release_record_keeps_owned_copy_safety_gate() {
   pass "a stale release record never bypasses the owned copy's dirty-work gate"
 }
 
+test_released_teardown_returns_an_unpublished_replacement
 test_stale_release_record_keeps_owned_copy_safety_gate
 test_released_lane_does_not_block_the_slot_claimants_teardown
 test_released_branch_safety_and_reassigned_copy
