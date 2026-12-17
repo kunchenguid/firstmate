@@ -115,9 +115,10 @@ The watcher only reports the exit and leaves the task and worktree in place for 
 The [optional park recheck](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound) governs ordinary stale sightings for intentionally stopped workers.
 
 The wedge and direct checks share a report marker for each eligible endpoint, keyed to the recorded launch (`spawn_gen`).
-For older records on these backends, the wedge check uses the busy generation when available and otherwise prefers the pane hash.
+For other tasks, the wedge check keys the marker to the busy generation when available and the pane hash otherwise.
 The watcher writes the marker after appending the wake, so a failed append can be retried.
-While that marker stands, another `dead` or `missing` verdict with the same key is absorbed, including a later disappearance of the pane with that key.
+For eligible endpoints, the watcher absorbs both `dead` and `missing` verdicts with the same key while the marker stands, including a later disappearance of the pane.
+For other tasks, the watcher absorbs only a repeat of the same verdict and clears the marker after an inconclusive read.
 A replacement launch gets its own key.
 The watcher clears the marker when the wedge check reports `alive`.
 See [T3 Code liveness behavior](t3code-backend.md#restart-and-liveness-behavior) for its existing stale patrol.

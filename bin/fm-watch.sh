@@ -2041,16 +2041,14 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
 # whether there is still an endpoint to inspect.
 # Returns 0 when it has handled the window, 1 to escalate on the unchanged path.
 wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-hash> <task>
-  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state backend id key
+  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state backend direct_gen id key shared_marker=0
   backend=$(window_backend "$win")
-  if [ "$backend" != t3code ]; then
-    id=$(wedge_report_incarnation "$task" "$hash")
-  fi
   agent_state=$(fm_backend_agent_state "$backend" "$win" 2>/dev/null) || agent_state=unreadable
+  direct_gen=$(direct_report_generation "$win" "$task" "$backend") || direct_gen=
   case "$agent_state" in
     dead|missing) ;;
     *)
-      if [ "$agent_state" = alive ] || [ "$backend" = t3code ]; then
+      if [ "$agent_state" = alive ] || [ -z "$direct_gen" ]; then
         rm -f "$STATE/.dead-reported-$(window_key "$win")"
       fi
       return 1
@@ -2075,18 +2073,21 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
     wake "$STALE_PARK_REASON"
     return 0
   fi
-  if [ "$backend" = t3code ]; then
+  if [ -n "$direct_gen" ]; then
+    id=$direct_gen
+    shared_marker=1
+  else
     id=$(fm_busy_current_gen "$STATE" "$task") || id=$hash
   fi
-  dead_endpoint_report "$win" "$agent_state" "idle ${age}s" "$id" "$label (idle ${age}s)" '' "$backend"
+  dead_endpoint_report "$win" "$agent_state" "idle ${age}s" "$id" "$label (idle ${age}s)" '' "$backend" "$shared_marker"
 }
 
 # The report-once half of wedge_dead_record, shared with the direct-report
 # liveness probe.
 # <agent-state> must already be the recovery-grade `dead` or `missing`.
 # Returns 0 when it absorbs a repeat (the first wake exits instead).
-dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> <direct-task-or-empty> <backend>
-  local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=$6 backend=$7 key marker detail reported reason rc=0
+dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> <direct-task-or-empty> <backend> <shared-marker>
+  local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=$6 backend=$7 shared_marker=$8 key marker detail reported reason rc=0
   key=$(window_key "$win")
   marker="$STATE/.dead-reported-$key"
   case "$agent_state" in
@@ -2096,7 +2097,7 @@ dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <tri
   reported=$(cat "$marker" 2>/dev/null || true)
   case "$reported" in
     "dead $id"|"missing $id")
-      if [ "$backend" != t3code ] || [ "$reported" = "$agent_state $id" ]; then
+      if [ "$shared_marker" = 1 ] || [ "$reported" = "$agent_state $id" ]; then
         triage_log "absorbed $label (agent $agent_state, already reported once): $win"
         return 0
       fi
@@ -2287,18 +2288,6 @@ direct_report_generation() {  # <window> <task> <backend>
   printf '%s' "$gen"
 }
 
-# New task records name their launch. Older records keep the busy generation
-# when available and the caller's existing fallback otherwise.
-wedge_report_incarnation() {  # <task> <fallback>
-  local task=$1 fallback=$2 gen
-  gen=$(fm_meta_get "$STATE/$task.meta" spawn_gen)
-  if [ -z "$gen" ]; then
-    gen=$(fm_busy_current_gen "$STATE" "$task") || gen=$fallback
-  fi
-  [ -n "$gen" ] || gen="meta@$(stat_mtime "$STATE/$task.meta")"
-  printf '%s' "$gen"
-}
-
 # Recheck the record after waiting on the queue lock to publish a direct report.
 direct_report_current() {  # <window> <task> <backend> <incarnation>
   local gen
@@ -2337,7 +2326,7 @@ direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-mark
   watcher_waited direct_report_agent_state "$backend" "$win" "$task" || return 1
   agent_state=$WATCHER_CAPTURE
   case "$agent_state" in
-    dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" "$backend" ;;
+    dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" "$backend" 1 ;;
     *) return 1 ;;
   esac
 }

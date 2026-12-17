@@ -4262,6 +4262,71 @@ SH
   pass "hc keeps its ordinary capture without a direct exit probe"
 }
 
+test_hc_ordinary_wedge_preserves_exit_records() {
+  local dir state key hash marker home verdict
+  local window=fixture:t1
+  local -a fixture_env
+  command -v jq >/dev/null || { pass "hc ordinary wedge # SKIP jq not found"; return 0; }
+  dir=$(liveness_fixture hc-wedge agy 300)
+  state="$dir/state"
+  key=$(watch_window_key "$window")
+  hash=$(hash_text 'idle prompt')
+  marker="$state/.dead-reported-$key"
+  home=$(FM_HOME="$dir" FM_ROOT="${FM_ROOT_OVERRIDE:-$ROOT}" bash -c \
+    '. "$1"; fm_backend_hometag' _ "$ROOT/bin/fm-backend-hometag-lib.sh") || fail "could not resolve the hc fixture home label"
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=hc "worktree=$dir/wt" "spawn_gen=$hash"
+  printf '{}\n' > "$state/home-summary.json"
+  cat > "$dir/fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'get --json t1')
+    if [ "$FM_TEST_HC_VERDICT" = missing ] && [ -f "$FM_TEST_HC_CAPTURED" ]; then exit 3; fi
+    foreground=zsh
+    [ "$FM_TEST_HC_VERDICT" != unreadable ] || foreground=
+    printf '{"state":"live","labels":{"firstmate.home":"%s","firstmate.task":"fm-lane"},"foreground":{"name":"%s"}}\n' \
+      "$FM_TEST_HC_HOME" "$foreground"
+    ;;
+  'read --lines 40 t1')
+    : > "$FM_TEST_HC_CAPTURED"
+    printf 'idle prompt\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/hc"
+  fixture_env=(FM_HOME="$dir" FM_BACKEND=hc FM_HC_BIN="$dir/fakebin/hc" FM_TEST_HC_HOME="$home"
+    FM_TEST_HC_CAPTURED="$dir/captured" FM_STALE_ESCALATE_SECS=10)
+  for verdict in unreadable missing dead; do
+    rm -f "$dir/captured"
+    printf '%s\n' "$hash" > "$state/.hash-$key"
+    printf '%s\n' "$hash" > "$state/.stale-$key"
+    printf '3\n' > "$state/.count-$key"
+    printf '%s\n' "$(( $(date +%s) - 100 ))" > "$state/.stale-since-$key"
+    case "$verdict" in
+      unreadable|missing) printf 'dead %s\n' "$hash" > "$marker" ;;
+      dead)
+        fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=hc "worktree=$dir/wt" spawn_gen=sg-1 ;;
+    esac
+    liveness_round "$dir" exit "${fixture_env[@]}" FM_TEST_HC_VERDICT="$verdict" \
+      || fail "hc ordinary patrol did not wake for $verdict"
+    assert_present "$dir/captured" "ordinary hc capture must succeed before the wedge check"
+    case "$verdict" in
+      unreadable)
+        assert_grep 'possible wedge' "$dir/watch.out" "an unreadable hc endpoint must follow ordinary escalation"
+        assert_absent "$marker" "ordinary hc patrol must clear the exit marker after an unreadable probe"
+        ;;
+      *)
+        assert_grep "agent $verdict" "$dir/watch.out" "ordinary hc patrol must report the changed exit verdict"
+        assert_equals "$verdict $hash" "$(cat "$marker" 2>/dev/null)" "ordinary hc patrol must record the verdict and pane hash"
+        ;;
+    esac
+    assert_equals 1 "$(wedge_stale_wakes "$state" "$window")" "ordinary hc patrol must queue one wake for $verdict"
+    FM_HOME="$dir" PATH="$dir/fakebin:$PATH" FM_HC_BIN="$dir/fakebin/hc" \
+      ack_stopped_cycle "$state" >/dev/null || fail "could not acknowledge the hc ordinary wake"
+  done
+  pass "ordinary hc patrol clears inconclusive records and keeps verdict-specific exit deduplication"
+}
+
 test_unsupported_backend_skips_exit_probes() {
   local dir state shape harness title window=ws:surface key
   command -v jq >/dev/null || { pass "watcher skips cmux exit probes # SKIP jq not found"; return 0; }
@@ -4879,6 +4944,7 @@ fm_test_run \
   test_vanished_endpoint_without_status_reports_once \
   test_legacy_task_skips_direct_exit_probe \
   test_hc_skips_direct_exit_probe \
+  test_hc_ordinary_wedge_preserves_exit_records \
   test_unsupported_backend_skips_exit_probes \
   test_t3code_skips_direct_exit_checks \
   test_vanished_tmux_session_reports_beside_refreshing_neighbor \
