@@ -4293,16 +4293,7 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
       || { endpoint_close_refusal "$ID" "$BACKEND" "$T" 0; exit 1; }
   fi
   fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID"
-elif [ "$KIND" != secondmate ] && ! teardown_owns_worktree; then
-  if [ "$TEARDOWN_RELEASED" = 1 ]; then
-    if ! released_branch_unused "$PROJ" "$RELEASED_BRANCH"; then
-      echo "REFUSED: released branch $RELEASED_BRANCH could not be verified as unused by worktrees" >&2
-      exit 1
-    fi
-    git -C "$PROJ" update-ref --no-deref -d "refs/heads/$RELEASED_BRANCH" "$RELEASED_TIP" || exit 1
-    git -C "$PROJ" config --remove-section "branch.$RELEASED_BRANCH" 2>/dev/null || true
-  fi
-elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
+elif [ "$KIND" != secondmate ] && [ -d "$WT" ] && teardown_owns_worktree; then
   branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
   if [ "$branch" != "HEAD" ]; then
     if git -C "$WT" checkout --detach -q 2>/dev/null; then
@@ -4368,6 +4359,15 @@ if [ "$KIND" != secondmate ]; then
   fi
 fi
 teardown_export_records "$STATE" "$ID" || exit 1
+# Keep the branch available for the landed-work proof on a delivery or export retry.
+if [ "$TEARDOWN_RELEASED" = 1 ] && [ "$BACKEND" != orca ]; then
+  if ! released_branch_unused "$PROJ" "$RELEASED_BRANCH"; then
+    echo "REFUSED: released branch $RELEASED_BRANCH could not be verified as unused by worktrees" >&2
+    exit 1
+  fi
+  git -C "$PROJ" update-ref --no-deref -d "refs/heads/$RELEASED_BRANCH" "$RELEASED_TIP" || exit 1
+  git -C "$PROJ" config --remove-section "branch.$RELEASED_BRANCH" 2>/dev/null || true
+fi
 if [ "$KIND" = secondmate ]; then
   [ -n "$HOME_PATH" ] || HOME_PATH=$WT
   handoff_wake_retire_stage \

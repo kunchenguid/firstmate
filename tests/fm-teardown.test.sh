@@ -6810,6 +6810,55 @@ SH
   pass "released teardown requires proof that work was pushed or landed and preserves a reassigned copy"
 }
 
+test_released_branch_retirement_retries_delivery_and_export() {
+  local case_dir head ref=refs/heads/fm/task-x1 pr=https://github.com/example/repo/pull/7
+  local export_root report rc=0 FM_HOME
+  case_dir=$(make_case released-retirement-retry)
+  export FM_HOME="$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  prepare_teardown_source_copy "$case_dir"
+  printf '#!/usr/bin/env bash\n[ "$*" = "status --json" ] || exit 1\nprintf "[]\\n"\n' > "$case_dir/fakebin/treehouse"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  git -C "$case_dir/wt" checkout --detach -q
+  printf 'branch=fm/task-x1\npr=%s\n' "$pr" >> "$case_dir/state/task-x1.meta"
+  printf 'branch=fm/task-x1\npr=%s\nhead=%s\nendpoint_closed=1\nreleased_at=1\n' "$pr" "$head" > "$case_dir/state/task-x1.review-park"
+
+  git -C "$case_dir/project" update-ref -d "$ref" "$head"
+  run_copied_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  expect_code 1 "$rc" "released teardown with an independently missing branch"
+  assert_grep 'released branch fm/task-x1 cannot be inspected' "$case_dir/out" "missing branch did not cause the refusal: $(cat "$case_dir/out")"
+  assert_present "$case_dir/state/task-x1.meta" "missing branch refusal removed the task record"
+  git -C "$case_dir/project" update-ref "$ref" "$head"
+
+  report="$case_dir/test-root/bin/fm-inactive-reconcile.sh"
+  rm "$report"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$report"
+  chmod +x "$report"
+  rc=0
+  run_copied_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  expect_code 1 "$rc" "released teardown with failed outcome delivery"
+  assert_grep 'final outcome has not reached' "$case_dir/out" "teardown did not reach outcome delivery: $(cat "$case_dir/out")"
+  assert_present "$case_dir/state/task-x1.meta" "failed delivery removed the task record"
+  rm "$report"
+  ln -s "$ROOT/bin/fm-inactive-reconcile.sh" "$report"
+
+  export_root="$TMP_ROOT/released-retirement-export"
+  printf '%s\n' "$export_root" > "$case_dir/config/record-export-root"
+  printf 'not an export directory\n' > "$export_root"
+  rc=0
+  run_copied_teardown "$case_dir" > "$case_dir/out" 2>&1 || rc=$?
+  expect_code 1 "$rc" "released teardown with failed export"
+  assert_grep 'record export archive failed' "$case_dir/out" "retry did not reach record export: $(cat "$case_dir/out")"
+  assert_present "$case_dir/state/task-x1.meta" "failed export removed the task record"
+
+  rm "$export_root"
+  run_copied_teardown "$case_dir" > "$case_dir/out" 2>&1 || fail "released teardown retry: $(cat "$case_dir/out")"
+  assert_present "$export_root/archive/task-x1/teardown-test-task-x1/manifest.v1.json" "retry did not export task records"
+  assert_absent "$case_dir/state/task-x1.meta" "retry retained the task record"
+  ! git -C "$case_dir/project" show-ref --verify --quiet "$ref" || fail "retry retained the released branch"
+  pass "released teardown retries delivery and export and refuses an independently missing branch"
+}
+
 test_released_teardown_returns_an_unpublished_replacement() {
   local case_dir head replacement holder pr=https://github.com/example/repo/pull/7 FM_HOME
   case_dir=$(make_case released-replacement)
@@ -6882,6 +6931,7 @@ test_released_teardown_returns_an_unpublished_replacement
 test_stale_release_record_keeps_owned_copy_safety_gate
 test_released_lane_does_not_block_the_slot_claimants_teardown
 test_released_branch_safety_and_reassigned_copy
+test_released_branch_retirement_retries_delivery_and_export
 test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_work_written_at_reap_boundary_is_preserved
