@@ -328,6 +328,14 @@ set_time $((t + 200)); scan
 aud=$((base + 680000))
 use_home stall
 set_time "$aud"
+# A commitment that finished or vanished after its silent week is not stalled:
+# its old decisions must not raise new follow-up work.
+add_task retired
+"$real_axi" 'done' retired --file "$backlog" >/dev/null || fail 'could not complete the audit fixture'
+for ts in $((aud - 200000)) $((aud - 100000)); do
+  printf 'ts=%s iso=%s id=retired tier=none evidence=no_observable_progress previous=300 next=300 fired=0 cap=0\n' "$ts" "$(iso_epoch "$ts")" >> "$decisions"
+  printf 'ts=%s iso=%s id=gone tier=none evidence=no_observable_progress previous=300 next=300 fired=0 cap=0\n' "$ts" "$(iso_epoch "$ts")" >> "$decisions"
+done
 ledger_before=$(sha256_file "$ledger")
 printf 'ts=1 iso=1970-01-01T00:00:01Z id=ancient tier=none evidence=no_observable_progress previous=300 next=300 fired=0 cap=0\n' >> "$decisions"
 audit_out=$(bash "$root/bin/fm-commitment-review.sh" audit) || fail 'weekly audit failed'
@@ -335,6 +343,8 @@ audit_out=$(bash "$root/bin/fm-commitment-review.sh" audit) || fail 'weekly audi
 ! grep -Fq ' id=ancient ' "$decisions" || fail 'audit kept a decision older than the retention window'
 grep -F ' id=stall ' "$decisions" >/dev/null || fail 'audit pruned decisions inside the retention window'
 printf '%s\n' "$audit_out" | grep -F 'task=stall type=never_left_none' >/dev/null || fail 'audit missed the never-left-none stall'
+printf '%s\n' "$audit_out" | grep -F 'task=retired type=never_left_none' >/dev/null && fail 'audit raised a finding for a completed commitment'
+printf '%s\n' "$audit_out" | grep -F 'task=gone type=never_left_none' >/dev/null && fail 'audit raised a finding for a non-enrolled commitment'
 printf '%s\n' "$audit_out" | grep -F 'type=repeated_scan_failures count=2' >/dev/null || fail 'audit missed repeated scan failures'
 printf '%s\n' "$audit_out" | grep -F 'type=discord_failed count=1' >/dev/null || fail 'audit missed the undelivered cap notice'
 printf '%s\n' "$audit_out" | grep -F 'type=scan_failing' >/dev/null || fail 'audit missed a scan failure that is still live'

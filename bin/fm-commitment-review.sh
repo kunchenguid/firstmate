@@ -658,7 +658,7 @@ prune_marker_receipt() {  # <id>
       *) printf '%s\n' "$line" ;;
     esac
   done < "$MARKER" > "$tmp" || { rm -f "$tmp"; return 1; }
-  chmod 600 "$tmp" && mv -f "$tmp" "$MARKER" || { rm -f "$tmp"; return 1; }
+  if ! chmod 600 "$tmp" || ! mv -f "$tmp" "$MARKER"; then rm -f "$tmp"; return 1; fi
 }
 quick_evidence() {
   local ids=$1 id evidence digest backlog_struct meta_struct
@@ -1653,6 +1653,7 @@ run_audit() {
   local now start kind a b c finding audit_dir tmp line status=0 scan_failures=0 discord_failures=0
   local decisions=0 commitments=0 reminders=0 tiers_strong=0 tiers_action=0 tiers_none=0
   local cap_hits=0 summary='' report='' anomalies='' week_from week_to failure_since failure_status
+  local enrolled='' audit_row audit_state audit_held audit_blocked
   fm_backlog_backend_manual "$CONFIG" && return 0
   now=$(date +%s 2>/dev/null || true)
   [[ "$now" =~ ^[0-9]+$ ]] || { printf 'audit: clock unavailable\n' >&2; return 2; }
@@ -1672,6 +1673,23 @@ run_audit() {
         NONEONLY\ *)
           read -r kind a b c <<< "$line"
           a=${a#id=}; b=${b#decisions=}; c=${c#none=}
+          # A commitment that finished, was cancelled, or is no longer enrolled
+          # after those decisions is not stalled now, so its old decisions must
+          # not raise new follow-up work.
+          [ -n "$enrolled" ] || enrolled=$(enrolled_ids) || enrolled=unavailable
+          if [ "$enrolled" = unavailable ] || ! printf '%s\n' "$enrolled" | grep -Fxq -- "$a"; then
+            report="${report}audit-skip task=$a type=never_left_none reason=not_enrolled"$'\n'
+            continue
+          fi
+          if ! audit_row=$(review_row "$a"); then
+            report="${report}audit-skip task=$a type=never_left_none reason=unreadable"$'\n'
+            continue
+          fi
+          IFS=$'\t' read -r _ _ _ _ _ _ audit_state audit_held audit_blocked <<< "$audit_row"
+          if [ "$audit_state" = 'done' ] || [ "$audit_held" != no ] || [ "$audit_blocked" != no ]; then
+            report="${report}audit-skip task=$a type=never_left_none reason=inactive state=$audit_state held=$audit_held blocked=$audit_blocked"$'\n'
+            continue
+          fi
           finding=$(file_audit_finding "none-$a" "Commitment audit: $a never left the none tier" \
             "$(printf 'Owner: firstmate\nFinish line: Explain why commitment %s showed no observable progress all week, then resolve or close it.\nNext action: Inspect task=%s in %s and its native task; decide whether the work is stalled, miswired, or waiting on a decision.\nEvidence: decisions=%s none=%s window=%s..%s log=%s' \
               "$a" "$a" "$REMINDER_DECISION_LOG" "$b" "$c" "$week_from" "$week_to" "$REMINDER_DECISION_LOG")" "$now") || status=1
