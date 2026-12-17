@@ -11,13 +11,15 @@
 # Usage: fm-claude-trust.sh <worktree> <project>
 #        fm-claude-trust.sh --secondmate-home <home> <id>
 #        fm-claude-trust.sh --lab-home <home>
+#        fm-claude-trust.sh --forget-lab-home <home>
 #   <worktree>  the isolated task worktree this spawn launches into
 #   <project>   the primary checkout that worktree belongs to
 #   <home>      the seeded secondmate home this spawn launches into
 #   <id>        the secondmate id that home must already be marked for
-#   --lab-home  the disposable lab home bin/fm-live-lab.sh launches a lab
-#               primary in
-# Prints one line naming what it registered; refuses loudly on anything else.
+#   --lab-home  registers workspace trust for a marked disposable lab home
+#   --forget-lab-home removes the exact project entry for a disposable lab
+#               home after its Claude process exits, with the same scope check
+# Prints each path it registered or the lab path it removed.
 #
 # WHY THIS EXISTS. Claude Code gates a folder it has never seen behind an
 # interactive workspace-trust dialog, and --dangerously-skip-permissions does
@@ -189,12 +191,13 @@ usage() {
   echo "usage: fm-claude-trust.sh <worktree> <project>" >&2
   echo "       fm-claude-trust.sh --secondmate-home <home> <id>" >&2
   echo "       fm-claude-trust.sh --lab-home <home>" >&2
+  echo "       fm-claude-trust.sh --forget-lab-home <home>" >&2
   exit 2
 }
 
 # MODE selects which structural scope test decides the argument, and SCOPE_NOUN
-# names what the argument was expected to be so every shared refusal below reads
-# correctly in both modes.
+# names what the argument was expected to be in shared refusal messages.
+ACTION=record
 case "${1:-}" in
   --secondmate-home)
     [ "$#" -eq 3 ] || usage
@@ -204,9 +207,10 @@ case "${1:-}" in
     PROJ_ARG=
     SCOPE_NOUN="secondmate home"
     ;;
-  --lab-home)
+  --lab-home | --forget-lab-home)
     [ "$#" -eq 2 ] || usage
     MODE=lab-home
+    if [ "$1" = --forget-lab-home ]; then ACTION=remove; fi
     TARGET_ARG=$2
     SUB_ID=
     PROJ_ARG=
@@ -225,7 +229,14 @@ case "${1:-}" in
     ;;
 esac
 
-refuse() { echo "error: refusing to pre-register Claude trust: $1" >&2; exit 1; }
+refuse() {
+  if [ "$ACTION" = remove ]; then
+    echo "error: refusing to remove Claude lab trust: $1" >&2
+  else
+    echo "error: refusing to pre-register Claude trust: $1" >&2
+  fi
+  exit 1
+}
 
 # shellcheck source=bin/fm-gate-refuse-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/fm-gate-refuse-lib.sh"
@@ -460,11 +471,11 @@ if [ "$MODE" = worktree ]; then
 else
   WRITE_ARGS=("$STORE" "$MODE" "$TARGET_REAL" "" "$TRUST_FLAG" "$IMPORT_FLAGS")
 fi
-if ! node - "${WRITE_ARGS[@]}" <<'NODE'
+if ! node - "${WRITE_ARGS[@]}" "$ACTION" <<'NODE'
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const [store, mode, target, project, trustFlag, importFlagsJson] = process.argv.slice(2);
+const [store, mode, target, project, trustFlag, importFlagsJson, action] = process.argv.slice(2);
 const importFlags = JSON.parse(importFlagsJson);
 const readStore = () => {
   try {
@@ -524,7 +535,10 @@ const attempt = () => {
     throw new Error(`${store} has a non-object "projects" value`);
   }
   let keys;
-  if (mode === "worktree") {
+  if (action === "remove") {
+    if (!Object.hasOwn(projects, target)) return "applied";
+    delete projects[target];
+  } else if (mode === "worktree") {
     if (declinedExternalImports(projects, project)) {
       throw new Error(
         `project entry for ${project} in ${store} already declined external CLAUDE.md imports; refusing to override that consent. To recover, remove hasClaudeMdExternalIncludesApproved and hasClaudeMdExternalIncludesWarningShown from that project entry and approve the imports dialog interactively once`,
@@ -561,15 +575,18 @@ const attempt = () => {
     if (!renamed) fs.rmSync(tmp, { force: true });
   }
   const back = JSON.parse(fs.readFileSync(store, "utf8"));
-  const landed = keys.every(([key, flags]) => flagsLanded(back.projects, key, flags));
-  return landed ? "recorded" : "dropped";
+  const landed = action === "remove"
+    ? !Object.hasOwn(back.projects ?? {}, target)
+    : keys.every(([key, flags]) => flagsLanded(back.projects, key, flags));
+  return landed ? "applied" : "dropped";
 };
 try {
   for (let i = 0; i < 3; i += 1) {
     const result = attempt();
-    if (result === "recorded") process.exit(0);
+    if (result === "applied") process.exit(0);
     if (result === "moved" && i >= 1) {
-      console.error(`error: ${store} was modified while trust was being recorded; refusing to overwrite it`);
+      const operation = action === "remove" ? "removed" : "recorded";
+      console.error(`error: ${store} was modified while trust was being ${operation}; refusing to overwrite it`);
       process.exit(1);
     }
   }
@@ -577,18 +594,26 @@ try {
   console.error(`error: ${err.message}`);
   process.exit(1);
 }
-console.error(`error: ${store} did not retain trust for ${target}${project ? ` and ${project}` : ""} after 3 attempts`);
+if (action === "remove") {
+  console.error(`error: ${store} retained lab trust for ${target} after 3 attempts`);
+} else {
+  console.error(`error: ${store} did not retain trust for ${target}${project ? ` and ${project}` : ""} after 3 attempts`);
+}
 process.exit(1);
 NODE
 then
   if [ "$MODE" = worktree ]; then
     refuse "could not record trust for '$TARGET_REAL' and project '$PROJ_CANON' in '$STORE'"
   else
-    refuse "could not record trust for '$TARGET_REAL' in '$STORE'"
+    refuse "could not $ACTION trust for '$TARGET_REAL' in '$STORE'"
   fi
 fi
 
-echo "trusted: $TARGET_REAL"
+if [ "$ACTION" = remove ]; then
+  echo "removed lab trust: $TARGET_REAL"
+else
+  echo "trusted: $TARGET_REAL"
+fi
 if [ "$MODE" = worktree ]; then
   echo "trusted (project root): $PROJ_CANON"
 fi
