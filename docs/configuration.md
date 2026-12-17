@@ -1929,9 +1929,10 @@ An explicit harness also bypasses reading the pin file during spawn or control-p
 
 Remote secondmate routes accept verified harness adapters only and reject raw launch commands.
 When `config/crew-dispatch.json` exists, crewmate and scout spawns require an explicit resolved harness instead of automatically falling back to `config/crew-harness`.
-Such a spawn also refuses until `bin/fm-dispatch-resolve.sh data/<id>/brief.md` has written that task's record, `data/<id>/dispatch-resolution.json`.
+Such a spawn also requires `data/<id>/dispatch-resolution.json` to contain exactly one valid JSON record for that task, written by `bin/fm-dispatch-resolve.sh data/<id>/brief.md`.
 Both paths are under `FM_DATA_OVERRIDE` instead of `data/` when it is set.
 When the record is `clear`, the spawn must match its harness, and its model and effort where the record sets them, with no raw launch command, unless `--dispatch-override <reason>` records a task override in `state/<id>.meta` as `dispatch_override=<reason>`.
+Supply a printable override reason and use a value other than `default`, which is reserved by the [fleet ledger](fleet-ledger.md#events).
 A model or effort the record leaves empty is not bound, so the documented effort fallback still applies.
 When the record is `ambiguous`, `escalate`, `error`, or `off`, the explicit flags from the manual intake are enough.
 An `fm-spawn.sh --relaunch` skips this check.
@@ -2679,7 +2680,6 @@ On `clear` for such a runner, the `profile:` line ends with `--account '<entry>'
 The shared-quota opt-out measures no account, so under it firstmate still chooses the entry through the [`quota-array-dispatch`](../.agents/skills/quota-array-dispatch/SKILL.md#declared-account-lists) procedure.
 A malformed or unreadable account list is an actionable exit 2, never selected around, and it is refused before the brief is sent.
 Only a runner that a profile or a rule `floor` names has its list checked, so a bad list for a runner the rules never use does not block intake, and the shared-quota opt-out checks none.
-A home with no list sees no change in output, quota reads, or the task record.
 
 **Confidence and fallback rules**
 
@@ -2726,9 +2726,17 @@ Firstmate passes its profile line unless it states a reason to override, such as
 **Task record (data/<id>/dispatch-resolution.json)**
 
 For a brief at `data/<id>/brief.md`, or `<FM_DATA_OVERRIDE>/<id>/brief.md` when that override is set, each run first removes that task's `dispatch-resolution.json`, so a decision never outlives a later run.
-Every outcome that exits 0, including off, then writes one JSON object there: `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), and `profile`.
-On `clear`, `profile` holds `harness`, `model`, and `effort`, each `null` when the chosen profile leaves it unset; otherwise `profile` is `null`.
-A chosen declared account appears on the `profile:` line only, never in this record.
+Every outcome that exits 0, including off, then attempts to write one JSON object there with `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), `profile`, `confidence`, and `suggested`.
+On `clear`, `profile` holds the chosen `harness`, `model`, and `effort`, with unset values recorded as `null`.
+For other outcomes, `profile` is `null`.
+`confidence` is the resolver's answer confidence, kept when a later step fails, and `null` when no valid answer arrived.
+On `ambiguous` or `escalate`, `suggested` holds the sole profile from the list offered for that outcome, with the same fields as `profile`.
+Confidence-based `ambiguous` outcomes use the original answer's option.
+An `escalate` uses the option reached after any confidence fallback, or the configured default if that option's rule falls through on a quota-floor shortfall.
+The resolver counts this list before expanding profiles into account candidates or filtering by eligibility and provider, so one profile expanded across several accounts still counts once.
+`suggested` is `null` for other outcomes or when the list has zero or multiple profiles.
+A chosen declared account is passed on the `profile:` line, and the task record stores only the harness, model, and effort for either profile.
+See the [fleet ledger event contract](fleet-ledger.md#events) for how the record appears in `task.dispatched`.
 A usage or configuration error (exit 2) writes no record.
 `fm-spawn.sh` reads this record as the task's decision, as "Per-launch overrides and inherited defaults" describes.
 

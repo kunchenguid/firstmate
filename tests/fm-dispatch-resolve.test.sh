@@ -1392,11 +1392,20 @@ assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-m
 assert_equals '{"task":"pager-fix","status":"clear","profile":{"harness":"cursor","model":"cursor-grok-4.6-medium","effort":null}}' \
   "$(jq -c '{task, status, profile: (.profile | {harness, model, effort})}' "$TASK_RECORD")" \
   "a clear run records the task, status, and the printed profile with an unset effort as null"
+assert_equals '0.9 null' "$(jq -r '"\(.confidence) \(.suggested)"' "$TASK_RECORD")" \
+  "a clear run records the answer confidence and keeps the chosen profile in profile only"
 reset_log
 write_response "$RESPONSE" rule_4 0.41
 TYPESAFE_API_KEY=$KEY run code out err "$TASK_BRIEF" --project pager
 assert_equals 'ambiguous null' "$(jq -r '"\(.status) \(.profile)"' "$TASK_RECORD")" \
   "a later non-clear run replaces the clear selection, so the manual intake is not bound to it"
+assert_equals '0.41 null' "$(jq -r '"\(.confidence) \(.suggested)"' "$TASK_RECORD")" \
+  "an abstaining run keeps its confidence, and suggests nothing when its rule offered several profiles"
+reset_log
+write_response "$RESPONSE" rule_1 0.41
+TYPESAFE_API_KEY=$KEY run code out err "$TASK_BRIEF" --project pager
+assert_equals 'ambiguous 0.41 claude fable xhigh' "$(jq -r '"\(.status) \(.confidence) \(.suggested.harness) \(.suggested.model) \(.suggested.effort)"' "$TASK_RECORD")" \
+  "an abstaining run keeps the one profile its rule offered"
 reset_log
 run code out err "$TASK_BRIEF" --project pager
 assert_contains "$err" 'dispatch-resolve: off (' "the keyless run is off"
@@ -1448,6 +1457,15 @@ assert_contains "$out" '  fallback: rule_4 (A simple bug fix with a stated root 
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the runner-up rule's profiles are resolved"
 assert_not_contains "$(cat "$LOG/body")" 'min_confidence' "the model never sees confidence floors"
 
+jq '.rules[0].min_confidence = 0.1 | .default = [{harness:"cursor",model:"cursor-grok-4.6-high"}]' "$FLOOR_RULES" > "$RULES"
+jq '(.providers[] | select(.provider == "cursor").quotaSemantics.effectiveAvailability) |= map(.runway.status = "exhausted_now")' "$QUOTA" > "$TMP_ROOT/fallback-exhausted.json"
+reset_log
+write_floor_response "$RESPONSE" rule_2 0.76 0.18 0.76 0.02 0.02 0.02
+TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$TMP_ROOT/fallback-exhausted.json" run code out err "$TASK_BRIEF"
+assert_equals 'escalate cursor cursor-grok-4.6-high' "$(jq -r '"\(.status) \(.suggested.harness) \(.suggested.model)"' "$TASK_RECORD")" \
+  "a failed runner-up floor suggests the default profile actually considered"
+
+cp "$FLOOR_RULES" "$RULES"
 reset_log
 write_floor_response "$RESPONSE" rule_2 0.76 0.02 0.76 0.02 0.08 0.12
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
@@ -2137,6 +2155,12 @@ run_accounts() {
 # account has 98% and the best spendPriority.
 cp "$ACCT_RULES" "$RULES"
 printf 'ordinary\n%s\n' "$SECOND_CLAUDE" > "$HOME_DIR/config/claude-accounts"
+reset_log
+write_response "$RESPONSE" rule_1 0.41
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$TASK_BRIEF" --project pager
+assert_equals 'ambiguous 0.41 claude fable xhigh' "$(jq -r '"\(.status) \(.confidence) \(.suggested.harness) \(.suggested.model) \(.suggested.effort)"' "$TASK_RECORD")" \
+  "an abstention preserves the one offered profile when it expands to multiple accounts"
+pass "declared accounts do not hide a sole suggested profile"
 reset_log
 rm -f "$ACCT_HOME/.claude/quota.json"
 acct_quota "$ACCT_HOME/.claude" claude 3 -2.1
