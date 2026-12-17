@@ -112,7 +112,11 @@ else
   result=1
 fi
 if [ "$(uname -s)" = Linux ]; then
-  if node "$ROOT/tests/fixtures/fm-read-repetition-sdk.mjs" \
+  # The fixture imports the extension's .ts source, so it needs a Node build
+  # with TypeScript support; some distro builds omit it.
+  if ! node --input-type=module-typescript -e 'const probe: number = 1' >/dev/null 2>&1; then
+    printf 'skip: read guard runtime matrix needs Node.js TypeScript support\n'
+  elif node "$ROOT/tests/fixtures/fm-read-repetition-sdk.mjs" \
       "$TMP_ROOT/node_modules/@earendil-works/pi-coding-agent" "$TMP_ROOT/read-guard-lab"; then
     printf 'ok - read guard real SDK events/abort against Pi %s\n' "$version"
   else
