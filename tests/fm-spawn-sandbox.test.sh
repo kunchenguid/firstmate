@@ -210,7 +210,7 @@ test_mapped_project_is_wrapped_at_the_seam() {
 
 test_sandboxed_scout_brief_hands_off_completion() {
   local id=sbx-done-a1 out status brief
-  read_case "$(make_case done "$id")"
+  read_case "$(make_case "done" "$id")"
   out=$(run_spawn "$id" "$PROJ_DIR" --scout --harness omp)
   expect_code 0 $? "an unsandboxed scout should succeed: $out"
   assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" "Sandboxed completion" "an unsandboxed scout brief must keep its own completion step"
