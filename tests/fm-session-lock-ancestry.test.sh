@@ -1842,6 +1842,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$pid:$field:${FM_TEST_OMP_SHAPE:-broker}" in
+  800:comm=:bun) printf '%s\n' bun ;;
+  800:args=:bun) printf '%s\n' "bun $FM_TEST_OMP_CLI __omp_worker_daemon_broker" ;;
   800:comm=:*) printf '%s\n' /opt/homebrew/Cellar/omp/18.8.4/bin/omp ;;
   800:args=:*) printf '%s\n' '/opt/homebrew/Cellar/omp/18.8.4/bin/omp __omp_worker_daemon_broker' ;;
   800:ppid=:*) printf '%s\n' 700 ;;
@@ -1850,7 +1852,7 @@ case "$pid:$field:${FM_TEST_OMP_SHAPE:-broker}" in
   700:ppid=:*) printf '%s\n' 1 ;;
   *:comm=:*) printf '%s\n' bash ;;
   *:args=:*) printf '%s\n' 'bash /repo/bin/fm-lock.sh' ;;
-  *:ppid=:broker) printf '%s\n' 800 ;;
+  *:ppid=:broker|*:ppid=:bun) printf '%s\n' 800 ;;
   *:ppid=:direct) printf '%s\n' 700 ;;
 esac
 SH
@@ -1864,34 +1866,56 @@ SH
     fail "a direct tool call was reported as running under an omp daemon worker"
   fi
 
-  # Under the broker the walk must stop with no verdict, not climb to 700: the
-  # broker's parent is not necessarily the session that asked for the command.
-  if got=$(lib_eval "$fakebin" 'fm_harness_ancestry_pid'); then
-    fail "a broker-hosted command resolved harness pid '$got'; the walk must stop at the omp daemon worker"
-  fi
-  lib_eval "$fakebin" 'fm_harness_ancestry_under_omp_worker' \
-    || fail "a broker-hosted command was not reported as running under an omp daemon worker"
+  # The bun package path may hold spaces, which ps flattens into the argument
+  # string, so the second bun shape needs the script file to exist.
+  spaced="$dir/Agent Tools/dist"
+  mkdir -p "$spaced"
+  : > "$spaced/cli.js"
+  for shape in broker bun bun-spaced; do
+    cli=/home/u/.bun/install/global/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js
+    [ "$shape" != bun-spaced ] || cli="$spaced/cli.js"
+    export FM_TEST_OMP_SHAPE=${shape%-spaced} FM_TEST_OMP_CLI=$cli
 
-  # A lock pinned to the broker is stale, so the next session can reclaim it.
-  if lib_eval "$fakebin" 'fm_harness_pid_alive 800'; then
-    fail "a live omp daemon broker was recognized as a harness"
-  fi
-  lib_eval "$fakebin" 'fm_harness_pid_alive 700' \
-    || fail "a live omp session was not recognized as a harness"
-  printf '800\n' > "$dir/state/.lock"
-  got=$(lib_eval "$fakebin" "fm_session_lock_inspect '$dir/state'; printf '%s' \"\$FM_LOCK_INSPECT_STATE\"")
-  [ "$got" != held ] || fail "a lock recorded with the omp daemon broker pid read as held"
+    # Under the broker the walk must stop with no verdict, not climb to 700: the
+    # broker's parent is not necessarily the session that asked for the command.
+    if got=$(lib_eval "$fakebin" 'fm_harness_ancestry_pid'); then
+      fail "$shape: a broker-hosted command resolved harness pid '$got'; the walk must stop at the omp daemon worker"
+    fi
+    lib_eval "$fakebin" 'fm_harness_ancestry_under_omp_worker' \
+      || fail "$shape: a broker-hosted command was not reported as running under an omp daemon worker"
+
+    # A lock pinned to the broker is stale, so the next session can reclaim it.
+    if lib_eval "$fakebin" 'fm_harness_pid_alive 800'; then
+      fail "$shape: a live omp daemon broker was recognized as a harness"
+    fi
+    lib_eval "$fakebin" 'fm_harness_pid_alive 700' \
+      || fail "$shape: a live omp session was not recognized as a harness"
+    printf '800\n' > "$dir/state/.lock"
+    got=$(lib_eval "$fakebin" "fm_session_lock_inspect '$dir/state'; printf '%s' \"\$FM_LOCK_INSPECT_STATE\"")
+    [ "$got" != held ] || fail "$shape: a lock recorded with the omp daemon broker pid read as held"
+  done
+  unset FM_TEST_OMP_SHAPE FM_TEST_OMP_CLI
+
+  # A bun-run session stays a session when the token is only one of its
+  # arguments.
+  for args in 'bun /home/u/.bun/bin/omp' 'bun /home/u/.bun/bin/omp --prompt __omp_worker_daemon_broker'; do
+    if lib_eval "$fakebin" "fm_omp_daemon_worker '$args'"; then
+      fail "'$args' was read as an omp daemon worker"
+    fi
+  done
   pass "session-lock: an omp daemon worker is never the session, and a lock pinned to one is stale"
 }
 
-# The same shape through the real bin/fm-lock.sh, in a real process tree. The
-# fake worker is invoked exactly as omp starts one - `omp __omp_worker_daemon_broker`
-# - by running a script of that name from its own directory. Under it the
-# acquisition must fail and say why instead of recording the worker; the session
+# The same shapes through the real bin/fm-lock.sh, in a real process tree. The
+# fake worker is invoked exactly as omp starts one: `omp __omp_worker_daemon_broker`
+# runs a script of that name from its own directory, and the bun package's
+# `bun <dist>/cli.js __omp_worker_daemon_broker` runs cli.js with a shell named
+# bun (issue #8777). Under it the acquisition must fail and say why instead of recording the worker; the session
 # acquiring directly must then reclaim a lock that a live worker pid pinned.
 test_e2e_fm_lock_under_omp_daemon_worker() {
-  local dir session_pid
-  dir="$TMP_ROOT/e2e-omp-daemon-worker"
+  local shape=$1 dir session_pid
+  local -a worker
+  dir="$TMP_ROOT/e2e-omp-daemon-worker-$shape"
   mkdir -p "$dir/state" "$dir/worker"
   cat > "$dir/worker/__omp_worker_daemon_broker" <<'SH'
 case "$WORKER_MODE" in
@@ -1902,11 +1926,18 @@ case "$WORKER_MODE" in
   hold) sleep 30 ;;
 esac
 SH
+  if [ "$shape" = bun ]; then
+    ln -s /bin/bash "$dir/bun"
+    printf '%s\n' '. "$(dirname "$0")/$1"' > "$dir/worker/cli.js"
+    worker=("$dir/bun" "$dir/worker/cli.js")
+  else
+    worker=("$NAMED_OMP")
+  fi
   cat > "$dir/session.sh" <<'SH'
 cd "$FM_HOME/worker" || exit 1
-WORKER_MODE=lock "$OMP" __omp_worker_daemon_broker
+WORKER_MODE=lock "$@" __omp_worker_daemon_broker
 printf '%s\n' "$$" > "$FM_HOME/state/session-pid"
-WORKER_MODE=hold "$OMP" __omp_worker_daemon_broker &
+WORKER_MODE=hold "$@" __omp_worker_daemon_broker &
 held=$!
 printf '%s\n' "$held" > "$FM_HOME/state/.lock"
 "$FM_LOCK" > "$FM_HOME/state/session.out" 2>&1
@@ -1914,18 +1945,18 @@ printf '%s\n' "$?" > "$FM_HOME/state/session.rc"
 kill "$held" 2>/dev/null
 SH
   env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
-    FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" OMP="$NAMED_OMP" \
-    "$NAMED_OMP" "$dir/session.sh"
+    FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" \
+    "$NAMED_OMP" "$dir/session.sh" "${worker[@]}"
   expect_code 1 "$(tr -d '[:space:]' < "$dir/state/worker.rc")" \
-    "fm-lock.sh under an omp daemon worker must refuse: $(cat "$dir/state/worker.out")"
+    "$shape: fm-lock.sh under an omp daemon worker must refuse: $(cat "$dir/state/worker.out")"
   grep -q 'omp daemon worker' "$dir/state/worker.out" \
-    || fail "the refusal does not name the omp daemon worker: $(cat "$dir/state/worker.out")"
+    || fail "$shape: the refusal does not name the omp daemon worker: $(cat "$dir/state/worker.out")"
   session_pid=$(tr -d '[:space:]' < "$dir/state/session-pid")
   expect_code 0 "$(tr -d '[:space:]' < "$dir/state/session.rc")" \
-    "the session could not reclaim a lock pinned to a live omp daemon worker: $(cat "$dir/state/session.out")"
+    "$shape: the session could not reclaim a lock pinned to a live omp daemon worker: $(cat "$dir/state/session.out")"
   [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = "$session_pid" ] \
-    || fail "the reclaimed lock names $(cat "$dir/state/.lock"), expected the omp session $session_pid"
-  pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
+    || fail "$shape: the reclaimed lock names $(cat "$dir/state/.lock"), expected the omp session $session_pid"
+  pass "session-lock e2e ($shape): fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
 }
 
 test_version_named_session_is_identified_on_both_platforms
@@ -1962,4 +1993,5 @@ test_verified_reclaim_keeps_new_sidecar
 test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
 test_omp_daemon_worker_is_never_the_session
-test_e2e_fm_lock_under_omp_daemon_worker
+test_e2e_fm_lock_under_omp_daemon_worker omp
+test_e2e_fm_lock_under_omp_daemon_worker bun
