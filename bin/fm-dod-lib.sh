@@ -1061,9 +1061,55 @@ fm_dod_nm_custody_returned() {  # <worktree>
   return 0
 }
 
+# 0 when remote <2>'s url in repository <1> resolves to that same repository - the
+# project's own local copy - rather than a remote holding an independent copy. A
+# local-only project's origin is exactly that: a branch pushed there is only a
+# branch in the project the work came from, so it never proves the work landed
+# anywhere that survives cleanup. Any URL spelling of the same repository counts:
+# a plain path (absolute or relative to the repository's working tree), a file://
+# URL, a path to its git directory, and a path to another working tree of it
+# (same git common dir). A distinct local path - a bare mirror, a fork on the same
+# disk - is a real remote and keeps counting. scp-like `[user@]host:path` URLs and
+# every scheme URL other than file:// are remote. Returns 1 when the remote or its
+# URL cannot be read or resolved, so a caller only exempts a remote it can
+# positively identify as this repository.
+fm_dod_remote_is_self_reference() {  # <repo> <remote>
+  local repo=$1 remote=$2 url path own_common own_toplevel their_common
+  [ -n "$repo" ] && [ -n "$remote" ] || return 1
+  url=$(git -C "$repo" remote get-url "$remote" 2>/dev/null) || return 1
+  [ -n "$url" ] || return 1
+  case "$url" in
+    file://*) path=${url#file://} ;;
+    *://*) return 1 ;;
+    [A-Za-z]:[\\/]*) path=$url ;;
+    *:*) return 1 ;;
+    *) path=$url ;;
+  esac
+  [ -n "$path" ] || return 1
+  case "$path" in
+    /*) ;;
+    *) path=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)/$path ;;
+  esac
+  path=$(cd "$path" 2>/dev/null && pwd -P) || return 1
+  own_common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  own_common=$(cd "$own_common" 2>/dev/null && pwd -P) || return 1
+  [ -n "$own_common" ] || return 1
+  own_toplevel=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || own_toplevel=
+  [ -z "$own_toplevel" ] || own_toplevel=$(cd "$own_toplevel" 2>/dev/null && pwd -P)
+  if [ "$path" = "$own_common" ] || { [ -n "$own_toplevel" ] && [ "$path" = "$own_toplevel" ]; }; then
+    return 0
+  fi
+  their_common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  their_common=$(cd "$their_common" 2>/dev/null && pwd -P) || return 1
+  [ -n "$their_common" ] && [ "$their_common" = "$own_common" ]
+}
+
 # Refreshes <repo>'s remote-tracking refs from every remote except the local
 # no-mistakes gate, which is a validation copy on this machine: fetching it
-# would count work that no real remote holds. When <project> is given, its
+# would count work that no real remote holds, and except a remote that resolves
+# to the repository itself (fm_dod_remote_is_self_reference), which is the
+# project's own local copy rather than a forge, so nothing is fetched from it and
+# no failure is reported for it. When <project> is given, its
 # remotes are refreshed the same way after <repo>'s. In each repository origin,
 # when there is one, is fetched first, then the other remotes. Each fetch is
 # bounded to <seconds> (default 30) and is non-interactive. When <deadline>
@@ -1091,6 +1137,9 @@ fm_dod_refresh_remote_refs() {  # <repo> [<seconds>] [<deadline>] [<project>]
     while IFS= read -r remote; do
       case "$remote" in
         ''|no-mistakes) continue ;;
+      esac
+      fm_dod_remote_is_self_reference "$dir" "$remote" && continue
+      case "$remote" in
         origin) first="$where origin"$'\n' ;;
         *) rest="$rest$where $remote"$'\n' ;;
       esac
