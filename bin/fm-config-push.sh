@@ -31,7 +31,8 @@ This is local-material-only:
     one durable marked remote reread nudge
     (no message when unchanged unless a previous reread is still owed)
   - reports each live home and each inheritable item as pushed, unchanged,
-    skipped, or error
+    excluded, skipped, or error
+  - honors each secondmate's inheritance exclusions on local and remote routes
   - exits non-zero for real propagation errors or reread-send failures
 
 Live homes come from state/*.meta records with kind=secondmate.
@@ -232,7 +233,7 @@ while IFS='|' read -r id home _window meta; do
   }
   reports="$reports $report"
   if FM_CONFIG_INHERIT_REPORT="$report" FM_CONFIG_INHERIT_LIVE=1 \
-    propagate_secondmate_inheritance "$FM_HOME" "$home_real" "$CONFIG" "$DATA"; then
+    propagate_secondmate_inheritance "$FM_HOME" "$home_real" "$CONFIG" "$DATA" "$id"; then
     :
   else
     errors=1

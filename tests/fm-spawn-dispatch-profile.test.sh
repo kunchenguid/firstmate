@@ -2600,7 +2600,14 @@ SH
     status=$?
     chmod 700 "$HOME_DIR/config" || fail "could not restore source search permission"
     expect_code 1 "$status" "$route inheritance must refuse an inaccessible source: $out"
-    assert_contains "$out" launch-env-allowlist "$route inspection error must identify the allowlist"
+    if [ "$route" = remote ]; then
+      # The remote sender reads the mate's inheritance exclusions first, so an
+      # unsearchable config dir refuses there before any item is inspected.
+      assert_contains "$out" "secondmate-accounts/inherited-env/inherit-exclude" \
+        "$route inspection error must identify the unreadable exclusion file"
+    else
+      assert_contains "$out" launch-env-allowlist "$route inspection error must identify the allowlist"
+    fi
     [ "$(cat "$dest/config/launch-env-allowlist")" = FM_TEST_ALLOWED ] \
       || fail "$route inheritance removed or changed the allowlist after an inspection error"
 

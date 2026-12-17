@@ -213,9 +213,11 @@ injected_traceparent() { sed -n 's/^export TRACEPARENT=//p' "$1"; }
 # copied config/trace-context file - governs the nested worker, which a
 # single-home spawn test cannot reach. Sets TL_ENV_TC, TL_CARRIER, TL_WORKER_TP,
 # and TL_SM_FILE for the caller.
-#   run_two_level <name> <present|absent primary file> <on|off primary env>
+#   run_two_level <name> <present|absent primary file> <on|off primary env> [excluded [own]]
+# With "excluded", the primary lists config/trace-context in that secondmate's
+# inherit-exclude; with "own", the secondmate home holds its own flag.
 run_two_level() {
-  local name=$1 pfile=$2 penv=$3
+  local name=$1 pfile=$2 penv=$3 exclusion=${4:-} own=${5:-}
   local base prim sm sm_id smlog smfake worker_id wproj wwt wlog wfake
   base="$TMP_ROOT/2level-$name"
   prim="$base/primary"
@@ -236,6 +238,10 @@ run_two_level() {
 
   # Spawn 1: the primary launches the secondmate; capture what it injects.
   sm_id="sm-$name"
+  if [ "$exclusion" = excluded ]; then
+    mkdir -p "$prim/config/secondmate-accounts/$sm_id"
+    printf 'config/trace-context\n' > "$prim/config/secondmate-accounts/$sm_id/inherit-exclude"
+  fi
   mkdir -p "$prim/data/$sm_id"
   printf 'charter brief\n' > "$prim/data/$sm_id/brief.md"
   smlog="$base/sm-launch.log"
@@ -255,8 +261,13 @@ run_two_level() {
 
   # Extract the EXACT env the primary put on the secondmate: the normalized
   # FM_TRACE_CONTEXT in the launch prefix, and the TRACEPARENT carrier (if any).
+  grep -q 'FM_TRACE_CONTEXT=' "$smlog" || fail "the primary's secondmate launch for $sm_id was not captured"
   TL_ENV_TC=$(grep -o 'FM_TRACE_CONTEXT=[a-z]*' "$smlog" | head -1 | cut -d= -f2)
   TL_CARRIER=$(injected_traceparent "$smlog" | head -1)
+  # The home places its own flag after the exclusion took effect.
+  if [ "$own" = own ]; then
+    : > "$sm/config/trace-context"
+  fi
 
   # Spawn 2: the secondmate launches its own worker with exactly that inherited
   # env, reading the secondmate home's own (inherited) config.
@@ -622,6 +633,25 @@ test_secondmate_carrier_and_snapshot_share_one_decision() {
   pass "secondmate carrier and FM_TRACE_CONTEXT snapshot always agree, both derived from one frozen decision (file-decided path)"
 }
 
+# A secondmate that excludes config/trace-context owns that decision: the
+# primary's frozen decision must not reach it, so its home's own flag, or the
+# flag's absence, decides for its workers (docs/configuration.md "Per-secondmate
+# inheritance exclusions"). Before the fix the primary's on/off overrode both.
+test_excluded_trace_context_lets_secondmate_home_decide() {
+  run_two_level excl-on present on excluded
+  [ -z "$TL_ENV_TC" ] || fail "an excluded trace-context must not deliver the primary's decision (got '$TL_ENV_TC')"
+  [ "$TL_SM_FILE" = absent ] || fail "an excluded trace-context must not be copied into the secondmate home"
+  [ -z "$TL_WORKER_TP" ] \
+    || fail "a secondmate home without its own flag must leave its workers untraced despite an enabled primary (got '$TL_WORKER_TP')"
+
+  run_two_level excl-own absent off excluded own
+  [ -z "$TL_ENV_TC" ] || fail "an excluded trace-context must not deliver the primary's off decision (got '$TL_ENV_TC')"
+  [ "$TL_SM_FILE" = present ] || fail "the secondmate home's own flag must survive the exclusion"
+  fm_trace_context_valid "$TL_WORKER_TP" \
+    || fail "a secondmate home's own flag must trace its workers despite a disabled primary (got '$TL_WORKER_TP')"
+  pass "excluded trace-context: the secondmate home's own flag, or its absence, decides instead of the primary's frozen decision"
+}
+
 test_enabled_records_and_injects_identical_carrier_before_launch
 test_disabled_writes_and_injects_neither
 test_failed_delivery_omits_metadata_and_still_launches
@@ -634,5 +664,6 @@ test_secondmate_env_on_file_absent_keeps_nested_worker_enabled
 test_secondmate_env_off_file_present_keeps_nested_worker_disabled
 test_two_routed_tasks_through_one_secondmate_root_distinct_traces
 test_secondmate_carrier_and_snapshot_share_one_decision
+test_excluded_trace_context_lets_secondmate_home_decide
 
 echo "# all fm-trace-context-spawn tests passed"

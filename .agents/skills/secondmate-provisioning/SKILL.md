@@ -111,6 +111,7 @@ The declared `config/supervision-host-off` opt-out follows the same primary-auth
 Account pins are not inherited.
 [`Worker account pin`](../../../docs/configuration.md#worker-account-pin-configclaude-account-configpi-account) owns `config/claude-account`, `config/claude-accounts`, `config/codex-accounts`, and `config/pi-account` inheritance and backend limits; [`T3 provider instances`](../../../docs/t3code-backend.md#provider-instances-and-models) owns T3 account selection.
 [`docs/configuration.md` "Per-secondmate account pins"](../../../docs/configuration.md#per-secondmate-account-pins) owns the explicit `config/secondmate-accounts/<id>/` override and the independent worker pins inside each mate's home.
+[`docs/configuration.md` "Per-secondmate inheritance exclusions"](../../../docs/configuration.md#per-secondmate-inheritance-exclusions) owns the primary-side list of inherited items one secondmate never receives; every convergence rule in this section applies only to items that secondmate does not exclude.
 `data/captain-shared.md` is main-authoritative in the primary home and read-only in secondmate homes.
 Its primary file header must state that the file is main-authoritative, read-only in secondmate homes, must not be edited there, and that new captain-preference discoveries are routed to the main firstmate through marked status or a document pointer.
 Every propagation point converges the secondmate copy to the primary bytes; when the primary file is absent, any existing secondmate copy is quarantined and removed so absence converges too.

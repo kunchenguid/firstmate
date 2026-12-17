@@ -57,7 +57,9 @@
 #   home (FM_INHERITABLE_CONFIG in bin/fm-config-inherit-lib.sh) and passes its
 #   frozen on/off decision into the new process as a non-empty FM_TRACE_CONTEXT
 #   value in the launch prefix (bin/fm-spawn.sh). The Secondmate freezes that
-#   inherited decision when its own home session starts.
+#   inherited decision when its own home session starts. A secondmate that
+#   excludes config/trace-context (bin/fm-config-inherit-lib.sh) receives an
+#   empty FM_TRACE_CONTEXT instead, so its own home's file decides.
 #   A REMOTE secondmate route resolves here too, in the PARENT process that owns
 #   that task's meta: fm-spawn's spawn_remote_secondmate resolves the carrier,
 #   hands it to the configured host through fm-spawn's --traceparent, and records

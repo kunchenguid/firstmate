@@ -659,6 +659,7 @@ Locked startup convergence and `bin/fm-config-push.sh` transfer only the declare
 The receiver accepts only the items its own remote Firstmate code root declares, so a remote secondmate must run code at least as new as its primary before the primary pushes newly declared inherited material it actually has: an older receiver refuses a present `config/t3code-instances`, and the remaining items of that push are skipped.
 When the primary does not have a newly declared item, the older receiver's refusal of its `absent` record counts as `unchanged` and the push continues, so a home that never configures `config/t3code-instances` converges as before.
 That item still costs one extra `absent` call on every inheritance push to a remote secondmate, on every home, including one that never selects `config/backend=t3code`: the remote job worker runs one home's commands one after another, and the lifecycle test legs that push inheritance measure about 5-12% slower; an older remote code root tolerates the call as above.
+Items the primary excludes for that secondmate are sent as exclusion records instead of their content; [Per-secondmate inheritance exclusions](configuration.md#per-secondmate-inheritance-exclusions) owns that rule, including an older receiver's refusal.
 Lost or restored sender counters recover automatically before inherited material is sent, without relaxing the receiver's rejection of delayed older writes or same-generation conflicting payloads.
 Malformed or unreadable generation state stops the push before inherited payloads change.
 Counter recovery requires a receiver that supports the generation query, so synchronize an older receiver's code before relying on recovery.
@@ -677,6 +678,7 @@ It passes them explicitly because `config/secondmate-harness` is not inherited i
 Letting the far side re-resolve it would silently move the mate onto another runtime.
 SSH exit 255 leaves completion unknown and the route preserved, exactly as every other verb here.
 Move a live remote second mate onto a newly pinned harness, model, or effort with [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly: the host-local relaunch it drives can only rewrite the host's own endpoint record, so this wrapper reads the confirmed identity back from that record afterward and republishes the primary's own route metadata to match, the same way launch already records a fresh route.
+Before the host stops the agent, the wrapper also pushes the primary's inherited material, per-secondmate exclusions included, the same way a launch does; a refused exclusion file or a failed push refuses the relaunch and leaves the agent running. Because a failed push may already have changed part of the home, the parent records an owed reread before pushing and keeps it until a relaunch succeeds or a later convergence delivers the reread.
 
 ### Firstmate code convergence
 
