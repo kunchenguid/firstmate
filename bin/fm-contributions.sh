@@ -115,7 +115,13 @@
 # nothing, and a policy that could not be applied prints one diagnostic line.
 # Unmerged closure of a PR owned by a task that is still an open captain hold
 # becomes one durable `closed` pending event per owner, acknowledged like a review.
-# With the flag absent, neither settlement nor this extra notification runs.
+# In a secondmate home, the flag also closes each open keyed needs-decision or
+# blocked line on the parent channel whose latest note's first pull request URL
+# is exactly the URL of an error-free merged or closed PR this home owns; a
+# later pull request URL on the same line never closes it. Poll appends
+# `resolved [key=<key>]: PR <url> merged` (or `closed without merging`) once,
+# and prints nothing unless the append fails.
+# With the flag absent, neither settlement nor these extra writes run.
 #
 # An eligible owner's error-free merged or closed observation makes a supported
 # URL final. Final observations stay fresh. Before the forge budget starts, poll
@@ -220,6 +226,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-path-lib.sh
 . "$SCRIPT_DIR/fm-path-lib.sh"
+# shellcheck source=bin/fm-parent-channel-lib.sh
+. "$SCRIPT_DIR/fm-parent-channel-lib.sh"
 
 fail() { printf 'fm-contributions: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0"; }
@@ -692,6 +700,56 @@ terminal_hold_event() { # task canonical-url
   publish_pending "$task" "$url" "$TMP/terminal-event.json"
 }
 
+# The first pull request URL a decision note names, the PR the decision is about.
+first_pull_url() { # note
+  local -a words
+  local word
+  read -r -a words <<< "$1" || true
+  for word in ${words[@]+"${words[@]}"}; do
+    word=${word#[(<]}; word=${word%[.,;:)>]}
+    case "$word" in *://*/pull/*) printf '%s' "$word"; return 0 ;; esac
+  done
+}
+
+# The parent folds a mate's channel as one log, so a merge seen here is the only
+# durable event that can retire a decision the mate relayed about that PR.
+close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
+  local rows=$1 channel line key verb note url state found folded open='' resolve held latest
+  local stop=$((SECONDS + 5))
+  local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE
+  [ -s "$rows" ] || return 0
+  channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || return 0
+  [ -f "$channel" ] && [ ! -L "$channel" ] || return 0
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
+  grep -F -- '[key=' "$channel" > "$TMP/keyed-lines" || true
+  while IFS= read -r line || [ -n "$line" ]; do
+    _fm_decision_fold_line "$open" "$line" "$resolve" "$held" secondmate '' folded
+    open=$folded
+  done < "$TMP/keyed-lines"
+  printf '%s\n' "$open" > "$TMP/open-keys"
+  while IFS=$'\t' read -r key verb note; do
+    # The first poll after enabling may owe many closures; later polls finish them
+    # so this check stays inside the watcher's bound.
+    [ "$SECONDS" -lt "$stop" ] || break
+    found=$(first_pull_url "$note")
+    [ -n "$found" ] || continue
+    while IFS=$'\t' read -r url state; do
+      [ "$url" = "$found" ] || continue
+      [ "$state" = merged ] || state='closed without merging'
+      # The poll's snapshot can predate a newer line the mate wrote for this key.
+      _fm_parent_channel_latest_for_key "$channel" "$key" latest
+      _fm_decision_fold_action "$latest" "$resolve" "$held" secondmate
+      if [ "$_FM_FOLD_ACTION" = open ] && [ "$_FM_FOLD_KEY" = "$key" ] \
+        && [ "$(first_pull_url "$_FM_FOLD_NOTE")" = "$url" ]; then
+        fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
+          || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
+      fi
+      break
+    done < "$rows"
+  done < "$TMP/open-keys"
+}
+
 settle_final() { # canonical-url eligible-task...
   local url=$1 task
   shift
@@ -789,6 +847,12 @@ poll() {
     | [(if all($final[]; .) then "settled" elif any($final[]; . != null) then "final" else "live" end), $known.url]
       + $known.tasks | @tsv' > "$TMP/known.tsv"
   : > "$TMP/live.tsv"
+  : > "$TMP/terminal-prs.tsv"
+  if [ -f "$CONFIG/hold-pr-settle" ]; then
+    jq -r '.[].records[] | select(.kind == "pr" and .error == null and .retired == null
+      and (.observation.state | IN("merged","closed"))) | "\(.url)\t\(.observation.state)"' \
+      "$TMP/saved.json" > "$TMP/terminal-prs.tsv"
+  fi
   # One pass picks the retained closures still owed to an open captain hold, so
   # a home's settled history costs no process per row.
   if [ -f "$CONFIG/hold-pr-settle" ]; then
@@ -817,6 +881,7 @@ poll() {
     esac
   done < "$TMP/known.tsv"
   mv "$TMP/live.tsv" "$TMP/known.tsv"
+  close_parent_pr_keys "$TMP/terminal-prs.tsv"
   DEADLINE=$(( $(date +%s) + BUDGET ))
   OBSERVATION_RESERVE=$((BUDGET < 15 ? BUDGET : 15))
   while IFS=$'\t' read -r -a row; do

@@ -2614,11 +2614,106 @@ test_settled_task_gets_no_closed_event_for_its_other_pr() {
   pass 'a task settled by its first PR gets no closed event for its second closed PR'
 }
 
+parent_open_keys() { # parent-home
+  bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2/state/mate-x.status" | cut -f1 | sort | paste -sd, -' _ "$ROOT" "$1"
+}
+
+test_terminal_pr_closes_the_mates_keys_about_it() {
+  local mode home parent channel out want
+  for mode in merged closed off; do
+    parent=$(new_home "pr-key-parent-$mode")
+    home=$(new_home "pr-key-mate-$mode")
+    forge_home "$home"
+    printf 'mate-x\n' > "$home/.fm-secondmate-home"
+    printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" > "$home/.fm-secondmate-parent"
+    printf 'kind=secondmate\n' > "$parent/state/mate-x.meta"
+    channel="$parent/state/mate-x.status"
+    cat > "$channel" <<'EOF'
+needs-decision [key=pr8-ready]: PR https://github.com/o/r/pull/8 is ready to merge
+needs-decision [key=pr80-ready]: PR https://github.com/o/r/pull/80 is ready to merge
+blocked [key=other]: waiting on a credential
+needs-decision [key=moved]: PR https://github.com/o/r/pull/8 is ready to merge
+needs-decision [key=moved]: PR https://github.com/o/r/pull/9 replaces it and is ready to merge
+needs-decision [key=answered]: PR https://github.com/o/r/pull/8 is ready to merge
+resolved [key=answered]: merge it
+needs-decision [key=both]: PR https://github.com/o/r/pull/9 replaces https://github.com/o/r/pull/8, ready to merge
+needs-decision: [key=notehead] PR https://github.com/o/r/pull/8 is ready to merge
+needs-decision [at=1800000000]: [key=stamped] PR https://github.com/o/r/pull/8 is ready to merge
+needs-decision [key=mixed]: PR https://github.com/o/r/pull/8 is ready to merge
+needs-decision: [key=mixed] PR https://github.com/o/r/pull/9 replaces it, ready
+needs-decision [key=lead8]: PR https://github.com/o/r/pull/8 replaces https://github.com/o/r/pull/9, ready to merge
+needs-decision [key=docs]: see https://example.com/notes for PR https://github.com/o/r/pull/8 is ready to merge
+EOF
+    cp "$channel" "$home/channel-before"
+    if [ "$mode" = off ]; then printf 'merged\n'; else touch "$home/config/hold-pr-settle"; printf '%s\n' "$mode"; fi > "$home/forge/state"
+    out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" poll) || fail "terminal poll failed ($mode)"
+    [ -z "$out" ] || fail "closing a key printed poll output ($mode): $out"
+    if [ "$mode" = off ]; then
+      cmp -s "$home/channel-before" "$channel" || fail "the disabled switch changed the parent channel: $(cat "$channel")"
+      continue
+    fi
+    cmp -s "$home/channel-before" "$channel" || fail "the first $mode poll closed a key before the next poll saved the PR"
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail "second poll failed ($mode)"
+    [ "$(parent_open_keys "$parent")" = both,mixed,moved,other,pr80-ready ] \
+      || fail "a $mode PR left the wrong parent keys open: $(parent_open_keys "$parent")"
+    [ "$(grep -c '^resolved' "$channel")" -eq 6 ] || fail "a $mode PR wrote other than the expected closes: $(cat "$channel")"
+    if [ "$mode" = merged ]; then want='PR https://github.com/o/r/pull/8 merged'; else want='PR https://github.com/o/r/pull/8 closed without merging'; fi
+    grep -E "^resolved \[key=pr8-ready\] \[at=[0-9]+\]: $want\$" "$channel" >/dev/null \
+      || fail "the $mode close does not name the forge event: $(tail -n 1 "$channel")"
+    cp "$channel" "$home/channel-closed"
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail "repeat poll failed ($mode)"
+    cmp -s "$home/channel-closed" "$channel" || fail "a repeat $mode poll closed the key again"
+    printf 'blocked [key=late]: PR https://github.com/o/r/pull/8. needs a rebase\n' >> "$channel"
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail "late-key poll failed ($mode)"
+    [ "$(parent_open_keys "$parent")" = both,mixed,moved,other,pr80-ready ] \
+      || fail "a key opened after the $mode PR settled stayed open: $(parent_open_keys "$parent")"
+  done
+  pass "a merged or closed PR closes only the mate's open parent keys that name it, and only with the switch on"
+}
+
+test_newer_decision_written_after_the_read_stays_open() {
+  local parent home channel real_grep
+  parent=$(new_home racer-parent)
+  home=$(new_home racer-mate)
+  forge_home "$home"
+  printf 'mate-x\n' > "$home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" > "$home/.fm-secondmate-parent"
+  printf 'kind=secondmate\n' > "$parent/state/mate-x.meta"
+  channel="$parent/state/mate-x.status"
+  printf 'needs-decision [key=racer]: PR https://github.com/o/r/pull/8 is ready to merge\n' > "$channel"
+  touch "$home/config/hold-pr-settle"
+  printf 'merged\n' > "$home/forge/state"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'saving poll failed'
+  # The grep that takes the poll's snapshot of keyed lines appends the mate's newer line
+  # after it has read the snapshot, so the closing poll sees the earlier line only.
+  real_grep=$(command -v grep)
+  cat > "$home/fakebin/grep" <<SH
+#!/bin/sh
+"$real_grep" "\$@"
+status=\$?
+if [ "\$1 \$2" = '-F --' ] && [ "\$3" = '[key=' ] && [ -f "$home/inject-racer" ]; then
+  rm -f "$home/inject-racer"
+  printf '%s\n' 'needs-decision [key=racer]: PR https://github.com/o/r/pull/9 replaces it, ready to merge' >> "$channel"
+fi
+exit \$status
+SH
+  chmod +x "$home/fakebin/grep"
+  touch "$home/inject-racer"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'closing poll failed'
+  [ ! -e "$home/inject-racer" ] || fail 'the newer line was never written during the closing poll'
+  grep -q 'pull/9 replaces it' "$channel" || fail 'the newer line is missing from the parent channel'
+  if grep -q '^resolved \[key=racer\]' "$channel"; then
+    fail "a key whose newer line names PR 9 was closed by PR 8: $(cat "$channel")"
+  fi
+  [ "$(parent_open_keys "$parent")" = racer ] || fail "the newer decision left the wrong keys open: $(parent_open_keys "$parent")"
+  pass 'a newer decision written after the poll read the key stays open when its PR differs from the merged one'
+}
+
 failures=0
 for test_name in test_oldest_observations_use_the_whole_rotation test_scheduler_attempts_preserve_owner_observations test_rejected_sole_owner_never_uses_a_read_slot test_scheduler_accepts_owner_created_mid_poll test_scheduler_state_refuses_symlinks; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
-for test_name in test_issue_reply_opt_in_baseline test_enrolled_issue_replies test_linked_issue_keeps_maintainer_filter test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_signal_key_without_shasum test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
+for test_name in test_issue_reply_opt_in_baseline test_enrolled_issue_replies test_linked_issue_keeps_maintainer_filter test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_terminal_pr_closes_the_mates_keys_about_it test_newer_decision_written_after_the_read_stays_open test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_signal_key_without_shasum test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures contribution regressions"

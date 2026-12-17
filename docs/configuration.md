@@ -1041,13 +1041,21 @@ Removing it restores the default intake without rewriting existing records.
 ## PR hold settlement (config/hold-pr-settle)
 
 The optional local, gitignored `config/hold-pr-settle` presence flag enables settlement of explicitly declared PR-dependent captain holds.
+In a secondmate home, it also closes parent-channel decisions about the home's own PRs, as described below.
 Create the empty flag in the owning home and use `bin/fm-captain-hold.sh pr-policy` to declare each hold's settlement policy.
 The command's `--help` owns its arguments and durable record format.
 The existing contribution observer applies matching GitHub merge or closure evidence, including observations retained after the worker stops.
 It also reports an unmerged closure through the contribution notification channel, once for each owning task that is still an open captain hold after settlement.
 A task without a captain hold gets no closure notification, so enabling the flag does not replay historical closed PRs.
 No captain answer is invented, and unrelated holds remain open.
-With the flag absent, no settlement or new closure notification occurs.
+In a secondmate home, the flag also closes the keyed decisions that the secondmate relayed to its parent about its own PRs.
+When the observer records an error-free merge or closure of a PR owned by one of the home's tasks, it looks for parent-channel keys whose open `needs-decision` or `blocked` line has that exact PR URL as its first pull request URL.
+A later pull request URL on the line never closes the key, and a non-PR link before or after it does not change this.
+It appends `resolved [key=<key>]: PR <url> merged`, or `closed without merging`, once for each such key.
+A key whose open line has another pull request URL first, or names the PR only by number, stays open.
+A successful closure prints nothing, and a closure that fails prints one diagnostic line.
+A main home has no parent channel, so this step does nothing there.
+With the flag absent, no settlement, new closure notification, or decision closure occurs.
 The flag takes effect on the next contribution poll and is not inherited by secondmate homes.
 The observer's existing `bin/fm-contributions.sh arm` command enables polling when it is not already armed.
 The [captain-hold policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) owns when a forge event may settle a question.
