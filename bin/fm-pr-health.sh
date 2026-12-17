@@ -333,10 +333,10 @@ read_pr() { # url deadline output-directory -> rest.json gql.json
   owner=${FM_PR_PATH%%/*}; repo=${FM_PR_PATH#*/}
   gh_read "$deadline" api "repos/$owner/$repo/pulls/$number" > "$out/rest.json" 2>/dev/null &
   local rest_pid=$!
-  gh_read "$deadline" api graphql --paginate --slurp -F "owner=$owner" -F "repo=$repo" -F "number=$number" \
+  gh_read "$deadline" api graphql --paginate --slurp -f "owner=$owner" -f "repo=$repo" -F "number=$number" \
     -f "query=$PR_QUERY" > "$out/pages.json" 2>/dev/null &
   local gql_pid=$!
-  gh_read "$deadline" api graphql -F "owner=$owner" -F "repo=$repo" -F "number=$number" \
+  gh_read "$deadline" api graphql -f "owner=$owner" -f "repo=$repo" -F "number=$number" \
     -f "query=$SUITE_QUERY" > "$out/suites.json" 2>/dev/null &
   local suite_pid=$!
   wait "$rest_pid" || rest_rc=$?
@@ -359,7 +359,7 @@ read_pr() { # url deadline output-directory -> rest.json gql.json
         | select(.hasNextPage == true) | .endCursor // ""' "$out/gql.json")
       [ -n "$cursor" ] || return 0
       [ "$page" != last ] || return 1
-      gh_read "$deadline" api graphql -F "owner=$owner" -F "repo=$repo" -F "number=$number" -f "suiteCursor=$cursor" \
+      gh_read "$deadline" api graphql -f "owner=$owner" -f "repo=$repo" -F "number=$number" -f "suiteCursor=$cursor" \
         -f "query=$SUITE_QUERY" > "$out/suites.json" 2>/dev/null || return 1
     fi
     jq -e --slurpfile more "$out/suites.json" '

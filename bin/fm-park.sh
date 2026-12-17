@@ -436,7 +436,7 @@ snapshot() {  # <pr-url> [--required]
       fm_pr_github_host_export "$FM_PR_HOST"
       secs=$(step_secs "$READ_SECS") || return 1
       raw=$(fm_run_timed "$secs" gh api graphql --paginate --slurp -f query="$GITHUB_QUERY" \
-        -F "owner=${FM_PR_PATH%%/*}" -F "repo=${FM_PR_PATH#*/}" -F "number=$FM_PR_NUMBER" 2>/dev/null) || return 1
+        -f "owner=${FM_PR_PATH%%/*}" -f "repo=${FM_PR_PATH#*/}" -F "number=$FM_PR_NUMBER" 2>/dev/null) || return 1
       raw=$(printf '%s' "$raw" | jq -ce '
         select(type == "array" and length > 0)
         | select(all(.[]; .errors == null and .data.repository.pullRequest != null))
