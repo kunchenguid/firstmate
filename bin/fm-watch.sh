@@ -57,8 +57,11 @@
 #                          exit picker, that same parenthetical ends with
 #                          "blocked-on-prompt:" and the picker's name, after the
 #                          demand-deep-inspection clause when that clause is
-#                          present; a plain stale reason gains the parenthetical
-#                          to carry the name, and no other reason carries it: the
+#                          present; a plain stale reason carries the name in its
+#                          own parenthetical, after the task id, as "stale:
+#                          <window> (task=<id>, blocked-on-prompt: <name>)"; the
+#                          fm-control park recheck that replaces the plain reason
+#                          carries it last too, and no other reason does: the
 #                          deferral, dead-record and declared-wait recheck
 #                          reasons below keep their wording.
 #                          Unless afk is active. A pane about to escalate
@@ -86,6 +89,18 @@
 #                          (wedge_defer_validating), while a parked, terminal,
 #                          ci-monitoring, absent or unreadable run, or a home
 #                          without that flag, escalates unchanged.
+#                          Each long-cadence recheck (declared pause, superseded
+#                          declared wait, deferred wait, deferred write, or
+#                          validating run) ends with " task=<id>" after
+#                          its parenthetical, so the supervisor reports on the
+#                          task rather than the pane. A stale that would
+#                          otherwise carry no parenthetical (first sight, away
+#                          mode, or the afk handoff below) is instead written
+#                          "stale: <window> (task=<id>)", so every reader that
+#                          takes the window up to the first " (" still resolves
+#                          it. The fm-control park recheck replaces that plain form
+#                          and opens its parenthetical the same way, as "stale:
+#                          <window> (task=<id>, parked ...)".
 #                          A pane whose recorded endpoint holds no agent at all is
 #                          not a wedge and is reported ONCE instead of escalating
 #                          on that cadence forever (wedge_dead_record); only the
@@ -107,8 +122,8 @@
 #                          Past that bound, a declared external
 #                          wait or verified captain-held transfer uses the long
 #                          pause recheck cadence; under daemon-backed afk an
-#                          external wait is instead handed to the daemon as this
-#                          plain reason once per declaration, while captain-held
+#                          external wait is instead handed to the daemon as the
+#                          task-named reason once per declaration, while captain-held
 #                          work stays silent until return
 #                          (busy_turn_bound_check owns that split);
 #                          every other pane goes through the same wedge timer,
@@ -129,6 +144,7 @@
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
 #                          steering-inbox recovery; bin/fm-task-inbox-lib.sh owns
 #                          delivery-attempt, busy-deferral, and unavailable-endpoint policy
+#                          (each of these also ends with " task=<id>")
 #   check: <script>: <out> authenticated check output, always actionable
 #   check: open decision overdue: <task> key=<key> age=<seconds>s
 #                          opt-in config/open-decision-reminders record-age
@@ -646,7 +662,7 @@ window_label() {
 
 inbox_steer_escalate_unavailable() {  # <window> <task> <record>
   local w=$1 task=$2 rec=$3 reason
-  reason="stale: $w (unread firstmate instruction: $rec is unhandled and the worker's agent has exited or its endpoint is missing, so the doorbell was not typed; recover the worker)"
+  reason="stale: $w (unread firstmate instruction: $rec is unhandled and the worker's agent has exited or its endpoint is missing, so the doorbell was not typed; recover the worker) task=$task"
   if [ ! -d "${rec%/*}" ] || [ ! -f "$rec" ]; then
     fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
     return 0
@@ -714,23 +730,23 @@ inbox_steer_check() {  # <window> <task>
     [ "$verb" != retry ] || return 0
     if ! busy_record=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
-      reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory)"
+      reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory) task=$task"
     else
       read -r count busy_since <<< "$busy_record"
       [ "$count" -gt 0 ] || return 0
       if [ -f "$CONFIG/task-inbox-busy-bound" ]; then
         busy_age=$(( $(date +%s) - busy_since ))
         if [ "$busy_age" -lt "$BUSY_TURN_MAX_SECS" ]; then return 0; fi
-        reason="stale: $w (unread firstmate instruction: stuck-busy after ${busy_age}s and $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)"
+        reason="stale: $w (unread firstmate instruction: stuck-busy after ${busy_age}s and $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker) task=$task"
       elif [ "$count" -ge "$(fm_task_inbox_busy_max)" ]; then
-        reason="stale: $w (unread firstmate instruction: stuck-busy after $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)"
+        reason="stale: $w (unread firstmate instruction: stuck-busy after $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker) task=$task"
       else
         return 0
       fi
     fi
     verb=escalate
   elif [ "$verb" != retry ] && ! fm_task_inbox_clear_busy "$STATE" "$task"; then
-    reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after a non-busy check; inspect the inbox directory)"
+    reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after a non-busy check; inspect the inbox directory) task=$task"
     verb=escalate
   fi
   case "$verb" in
@@ -748,7 +764,7 @@ inbox_steer_check() {  # <window> <task>
           return 0
         fi
         if [ -d "${rec%/*}" ]; then
-          reason="stale: $w (steering-inbox ladder bookkeeping unwritable: ${rec%/*}/.ring-state cannot be written while $rec stays unhandled; the doorbell cannot advance toward escalation - inspect the inbox directory)"
+          reason="stale: $w (steering-inbox ladder bookkeeping unwritable: ${rec%/*}/.ring-state cannot be written while $rec stays unhandled; the doorbell cannot advance toward escalation - inspect the inbox directory) task=$task"
           fm_wake_append stale "$w" "$reason" || exit 1
           wake "$reason"
         fi
@@ -760,14 +776,14 @@ inbox_steer_check() {  # <window> <task>
       FM_COMPOSER_HARNESS=$(window_harness "$w") \
         fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
       if ! fm_task_inbox_clear_retry "$STATE" "$task" "$rec" && [ -f "$rec" ]; then
-        reason="stale: $w (steering-inbox retry mark unremovable: ${rec%/*}/.retry-ring cannot be removed, so $rec would ring on every poll - inspect the inbox directory)"
+        reason="stale: $w (steering-inbox retry mark unremovable: ${rec%/*}/.retry-ring cannot be removed, so $rec would ring on every poll - inspect the inbox directory) task=$task"
         fm_wake_append stale "$w" "$reason" || exit 1
         wake "$reason"
       fi
       triage_log "steer-inbox retry ring: $task ${rec##*/} result=$ring_rc"
       ;;
     escalate)
-      reason=${reason:-"stale: $w (unread firstmate instruction: $rec still unhandled after $count doorbell delivery attempts with an idle pane; inspect the worker)"}
+      reason=${reason:-"stale: $w (unread firstmate instruction: $rec still unhandled after $count doorbell delivery attempts with an idle pane; inspect the worker) task=$task"}
       if [ ! -d "${rec%/*}" ] || [ ! -f "$rec" ]; then
         fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
         return 0
@@ -1638,15 +1654,15 @@ resurface_absorbed() {  # <window> <throttle-marker> <age> <reason> [scope] [min
 # counter is left alone: it is neither advanced (this is not an escalation) nor
 # reset (a later genuine escalation must still carry the demand-deep-inspection
 # history it had already earned).
-wedge_defer_writing() {  # <window> <since-file> <triage-label> <idle-age>
-  local win=$1 since_file=$2 label=$3 age=$4 key wsf wage
+wedge_defer_writing() {  # <window> <since-file> <triage-label> <idle-age> <task>
+  local win=$1 since_file=$2 label=$3 age=$4 task=$5 key wsf wage
   key=$(window_key "$win")
   wsf="$STATE/.writing-since-$key"
   [ -e "$wsf" ] || date +%s > "$wsf"
   wage=$(age_of "$wsf")
   date +%s > "$since_file"
   resurface_absorbed "$win" "$STATE/.writing-resurfaced-$key" "$wage" \
-    "stale: $win (idle ${age}s, writing its worktree for ${wage}s, rechecked on a long cadence not a wedge; confirm the writes are real progress)"
+    "stale: $win (idle ${age}s, writing its worktree for ${wage}s, rechecked on a long cadence not a wedge; confirm the writes are real progress) task=$task"
   triage_log "absorbed $label (worktree written since the idle window opened, idle ${age}s): $win"
 }
 
@@ -1928,8 +1944,8 @@ EOF
 # The escalation counter is left alone, exactly as the write deferral leaves it:
 # this is not an escalation, and a later genuine one must keep the
 # demand-inspection history it had already earned.
-wedge_defer_wait() {  # <window> <since-file> <triage-label> <idle-age> <wait-record>
-  local win=$1 since_file=$2 label=$3 age=$4 record=$5
+wedge_defer_wait() {  # <window> <since-file> <triage-label> <idle-age> <wait-record> <task>
+  local win=$1 since_file=$2 label=$3 age=$4 record=$5 task=$6
   local kind subject whom action anchor key mtime wage min_age waited us ok
   us=$(printf '\037')
   IFS=$us read -r kind subject whom action anchor <<EOF
@@ -1986,7 +2002,7 @@ EOF
   clear_write_tracking "$key"
   date +%s > "$since_file"
   resurface_absorbed "$win" "$STATE/.waiting-resurfaced-$key" "$wage" \
-    "stale: $win (idle ${age}s${waited} - $kind, $subject, rechecked on a long cadence not a wedge; $action)" \
+    "stale: $win (idle ${age}s${waited} - $kind, $subject, rechecked on a long cadence not a wedge; $action) task=$task" \
     '' "$min_age"
   triage_log "absorbed $label ($kind explains the quiet, idle ${age}s): $win"
   return 0
@@ -2028,7 +2044,7 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
   vage=$(age_of "$vsf")
   date +%s > "$since_file"
   resurface_absorbed "$win" "$STATE/.validating-resurfaced-$key" "$vage" \
-    "stale: $win (idle ${age}s, no-mistakes run $run validating ($step) for ${vage}s, rechecked on a long cadence not a wedge; confirm the run is still progressing)"
+    "stale: $win (idle ${age}s, no-mistakes run $run validating ($step) for ${vage}s, rechecked on a long cadence not a wedge; confirm the run is still progressing) task=$task"
   triage_log "absorbed $label (no-mistakes run $run validating ($step), idle ${age}s): $win"
 }
 
@@ -2394,11 +2410,11 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
           return 0
         fi
         if evidence=$(wedge_wait_evidence "$task") &&
-           wedge_defer_wait "$win" "$since_file" "$label" "$age" "$evidence"; then
+           wedge_defer_wait "$win" "$since_file" "$label" "$age" "$evidence" "$task"; then
           return 0
         fi
         if crew_worktree_written_since "$task" "$STATE" "$since_file"; then
-          wedge_defer_writing "$win" "$since_file" "$label" "$age"
+          wedge_defer_writing "$win" "$since_file" "$label" "$age" "$task"
           return 0
         fi
         if wedge_dead_record "$win" "$since_file" "$label" "$age" "$hash" "$task"; then
@@ -2636,7 +2652,7 @@ paused_wait_superseded() {  # <window> <task>
   line=$("$FM_CREW_STATE_BIN" "$task" 2>/dev/null) || line=''
   if run=$(crew_gate_awaits_human_decision "$task" "$line") \
     && ! status_has_open_needs_decision "$statusf" "$run"; then
-    reason="stale: $win (paused wait superseded: run $run is parked at a human-owed gate with no open decision)"
+    reason="stale: $win (paused wait superseded: run $run is parked at a human-owed gate with no open decision) task=$task"
     state="gate:$run"
   else
     state=${line#state: }; state=${state%% *}
@@ -2649,7 +2665,7 @@ paused_wait_superseded() {  # <window> <task>
       case "$part" in "run: "?*) run=${part#run: } ;; esac
     done
     case "$run" in *[[:space:]]*) run='' ;; esac
-    reason="stale: $win (paused wait superseded: current run${run:+ $run} is terminal ($state))"
+    reason="stale: $win (paused wait superseded: current run${run:+ $run} is terminal ($state)) task=$task"
     state="terminal${run:+:$run}"
   fi
   key=$(window_key "$win")
@@ -2763,9 +2779,9 @@ handle_paused_stale() {  # <window> <task> <hash>
     return 0
   fi
   if [ "$detail" = "paused, wait overdue" ]; then
-    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age" "$statusf" "blocked [key=paused-overdue-$task]: paused ${pause_age}s, wait overdue - decide or release" "$STATE/.paused-overdue-$task" "$snapshot"
+    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason) task=$task" "$declaration" "$min_age" "$statusf" "blocked [key=paused-overdue-$task]: paused ${pause_age}s, wait overdue - decide or release" "$STATE/.paused-overdue-$task" "$snapshot"
   else
-    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age"
+    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason) task=$task" "$declaration" "$min_age"
   fi
   triage_log "absorbed stale ($detail, age ${age}s): $win"
 }
@@ -2832,9 +2848,9 @@ busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-fil
         return 0
       fi
       if [ "$(cat "$STATE/.stale-$key" 2>/dev/null || true)" != "$declared" ]; then
-        fm_wake_append stale "$win" "stale: $win" || exit 1
+        fm_wake_append stale "$win" "stale: $win (task=$task)" || exit 1
         printf '%s' "$declared" > "$STATE/.stale-$key"
-        wake "stale: $win"
+        wake "stale: $win (task=$task)"
       fi
       return 0
     fi
@@ -3457,7 +3473,7 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
     bounded=0
   fi
   if [ "$throttled" -ne 0 ]; then
-    reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $win}" "$dialog")
+    reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $win (task=$task)}" "$dialog")
     fm_wake_append stale "$win" "$reason" || exit 1
     stale_wait_record "$key"
   fi
@@ -3558,7 +3574,7 @@ control_parked_stale_bound() {  # <window> <task> [agent-state]
   record=$(cat "$park" 2>/dev/null) || return 1
   age=$(age_of "$park")
   STALE_WAIT_DECLARATION="control-parked:$record|$(fm_wake_signal_sig "$STATE/$task.status" || true)"
-  STALE_PARK_REASON="stale: $win (parked ${age}s ago by fm-control exit, agent $agent_state - rechecked on a long cadence not a wedge; relaunch it, or clean it up once its work has landed)"
+  STALE_PARK_REASON="stale: $win (task=$task, parked ${age}s ago by fm-control exit, agent $agent_state - rechecked on a long cadence not a wedge; relaunch it, or clean it up once its work has landed)"
   [ "$age" -lt "$PAUSE_RESURFACE_SECS" ] && return 0
   stale_wait_throttled "$(window_key "$win")" "$STALE_WAIT_DECLARATION"
 }
@@ -5415,7 +5431,7 @@ EOF
               date +%s > "$ssf"
               triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
             else
-              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w}" "$dialog")
+              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w (task=$task)}" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
               stale_wait_record "$key"
               printf '%s' "$h" > "$sf"
@@ -5496,7 +5512,7 @@ EOF
               clear_write_tracking "$key"
               triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
             else
-              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w}" "$dialog")
+              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w (task=$task)}" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
               stale_wait_record "$key"
               printf '%s' "$h" > "$sf"
