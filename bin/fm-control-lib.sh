@@ -587,8 +587,8 @@ fm_control_harness_wiring_paths() {  # <harness> <worktree> <state-dir> <id> [ki
     # --settings and the Stop pointer that carries the same busy generation.
     # A crewmate's hook file is the worktree settings.local.json.
     claude)
+      printf '%s\n' "$state/$id.claude-settings.json"
       if [ "$kind" = secondmate ]; then
-        printf '%s\n' "$state/$id.claude-settings.json"
         printf '%s\n' "$wt/.fm-busy-stop"
       else
         printf '%s\n' "$wt/.claude/settings.local.json"

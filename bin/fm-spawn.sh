@@ -535,6 +535,20 @@
 #   and its operator contract. Resolve it with bin/fm-exclude-tools-lib.sh
 #   before provisioning; __PIEXCLUDE__ and __CLAUDEEXCLUDE__ below own the Pi and
 #   Claude launch substitutions.
+# Worker launch profile (config/crew-launch-profile):
+#   docs/configuration.md "Worker launch profile" owns config/crew-launch-profile
+#   and its optional config/crew-launch-profile-plugin-dir and
+#   config/crew-launch-profile-system-prompt siblings, plus the operator
+#   contract. Resolve it with bin/fm-launch-profile-lib.sh (which depends on
+#   fm-exclude-tools-lib.sh) before provisioning, for Claude ship and scout
+#   launches only; __CLAUDELAUNCHPROFILE__ and __CLAUDEAPPENDSYSPROMPT__ below
+#   own the launch substitutions. When active it also routes the launch's
+#   busy-state hooks and feedbackDrafts/attribution/disableBundledSkills keys
+#   through the file __CLAUDESETTINGS__ names, the same file a secondmate
+#   uses, instead of the worktree's .claude/settings.local.json, because
+#   --setting-sources "" stops that project-local file from loading while
+#   Claude's explicit --settings file still loads (verified,
+#   docs/verification/runtime-backends.md).
 # Worker account pin (config/claude-account, config/pi-account):
 #   Opt-in. docs/configuration.md's "Worker account pin" section owns unpinned
 #   account selection. A present file pins every supported launch of
@@ -595,6 +609,19 @@
 #                  Code drops a disallowed tool's schema from every request, and
 #                  a later flag always follows so the variadic option cannot
 #                  swallow the launch prompt.
+#     __CLAUDELAUNCHPROFILE__ optional `--setting-sources '' --strict-mcp-config
+#                  --mcp-config '<empty>' --tools '<comma-joined names>'
+#                  --allowedTools '<comma-joined names>'
+#                  [--plugin-dir '<path>']` from an active config/crew-launch-profile
+#                  on Claude ship and scout launches (supplies its own trailing
+#                  space, empty otherwise); coexists with __CLAUDEEXCLUDE__.
+#     __CLAUDEAPPENDSYSPROMPT__ the single `--append-system-prompt` value every
+#                  non-secondmate Claude launch carries: an active
+#                  config/crew-launch-profile-system-prompt's content followed by
+#                  spawn_claude_task_channel_statement, or that statement alone
+#                  (always quoted as one flag value, never a second
+#                  --append-system-prompt, so the mandatory task-channel
+#                  statement can never be silently overridden by the profile's).
 #     __PIRESUME__ optional relaunch-only `--session <reference>` that keeps a
 #                  Pi replacement on the session the endpoint's runtime already
 #                  reports (relaunch_resume_args below owns it; it supplies its
@@ -865,6 +892,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
+# shellcheck source=bin/fm-launch-profile-lib.sh
+. "$SCRIPT_DIR/fm-launch-profile-lib.sh"
 if ! LAUNCH_ENV_ENABLED=$(fm_config_source_present "$CONFIG/launch-env-allowlist"); then
   exit 1
 fi
@@ -3012,8 +3041,9 @@ launch_template() {
   claude)
     printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDERESUME____CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
     if [ "$kind" != secondmate ]; then
+      printf '%s' '__CLAUDELAUNCHPROFILE__'
       printf '%s' '__CLAUDEEXCLUDE__'
-      printf '%s' "--append-system-prompt '$(spawn_claude_task_channel_statement)' "
+      printf '%s' '--append-system-prompt __CLAUDEAPPENDSYSPROMPT__ '
     fi
     # Claude Code strips invisible characters, U+2063 included, from the
     # launch-prompt argument, so the brief rides the operational-input owner's
@@ -3470,11 +3500,17 @@ if [ "$HARNESS" = hermes ]; then
   fm_hermes_gateway_check "$HERMES_PROFILE_HOME" "${HERMES_PROFILE:-${HERMES_PROFILE_HOME##*/}}" || exit 1
 fi
 
+# config/crew-launch-profile (header above): resolve and refuse before
+# worker provisioning if this launch cannot honor it. Secondmate agents are
+# not covered; fm_launch_profile_check clears the FM_LAUNCH_PROFILE_* globals
+# for that kind without reading the file.
+fm_launch_profile_check "$HARNESS" "$KIND" "$RAW_LAUNCH" "$CONFIG" || exit 1
+
 # config/crew-exclude-tools (header above): refuse before worker provisioning
 # if this launch cannot honor the list. Secondmate agents are not covered.
 EXCLUDE_TOOLS=
 if [ "$KIND" != secondmate ]; then
-  EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG") || exit 1
+  EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG" "$FM_LAUNCH_PROFILE_ACTIVE") || exit 1
 fi
 
 case "$HARNESS" in
@@ -3684,6 +3720,10 @@ if [ "$BACKEND" = t3code ]; then
   fi
   if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
     echo "error: backend=t3code cannot apply config/launch-env-allowlist because T3 starts the agent with its provider instance's environment; remove that file or choose another backend" >&2
+    exit 1
+  fi
+  if [ "$FM_LAUNCH_PROFILE_ACTIVE" = 1 ]; then
+    echo "error: backend=t3code cannot apply config/crew-launch-profile because T3 starts claude itself and carries the task-worker system prompt through CLAUDE.local.md, not these launch flags; remove that file or choose another backend" >&2
     exit 1
   fi
   if [ -n "$WORKER_ACCOUNT" ]; then
@@ -6858,7 +6898,13 @@ BUSY_GEN=
     # --settings. Claude Code merges hook entries across settings files
     # (https://code.claude.com/docs/en/hooks) and keeps any key
     # the flag omits (https://code.claude.com/docs/en/cli-reference), so the
-    # home's tracked Stop guard and its settings.local.json both stay.
+    # home's tracked Stop guard and its settings.local.json both stay. An
+    # active config/crew-launch-profile puts a crewmate or scout on that same
+    # state/<id>.claude-settings.json path instead, because its
+    # --setting-sources "" (header above) stops Claude from loading the
+    # worktree's project-local settings.local.json at all; a secondmate is
+    # never put under the profile (fm_launch_profile_check), so this adds no
+    # new case there.
     busy_cmd_prefix="$(shell_quote "$FM_ROOT/bin/fm-busy-event.sh") apply $(shell_quote "$STATE_REAL") $(shell_quote "$ID")"
     busy_suffix="--gen $(shell_quote "$BUSY_GEN") --source claude-hook"
     j_submit=$(json_escape "$busy_cmd_prefix busy $busy_suffix --event user-prompt-submit 2>/dev/null || true")
@@ -6882,12 +6928,14 @@ BUSY_GEN=
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
     hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
-    if [ "$KIND" = secondmate ]; then
+    if [ "$KIND" = secondmate ] || [ "$FM_LAUNCH_PROFILE_ACTIVE" = 1 ]; then
       session_keys='"feedbackDrafts":"off",'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then
         session_keys='"feedbackDrafts":"off","attribution":{"commit":"","pr":"","sessionUrl":false},'
       fi
-      printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
+      launch_profile_keys=
+      [ "$FM_LAUNCH_PROFILE_ACTIVE" != 1 ] || launch_profile_keys='"disableBundledSkills":true,'
+      printf '{%s%s%s}\n' "$session_keys" "$launch_profile_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
       mkdir -p "$WT/.claude"
       printf '{%s}\n' "$hooks_json" >"$WT/.claude/settings.local.json"
@@ -7897,9 +7945,31 @@ LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
 [ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
 LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
+# config/crew-launch-profile (header above): always pairs --strict-mcp-config
+# with an empty --mcp-config, so the ToolSearch regression fm-exclude-tools-lib.sh
+# guards against never applies to this flag set.
+CLAUDE_LAUNCH_PROFILE_FLAGS=
+if [ "$FM_LAUNCH_PROFILE_ACTIVE" = 1 ]; then
+  CLAUDE_LAUNCH_PROFILE_FLAGS="--setting-sources '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --tools $(shell_quote "$FM_LAUNCH_PROFILE_TOOLS") --allowedTools $(shell_quote "$FM_LAUNCH_PROFILE_TOOLS") "
+  if [ -n "$FM_LAUNCH_PROFILE_PLUGIN_DIR" ]; then
+    CLAUDE_LAUNCH_PROFILE_FLAGS="${CLAUDE_LAUNCH_PROFILE_FLAGS}--plugin-dir $(shell_quote "$FM_LAUNCH_PROFILE_PLUGIN_DIR") "
+  fi
+fi
+LAUNCH=${LAUNCH//__CLAUDELAUNCHPROFILE__/$CLAUDE_LAUNCH_PROFILE_FLAGS}
+# The mandatory task-channel statement always rides this single
+# --append-system-prompt flag, with an active
+# config/crew-launch-profile-system-prompt's content ahead of it, so the
+# profile can never silently displace it by adding a second occurrence of a
+# flag Claude Code may not treat as cumulative.
+claude_append_prompt=$(spawn_claude_task_channel_statement)
+if [ -n "$FM_LAUNCH_PROFILE_SYSTEM_PROMPT" ]; then
+  claude_append_prompt="$FM_LAUNCH_PROFILE_SYSTEM_PROMPT
+$claude_append_prompt"
+fi
+LAUNCH=${LAUNCH//__CLAUDEAPPENDSYSPROMPT__/$(shell_quote "$claude_append_prompt")}
 case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
-  if [ "$KIND" = secondmate ]; then
+  if [ "$KIND" = secondmate ] || [ "$FM_LAUNCH_PROFILE_ACTIVE" = 1 ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
   else
     claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}'"

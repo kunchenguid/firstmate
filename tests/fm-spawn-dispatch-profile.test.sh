@@ -2729,6 +2729,21 @@ claude_settings_json_arg() {  # <launch>
   return 1
 }
 
+claude_launch_system_prompt_arg() {  # <launch>
+  local command
+  command=$(fm_test_launch_command "$1")
+  eval "set -- $command"
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --append-system-prompt ]; then
+      shift
+      printf '%s' "$1"
+      return 0
+    fi
+    shift
+  done
+  return 1
+}
+
 claude_launch_brief_arg() {  # <launch>
   local command
   command=$(fm_test_launch_command "$1")
