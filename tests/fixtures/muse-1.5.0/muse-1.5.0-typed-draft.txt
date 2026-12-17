@@ -1,0 +1,4 @@
+── Voice input (⌥ + v to start) ────────
+❯ real draft text
+────────────────────────────────────────
+  echo · ~/ws · YOLO

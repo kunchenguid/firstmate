@@ -1,0 +1,16 @@
+
+  Muse Code 1.5.0
+
+  Skills: 88 loaded · 1 warning (ctrl+o to expand)
+
+  Found personal rules for Claude Code and Codex — import into Muse Code
+  with /rules import.
+
+❯ echo hello
+
+◆ echo: echo hello
+
+── Voice input (⌥ + v to start) ────────────────────────────────────────
+❯ Type @ to search and insert workspace file paths
+────────────────────────────────────────────────────────────────────────
+  echo · ~/ws · YOLO

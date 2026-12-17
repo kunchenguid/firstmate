@@ -1711,6 +1711,7 @@ Each showed a rotating suggestion (`Ask to monitor a running build or log and ge
 Before the fix, `fm_composer_classify_screen` read those panes `pending` on the tmux profile and `unknown` cursorless.
 A scratch 1.4.14 pane proved typed text is drawn in the same unstripped style, so the fix recognises only Muse's own suggestion catalogue inside that container (`FM_COMPOSER_MUSE_SUGGESTIONS_DEFAULT` and `_fm_composer_muse_prompt_row` in `bin/fm-composer-lib.sh`).
 `test_matrix_muse_idle_suggestion_placeholder` in `tests/fm-composer-lib.test.sh` pins the captured idle frame as `empty` on every capability profile, a typed line in the same container as `pending`, and the same suggestion bytes outside the container as `pending`.
+See the [Muse 1.5.0 Herdr lab, 2026-12-16](muse.md#muse-150-placeholder-and-admission-banner-2026-12-16) for the captured prompts, admission refusal and regression coverage.
 
 ## Steering-inbox doorbell
 

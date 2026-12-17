@@ -501,7 +501,7 @@ _ring_once() {  # <backend> <target> <line>
   # Ring only into a composer proven empty: pending, pending-unproven, and
   # unknown may all hold someone's draft, so each defers the doorbell.
   [ "$(fm_backend_composer_state "$backend" "$target" 2>/dev/null || printf unknown)" = empty ] || return 1
-  verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 2>/dev/null) || return 2
+  verdict=$(FM_COMPOSER_HARNESS=$(fm_backend_primary_harness "$STATE" "$backend" "$target") fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 2>/dev/null) || return 2
   [ "$verdict" != send-failed ] || return 2
   return 0
 }

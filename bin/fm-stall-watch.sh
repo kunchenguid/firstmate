@@ -514,7 +514,7 @@ sw_nudge() {  # <target> -> 0 when the nudge was delivered
   sw_load_backend || return 1
   # A draft, a dialog, or an unreadable composer never receives the line.
   [ "$(fm_run_timed_fn "$CAPTURE_TIMEOUT" fm_backend_composer_state "$CAP_BACKEND" "$CAP_TERMINAL" 2>/dev/null || printf unknown)" = empty ] || return 1
-  verdict=$(fm_run_timed_fn "$SEND_TIMEOUT" fm_backend_send_text_submit "$CAP_BACKEND" "$CAP_TERMINAL" "$NUDGE_TEXT" 2 0.4 0.3 2>/dev/null) || return 1
+  verdict=$(FM_COMPOSER_HARNESS=$(fm_backend_primary_harness "$STATE" "$CAP_BACKEND" "$CAP_TERMINAL") fm_run_timed_fn "$SEND_TIMEOUT" fm_backend_send_text_submit "$CAP_BACKEND" "$CAP_TERMINAL" "$NUDGE_TEXT" 2 0.4 0.3 2>/dev/null) || return 1
   [ "$verdict" = empty ]
 }
 

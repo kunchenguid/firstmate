@@ -577,6 +577,84 @@ test_matrix_muse_idle_suggestion_placeholder() {
   pass "matrix: muse's unstripped suggestion reads empty only inside its own container; typed text stays pending"
 }
 
+test_matrix_muse_placeholder_wrap_ellipsis_and_admission() {
+  # Muse 1.5.0 on Herdr, 2026-12-16, echo provider, isolated lab pane.
+  # The idle capture drew a bare prompt (no rotating suggestion) and the
+  # frozen capture drew the admission banner above `❯ echo after freeze`.
+  # The footer cwd in these crops is shortened; the banner, Voice-input
+  # rule, glyph row, and separator are the captured text. Before this
+  # change an ellipsized catalogue hint and a wrapped hint read pending
+  # or unknown, so relaunch treated the placeholder as unsent text.
+  local idle hint typed frozen screen out rule sep footer banner
+  idle=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-idle-empty.txt")
+  typed=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-typed-draft.txt")
+  frozen=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-admission-withheld.txt")
+  rule='── Voice input (⌥ + v to start) ────────'
+  sep='────────────────────────────────────────'
+  footer='  echo · ~/ws · YOLO'
+  banner='  ! Message not sent — turn admission intake is not durable; ack withheld'
+  assert_screen "muse 1.5.0 idle capture" empty "$CAPS_STYLED" "$idle"
+  hint=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-catalogue-hint.txt")
+  assert_screen "muse 1.5.0 captured 75-column hint already reads empty on the base" empty "$CAPS_STYLED" "$hint"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$hint") || fail "Muse hint extraction failed"
+  [ -z "$out" ] || fail "captured Muse hint extracted as draft text: $out"
+  assert_screen "muse 1.5.0 typed draft" pending "$CAPS_STYLED" "$typed"
+  assert_screen "muse 1.5.0 admission freeze keeps the draft" pending "$CAPS_STYLED" "$frozen"
+  fm_composer_muse_admission_withheld "$frozen" \
+    || fail "the captured admission banner must be detected"
+  fm_composer_muse_admission_withheld "$typed" \
+    && fail "a typed draft with no banner must not be the admission freeze"
+  screen=$banner$'\n\n'"$rule"$'\n❯ echo after freeze\n'"$sep"$'\n'"$footer"
+  screen=${screen//—/-}
+  fm_composer_muse_admission_withheld "$screen" \
+    || fail "a hyphenated admission banner must be detected"
+  screen=$'! Message not sent —\nturn admission intake is not\ndurable; ack withheld'
+  fm_composer_muse_admission_withheld "$screen" || fail "three rows still form one Muse refusal"
+  screen=$'\033[31m! Mes\nsage not sent - turn admis\nsion intake is not du\nrable; ack with\nheld\033[0m'
+  fm_composer_muse_admission_withheld "$screen" || fail "hard wraps must preserve the styled refusal"
+  screen=$'! Message not sent —\n\nturn admission intake is not durable; ack withheld'
+  fm_composer_muse_admission_withheld "$screen" && fail "blank rows separate unrelated messages"
+  screen=$'! Message not sent —\nother output\nturn admission intake is not durable; ack withheld'
+  fm_composer_muse_admission_withheld "$screen" && fail "transcript content must break a warning"
+  screen=$'The note quoted Message not sent - turn admission intake is not durable; ack withheld\n'"$rule"$'\n❯ real draft text\n'"$sep"$'\n'"$footer"
+  fm_composer_muse_admission_withheld "$screen" \
+    && fail "a quoted admission sentence with no warning marker must not match"
+  assert_screen "quoted admission sentence keeps the typed draft" pending "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ Ask to monitor a running build or log and get...\n'"$sep"$'\n'"$footer"
+  assert_screen "muse ellipsized suggestion" empty "$CAPS_STYLED" "$screen"
+  assert_screen "muse ellipsized suggestion on tmux" empty "$CAPS_TMUX" "$screen" 1
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ -z "$out" ] || fail "an ellipsized muse suggestion must extract as no content, got '$out'"
+  screen="$rule"$'\n❯ Ask to monitor a running build or log and get…\n'"$sep"$'\n'"$footer"
+  assert_screen "muse unicode-ellipsized suggestion" empty "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ Ask to monitor...\n'"$sep"$'\n'"$footer"
+  assert_screen "muse short ellipsis stays pending" pending "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ Ask to monitor a running build or log and get\npinged on changes\n'"$sep"$'\n'"$footer"
+  assert_screen "muse wrapped suggestion" empty "$CAPS_STYLED" "$screen"
+  assert_screen "muse wrapped suggestion cursor on the wrap row" empty "$CAPS_TMUX" "$screen" 2
+  out=$(fm_composer_classify_screen "$CAPS_TMUX" "$screen" 0)
+  [ "$out" = unknown ] || fail "cursor off a wrapped muse body must stay unknown, got '$out'"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ -z "$out" ] || fail "a wrapped muse suggestion must extract as no content, got '$out'"
+  screen=${screen/monitor/$'moni\ntor'}
+  assert_screen "Muse catalogue hint split inside a word" empty "$CAPS_STYLED" "$screen"
+  assert_screen "Muse cursor on hard wrap" empty "$CAPS_TMUX" "$screen" 2
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ -z "$out" ] || fail "a split catalogue word must not become draft text"
+  screen=${screen/$'\npinged on changes'/...}
+  assert_screen "Muse truncated hint with a hard wrap" empty "$CAPS_STYLED" "$screen"
+  screen=${screen/$'moni\ntor'/moni tor}
+  assert_screen "typed spaces inside catalogue words survive" pending "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ Ask to monitor a running build or log and get pinged on changes right now\n'"$sep"$'\n'"$footer"
+  assert_screen "muse extended suggestion stays pending" pending "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ fix the login bug\nwas typed across two rows\n'"$sep"$'\n'"$footer"
+  assert_screen "muse wrapped typed draft stays pending" pending "$CAPS_STYLED" "$screen"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ "$out" = 'fix the login bug was typed across two rows' ] \
+    || fail "a wrapped muse draft must extract joined, got '$out'"
+  pass "matrix: muse placeholder wraps and ellipses read empty; the admission banner is detected and a real draft stays pending"
+}
+
 test_matrix_cursor_reverse_video_placeholder_remnant() {
   # Real idle cursor-agent (2026.08.11-e8db854), captured byte-for-byte from a
   # live pane: the `→ ` glyph and the placeholder tail are dim (SGR 2), but the
@@ -2148,6 +2226,7 @@ test_claude_slash_popup_demotion_only_ever_refuses
 test_matrix_codex_dim_hint_row
 test_matrix_muse_truecolor_glyph_survives_signal_loss
 test_matrix_muse_idle_suggestion_placeholder
+test_matrix_muse_placeholder_wrap_ellipsis_and_admission
 test_matrix_cursor_reverse_video_placeholder_remnant
 test_matrix_cursor_fully_dim_placeholder
 test_matrix_herdr_halfblock_rule_bounds_bare_wrap

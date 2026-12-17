@@ -801,12 +801,16 @@ FM_COMPOSER_BARE_PLACEHOLDERS_DEFAULT=$(printf '%s\t%s\n' '›' 'Ask Codex to do
 # styling for fm_composer_strip_ghost to strip - so an idle pane read
 # `pending` and every doorbell was deferred. The catalogue is consulted
 # ONLY on a prompt row proven to sit inside Muse's own container
-# (_fm_composer_muse_prompt_row: Voice-input rule, prompt row, solid
-# rule, status footer last); the same bytes anywhere else, and any other
+# (_fm_composer_muse_prompt_row: Voice-input rule, prompt row and its
+# wraps, solid rule, status footer last); the same bytes anywhere else, and any other
 # text inside that container, keep their ordinary verdict. Matching is
 # exact after _fm_composer_muse_normalize on both sides: case-insensitive
 # (1.4.14 renders `Ctrl+B` as `ctrl+b`) and with Muse's rendered Alt
 # spellings `alt(option)+` and `option+` read as `alt+`.
+# A wrapped suggestion is joined across the rows between the glyph and
+# the separator, and a trailing `...` or `…` is empty only when the stem
+# is at least 24 characters and a unique proper prefix of one catalogue
+# entry. An extension with no ellipsis stays pending.
 # A typed line that is exactly a catalogue entry reads `empty` inside
 # the container - the same accepted ambiguity as the per-glyph table
 # above, confined to Muse's container.
@@ -847,79 +851,199 @@ _fm_composer_muse_normalize() {  # <text>
   printf '%s' "$text"
 }
 
+_fm_composer_muse_match_rows() {
+  local body=$1 rest=$2 row
+  while [[ $body == *$'\n'* ]]; do
+    row=${body%%$'\n'*}
+    [[ $rest == "$row"* ]] || return 1
+    rest=${rest#"$row"}
+    rest=${rest# }
+    body=${body#*$'\n'}
+  done
+  if [ "${3:-}" = prefix ]; then
+    [[ $rest == "$body"?* ]] && [ "$(( ${#2} - ${#rest} + ${#body} ))" -ge 24 ]
+  else
+    [ "$rest" = "$body" ]
+  fi
+}
+
 FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED=''
 _fm_composer_muse_suggestion_matches() {  # <body>
-  local entry body_norm
+  local entry body_norm stem hits=0
   if [ -z "$FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED" ]; then
     FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED=$(_fm_composer_muse_normalize "$FM_COMPOSER_MUSE_SUGGESTIONS_DEFAULT")
   fi
   body_norm=$(_fm_composer_muse_normalize "$1")
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
-    [ "$body_norm" = "$entry" ] && return 0
+    _fm_composer_muse_match_rows "$body_norm" "$entry" && return 0
   done <<EOF
 $FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED
+EOF
+  # A truncated hint keeps the ellipsis Muse draws when the row is narrow.
+  # The stem must be a unique proper prefix: the whole entry plus an
+  # ellipsis is an extension, and a short stem that fits two entries is not
+  # a placeholder.
+  case "$body_norm" in
+    *...) stem=${body_norm%...} ;;
+    *…) stem=${body_norm%…} ;;
+    *) return 1 ;;
+  esac
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    if _fm_composer_muse_match_rows "$stem" "$entry" prefix; then
+      hits=$((hits + 1))
+    fi
+  done <<EOF
+$FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED
+EOF
+  [ "$hits" -eq 1 ]
+}
+
+fm_composer_is_doorbell_copies() {
+  local held line
+  held=$(printf '%s' "$1" | tr -d '[:space:]') || return 1
+  line=$(printf '%s' "$2" | tr -d '[:space:]') || return 1
+  [ -n "$held" ] && [ -n "$line" ] || return 1
+  while [ "${held#"$line"}" != "$held" ]; do
+    held=${held#"$line"}
+  done
+  [ -z "$held" ]
+}
+
+# fm_composer_muse_admission_withheld: 0 when <screen> shows Muse's own
+# turn-admission banner. The captured 1.5.0 row is
+# `! Message not sent — turn admission intake is not durable; ack withheld`
+# (em dash or hyphen). The
+# warning marker keeps a launch brief that merely quotes the sentence from
+# matching. A miss returns 1.
+fm_composer_muse_admission_withheld() {  # <screen>
+  local plain=$1 line joined='' warning='! Message not sent - turn admission intake is not durable; ack withheld'
+  warning=${warning// /}
+  [ -n "$plain" ] || return 1
+  plain=$(printf '%s\n' "$plain" | fm_composer_strip_ansi)
+  while IFS= read -r line || [ -n "$line" ]; do
+    fm_composer_normalize_trim_var line
+    case "$line" in
+      '') joined=''; continue ;;
+      '!'*) joined='' ;;
+      *) [ -n "$joined" ] || continue ;;
+    esac
+    line=${line//[[:space:]]/}
+    joined="$joined${line//—/-}"
+    [[ $joined == "$warning"* ]] && return 0
+    if [[ $warning != "$joined"* ]]; then
+      joined=''
+    fi
+  done <<EOF
+$plain
 EOF
   return 1
 }
 
-# _fm_composer_muse_prompt_row: print the row index of Muse's composer
-# prompt row in <plain-screen>, or return 1. The container is proven by
-# four consecutive rows - the `Voice input (... to start)` titled rule,
-# an agent-glyph prompt row, a solid separator rule, and a middle-dot
-# status footer - and the footer must be the screen's last non-blank
-# row, so a Muse frame quoted in a transcript above a live composer
-# (or a modal drawn below the footer) proves nothing.
+# _fm_composer_muse_prompt_row: 0 when <plain-screen> holds Muse's composer
+# container, and set FM_COMPOSER_MUSE_PROMPT_ROW and
+# FM_COMPOSER_MUSE_BODY_LAST to that container's glyph row and last body
+# row.
 _fm_composer_muse_prompt_row() {  # <plain-screen>
-  local plain=$1 row=0 line trimmed candidate=-1 footer_row=-1 last_nonblank=-1
-  local prev1='' prev2='' prev3='' glyph=''
+  local plain=$1 line trimmed n=0 i glyph sep footer_row
+  local glyph_char='' last_nonblank=-1
+  local -a rows=()
+  FM_COMPOSER_MUSE_PROMPT_ROW=-1
+  FM_COMPOSER_MUSE_BODY_LAST=-1
   case "$plain" in
     *'Voice input ('*) ;;
     *) return 1 ;;
   esac
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     trimmed=$line
     fm_composer_normalize_trim_var trimmed
-    if [ -n "$trimmed" ]; then last_nonblank=$row; fi
-    if [ "$row" -ge 3 ]; then
-      case "$prev3" in
-        '──'*'Voice input ('*'to start)'*)
-          case "$trimmed" in
-            *' · '*' · '*)
-              if _fm_composer_pi_separator_row "$prev1" \
-                 && fm_composer_leading_agent_glyph_var glyph "$prev2"; then
-                candidate=$((row - 2))
-                footer_row=$row
-              fi
-              ;;
-          esac
-          ;;
-      esac
+    rows[n]=$trimmed
+    if [ -n "$trimmed" ]; then
+      last_nonblank=$n
     fi
-    prev3=$prev2; prev2=$prev1; prev1=$trimmed
-    row=$((row + 1))
+    n=$((n + 1))
   done <<EOF
 $plain
 EOF
-  [ "$candidate" -ge 0 ] || return 1
-  [ "$footer_row" -eq "$last_nonblank" ] || return 1
-  printf '%s' "$candidate"
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    case "${rows[i]}" in
+      '──'*'Voice input ('*'to start)'*) ;;
+      *) i=$((i + 1)); continue ;;
+    esac
+    glyph=$((i + 1))
+    if [ "$glyph" -ge "$n" ] \
+      || ! fm_composer_leading_agent_glyph_var glyph_char "${rows[glyph]}" \
+      || [ -z "$glyph_char" ]; then
+      i=$((i + 1))
+      continue
+    fi
+    sep=$((glyph + 1))
+    while [ "$sep" -lt "$n" ]; do
+      if _fm_composer_pi_separator_row "${rows[sep]}"; then
+        break
+      fi
+      if [ -z "${rows[sep]}" ]; then
+        sep=$n
+        break
+      fi
+      sep=$((sep + 1))
+    done
+    if [ "$sep" -ge "$n" ] || ! _fm_composer_pi_separator_row "${rows[sep]}"; then
+      i=$((i + 1))
+      continue
+    fi
+    footer_row=$((sep + 1))
+    if [ "$footer_row" -ge "$n" ]; then
+      i=$((i + 1))
+      continue
+    fi
+    case "${rows[footer_row]}" in
+      *' · '*' · '*) ;;
+      *)
+        i=$((i + 1))
+        continue
+        ;;
+    esac
+    if [ "$footer_row" -eq "$last_nonblank" ]; then
+      FM_COMPOSER_MUSE_PROMPT_ROW=$glyph
+      FM_COMPOSER_MUSE_BODY_LAST=$((sep - 1))
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  return 1
 }
 
-# _fm_composer_muse_body: print the prompt-row body (glyph stripped,
-# trimmed) of Muse's composer at <prompt-row> in <screen>. The plain
-# row is authoritative here: Muse's suggestion and its typed text are
+# _fm_composer_muse_body: print the prompt body (glyph stripped, wrap
+# rows between the glyph and the separator preserved) of the
+# container _fm_composer_muse_prompt_row just proved in <screen>. The
+# plain row is authoritative: Muse's suggestion and its typed text are
 # drawn in the same unstripped style, so styling proves neither.
 _fm_composer_muse_body() {  # <screen> <prompt-row>
-  local raw plain glyph=''
-  raw=$(_fm_composer_screen_row "$2" "$1")
-  plain=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
-  fm_composer_normalize_trim_var plain
-  if fm_composer_leading_agent_glyph_var glyph "$plain"; then
-    plain=${plain#*"$glyph"}
+  local screen=$1 first=$2 last=${FM_COMPOSER_MUSE_BODY_LAST:-$2}
+  local row part glyph='' joined=''
+  case "$last" in ''|*[!0-9-]*) last=$first ;; esac
+  if [ "$last" -lt "$first" ]; then
+    last=$first
   fi
-  fm_composer_normalize_trim_var plain
-  printf '%s' "$plain"
+  row=$first
+  while [ "$row" -le "$last" ]; do
+    part=$(_fm_composer_screen_row "$row" "$screen")
+    part=$(printf '%s\n' "$part" | fm_composer_strip_ansi)
+    fm_composer_normalize_trim_var part
+    if [ "$row" -eq "$first" ] && fm_composer_leading_agent_glyph_var glyph "$part"; then
+      part=${part#*"$glyph"}
+      fm_composer_normalize_trim_var part
+    fi
+    if [ -n "$joined" ] && [ -n "$part" ]; then
+      joined+=$'\n'
+    fi
+    joined+="$part"
+    row=$((row + 1))
+  done
+  printf '%s' "$joined"
 }
 
 # _fm_composer_muse_verdict: the Muse-container verdict. An empty row
@@ -2674,10 +2798,11 @@ EOF
   # (its top rule is titled, so the separator pair never closes over
   # it); its content is the prompt-row body, with a catalogue suggestion
   # extracting as no content at all.
-  if muse_row=$(_fm_composer_muse_prompt_row "$plain"); then
+  if _fm_composer_muse_prompt_row "$plain"; then
+    muse_row=$FM_COMPOSER_MUSE_PROMPT_ROW
     muse_body=$(_fm_composer_muse_body "$screen" "$muse_row")
     if [ -n "$muse_body" ] && ! _fm_composer_muse_suggestion_matches "$muse_body"; then
-      printf '%s' "$muse_body"
+      printf '%s' "${muse_body//$'\n'/ }"
     fi
     return 0
   fi
@@ -2924,7 +3049,7 @@ _fm_composer_hermes_state() {  # <screen> <styled>
 
 fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
   local caps=$1 screen=$2 cy=${3:-} identity=${4:-}
-  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain
+  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain muse_row='' muse_last=''
   # Note the dialog before any early return so a pending picker is still named.
   fm_composer_note_blocking_dialog "$screen" || true
   while IFS= read -r kv; do
@@ -2983,11 +3108,13 @@ EOF
   # Muse's container (see the shape catalogue): its suggestion has no
   # styling for the ghost stripper, so this one shape is decided here,
   # before the generic bare-row and separator-pair rules misread it.
-  # In cursor mode the cursor must sit on the Muse prompt row itself;
-  # a cursor elsewhere (Muse's blank queue row while a turn runs) keeps
-  # the ordinary verdict.
-  if muse_row=$(_fm_composer_muse_prompt_row "$plain"); then
-    if [ -z "$cy" ] || [ "$cy" = "$muse_row" ]; then
+  # In cursor mode the cursor must sit on the Muse prompt body (the
+  # glyph row or a wrap row before the separator); a cursor elsewhere
+  # (Muse's blank queue row while a turn runs) keeps the ordinary verdict.
+  if _fm_composer_muse_prompt_row "$plain"; then
+    muse_row=$FM_COMPOSER_MUSE_PROMPT_ROW
+    muse_last=$FM_COMPOSER_MUSE_BODY_LAST
+    if [ -z "$cy" ] || { [ "$cy" -ge "$muse_row" ] && [ "$cy" -le "$muse_last" ]; }; then
       _fm_composer_muse_verdict "$screen" "$styled" "$muse_row"
       return 0
     fi

@@ -3604,6 +3604,41 @@ fm_backend_herdr_rendered_busy_state() {  # <target> [harness] -> busy|idle|unkn
 # submit vocabulary. Empty means confirmed submitted for every backend; how
 # each backend confirms it is an internal decision.
 #
+fm_backend_herdr_muse_admission_recover() {
+  local target=$1 text=$2 cap plain body unproven=2 retry=0
+  if ! cap=$(fm_backend_herdr_visible_capture_ansi "$target" 2>/dev/null) || [ -z "$cap" ]; then
+    cap=$(fm_backend_herdr_visible_capture "$target" 2>/dev/null) || return 3
+  fi
+  plain=$(printf '%s\n' "$cap" | fm_composer_strip_ansi) || return 3
+  [ -n "${plain//[[:space:]]/}" ] || return 3
+  case "${3:-}:${4:-}" in doorbell:pending|doorbell:pending-unproven) retry=1 ;; esac
+  if ! fm_composer_muse_admission_withheld "$plain"; then
+    [ "$retry" = 1 ] || return 1
+    unproven=3
+  fi
+  if ! _fm_composer_muse_prompt_row "$plain"; then
+    # A successful exit can leave an earlier warning above the shell prompt.
+    # After Enter, let the caller verify absence instead of declaring refusal.
+    if [ -n "${4:-}" ] && fm_backend_herdr_parse_target "$target" &&
+        [ "$(fm_backend_herdr_pane_process_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" = shell ]; then
+      return 3
+    fi
+    return "$unproven"
+  fi
+  body=$(_fm_composer_muse_body "$cap" "$FM_COMPOSER_MUSE_PROMPT_ROW") || return "$unproven"
+  if [ -z "$body" ] || _fm_composer_muse_suggestion_matches "$body"; then
+    [ "$retry" = 0 ] || return 3
+    return 1
+  fi
+  if [ "${3:-}" = doorbell ]; then
+    fm_composer_is_doorbell_copies "$body" "$text" || return "$unproven"
+  else
+    _fm_composer_muse_match_rows "$body" "$text" || return 2
+  fi
+  [ "$unproven" = 2 ] || return 1
+  fm_backend_herdr_composer_clear "$target" "$text" 1 || return 2
+}
+
 # fm_backend_herdr_queued_enter_busy: delivery-busy for the shared queued-Enter
 # conversion. Native agent_status=working is generating; blocked is not (a
 # permission prompt, or Cursor's always-blocked native state, is not a queued
@@ -3732,8 +3767,9 @@ fm_backend_herdr_composer_await_payload() {  # <target> <text> <interval>
 # as delete-to-line-start, repeated across lines of a multiline draft; Ctrl+C
 # is not used because it interrupts a running turn. Live Claude deletes one
 # wrapped screen row per press, so a single-line leftover can need several
-# presses. The press count comes from fm_backend_herdr_proof_lines, which
-# sizes it from the payload length, not from the viewport read.
+# presses. By default fm_backend_herdr_proof_lines sizes the press budget
+# from the payload length. Muse limits it to one because the original
+# ownership check cannot authorize clearing a changed draft.
 # 0 only when the composer is verified empty again.
 # Call it only for text the composer has already shown. Pressing into a
 # composer that has not drawn the payload yet stops at the first stale empty
@@ -3741,9 +3777,9 @@ fm_backend_herdr_composer_await_payload() {  # <target> <text> <interval>
 # row; the head left behind is foreign pending text to every later doorbell
 # ring (measured with Claude 2.1.332 in a tmux lab, docs/verification/
 # runtime-backends.md "Claude payload proof under a stalled render").
-fm_backend_herdr_composer_clear() {  # <target> <text>
-  local target=$1 text=$2 presses i=0
-  presses=$(fm_backend_herdr_proof_lines "$text")
+fm_backend_herdr_composer_clear() {  # <target> <text> [press-budget]
+  local target=$1 text=$2 presses=${3:-} i=0
+  [ -n "$presses" ] || presses=$(fm_backend_herdr_proof_lines "$text")
   while [ "$i" -lt "$presses" ]; do
     fm_backend_herdr_send_key "$target" C-u || return 1
     i=$((i + 1))
@@ -3752,17 +3788,28 @@ fm_backend_herdr_composer_clear() {  # <target> <text>
   return 1
 }
 
-fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle>
+fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label] [doorbell]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 i=0 verdict baseline confirm_sleep
   local raw_status footer_baseline='' allow_rendered=0 enter_sent=0 identity proof=0 content busy_harness=''
+  local muse=0 agent admission_rc ownership=${7:-}
   fm_backend_herdr_parse_target "$target" || { printf 'unknown'; return 0; }
   # Claude on Herdr is the live-verified truncation shape: Enter is withheld
   # unless the composer, empty before the send, shows this payload. A suffix
   # that then starts a turn must not report empty. Other harnesses keep the
   # unproven type-then-Enter path.
   identity=$(fm_backend_herdr_agent_identity_raw "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE") || identity=
-  [ "${identity%%$'\t'*}" != polytoken ] || busy_harness=polytoken
-  if [ "${identity%%$'\t'*}" = claude ]; then
+  agent=${identity%%$'\t'*}
+  [ "$agent" != polytoken ] || busy_harness=polytoken
+  if [ "${agent:-${FM_COMPOSER_HARNESS:-}}" = muse ]; then
+    muse=1
+    admission_rc=0
+    fm_backend_herdr_muse_admission_recover "$target" "$text" "$ownership" || admission_rc=$?
+    if [ "$admission_rc" -gt 1 ]; then
+      printf 'send-failed'
+      return 0
+    fi
+  fi
+  if [ "$agent" = claude ]; then
     proof=1
     content=$(fm_backend_herdr_composer_content "$target") \
       || { printf 'send-failed'; return 0; }
@@ -3803,7 +3850,7 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
       enter_sent=1
     elif [ "$enter_sent" -eq 0 ]; then
       i=$((i + 1))
-      if [ "$i" -ge "$retries" ]; then
+      if [ "$i" -ge "$retries" ] || { [ "$muse" = 1 ] && [ "$ownership" = doorbell ]; }; then
         printf 'send-failed'
         return 0
       fi
@@ -3813,41 +3860,35 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
     if [ "$baseline" = idle ]; then
       verdict=$(fm_backend_herdr_wait_for_working "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE" \
         "$confirm_sleep" "$FM_BACKEND_HERDR_SUBMIT_POLLS")
-      case "$verdict" in
-        busy) printf 'empty'; return 0 ;;
-        unknown) printf 'unknown'; return 0 ;;
-      esac
-      # Native stayed idle. Composer empty is positive delivery (a landed
-      # Claude turn that never flipped agent_status). Proven pending retries.
-      # A picker that classifies pending must not receive that retry.
-      verdict=$(fm_backend_herdr_composer_state "$target")
-      if fm_composer_blocking_dialog_noted >/dev/null; then
-        printf 'unknown'
-        return 0
-      fi
-      case "$verdict" in
-        empty) printf 'empty'; return 0 ;;
-        pending|pending-unproven) ;;
-        *) printf '%s' "$verdict"; return 0 ;;
-      esac
     else
       sleep "$sleep_s"
+    fi
+    if [ "$baseline" != idle ] || [ "$verdict" = idle ]; then
       verdict=$(fm_backend_herdr_composer_state "$target")
       if fm_composer_blocking_dialog_noted >/dev/null; then
         printf 'unknown'
         return 0
       fi
-      if [ "$verdict" = pending ] && [ "$raw_status" != working ] \
-        && [ "$footer_baseline" = idle ] \
-        && [ "$(fm_backend_herdr_rendered_busy_state "$target" "$busy_harness")" = busy ]; then
-        verdict=busy
-      fi
-      case "$verdict" in
-        busy) printf 'empty'; return 0 ;;
-        empty) printf 'empty'; return 0 ;;
-        unknown) printf 'unknown'; return 0 ;;
+    fi
+    if [ "$muse" = 1 ]; then
+      admission_rc=0
+      fm_backend_herdr_muse_admission_recover "$target" "$text" "$ownership" "$verdict" || admission_rc=$?
+      case "$admission_rc" in
+        1) ;;
+        3) printf 'unknown'; return 0 ;;
+        *) printf 'send-failed'; return 0 ;;
       esac
     fi
+    if [ "$baseline" != idle ] && [ "$verdict" = pending ] && [ "$raw_status" != working ] \
+        && [ "$footer_baseline" = idle ] \
+        && [ "$(fm_backend_herdr_rendered_busy_state "$target" "$busy_harness")" = busy ]; then
+      verdict=busy
+    fi
+    case "$verdict" in
+      busy|empty) printf 'empty'; return 0 ;;
+      pending|pending-unproven) ;;
+      *) printf '%s' "$verdict"; return 0 ;;
+    esac
     i=$((i + 1))
     if [ "$i" -ge "$retries" ]; then
       if [ "$enter_sent" -eq 0 ]; then

@@ -718,9 +718,33 @@ Dated measurement: docs/verification/runtime-backends.md "Claude payload proof u
 Other harnesses, and panes with no native identity, skip this proof and keep the type-then-Enter path.
 They skip it because their paste placeholders and composer shapes are not live-verified.
 
+### Muse turn admission
+
+The relaunch guard treats recognized Muse hints as empty even when they wrap or end in an ellipsis.
+Text typed exactly like a recognized hint in the Muse composer is indistinguishable from the hint.
+Exit and relaunch leave pending drafts in place.
+
+When Herdr omits the native agent name, the adapter uses the task's recorded harness or the verified primary session harness.
+Muse can refuse a turn when it cannot write its [session log](verification/muse.md#muse-150-placeholder-and-admission-banner-2026-12-16).
+The adapter recognizes the `! Message not sent` warning about turn admission and withheld acknowledgement across consecutive rows.
+A blank row or unrelated text breaks the match.
+
+The warning can outlast the draft, so an empty composer permits a new send.
+Under the warning, the adapter presses Ctrl+U once only if the visible draft matches the outgoing text across display wraps.
+For fresh and held task inbox doorbells, it accepts one or more complete copies of the line after removing whitespace.
+It preserves unrecognized drafts and reports `send-failed`.
+
+Before typing, an unreadable pane or an unverified clear stops the send with `send-failed`.
+After Enter, a refusal with a retained draft overrides native status and returns `send-failed` even if the clear succeeds.
+The task inbox retains the message for a later ring.
+An unreadable pane after Enter stops retries and returns `unknown`.
+The same applies when the warning remains above a verified shell after Muse exits and the Muse composer is gone.
+This lets the exit guard check whether the endpoint disappeared.
+Even without a warning, a task inbox doorbell retry requires a fresh match against complete copies.
+
 ### Submit confirmation
 
-On an idle or done native baseline, submit confirmation proceeds in this order:
+Subject to the [Muse admission check](#muse-turn-admission), submit confirmation on an idle or done native baseline proceeds in this order:
 
 1. Wait for `working` or `blocked` across a bounded polling window.
 2. If native status stays idle, use the shared composer verdict as the next positive signal.

@@ -283,3 +283,20 @@ Run inside a live Muse session that same suite reports `musescore` as Muse, beca
 
 [`sessionstart-nudge.md`](../sessionstart-nudge.md#muse) owns startup transport; [`turnend-guard.md`](../turnend-guard.md#compatibility-limits) and [`arm-pretool-check.md`](../arm-pretool-check.md#harness-wiring) own the hook limits.
 Secondmate on Muse was not proven by this lab and remains refused.
+
+## Muse 1.5.0 placeholder and admission banner, 2026-12-16
+
+On 2026-12-16 an isolated Herdr lab started Muse 1.5.0 with the echo provider.
+The [pane captures](../../tests/fixtures/muse-1.5.0/) show a bare idle glyph and the catalogue hint “Type @ to search and insert workspace file paths” in a 75-column pane.
+Both already read `empty` before the change.
+A typed draft in the same container stayed pending.
+No captured hint reproduced the relaunch refusal.
+Constructed screens exercise the [composer classifier](../../bin/fm-composer-lib.sh) with wrapped and ellipsized hints, a word split across rows and typed extensions that stay pending.
+
+The same lab reproduced the refused submit.
+Making the session log unwritable made the next submit draw a warning row that begins with an exclamation mark and contains "Message not sent", "turn admission intake is not durable", and "ack withheld".
+The draft stayed in the composer, and a second Enter failed the same way within a fraction of a second.
+Muse recorded `persistence_failure` for the submitted turn, confirming that input reached Muse and failed at its session-log durability check.
+The warning could remain above the empty composer after Ctrl+U.
+See [Muse turn admission](../herdr-backend.md#muse-turn-admission) for the adapter's recovery rules.
+The portable pins are `test_matrix_muse_placeholder_wrap_ellipsis_and_admission` in `tests/fm-composer-lib.test.sh` and the Muse admission cases in `tests/fm-backend-herdr.test.sh`.

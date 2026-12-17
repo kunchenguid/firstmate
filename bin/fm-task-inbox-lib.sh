@@ -744,23 +744,39 @@ _fm_task_inbox_note_composer() {  # <record-path> <verdict>
 # exactly the owned copies (a human typing meanwhile breaks the proof and
 # gets no second Enter).
 _fm_task_inbox_submit_held_doorbell() {  # <backend> <target> <line> <label> <record-path>
-  local err
+  local err attempt rc muse=0
+  if [ "$1" = herdr ] && [ "${FM_COMPOSER_HARNESS:-}" = muse ]; then muse=1; fi
   _fm_task_inbox_note_codex_turn_start "$5"
-  if ! err=$(fm_backend_send_key "$1" "$2" Enter "$4" 2>&1 >/dev/null); then
-    _fm_task_inbox_ring_fail "Enter failed" "$err"
-    return 2
-  fi
-  sleep 0.3
-  fm_task_inbox_composer_holds "$1" "$2" "$3" "$4" || return 0
-  if ! err=$(fm_backend_send_key "$1" "$2" Enter "$4" 2>&1 >/dev/null); then
-    _fm_task_inbox_ring_fail "Enter failed" "$err"
-    return 2
-  fi
-  return 0
+  for attempt in 0 1 2; do
+    if [ "$muse" = 1 ]; then
+      rc=0
+      fm_backend_muse_admission_recover "$1" "$2" "$3" doorbell || rc=$?
+      if [ "$rc" = 3 ] && [ "$attempt" -gt 0 ]; then return 0; fi
+      if [ "$rc" -ne 1 ]; then
+        _fm_task_inbox_ring_fail "send failed" "Muse turn admission could not be confirmed"
+        return 2
+      fi
+    fi
+    [ "$attempt" -lt 2 ] || return 0
+    if [ "$attempt" = 1 ]; then
+      fm_task_inbox_composer_holds "$1" "$2" "$3" "$4" || return 0
+    fi
+    if ! err=$(fm_backend_send_key "$1" "$2" Enter "$4" 2>&1 >/dev/null); then
+      _fm_task_inbox_ring_fail "Enter failed" "$err"
+      return 2
+    fi
+    if [ "$attempt" = 0 ] || [ "$muse" = 1 ]; then
+      sleep 0.3
+    fi
+  done
 }
 
 _fm_task_inbox_ring_once() {  # <backend> <target> <record-path> [expected-label]
   local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict err_file err=''
+  local FM_COMPOSER_HARNESS=${FM_COMPOSER_HARNESS:-}
+  if [ "$backend" = herdr ]; then
+    FM_COMPOSER_HARNESS=$(fm_task_inbox_record_harness "$rec") || FM_COMPOSER_HARNESS=''
+  fi
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
@@ -810,7 +826,7 @@ _fm_task_inbox_ring_once() {  # <backend> <target> <record-path> [expected-label
   # stops this child mid-submit.
   err_file=/dev/null
   [ -z "${_FM_TASK_INBOX_RING_REASON_FILE:-}" ] || err_file="$_FM_TASK_INBOX_RING_REASON_FILE.submit"
-  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>"$err_file"); then
+  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" doorbell 2>"$err_file"); then
     [ "$err_file" = /dev/null ] || err=$(cat "$err_file" 2>/dev/null)
     _fm_task_inbox_ring_fail "submit failed" "$err"
     return 2
@@ -840,17 +856,6 @@ _fm_task_inbox_note_codex_turn_start() {  # <record-path>
     || echo "fm-task-inbox: warning: could not record the codex turn start at ${dir%/*}/$task.turn-start; its busy state may read idle during this turn" >&2
 }
 
-# Whether <held>, whitespace-stripped like <line>, is one or more whole
-# copies of <line> and nothing else.
-_fm_task_inbox_is_doorbell_copies() {  # <held> <line>
-  local held=$1 line=$2
-  [ -n "$held" ] && [ -n "$line" ] || return 1
-  while [ "${held#"$line"}" != "$held" ]; do
-    held=${held#"$line"}
-  done
-  [ -z "$held" ]
-}
-
 # Decode one base64 line. GNU base64 takes --decode; macOS takes -D.
 _fm_task_inbox_b64d() {  # <base64>
   if printf '%s' "$1" | base64 --decode 2>/dev/null; then
@@ -873,9 +878,8 @@ _fm_task_inbox_b64d() {  # <base64>
 # (fm_backend_orca_composer_snapshot): a cached tail joined to a later draft
 # can match while the current composer holds foreign text.
 fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
-  local cap held line draft snap body tail_b64 draft_b64
+  local cap held draft snap body tail_b64 draft_b64
   fm_backend_source "$1" || return 1
-  line=$(printf '%s' "$3" | tr -d '[:space:]')
   if [ "$1" = orca ]; then
     snap=$(fm_backend_orca_composer_snapshot "$2") || return 1
     case "$snap" in
@@ -891,20 +895,13 @@ fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
     draft_b64=${body#*$'\n'}
     held=$(_fm_task_inbox_b64d "$tail_b64") || return 1
     held=$(fm_composer_extract_selected_content styled=0 "$held") || return 1
-    held=$(printf '%s' "$held" | tr -d '[:space:]')
     draft=$(_fm_task_inbox_b64d "$draft_b64") || return 1
-    draft=$(printf '%s' "$draft" | tr -d '[:space:]')
-    if [ -n "$draft" ]; then
-      _fm_task_inbox_is_doorbell_copies "${held}${draft}" "$line"
-      return $?
-    fi
-    _fm_task_inbox_is_doorbell_copies "$held" "$line"
-    return $?
+    held="${held}${draft}"
+  else
+    cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
+    held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
   fi
-  cap=$(fm_backend_capture "$1" "$2" "$FM_COMPOSER_CAPTURE_LINES" "${4:-}" 2>/dev/null) || return 1
-  held=$(fm_composer_extract_selected_content styled=0 "$cap") || return 1
-  held=$(printf '%s' "$held" | tr -d '[:space:]')
-  _fm_task_inbox_is_doorbell_copies "$held" "$line"
+  fm_composer_is_doorbell_copies "$held" "$3"
 }
 
 # The harness recorded for the task that owns <record-path>, from the task's

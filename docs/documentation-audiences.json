@@ -894,6 +894,22 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "tests/fixtures/muse-1.5.0/muse-1.5.0-admission-withheld.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/muse-1.5.0/muse-1.5.0-catalogue-hint.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/muse-1.5.0/muse-1.5.0-idle-empty.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/muse-1.5.0/muse-1.5.0-typed-draft.txt",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "tests/fixtures/permission-prompt/claude-2.1.325-after-escape.txt",
       "audience": "maintainer-verification"
     },

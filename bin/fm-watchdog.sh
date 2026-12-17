@@ -870,7 +870,7 @@ wd_nudge() {
   wd_rec "$id" "$symptom" nudge pending "$body"
   doorbell=$(printf '%s\n' "$body" | FM_HOME=$O_HOME "$SCRIPT_DIR/fm-operational-input.sh" record watcher 2>/dev/null) || {
     wd_rec "$id" "$symptom" nudge failed "operational input record failed"; return 0; }
-  verdict=$(fm_run_timed_fn 30 fm_backend_send_text_submit "$O_BACKEND" "$O_TARGET" "$doorbell" 2 0.5 1 2>/dev/null) || {
+  verdict=$(FM_COMPOSER_HARNESS=${O_HARNESS:-$(fm_backend_primary_harness "$O_HOME/state" "$O_BACKEND" "$O_TARGET")} fm_run_timed_fn 30 fm_backend_send_text_submit "$O_BACKEND" "$O_TARGET" "$doorbell" 2 0.5 1 2>/dev/null) || {
     wd_rec "$id" "$symptom" nudge failed "doorbell submit failed (${verdict:-no verdict})"; return 0; }
   # An adapter exits 0 with send-failed when nothing reached the pane, and with
   # pending or pending-unproven when Enter was swallowed and the nudge still
