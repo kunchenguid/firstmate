@@ -182,6 +182,186 @@ test_main_direct_terminal_presentation_receipt() {
   pass "main direct terminal presentation has a durable receipt"
 }
 
+test_acknowledged_terminal_status() {
+  local path=$1 state=${2:-done} source=${3:-status-log} note='PR https://example.test/owner/repo/pull/1 checks green' detail
+  local seq generation output expected=0 status_line queued branch="$ROOT/bin/fm-branch-outcome.sh"
+  local FM_HOME FM_STATE_OVERRIDE FM_INACTIVE_CREW_STATE_BIN FM_FAKE_CREW_STATE FM_FAKE_CREW_SOURCE FM_FAKE_CREW_DETAIL
+  [ "$state" = 'done' ] || note='build failed'
+  status_line="$state [at=$(date +%s)]: $note"
+  detail=$note
+  [ "$source" != run-step ] || detail='pr=https://example.test/owner/repo/pull/1'
+  make_world "terminal-$path-$state-$source"
+  case "$path" in
+    *-older) write_child "$MAIN" child 'working: building' ;;
+    *-prose) write_child "$MAIN" child "$status_line"$'\nAll tests passed.' ;;
+    *) write_child "$MAIN" child "$status_line" ;;
+  esac
+
+  {
+    export FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state"
+    export FM_INACTIVE_CREW_STATE_BIN="$WORLD/fakebin/fm-crew-state.sh"
+    export FM_FAKE_CREW_STATE="$state" FM_FAKE_CREW_SOURCE="$source" FM_FAKE_CREW_DETAIL="$detail"
+    case "$path" in
+      signal|signal-older|signal-prose)
+        bash -c '. "$1"; fm_wake_append signal child.status "status changed"' _ "$ROOT/bin/fm-wake-lib.sh" || exit 1
+        "$DRAIN" > "$WORLD/drain.out" 2> "$WORLD/drain.err" || exit 1
+        if [ "$path" = signal-older ]; then
+          printf '%s\n' "$status_line" >> "$MAIN/state/child.status"
+        else
+          grep -q "wake annotation:.*child.status: $state.*: $note" "$WORLD/drain.out" || fail "terminal status was not presented"
+        fi
+        seq=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation .*/\1/p' "$WORLD/drain.err")
+        generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$WORLD/drain.err")
+        [ -n "$seq" ] && [ -n "$generation" ] || exit 1
+        "$DRAIN" --ack-through "$seq" --recovery-generation "$generation" || exit 1
+        ;;
+      branch|branch-older|branch-prose)
+        seq=$("$branch" append --task child --verdict captain --summary "$note") || exit 1
+        if [ "$path" = branch-older ]; then printf '%s\n' "$status_line" >> "$MAIN/state/child.status"; fi
+        "$branch" mark-read --through "$seq" || exit 1
+        "$branch" mark-processed --through "$seq" || exit 1
+        ;;
+    esac
+  } || fail "$path: acknowledgement failed"
+
+  case "$path" in unseen|*-older) expected=1 ;; esac
+  age "$MAIN/state/child.status"
+  output=$(FM_FAKE_CREW_STATE="$state" FM_FAKE_CREW_SOURCE="$source" FM_FAKE_CREW_DETAIL="$detail" \
+    run_reconcile "$MAIN" --startup) || fail "$path: reconciliation failed"
+  queued=$(wake_count "$MAIN" 'inactive-outcome:')
+  [ "${queued:-0}" = "$expected" ] \
+    || fail "$path: expected $expected inactive outcome(s), got: $output"
+  pass "$path $state produces $expected inactive outcome(s)"
+}
+
+test_acknowledgement_retires_queued_duplicate() {
+  local seq generation
+  make_world queued-duplicate
+  write_child "$MAIN" child "done [at=$(date +%s)]: PR https://example.test/owner/repo/pull/1 checks green"
+  FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state" bash -c '. "$1"; fm_wake_append signal child.status "status changed"' _ "$ROOT/bin/fm-wake-lib.sh" || fail "queue setup failed"
+  FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state" "$DRAIN" > "$WORLD/drain.out" 2> "$WORLD/drain.err" || fail "drain failed"
+  seq=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation .*/\1/p' "$WORLD/drain.err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$WORLD/drain.err")
+  [ -n "$seq" ] && [ -n "$generation" ] || fail "drain required no acknowledgement"
+  FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state" bash -c '. "$1"; fm_wake_append check unrelated-key "keep me"' _ "$ROOT/bin/fm-wake-lib.sh" || fail "queue setup failed"
+  age "$MAIN/state/child.status"
+  FM_FAKE_CREW_STATE='done' run_reconcile "$MAIN" --startup >/dev/null || fail "scan failed"
+  [ "$(wake_count "$MAIN" 'inactive-outcome:')" = 1 ] || fail "scan did not queue the outcome before acknowledgement"
+  FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state" "$DRAIN" --ack-through "$seq" --recovery-generation "$generation" || fail "acknowledgement failed"
+  [ "$(wake_count "$MAIN" 'inactive-outcome:')" = 0 ] || fail "queued duplicate survived acknowledgement"
+  grep -q 'unrelated-key' "$MAIN/state/.wake-queue" || fail "unrelated queue row was removed"
+  pass "acknowledgement retires the queued duplicate outcome"
+}
+
+present_signal() {
+  bash -c '. "$1"; fm_wake_append signal child.status "status changed"' _ "$ROOT/bin/fm-wake-lib.sh" || return 1
+  "$DRAIN" > "$WORLD/drain.out" 2> "$WORLD/drain.err"
+}
+
+ack_presented() {
+  local seq generation
+  seq=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation .*/\1/p' "$WORLD/drain.err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$WORLD/drain.err")
+  [ -n "$seq" ] && [ -n "$generation" ] || return 1
+  "$DRAIN" --ack-through "$seq" --recovery-generation "$generation"
+}
+
+# PR 8833 cases 1 and 4: a receipt covers one event, and an unknown event time
+# cannot prove that the event belongs to a relaunched worker.
+test_terminal_receipt_event_identity() {
+  local path=$1 state=$2 variant=$3 branch="$ROOT/bin/fm-branch-outcome.sh"
+  local line seq queued note='PR https://example.test/owner/repo/pull/1 checks green' expected_receipts=1
+  local FM_HOME FM_STATE_OVERRIDE FM_INACTIVE_CREW_STATE_BIN FM_FAKE_CREW_STATE FM_FAKE_CREW_SOURCE FM_FAKE_CREW_DETAIL
+  make_world "receipt-$path-$state-$variant"
+  [ "$state" = 'done' ] || note='build failed'
+  line="$state [at=$(date +%s)]: $note"
+  case "$variant" in unstamped|relaunch) line="$state: $note"; expected_receipts=0 ;; esac
+  [ "$variant" != stale ] || { line="$state [at=$(( $(date +%s) - 100 ))]: $note"; expected_receipts=0; }
+  write_child "$MAIN" child "$line"
+  {
+    export FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state"
+    export FM_INACTIVE_CREW_STATE_BIN="$WORLD/fakebin/fm-crew-state.sh"
+    export FM_FAKE_CREW_STATE="$state" FM_FAKE_CREW_SOURCE=run-step
+    export FM_FAKE_CREW_DETAIL='pr=https://example.test/owner/repo/pull/1'
+    if [ "$path" = branch ]; then
+      seq=$("$branch" append --task child --verdict captain --summary 'terminal outcome') || exit 1
+    else
+      present_signal || exit 1
+    fi
+    case "$variant" in
+      before-ack) printf '%s\n' "$line" >> "$MAIN/state/child.status"; expected_receipts=0 ;;
+      relaunch|stale)
+        sed "s/^spawn_gen=.*/spawn_gen=s$(date +%s).2.1/" "$MAIN/state/child.meta" > "$WORLD/relaunched.meta"
+        mv "$WORLD/relaunched.meta" "$MAIN/state/child.meta"
+        [ "$variant" = stale ] || printf 'The worker started again.\n' >> "$MAIN/state/child.status"
+        ;;
+    esac
+    if [ "$path" = branch ]; then
+      "$branch" mark-read --through "$seq" && "$branch" mark-processed --through "$seq" || exit 1
+    else
+      ack_presented || exit 1
+    fi
+    [ "$(outcome_count "$MAIN" presented)" = "$expected_receipts" ] || fail "$variant: incorrect terminal receipt"
+    case "$variant" in
+      after-ack|unstamped) printf '%s\n' "$line" >> "$MAIN/state/child.status" ;;
+      prose) printf 'All tests passed.\n' >> "$MAIN/state/child.status" ;;
+    esac
+    age "$MAIN/state/child.meta" "$MAIN/state/child.status"
+    run_reconcile "$MAIN" --startup > "$WORLD/reconcile.out" || exit 1
+    queued=$(wake_count "$MAIN" 'inactive-outcome:')
+    case "$variant" in
+      prose) [ "${queued:-0}" = 0 ] || fail "continuation prose created another outcome" ;;
+      *) [ "${queued:-0}" = 1 ] || fail "$variant: receipt hid an unseen outcome" ;;
+    esac
+  } || fail "$path $state $variant: receipt scenario failed"
+  pass "$path $state $variant preserves the terminal-event boundary"
+}
+
+# Greptile's open thread requires bounded reads without losing a terminal event
+# behind continuation prose. The span seam records real reads, not fake results.
+test_terminal_acknowledgement_read_window() {
+  local path=$1 prose=$2 seq bytes calls branch="$ROOT/bin/fm-branch-outcome.sh"
+  local FM_HOME FM_STATE_OVERRIDE FM_INACTIVE_CREW_STATE_BIN
+  local -a acknowledge
+  make_world "receipt-window-$path-$prose"
+  write_child "$MAIN" child 'working: building'
+  awk 'BEGIN { for (i=0; i<6000; i++) print "working: building the project" }' >> "$MAIN/state/child.status"
+  printf 'done [at=%s]: PR https://example.test/owner/repo/pull/1 checks green\n' "$(date +%s)" >> "$MAIN/state/child.status"
+  if [ "$prose" = long ]; then
+    awk 'BEGIN { for (i=0; i<5000; i++) print "All tests passed." }' >> "$MAIN/state/child.status"
+  fi
+  cat > "$WORLD/span-reader" <<'SH'
+#!/usr/bin/env bash
+printf '%s\t%s\n' "$2" "$3" >> "${FM_SPAN_LOG:?}"
+unset FM_STATUS_SPAN_READER
+. "$FM_CLASSIFY_LIB"
+_fm_status_read_span "$@"
+SH
+  chmod +x "$WORLD/span-reader"
+  {
+    export FM_HOME="$MAIN" FM_STATE_OVERRIDE="$MAIN/state"
+    export FM_INACTIVE_CREW_STATE_BIN="$WORLD/fakebin/fm-crew-state.sh"
+    if [ "$path" = branch ]; then
+      seq=$("$branch" append --task child --verdict captain --summary 'terminal outcome') || exit 1
+      "$branch" mark-read --through "$seq" || exit 1
+      acknowledge=("$branch" mark-processed --through "$seq")
+    else
+      present_signal || exit 1
+      acknowledge=(ack_presented)
+    fi
+    FM_STATUS_SPAN_READER="$WORLD/span-reader" FM_SPAN_LOG="$WORLD/reads.log" FM_CLASSIFY_LIB="$ROOT/bin/fm-classify-lib.sh" \
+      "${acknowledge[@]}" || exit 1
+    [ "$(outcome_count "$MAIN" presented)" = 1 ] || fail "$path $prose: bounded read lost the terminal event"
+  } || fail "$path $prose: acknowledgement failed"
+  bytes=$(awk '{sum += $2} END {print sum}' "$WORLD/reads.log")
+  calls=$(wc -l < "$WORLD/reads.log" | tr -d ' ')
+  case "$prose" in
+    short) [ "$bytes" -le 131072 ] || fail "$path: recent event copied the whole history ($bytes bytes)" ;;
+    long) [ "$calls" -gt 2 ] || fail "$path: reader did not widen past continuation prose" ;;
+  esac
+  pass "$path $prose continuation uses bounded terminal-event reads ($bytes bytes)"
+}
+
 arm_claude_busy() { # <home> <id> <busy|idle>
   local home=$1 id=$2 state=$3
   sed 's/^harness=.*/harness=claude/' "$home/state/$id.meta" > "$home/state/$id.meta.new"
@@ -1476,6 +1656,31 @@ SH
   assert_grep '1' "$WORLD/no-forge.log" "inactive reconciliation did not set crew-state no-forge mode"
   pass "reconciliation state reads set no-forge mode"
 }
+
+for receipt_path in signal branch; do
+  for receipt_state in 'done' failed; do
+    for receipt_variant in after-ack before-ack unstamped relaunch stale prose; do
+      test_terminal_receipt_event_identity "$receipt_path" "$receipt_state" "$receipt_variant"
+    done
+  done
+done
+for receipt_path in signal branch; do
+  test_terminal_acknowledgement_read_window "$receipt_path" short
+  test_terminal_acknowledgement_read_window "$receipt_path" long
+done
+
+test_acknowledged_terminal_status signal
+test_acknowledged_terminal_status branch
+test_acknowledged_terminal_status unseen
+test_acknowledged_terminal_status branch-older
+test_acknowledged_terminal_status signal-older
+test_acknowledged_terminal_status signal failed
+test_acknowledged_terminal_status branch failed
+test_acknowledged_terminal_status signal-prose
+test_acknowledgement_retires_queued_duplicate
+test_acknowledged_terminal_status branch-prose
+test_acknowledged_terminal_status signal failed run-step
+test_acknowledged_terminal_status branch failed run-step
 
 test_main_direct_terminal_presentation_receipt
 test_busy_agent_withholds_terminal_outcome
