@@ -62,7 +62,11 @@
 # optional external command named by FM_COMMITMENT_DISCORD_SENDER, invoked as
 # `send --kind blocker --key <key>` with the message on stdin (a .mjs file runs
 # under node); without it no notice is sent and the cap event is still recorded
-# in the decision log. Decisions are appended to
+# in the decision log. A cancel immediately followed by a re-enrollment of the
+# same id can inherit the retired cycle and delay the first reminder by up to
+# the previous cycle interval (at most 86400 seconds); that unlikely edge is
+# accepted because closing it would require coordination between the scan's
+# state write and enrollment changes. Decisions are appended to
 # state/.commitment-reminder/decisions.log when a reminder fires or evidence
 # changes the cycle; quiet scans are not logged. `audit` prunes those logs past
 # 30 days, summarizes the last 7 into data/commitment-audit/, and files findings
