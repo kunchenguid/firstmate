@@ -386,7 +386,7 @@ engine_snapshot() {  # <evidence-file> <since-epoch>
   [ "$sidecar_start" -le "$session_start" ] || session_start=$sidecar_start
   summary=$(awk -F '\t' -v since="$since" -v session_start="$session_start" -v base="${FM_SUPERVISION_HOST_COOLDOWN}s" '
     $1 !~ /^[0-9]+$/ || ($1 < since && $1 < session_start) { next }
-    $1 >= since && $2 == "failed" && ($5 != "rc=0" || $8 !~ /^error=0/) { errors++ }
+    $1 >= since && $2 == "failed" && $8 !~ /^error=limit / && ($5 != "rc=0" || $8 !~ /^error=0/) { errors++ }
     $2 == "latch" {
       sub(/^errors=/, "", $3); sub(/^cooldown=/, "", $4)
       if ($4 == base) {
