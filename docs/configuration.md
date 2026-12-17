@@ -1064,7 +1064,7 @@ Create an empty file to enable the flag.
 With the flag absent (the default), teardown never destroys a returned slot, exactly as before this feature existed.
 The trade-off once opted in: the next task dispatched into that project starts from a freshly created worktree and reinstalls its dependencies instead of reusing a pre-warmed slot.
 The flag is home-local and not inherited by secondmate homes.
-This never touches a secondmate home's own pool, a slot leased by another task, an Orca or plain-clone worktree, or any pool other than the one the finishing task's own slot came from.
+This never touches a secondmate home's own pool, a slot leased by another task, an Orca, Paradev, or plain-clone worktree, or any pool other than the one the finishing task's own slot came from.
 
 ## Park on review
 
