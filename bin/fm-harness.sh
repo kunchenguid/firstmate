@@ -86,7 +86,7 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-agy-process-lib.sh
 . "${SCRIPT_DIR:-/}/fm-agy-process-lib.sh"
 
-# Keep the parent walks in sync with fm_harness_ancestry_pids in
+# Keep the parent walks in sync with _fm_harness_ancestry_pids_walk in
 # bin/fm-session-lock-lib.sh. Otherwise the deeply nested Codex SessionStart
 # probes can miss the native process while the session lock still names it.
 # See docs/verification/runtime-backends.md for measured hook depths.
