@@ -53,11 +53,13 @@ make_world() {
 
   cat > "$fakebin/gh" <<SH
 #!/usr/bin/env bash
+[ -z "\${FM_TEST_EXPECT_GH_HOST:-}" ] || [ "\${GH_HOST:-}" = "\$FM_TEST_EXPECT_GH_HOST" ] || exit 1
 # The base branch's required checks: gh.branch.json (unprotected by default,
 # gh.branch.fail fails the read), with no rulesets.
 case "\$*" in
   *"/rules/branches/"*) echo '[]'; exit 0 ;;
   *"/branches/"*) [ ! -e "$world/gh.branch.fail" ] || exit 1; cat "$world/gh.branch.json" 2>/dev/null || echo '{"protected":false}'; exit 0 ;;
+  *'contexts(first:100,after:'*) cat "$world/check-pages.json"; exit \$? ;;
 esac
 # Serves gh.<n>.json for the n-th GraphQL read, repeating the last one.
 n=\$(( \$(cat "$world/gh.count" 2>/dev/null || echo 0) + 1 ))
@@ -68,7 +70,11 @@ f="$world/gh.\$n.json"
 case "\$*" in
   *--paginate*)
     pages="$world/gh.\$n.pages.json"
-    if [ -f "\$pages" ]; then cat "\$pages"; else jq -s . "\$f"; fi
+    if [ -f "\$pages" ]; then
+      cat "\$pages"
+    else
+      jq -s . "\$f"
+    fi
     ;;
   *) cat "\$f" ;;
 esac
@@ -184,7 +190,7 @@ gh_fixture() {  # <out> [key=value...]
   [ "$pushed" != none ] || suites='[]'
   local rollup_obj=null
   [ "$rollup" != '"PENDING"' ] || check_status=IN_PROGRESS
-  [ -n "$contexts" ] || contexts="[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"$check_status\",\"conclusion\":$rollup,\"startedAt\":\"$committed\",\"completedAt\":\"$completed\"}]"
+  [ -n "$contexts" ] || contexts="[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"$check_status\",\"conclusion\":$rollup,\"completedAt\":\"$completed\"}]"
   [ "$rollup" = null ] || rollup_obj="{\"state\":$rollup,\"contexts\":{\"nodes\":$contexts,\"pageInfo\":{\"hasNextPage\":false}}}"
   cat > "$out" <<JSON
 {"data":{"repository":{"pullRequest":{
@@ -264,45 +270,84 @@ test_github_gate_clean_and_each_unclean_condition() {
   pass "github gate: clean PR parks, and draft, closed, conflict, behind, unknown mergeability, CI pending/failing/absent, changes requested, unresolved and unread threads each refuse"
 }
 
-test_github_gate_uses_merge_guard_check_supersession() {
-  local w variant contexts rollup red
-  w=$(make_world gh-reruns "$GH_URL")
-  for variant in success failure running queued undated-old undated-new tied late-cancel status-context unnamed; do
+test_github_gate_keeps_reported_checks_independent() {
+  local w variant contexts rollup red out rc=0
+  w=$(make_world gh-independent-checks "$GH_URL")
+  for variant in cross-app cross-workflow unknown-app unknown-workflow malformed-workflow success late-cancel queued stale-failure-pending aggregate-green status-context all-green; do
     contexts=$(jq -nc --arg variant "$variant" '
       [{__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"FAILURE",
         startedAt:"2026-01-01T00:00:00Z", completedAt:"2026-01-01T00:01:00Z"},
        {__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"SUCCESS",
         startedAt:"2026-01-01T00:02:00Z", completedAt:"2026-01-01T00:03:00Z"},
        {__typename:"CheckRun", name:"Lint", status:"COMPLETED", conclusion:"SUCCESS"}]
-      | if $variant == "failure" then .[1].conclusion = "FAILURE"
-        elif $variant == "running" then .[1] += {status:"IN_PROGRESS", conclusion:null, completedAt:null}
-        elif $variant == "queued" then .[1] += {status:"QUEUED", conclusion:null, startedAt:null, completedAt:null}
-        elif $variant == "undated-old" then .[0].startedAt = null
-        elif $variant == "undated-new" then .[1].startedAt = null
-        elif $variant == "tied" then .[1].startedAt = .[0].startedAt
+      | .[0:2] |= map(. + {checkSuite:{app:{databaseId:15368}, workflowRun:{workflow:{databaseId:"42"}}}})
+      | if $variant == "cross-app" then .[1].checkSuite.app.databaseId = 999
+        elif $variant == "cross-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = "43"
+        elif $variant == "unknown-app" then del(.[1].checkSuite.app)
+        elif $variant == "unknown-workflow" then .[1].checkSuite.workflowRun.workflow = null
+        elif $variant == "malformed-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = "42x"
         elif $variant == "late-cancel" then .[0] += {conclusion:"CANCELLED", completedAt:"2026-01-01T00:04:00Z"}
-        elif $variant == "status-context" then .[0] = {__typename:"StatusContext", context:"Full suite", state:"FAILURE"}
-        elif $variant == "unnamed" then .[0].name = "" | .[1].name = ""
-        else . end') || fail "reruns-$variant: fixture"
-    gh_fixture "$w/gh.1.json" mss=CLEAN 'rollup="FAILURE"' "contexts=$contexts"
+        elif ($variant | IN("queued", "aggregate-green")) then
+          .[0] += {status:"QUEUED", conclusion:null, startedAt:null, completedAt:null}
+        elif $variant == "stale-failure-pending" then
+          .[0].conclusion = "CANCELLED"
+          | .[2] += {status:"QUEUED", conclusion:null, startedAt:null, completedAt:null}
+        elif $variant == "status-context" then .[0] = {__typename:"StatusContext", context:"Full suite", state:"FAILURE", createdAt:"2026-01-01T00:01:00Z"}
+        elif $variant == "all-green" then .[0].conclusion = "NEUTRAL"
+        else . end') || fail "independent-$variant: fixture"
+    if [ "$variant" = cross-app ] || [ "$variant" = aggregate-green ]; then
+      gh_fixture "$w/gh.1.json" mss=CLEAN 'rollup="SUCCESS"' "contexts=$contexts"
+    else
+      gh_fixture "$w/gh.1.json" mss=CLEAN 'rollup="FAILURE"' "contexts=$contexts"
+    fi
     case "$variant" in
-      success|late-cancel) expect_clean "$w" "reruns-$variant" ;;
-      *) expect_unclean "$w" "reruns-$variant" "CI is failure" ;;
+      success|late-cancel|all-green) expect_clean "$w" "reruns-$variant" ;;
+      queued|stale-failure-pending|aggregate-green) expect_unclean "$w" "independent-$variant" "CI is pending" ;;
+      *) expect_unclean "$w" "independent-$variant" "CI is failure" ;;
     esac
     rollup=$(jq -nc --argjson contexts "$contexts" '{statusCheckRollup:$contexts}')
     red=$(bash -c '. "$1/bin/fm-pr-lib.sh"; github_checks_not_green "$2"' _ "$ROOT" "$rollup") \
-      || fail "reruns-$variant: merge guard could not read checks"
+      || fail "independent-$variant: merge guard could not read checks"
     case "$variant:$red" in
-      success:|late-cancel:) ;;
-      success:*|late-cancel:*|*:) fail "reruns-$variant: merge guard disagrees: $red" ;;
+      success:|late-cancel:|all-green:) ;;
+      success:*|late-cancel:*|all-green:*) fail "reruns-$variant: unexpected red checks: $red" ;;
+      stale-failure-pending:Lint|*:'Full suite') ;;
+      *) fail "independent-$variant: merge guard disagrees: $red" ;;
     esac
   done
   gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
   jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts |=
     (.nodes[0].conclusion = "SUCCESS" | .pageInfo.hasNextPage = true)' \
     "$w/gh.1.json" > "$w/truncated.json" && mv "$w/truncated.json" "$w/gh.1.json"
-  expect_unclean "$w" reruns-truncated "CI is failure"
-  pass "github gate and merge guard agree on reruns, keeping unfinished, undated, tied, unrelated, and unread failures unclean"
+  cp "$w/gh.1.json" "$w/check-pages.json"
+  rm -f "$w/gh.count"
+  out=$(run_park "$w" gate lane 2>&1) || rc=$?
+  [ "$rc" = 1 ] || fail "independent-truncated: gate accepted an incomplete check read: $out"
+  assert_grep 'could not read the PR' <(printf '%s\n' "$out") "expected an unreadable check rollup"
+  pass "GitHub park accepts same-producer reruns, including late cancellations, and refuses cross-producer masking"
+}
+
+test_github_gate_reads_check_reruns_and_requirements_across_pages() {
+  local w contexts
+  w=$(make_world gh-check-pages "$GH_URL")
+  contexts=$(jq -nc '
+    {__typename:"CheckRun", name:"suite", status:"COMPLETED", conclusion:"CANCELLED",
+     startedAt:"2026-01-01T00:00:01Z", completedAt:"2026-01-01T00:00:10Z",
+     checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:"42"}}}}
+    | [., (range(99) | {__typename:"StatusContext", context:"shard-\(.)", state:"SUCCESS"})]')
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"' "contexts=$contexts"
+  jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo =
+    {hasNextPage:true, endCursor:"next-check"}' "$w/gh.1.json" > "$w/check-first.json"
+  mv "$w/check-first.json" "$w/gh.1.json"
+  jq -c '., (.data.repository.pullRequest |= {headRefOid, commits}
+    | .data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts |=
+    (.nodes = [(.nodes[0] + {conclusion:"SUCCESS", startedAt:"2026-01-01T00:00:09Z", completedAt:"2026-01-01T00:00:09Z"}),
+      {__typename:"StatusContext", context:"validate", state:"SUCCESS"}]
+      | .pageInfo = {hasNextPage:false, endCursor:null}))' "$w/gh.1.json" > "$w/check-pages.json"
+  printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"contexts":["validate"]}}}' > "$w/gh.branch.json"
+  GH_HOST=github.enterprise.example FM_TEST_EXPECT_GH_HOST=github.com \
+    expect_clean "$w" rerun-and-required-check-on-second-page
+  pass "GitHub park reads check reruns and required-check reports beyond the first page"
 }
 
 test_github_gate_refuses_until_every_required_check_reports() {
@@ -860,7 +905,7 @@ expect_relaunch() {  # <world> <label> <trigger-substring>
 }
 
 test_each_relaunch_trigger_relaunches_a_fresh_worker() {
-  local w later
+  local w later contexts
   later=$(date -u -v+1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
 
   w=$(make_world trig-head "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
@@ -870,6 +915,18 @@ test_each_relaunch_trigger_relaunches_a_fresh_worker() {
   w=$(make_world trig-ci "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
   gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
   expect_relaunch "$w" ci "checks are failing"
+
+  w=$(make_world trig-cross-app-ci "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  contexts=$(jq -nc '[
+    {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"FAILURE",
+     startedAt:"2026-01-01T00:00:00Z", completedAt:"2026-01-01T00:01:00Z",
+     checkSuite:{app:{databaseId:1}, workflowRun:{workflow:{databaseId:42}}}},
+    {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"SUCCESS",
+     startedAt:"2026-01-01T00:02:00Z", completedAt:"2026-01-01T00:03:00Z",
+     checkSuite:{app:{databaseId:2}, workflowRun:{workflow:{databaseId:42}}}}
+  ]') || fail "cross-app-ci: fixture"
+  gh_fixture "$w/gh.1.json" 'rollup="SUCCESS"' "contexts=$contexts"
+  expect_relaunch "$w" cross-app-ci "checks are failing"
 
   w=$(make_world trig-changes "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
   gh_fixture "$w/gh.1.json" decision=CHANGES_REQUESTED
@@ -943,14 +1000,30 @@ test_edited_comment_beyond_first_hundred_triggers_relaunch() {
   pass "an edited comment older than the latest 100 is detected and relaunches the parked lane"
 }
 
-test_behind_base_does_not_relaunch() {
-  local w out
+test_behind_base_and_pending_checks_do_not_relaunch() {
+  local w out contexts
   w=$(make_world trig-behind "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
   gh_fixture "$w/gh.1.json" mss=BEHIND
   out=$(run_park "$w" tick 2>&1)
   [ -z "$out" ] && [ ! -e "$w/control.log" ] || fail "behind: tick acted: $out"
   [ -e "$w/state/lane.review-park" ] || fail "behind: park record lost"
-  pass "a parked branch that merely fell behind its base stays parked"
+
+  w=$(make_world trig-pending-stale-failure "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  contexts=$(jq -nc '[
+    {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"CANCELLED",
+     startedAt:"2026-01-01T00:00:00Z", completedAt:"2026-01-01T00:01:00Z",
+     checkSuite:{app:{databaseId:1}, workflowRun:{workflow:{databaseId:42}}}},
+    {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"SUCCESS",
+     startedAt:"2026-01-01T00:02:00Z", completedAt:"2026-01-01T00:03:00Z",
+     checkSuite:{app:{databaseId:1}, workflowRun:{workflow:{databaseId:42}}}},
+    {__typename:"CheckRun", name:"lint", status:"QUEUED", conclusion:null,
+     startedAt:null, completedAt:null}
+  ]') || fail "pending-stale-failure: fixture"
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"' "contexts=$contexts"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] && [ ! -e "$w/control.log" ] || fail "pending-stale-failure: tick acted: $out"
+  [ -e "$w/state/lane.review-park" ] || fail "pending-stale-failure: park record lost"
+  pass "a parked branch that fell behind or has only pending checks stays parked"
 }
 
 # A relaunch that takes longer than the whole tick budget still completes: the
@@ -1330,7 +1403,8 @@ test_land_waits_for_an_action_under_way() {
 
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
-  test_github_gate_uses_merge_guard_check_supersession \
+  test_github_gate_keeps_reported_checks_independent \
+  test_github_gate_reads_check_reruns_and_requirements_across_pages \
   test_github_gate_refuses_until_every_required_check_reports \
   test_github_gate_waits_for_review_bots_or_quiet_window \
   test_gitlab_gate_clean_and_unclean_conditions \
@@ -1351,7 +1425,7 @@ fm_test_run \
   test_repark_reuses_its_own_lease_and_refuses_a_foreign_one \
   test_each_relaunch_trigger_relaunches_a_fresh_worker \
   test_edited_comment_beyond_first_hundred_triggers_relaunch \
-  test_behind_base_does_not_relaunch \
+  test_behind_base_and_pending_checks_do_not_relaunch \
   test_slow_relaunch_is_never_cut_short_by_the_tick \
   test_tick_resumes_where_the_last_one_ran_out_of_time \
   test_quiet_parked_lane_and_approval_do_not_relaunch \
