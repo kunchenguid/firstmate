@@ -85,12 +85,19 @@ The `answer` subcommand records the captain's exact words and resolves the call 
 
 | Form | Effect |
 | --- | --- |
-| `answer` | Closes a question-shaped call. |
+| `answer --starts <work-task-id>` | Closes a question-shaped call and records the open work item the answer starts. |
+| `answer --no-work <reason>` | Closes a question-shaped call that starts no work, recording why. |
 | `answer --release` | Frees a captain-gated work item to proceed without completing it. |
 
 It requires a non-empty captain decision file of at most 8192 bytes.
 With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`.
 `bin/fm-captain-hold.sh --help` owns the exact selection shapes it refuses.
+For a direct close, file any approved work in this home's backlog first.
+The command requires one open work item other than the call itself or a reason the answer starts no work.
+It records that choice outside the captain's quoted words.
+The keyed-answer intake and the legacy `fm-decision-hold.sh resolve` shim skip that requirement by setting the compatibility `FM_CAPTAIN_HOLD_INTAKE` environment marker.
+A direct caller can set that marker too, and then its answer skips the requirement.
+The requirement is advisory against deliberate use of that marker: it catches an honest omission, not misuse.
 `answer --release` is attended-only: while the away-posture record exists it is refused before anything is written, and the keyed-answer intake refuses a `release` line the same way, because only the captain in an attended session releases a captain hold.
 A quiet record is a present captain and does not refuse.
 It then works in this order:
@@ -107,7 +114,8 @@ A matching retry also completes any resolution-first normalization left unfinish
 
 ### Answer retries and tasks closed elsewhere
 
-- An exact retry is idempotent only when the requested close mode matches the newest record.
+- An exact retry must match the newest record's close mode and any recorded follow-up work, even after that work finishes.
+- A retry that declares work is refused when the matching closing record has none, and that record stays unchanged.
 - A drifted answer or a mode mismatch is rejected.
 - A re-held task accepts a new answer as a new record on top.
 
@@ -216,7 +224,7 @@ The [lifecycle policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy)
 "A keyed answer resolves its matching captain-held task" is one capability with one owner.
 `answers` is its channel-agnostic entry point.
 It reads `<task-id>\t<answer>\t<label>[\t<mode>]` lines and resolves each named task through the same `answer` path.
-Every guard therefore applies identically no matter which channel the answer arrived on.
+The keyed format carries the answer and close mode across channels and requires no work declaration.
 
 The optional mode column carries a card-declared close:
 
