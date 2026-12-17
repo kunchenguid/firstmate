@@ -3981,6 +3981,46 @@ ok - hc liveness: grok grok 1.0.41 (4220f3b224a6) [stable] classifies alive in h
 
 Teardown swept the session's serve/hold daemons plus the harness processes they held, and the fleet-state tripwire confirmed the recorded real-core file metadata inventory unchanged.
 
+### Relaunch
+
+On 2026-12-15, the real-core smoke ran on Linux aarch64 with hc 0.1.14 and a stand-in worker in a private lab.
+
+```sh
+bin/fm-install-hc.sh "$scratch/bin"
+FM_HC_BIN="$scratch/bin/herdr-core" bin/fm-test-run.sh tests/fm-backend-hc-smoke.test.sh
+```
+
+```text
+ok - hc smoke: relaunch input executes with stale TUI keyboard modes
+ok - hc smoke: both relaunch commands refuse unreadable and occupied targets, and control relaunches bare sh in place
+ok - hc smoke: relaunch refuses a launch line a shell in read took as data, and a retry then launches
+ok - hc smoke: direct relaunch rebinds a finished terminal while preserving the checkout
+ok - hc smoke: a pooled rebind leases its slot in Treehouse and refuses a slot another holder took
+ok - hc smoke: relaunch of an ordinary task ignores the ambient keep variable
+```
+
+The smoke test also has a case that relaunches with the launch allowlist enabled and checks the pane shell keeps this home and task, and its pooled case also covers a slot another holder entered before the lease; neither case is part of the dated run's output above.
+The smoke test uses detached processes to check that a worker with the same steering inbox blocks both relaunch entry points and that a worker in another home with the same task ID permits relaunch.
+A shell waiting in `read` still reads as idle, so the smoke test checks that relaunch fails when that shell takes the launch line as data.
+The pooled case uses a stand-in `treehouse` that reports the slot already leased to another holder, then free.
+It runs the relaunch cases on Linux and macOS and leaves the ordinary backend smoke checks enabled on Windows.
+On GitHub-hosted Linux, it runs the smoke test and hc lab as the CI user in a private PID namespace with a fresh procfs and a private `XDG_RUNTIME_DIR` so the core and terminal holders share the same process inventory as the relaunch check.
+
+On 2026-12-15, `bin/fm-test-run.sh tests/fm-backend-hc.test.sh` exercised the task-boundary check on Linux aarch64 with Python 3.14.10 and Bash 5.2.37.
+The [portable regression](../../tests/fm-backend-hc.test.sh) exercises the [hc process checks](../hc-backend.md#relaunch) with simulated records for idle and finished terminals.
+It varies process ancestry, session, user ID, environment, and mounts to test which processes block relaunch.
+
+```text
+ok - hc: relaunch refuses surviving task processes and ignores unreadable processes outside the task
+ok - hc: relaunch accepts only POSIX shells and sends no launch line it lacks time to confirm
+ok - hc: relaunch input replaces a Bash draft even with the cursor at the line start
+```
+
+For processes under another user ID, the fixtures include a host process, a matching worktree bind, and unavailable mount records.
+For readable processes under the relaunching user, they use the same task ID on the host and in two slots.
+They also use a different task ID in the recorded slot.
+The draft regression relays the helper's input through a simulated core into a real interactive Bash, whose draft sits after the cursor.
+
 ### Runtime auto-detection (Herdr app signals)
 
 Measured on 2026-11-01 inside a `bin/fm-hc-lab.sh` session (`fm-hclab-s3det-*`, hc 0.1.14) and against herdr-app 0.1.11 source plus its release binary, never against a running user app or core:

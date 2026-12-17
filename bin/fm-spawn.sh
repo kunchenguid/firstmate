@@ -74,38 +74,36 @@
 #   secondmate's charter.
 #        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--account <entry>]
 #   --relaunch launches a replacement agent for an EXISTING task into that
-#   task's own recorded worktree, reusing its recorded endpoint when that
-#   endpoint still exists, instead of creating either from scratch. It is
-#   the launch half of the control plane (bin/fm-control.sh relaunch), which
-#   owns the checkpoint, the progress note, stopping the previous agent, and the
-#   transaction; call fm-control rather than this flag directly unless you are
-#   deliberately re-launching an already-stopped task. Every identity axis -
+#   task's recorded worktree. It keeps the endpoint if it is proven idle.
+#   bin/fm-control.sh relaunch owns the checkpoint, progress note, proof that
+#   the previous agent stopped, and transaction. Use this flag directly only
+#   to relaunch an already-stopped task. Every identity axis -
 #   backend, kind, project or home, worktree, endpoint - comes from the task's
 #   validated state/<id>.meta, so --backend, --scout, --secondmate, a project
 #   positional, and batch pairs are all refused alongside it; only harness,
 #   model, effort, and a declared Claude or Codex account may change, which
 #   is what makes a harness switch one ordinary relaunch. It refuses unless the
 #   recorded endpoint is positively agent-free on a backend with both a
-#   recovery-grade agent-state classifier and replacement-agent support
-#   (tmux or herdr), and clears the previous harness's per-task wiring
+#   recovery-grade classifier and replacement-agent support (tmux, Herdr,
+#   Rex, or hc's relaunch-only proof), and clears the previous harness's wiring
 #   before arming the new incarnation. T3 Code has the classifier but refuses
 #   relaunch because a thread keeps its conversation across turns and provider
 #   changes. Two verdicts are agent-free: a `dead`
 #   endpoint is ADOPTED as-is, while an endpoint PROVEN gone is RE-CREATED in the recorded
 #   worktree and the republished record rebinds the task to it. That proof is
 #   its own step, because a backend's `missing` also covers an endpoint that is
-#   merely unreachable from here - and it is only available on HERDR, which must
-#   still read the recorded pane as gone once that session's server is running
-#   again. A tmux `missing` always refuses: a task record carries no socket
+#   merely unreachable from here. Herdr and Rex can prove missing endpoints
+#   through fm_control_endpoint_absence_verdict. For hc's idle-shell and
+#   finished-terminal checks, see docs/hc-backend.md.
+#   A tmux `missing` always refuses: a task record carries no socket
 #   identity for its endpoint, so no read here can tell a destroyed window from
 #   one on a tmux server this process cannot address. An endpoint that turns out
 #   to have survived refuses too. The worktree is reused untouched either way; a
 #   rebind is a recovery, never a teardown. Only a crewmate or scout rebinds: a
 #   secondmate whose endpoint is gone is respawned by its own owner
 #   (`--secondmate`, driven by the session-start liveness sweep).
-#   Every fresh ship/scout launch and replacement explicitly enters the recorded
-#   worktree immediately before trust setup and brief delivery, and a pre-launch
-#   cwd check refuses any endpoint that still reports another copy; a Herdr shell
+#   The pre-launch cwd check refuses an endpoint that reports another copy.
+#   hc relaunch requires the shell to already be in the worktree. A Herdr shell
 #   that has drifted out of the recorded worktree is told once to return, and
 #   only a shell that will not go refuses.
 #   --harness <name> is the explicit per-spawn harness/profile adapter. The old
@@ -1804,6 +1802,8 @@ CONFIG_INHERIT_LOCK=
 CONFIG_INHERIT_LOCK_HELD=0
 GIT_HOOKS_DIR=
 SPAWN_LAUNCH_SENT=0
+SPAWN_LAUNCH_RECLAIM=
+LAUNCH_SELF_REMOVES=0
 SPAWN_ENDPOINT_CLOSED=0
 SPAWN_STAGED_LAUNCH_FILE=
 
@@ -1834,21 +1834,42 @@ parse_orca_worktree_result() {
   fi
 }
 
-# Non-forced unlink arbitration for a delivered Orca source-mode launch file:
+# Non-forced unlink arbitration for a delivered self-removing launch file:
 # the pane unlinks it before launching the worker and refuses when that unlink
 # fails, so exactly one side's unlink succeeds. Returns 0 when this spawn removed
 # it (the worker is refused), 1 when the pane already had, and 2 when the file
 # could not be removed.
-spawn_orca_reclaim_launch_file() {
-  rm -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null && return 0
-  if [ -e "$SPAWN_STAGED_LAUNCH_FILE" ] || [ -L "$SPAWN_STAGED_LAUNCH_FILE" ]; then
-    return 2
+spawn_reclaim_launch_file() {
+  case "$SPAWN_LAUNCH_RECLAIM" in 0|1) return "$SPAWN_LAUNCH_RECLAIM" ;; esac
+  if rm -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null; then
+    SPAWN_LAUNCH_RECLAIM=0
+  elif [ -e "$SPAWN_STAGED_LAUNCH_FILE" ] || [ -L "$SPAWN_STAGED_LAUNCH_FILE" ]; then
+    SPAWN_LAUNCH_RECLAIM=2
+  else
+    SPAWN_LAUNCH_RECLAIM=1
   fi
-  return 1
+  return "$SPAWN_LAUNCH_RECLAIM"
 }
 
 spawn_abort_cleanup() {
   local status=$?
+  if [ "$status" -ne 0 ] && [ "${LAUNCH_SELF_REMOVES:-0}" = 1 ] && [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; then
+    if [ "$SPAWN_LAUNCH_SENT" = 0 ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; then
+      rm -f -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null || true
+    else
+      # The open terminal may still source the delivered file, and no other
+      # owner is left to remove it once this spawn exits, so arbitrate exactly
+      # as the consume deadline does.
+      local reclaim_status=0 reclaim_prior=$SPAWN_LAUNCH_RECLAIM
+      spawn_reclaim_launch_file || reclaim_status=$?
+      case "$reclaim_prior:$reclaim_status" in
+        0:*|1:*) ;;
+        *:0) kimi_spawn_fail "spawn ended before terminal $T ran the launch command; removed the launch file and refused the worker launch" || true ;;
+        *:1) echo "warning: the shell in terminal $T already took the launch file for $ID, so a worker may have started; inspect $T" >&2 ;;
+        *:2) echo "warning: could not remove launch file $SPAWN_STAGED_LAUNCH_FILE; remove it by hand" >&2 ;;
+      esac
+    fi
+  fi
   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
     [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
     [ -n "$SPAWN_META_TMP" ] &&
@@ -2124,21 +2145,6 @@ spawn_abort_cleanup() {
     fm_lock_release "$SPAWN_CONTROL_LOCK" || true
   fi
   [ -z "$SPAWN_META_TMP" ] || rm -f "$SPAWN_META_TMP" 2>/dev/null || true
-  if [ "$status" -ne 0 ] && [ "${ORCA_LAUNCH_ENV_ENABLED:-0}" = 1 ] && [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; then
-    if [ "$SPAWN_LAUNCH_SENT" = 0 ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; then
-      rm -f -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null || true
-    else
-      # The open terminal may still source the delivered file, and no other
-      # owner is left to remove it once this spawn exits, so arbitrate exactly
-      # as the consume deadline does.
-      local reclaim_status=0
-      spawn_orca_reclaim_launch_file || reclaim_status=$?
-      case "$reclaim_status" in
-        0) kimi_spawn_fail "spawn ended before Orca terminal $T ran the launch command; removed the launch file and refused the worker launch" || true ;;
-        2) echo "warning: could not remove Orca launch file $SPAWN_STAGED_LAUNCH_FILE; remove it by hand" >&2 ;;
-      esac
-    fi
-  fi
   if [ "$CONFIG_INHERIT_LOCK_HELD" = 1 ]; then
     CONFIG_INHERIT_LOCK_HELD=0
     fm_lock_release "$CONFIG_INHERIT_LOCK" || true
@@ -2565,9 +2571,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
   fm_backend_source "$BACKEND" || exit 1
   # A relaunch must PROVE the previous agent is gone before it launches another
   # one into the same endpoint, and only a backend with a recovery-grade
-  # classifier can (its state-verified answer in bin/fm-backend.sh's
-  # capability table).
-  fm_control_backend_state_verified "$BACKEND" || {
+  # classifier can. hc's relaunch-specific proof is independent of the
+  # general-purpose capability the other backends advertise.
+  [ "$BACKEND" = hc ] || fm_control_backend_state_verified "$BACKEND" || {
     echo "error: backend '$BACKEND' has no recovery-grade agent-state classifier, so a relaunch cannot prove the previous agent exited; refusing rather than risking two agents in one endpoint" >&2
     exit 1
   }
@@ -2610,11 +2616,22 @@ if [ "$RELAUNCH" -eq 1 ]; then
   #           with the reason stated rather than guessed past.
   # Every transient or self-contradicting read stays `unreadable`/`ambiguous`
   # and refuses as it always did (bin/fm-backend.sh's fm_backend_agent_state
-  # owns that vocabulary). The proof itself lives in one place for the whole
-  # control plane - fm_control_endpoint_absence_verdict - so `exit` and
-  # `relaunch` cannot reach two different answers about one endpoint.
-  RELAUNCH_STATE=$(fm_backend_agent_state "$BACKEND" "$RELAUNCH_TARGET")
-  if fm_control_absence_recheck_applies "$BACKEND" "$RELAUNCH_STATE"; then
+  # owns that vocabulary). `exit` and `relaunch` share the absence proof on
+  # Herdr and Rex through fm_control_endpoint_absence_verdict.
+  if [ "$BACKEND" = hc ]; then
+    RELAUNCH_STATE=$(fm_backend_hc_relaunch_probe "$RELAUNCH_TARGET" "$ID" "$STATE")
+    case "$RELAUNCH_STATE" in
+      idle) RELAUNCH_STATE=dead ;;
+      finished) RELAUNCH_STATE=missing ;;
+      *)
+        echo "error: task $ID's hc terminal reads '$RELAUNCH_STATE'; relaunch requires a proven idle shell or finished terminal with no surviving worker processes" >&2
+        exit 1
+        ;;
+    esac
+  else
+    RELAUNCH_STATE=$(fm_backend_agent_state "$BACKEND" "$RELAUNCH_TARGET")
+  fi
+  if [ "$BACKEND" != hc ] && fm_control_absence_recheck_applies "$BACKEND" "$RELAUNCH_STATE"; then
     RELAUNCH_ABSENCE=$(fm_control_endpoint_absence_verdict "$BACKEND" "$RELAUNCH_TARGET" "$RELAUNCH_META")
     case "${RELAUNCH_ABSENCE%%$'\t'*}" in
       gone) RELAUNCH_STATE=missing ;;
@@ -5193,6 +5210,48 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # uncommitted changes are exactly as the previous agent left them, and nothing
   # below may touch them.
   [ "$KIND" = secondmate ] || WT=$RELAUNCH_WT
+  if [ "$BACKEND" = hc ] && [ "$RELAUNCH_REBIND" -eq 1 ] && fm_treehouse_pool_slot "$PROJ_ABS" "$WT"; then
+    # A finished terminal can outlive its interactive Treehouse lease. Hold
+    # the allocator lock and confirm the slot is still this task's before
+    # rebinding the terminal. That lock covers only homes under this root
+    # home, so the slot is then leased durably in Treehouse's own state, which
+    # every home sharing the pool honors.
+    SPAWN_TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$PROJ_ABS") || exit 1
+    if ! fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
+      echo "error: another Treehouse slot allocation or return is in progress for $PROJ_ABS; refusing to race it" >&2
+      exit 1
+    fi
+    SPAWN_TREEHOUSE_PROJECT_LOCK_HELD=1
+    relaunch_slot_claim_is_mine() {
+      local claim_home this_home
+      fm_treehouse_slot_owner_state "$WT" "$ID"
+      claim_home=
+      case "$FM_TREEHOUSE_SLOT_OWNER_HOME" in
+        /*) claim_home=$(CDPATH='' cd -P -- "$FM_TREEHOUSE_SLOT_OWNER_HOME" 2>/dev/null && pwd -P) || claim_home= ;;
+      esac
+      this_home=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || this_home=
+      [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ] && [ -n "$claim_home" ] && [ "$claim_home" = "$this_home" ]
+    }
+    if ! relaunch_slot_claim_is_mine; then
+      echo "error: task $ID's recorded Treehouse slot no longer has a verifiable claim for this task and home (owner: $FM_TREEHOUSE_SLOT_OWNER${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch" >&2
+      exit 1
+    fi
+    # The lease is checked after it is taken, so a get from another home that
+    # entered the slot after the claim check is caught before anything runs.
+    slot_lease_rc=0
+    fm_treehouse_slot_lease "$PROJ_ABS" "$WT" "$ID" 1 echo 60 || slot_lease_rc=$?
+    if [ "$slot_lease_rc" -eq 2 ]; then
+      echo "error: task $ID's recorded Treehouse slot $WT could not be verified as exclusively held by $ID after the lease (the lease may be gone or held by another holder, or the slot may be occupied or unreadable); refusing to relaunch. Relaunch released nothing; check the slot's claim and contents before anyone releases it" >&2
+      exit 1
+    elif [ "$slot_lease_rc" -ne 0 ]; then
+      echo "error: task $ID's recorded Treehouse slot $WT could not be leased durably to it; another holder may have taken it; refusing to relaunch" >&2
+      exit 1
+    fi
+    if ! relaunch_slot_claim_is_mine; then
+      echo "error: task $ID's recorded Treehouse slot $WT's claim could no longer be verified as this task's and home's after the lease (owner: ${FM_TREEHOUSE_SLOT_OWNER:-unknown}${FM_TREEHOUSE_SLOT_OWNER_HOME:+, home $FM_TREEHOUSE_SLOT_OWNER_HOME}); refusing to relaunch. Relaunch released nothing; check the slot's claim and contents before anyone releases it" >&2
+      exit 1
+    fi
+  fi
   if [ "$RELAUNCH_REBIND" -eq 0 ]; then
     # Adopt the recorded endpoint instead of creating one. This is what keeps a
     # relaunch a REPLACEMENT rather than a second copy of the task: no new
@@ -5201,6 +5260,25 @@ if [ "$RELAUNCH" -eq 1 ]; then
     T=$RELAUNCH_TARGET
     WT_TARGET=$T
     SES=${T%%:*}
+    if [ "$BACKEND" = hc ]; then
+      HC_SES=$SES
+      HC_TERMINAL=${T#*:}
+    fi
+  elif [ "$BACKEND" = hc ]; then
+    validate_spawn_worktree "hc relaunch" "$RELAUNCH_TARGET"
+    RELAUNCH_STATE=$(fm_backend_hc_relaunch_probe "$RELAUNCH_TARGET" "$ID" "$STATE")
+    if [ "$RELAUNCH_STATE" != finished ]; then
+      echo "error: the hc terminal for $ID reads '$RELAUNCH_STATE' before creating its replacement; expected a proven finished terminal" >&2
+      exit 1
+    fi
+    HC_SES=${RELAUNCH_TARGET%%:*}
+    if [ "$(fm_meta_get "$RELAUNCH_META" hc_keep)" = 1 ]; then
+      HC_TERMINAL=$(FM_HC_KEEP_TASKS=1 fm_backend_hc_create_task "$HC_SES" "$W" "$WT" "$PROJ_ABS" "$STATE") || exit 1
+    else
+      HC_TERMINAL=$(FM_HC_KEEP_TASKS=0 fm_backend_hc_create_task "$HC_SES" "$W" "$WT" "$PROJ_ABS" "$STATE") || exit 1
+    fi
+    T="$HC_SES:$HC_TERMINAL"
+    WT_TARGET=$T
   elif [ "$BACKEND" = rex ]; then
     # The recorded endpoint is authoritatively gone, so there is nothing to
     # adopt: create ONE fresh endpoint for the same task, opened directly in the
@@ -5800,6 +5878,11 @@ spawn_enter_recorded_worktree() {
   # T3 starts the agent in the leased worktree its thread launch bound;
   # there is no shell endpoint to receive a cd command.
   [ "$BACKEND" = t3code ] && return 0
+  # hc relaunch already checks the shell is in the recorded worktree. The
+  # one raw launch line below is its only input to that shell.
+  if [ "$BACKEND" = hc ] && [ "$RELAUNCH" -eq 1 ]; then
+    return 0
+  fi
   spawn_send_text_line "$WT_TARGET" "cd -- $(shell_quote "$WT")" || {
     echo "error: task $ID's endpoint could not be moved into its recorded worktree '$WT'; refusing to launch outside the copy holding its work" >&2
     exit 1
@@ -6064,6 +6147,10 @@ rovo_spawn_fail() { # <detail>
 # the exact terminal is closed: that stops the CLI while its worktree stays
 # for the record's own teardown, which owns worktree deletion.
 rovo_endpoint_cleanup() {
+  # hc relaunch never stops a process, even when replacement readiness fails.
+  if [ "$RELAUNCH" -eq 1 ] && [ "$BACKEND" = hc ]; then
+    return 0
+  fi
   if [ "$BACKEND" = orca ]; then
     fm_backend_kill orca "$T" 2>/dev/null && SPAWN_ENDPOINT_CLOSED=1 || true
     return 0
@@ -8246,6 +8333,7 @@ spawn_record_traceparent() {
   return "$status"
 }
 
+HC_RELAUNCH_PANE_EXPORTS=
 if [ "$BACKEND" = t3code ]; then
   # No pane to export into: the same facts, under the same conditions as the
   # pane path below, become the launch directory's harness config
@@ -8282,6 +8370,15 @@ if [ "$BACKEND" = t3code ]; then
       exit 1
     }
   fi
+elif [ "$BACKEND" = hc ] && [ "$RELAUNCH" -eq 1 ]; then
+  # A shell left behind by a TUI can still receive TUI-encoded keystrokes.
+  # Put every launch export in the staged file so relaunch sends one raw line.
+  if [ -n "$SPAWN_TRACEPARENT" ] && spawn_record_traceparent; then
+    HC_RELAUNCH_PANE_EXPORTS="export TRACEPARENT=$(shell_quote "$SPAWN_TRACEPARENT"); "
+  else
+    HC_RELAUNCH_PANE_EXPORTS="unset TRACEPARENT; "
+  fi
+  HC_RELAUNCH_PANE_EXPORTS="export GOTMPDIR=$(shell_quote "$TASK_TMP/gotmp") FM_TASK_ID=$(shell_quote "$ID") FM_HOME=$(shell_quote "$SPAWN_WORKER_FM_HOME"); $HC_RELAUNCH_PANE_EXPORTS"
 else
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
@@ -8376,6 +8473,7 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   fi
   LAUNCH="$LAUNCH_ENV_PREFIX /bin/sh -c $(shell_quote "$LAUNCH")"
 fi
+LAUNCH="$HC_RELAUNCH_PANE_EXPORTS$LAUNCH"
 if [ "$BACKEND" = t3code ]; then
   # No pane: the launch is the thread's first message, carrying the same
   # encoded brief the LAUNCH template embeds; MODEL/EFFORT were fixed as the
@@ -8404,9 +8502,17 @@ else
   fi
   LAUNCH_FILE="$LAUNCH_DIR/launch.$SPAWN_GEN.sh"
   LAUNCH_STAGE="$LAUNCH_DIR/.launch.$SPAWN_GEN.tmp"
-  if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
-    # The sourcing shell already holds the open file; unlink the credentials
-    # before launching the worker, including on a later command failure.
+  # Orca source mode and hc relaunch stage a file the shell unlinks as it
+  # starts sourcing it. Orca's file carries credentials. For hc, the unlink is
+  # the proof that the shell ran the line: an idle-looking shell blocked in
+  # read would take the submitted line as data.
+  LAUNCH_SELF_REMOVES=$ORCA_LAUNCH_ENV_ENABLED
+  if [ "$BACKEND" = hc ] && [ "$RELAUNCH" -eq 1 ]; then
+    LAUNCH_SELF_REMOVES=1
+  fi
+  if [ "$LAUNCH_SELF_REMOVES" = 1 ]; then
+    # The sourcing shell already holds the open file; unlink it before
+    # launching the worker, including on a later command failure.
     LAUNCH="command rm -- $(shell_quote "$LAUNCH_FILE") || { echo 'error: cannot remove private launch file; refusing worker launch' >&2; return 1 2>/dev/null || exit 1; }; $LAUNCH"
   fi
   if [ -e "$LAUNCH_FILE" ] || [ -L "$LAUNCH_FILE" ]; then
@@ -8420,7 +8526,7 @@ else
     exit 1
   fi
   SPAWN_STAGED_LAUNCH_FILE=$LAUNCH_FILE
-  if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
+  if [ "$LAUNCH_SELF_REMOVES" = 1 ]; then
     # Bash runs the EXIT trap for an untrapped fatal signal with status 0, which
     # abort cleanup reads as success, so exit with the signal's status instead
     # until the pane has consumed the published launch file.
@@ -8430,40 +8536,63 @@ else
   fi
   sleep 0.3
   spawn_orca_launch_send_fail() {
-    rm -f -- "$LAUNCH_FILE" 2>/dev/null || true
+    spawn_reclaim_launch_file || true
     kimi_spawn_fail "launch command could not be delivered to Orca terminal $T"
     rovo_endpoint_cleanup
     exit 1
   }
-  # Orca source mode: the pane unlinks the credential-bearing file as it starts
-  # sourcing it. A pane that accepted the text but never ran it, or ran it and
-  # could not unlink it, would otherwise leave the file until teardown, so wait a
-  # bounded time and reclaim it. The worker never started, but the interactive
-  # pane stays open.
-  spawn_orca_wait_launch_consumed() {
-    local i=0 max=${FM_ORCA_LAUNCH_CONSUME_POLLS:-150} reclaim_status=0
+  # A self-removing launch file: a pane that accepted the text but never ran
+  # it, or ran it and could not unlink it, would otherwise leave the file until
+  # teardown, so wait up to <polls> 0.2s polls and reclaim it. Fails when the
+  # file was reclaimed, so the worker never started, or could not be removed;
+  # the interactive pane stays open either way.
+  spawn_wait_launch_consumed() {  # <polls>
+    local i=0 reclaim_status=0
     while [ -e "$LAUNCH_FILE" ]; do
       i=$((i + 1))
-      if [ "$i" -gt "$max" ]; then
-        spawn_orca_reclaim_launch_file || reclaim_status=$?
+      if [ "$i" -gt "$1" ]; then
+        spawn_reclaim_launch_file || reclaim_status=$?
         [ "$reclaim_status" != 1 ] || return 0
-        kimi_spawn_fail "Orca terminal $T did not run the launch command or could not remove the launch file; refused the worker launch"
-        exit 1
+        return 1
       fi
       sleep 0.2
     done
+    SPAWN_LAUNCH_RECLAIM=1
   }
   SPAWN_LAUNCH_SENT=1
   # errexit is on here: a failed send still exits, and Orca source mode first
   # removes the credential-bearing file the pane never received.
   LAUNCH_SOURCE_TEXT=". $(shell_quote "$LAUNCH_FILE")"
-  if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
+  if [ "$LAUNCH_SELF_REMOVES" = 1 ]; then
     # A refused source-mode launch fails the source command, and some shells exit
     # under errexit on sourcing a file spawn already reclaimed even inside ||, so
     # keep an errexit pane shell open in both cases.
     LAUNCH_SOURCE_TEXT="if [ -e $(shell_quote "$LAUNCH_FILE") ]; then $LAUNCH_SOURCE_TEXT || true; else echo 'error: private launch file was already removed; refusing worker launch' >&2; fi"
   fi
-  if ! spawn_send_literal "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_SOURCE_TEXT"; then
+  if [ "$BACKEND" = hc ] && [ "$RELAUNCH" -eq 1 ]; then
+    HC_SUBMIT=$(fm_backend_hc_relaunch_probe "$T" "$ID" "$STATE_REAL" \
+      "${SPAWN_SHELL_PREFIX}cd -- $(shell_quote "$WT") && $LAUNCH_SOURCE_TEXT")
+    if [ "$HC_SUBMIT" != submitted ]; then
+      HC_RECLAIM=0
+      spawn_reclaim_launch_file || HC_RECLAIM=$?
+      case "$HC_RECLAIM" in
+        0) echo "error: hc relaunch could not confirm launch input for $ID (terminal reads '$HC_SUBMIT'); removed the launch file, so no worker will start; inspect $T before retrying" >&2 ;;
+        1) echo "error: hc relaunch could not confirm launch input for $ID (terminal reads '$HC_SUBMIT'), but the shell already took the launch file and a worker may have started; inspect $T before retrying" >&2 ;;
+        *) echo "error: hc relaunch could not confirm launch input for $ID (terminal reads '$HC_SUBMIT') and could not remove $LAUNCH_FILE; a worker may still start; remove it by hand and inspect $T" >&2 ;;
+      esac
+      exit 1
+    fi
+    SPAWN_HC_LINE_SUBMITTED=1
+    if ! spawn_wait_launch_consumed 150; then
+      if [ "$SPAWN_LAUNCH_RECLAIM" = 0 ]; then
+        echo "error: the shell in hc terminal $T accepted the launch line for $ID but did not run it, so no worker was started; a command waiting for input, such as read, can take the line as data; inspect $T before retrying" >&2
+      else
+        echo "error: the shell in hc terminal $T accepted the launch line for $ID but the launch file $LAUNCH_FILE could not be removed; a worker may still start; remove it by hand and inspect $T" >&2
+      fi
+      exit 1
+    fi
+    trap - HUP INT TERM
+  elif ! spawn_send_literal "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_SOURCE_TEXT"; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
   fi
@@ -8476,7 +8605,10 @@ else
     exit 1
   fi
   if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
-    spawn_orca_wait_launch_consumed
+    spawn_wait_launch_consumed "${FM_ORCA_LAUNCH_CONSUME_POLLS:-150}" || {
+      kimi_spawn_fail "Orca terminal $T did not run the launch command or could not remove the launch file; refused the worker launch"
+      exit 1
+    }
     trap - HUP INT TERM
   fi
 fi

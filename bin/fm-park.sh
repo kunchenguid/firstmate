@@ -603,10 +603,10 @@ park_preflight() {  # <id>
 }
 
 # Durable Treehouse lease for a pool slot; prints yes when taken, no when the
-# copy is not a Treehouse slot, and fails when a slot cannot be leased.
+# copy is not a Treehouse slot, and fails when a slot cannot be leased. A lane
+# parked before and relaunched since still holds its own lease, which counts.
 slot_lease() {  # <id>
-  local id=$1 meta project wt slot_dir pool slot leased holder secs
-  local -a root=()
+  local id=$1 meta project wt
   meta="$STATE/$id.meta"
   project=$(fm_meta_get "$meta" project)
   wt=$(fm_meta_get "$meta" worktree)
@@ -614,26 +614,7 @@ slot_lease() {  # <id>
     printf 'no\n'
     return 0
   fi
-  # treehouse lease names a slot, resolved against the pool of the repository
-  # it runs in, so a pool under a non-default root (<root>/.treehouse/<pool>)
-  # is addressed through that root; the printed path is verified either way.
-  slot_dir=$(dirname "$(CDPATH='' cd -- "$wt" && pwd -P)")
-  slot=$(basename "$slot_dir")
-  pool=$(dirname "$slot_dir")
-  [ "$(basename "$(dirname "$pool")")" != .treehouse ] || root=(--root "$(dirname "$(dirname "$pool")")")
-  # A lane parked before and relaunched since still holds its lease, which
-  # treehouse lease refuses to take again, so this task's own lease counts.
-  secs=$(step_secs 60) || return 1
-  holder=$( (cd "$project" && fm_run_timed "$secs" treehouse status --json "${root[@]}") 2>/dev/null \
-    | jq -r --arg p "$(CDPATH='' cd -- "$wt" && pwd -P)" \
-      '[.[] | select(.status == "leased" and .path == $p) | .lease_holder] | first // empty' 2>/dev/null) || holder=
-  if [ "$holder" = "$id" ]; then
-    printf 'yes\n'
-    return 0
-  fi
-  secs=$(step_secs 60) || return 1
-  leased=$( (cd "$project" && fm_run_timed "$secs" treehouse lease "$slot" --lease-holder "$id" "${root[@]}") 2>/dev/null) || return 1
-  [ "$(CDPATH='' cd -- "$leased" 2>/dev/null && pwd -P)" = "$(CDPATH='' cd -- "$wt" && pwd -P)" ] || return 1
+  fm_treehouse_slot_lease "$project" "$wt" "$id" 0 step_secs 60 || return 1
   printf 'yes\n'
 }
 

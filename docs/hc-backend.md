@@ -159,10 +159,58 @@ Firstmate never names a space, and the app calls an unnamed space after its firs
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
 
+## Relaunch
+
+Stop the previous worker before running `bin/fm-control.sh <task-id> relaunch --note '<progress>'`.
+Both that command and `bin/fm-spawn.sh <task-id> --relaunch` require Python 3 on Linux or macOS.
+Before sending input, both commands check the terminal's task and home labels and the local process table.
+The check connects to the recorded core without starting it.
+The separate `exit` verb requires a recovery-grade classifier, so it refuses on hc.
+
+A live terminal can be reused only when it holds a proven idle shell already in the recorded worktree.
+Only a POSIX shell (`ash`, `bash`, `dash`, `ksh`, `mksh`, `sh`, or `zsh`) counts as idle, because the launch line is POSIX shell.
+If the recorded terminal is finished, the task gets a replacement terminal in the same core and worktree.
+For a pooled Treehouse worktree, replacement requires proof that the task still owns the slot.
+It then leases the slot durably in Treehouse's own state, which every home sharing the pool honors, and the lease is taken only when Treehouse reports the slot free, so a slot in use by a live process or leased to another holder blocks replacement.
+A slot already leased to this task counts.
+Treehouse grants a lease over another home's `treehouse get` shell, so after leasing, Treehouse must show the slot leased to this task with no processes inside, and the slot's claim must still name this task and home (an absolute path).
+That catches a home that entered between the check and the lease, and it also applies to a retry that finds the lease already held.
+When that check fails, exclusive ownership of the slot could not be verified (the lease may be gone or held by another holder, or the slot may be occupied or unreadable), and replacement stops.
+Relaunch releases nothing; check the slot's claim and contents before anyone releases it.
+If a pooled rebind stops after creating its replacement terminal, a retry sees that terminal in the slot and refuses; close the leftover replacement terminal for the task, then retry.
+A `treehouse get` still preparing the slot when the lease is taken is not covered by this check, and a durable lease held by another home under the same task ID still counts as this task's.
+A retry can reuse an idle replacement terminal left by an earlier attempt.
+The terminal's retention mode must match the task record's `hc_keep`, and a replacement keeps the recorded mode regardless of `FM_HC_KEEP_TASKS`.
+Both paths preserve the recorded worktree, branch, commits, and uncommitted changes.
+
+Any process in the old terminal's process tree or OS session blocks relaunch, apart from the verified idle shell and its terminal parent chain.
+Outside that tree and session, a process running as the relaunching user blocks if its readable environment carries the task's exact steering inbox or both the recorded core socket and terminal address.
+
+On Linux, the check can also identify a worker outside the terminal's tree and session by its worktree mount.
+The mount records must show a different root filesystem from the host and a bind mount of the exact recorded worktree.
+If the process runs as the relaunching user, an exact `FM_TASK_ID` match plus that mount evidence blocks relaunch.
+This covers slot launchers that forward the task ID without the inbox or core socket.
+For a live process under the same user with an unreadable environment, relaunch requires mount records that rule out that container bind.
+For a process under another user, relaunch blocks only if readable mount records identify that container bind.
+On macOS, relaunch can proceed past unreadable environments outside the terminal's tree and session.
+An unavailable core, a missing terminal record, or mismatched labels still block relaunch.
+
+Relaunch moves to the end of the shell's input line, clears it, and submits one raw launch line to bypass leftover terminal keyboard modes.
+Relaunch assumes the shell is at its primary prompt: a command left pending at a continuation prompt is joined with the launch line and runs.
+Those keys clear the line in emacs editing mode and in a shell without line editing, but not in vi editing mode.
+A pending readline command, such as a quoted insert started with Ctrl+V, is also outside what relaunch clears: it can leave draft text on the line.
+Relaunch succeeds only once the shell runs that line, which removes the staged launch file as it is sourced.
+A line the shell does not run, such as one taken as data by a command waiting in `read`, fails relaunch with no worker started, and relaunch removes the staged file so a late run starts nothing.
+Relaunch also removes the staged file when the input cannot be confirmed or the command is interrupted, and it says a worker may still start only when it cannot remove the file or the shell already took it.
+A process that takes the terminal's foreground in the brief gap between the last process snapshot and the write could still receive the clear keys and the launch line. Closing that gap needs hc to check the foreground atomically with the write, which hc does not offer, so it is a known residual.
+The wait for the shell to run the line has a fixed 30-second deadline.
+If submission cannot be confirmed, inspect the terminal named in the error before retrying.
+See the [relaunch verification record](verification/runtime-backends.md#relaunch) for real-core smoke and task-boundary regression results.
+
 ## Limits
 
 - `hc send` always presses Enter, so hc cannot type without submitting.
-  `bin/fm-spawn.sh` pastes and submits the spawn launch line with `hc send` and consumes the Enter that follows it.
+  A fresh spawn submits its launch line with `hc send` and consumes the Enter that follows it.
 - Submitting a message uses one bounded `hc send --wait`.
   A started turn or a still-working wait confirms it natively; otherwise the adapter falls back to the composer screen, with Enter retries only for a proven pending composer.
   A blocked terminal (exit 9) returns `unknown` without typing or retrying and is never forced.
