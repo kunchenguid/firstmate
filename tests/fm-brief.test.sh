@@ -1266,6 +1266,26 @@ test_scout_completion_write_exception_is_task_scoped() {
   pass "fm-brief.sh: scouts may attest only their own empty inventory through the guarded command"
 }
 
+# A scout's outside-worktree allowance covers the private scratch root that
+# fm-spawn.sh provisions for its own task, and no other task's root.
+test_scout_scratch_allowance_is_task_scoped() {
+  local home brief
+  home="$TMP_ROOT/scout-scratch-home"
+  mkdir -p "$home/data"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" scratch-alpha sample --scout >/dev/null \
+    || fail "scout scratch scaffold failed"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" scratch-beta sample --scout >/dev/null \
+    || fail "second scout scratch scaffold failed"
+  brief="$home/data/scratch-alpha/brief.md"
+  assert_grep "write only the report and status file below and scratch output under this task's own private temp root \`/tmp/fm-scratch-alpha/\`" "$brief" \
+    "scout Rule 2 did not allow scratch writes under its own task temp root"
+  assert_no_grep "/tmp/fm-scratch-beta/" "$brief" \
+    "scout Rule 2 named another task's temp root"
+  assert_no_grep "or a temporary directory" "$brief" \
+    "scout Rule 2 widened scratch writes to any temporary directory"
+  pass "fm-brief.sh: scout scratch writes are limited to the task's own temp root"
+}
+
 # A scout brief offers the Lavish review loop for every compatible board version,
 # including older builds that use the legacy reply path.
 test_scout_lavish_line_follows_presentation_floor() {
@@ -1933,6 +1953,7 @@ test_pause_verb_override_renders_all_brief_scaffolds
 test_ship_and_scout_teach_validation_round_pause
 test_scout_and_secondmate_load_decision_hold_policy
 test_scout_completion_write_exception_is_task_scoped
+test_scout_scratch_allowance_is_task_scoped
 test_scout_and_secondmate_scaffold
 test_scout_lavish_line_follows_presentation_floor
 test_inbox_listing_command_is_safe_on_empty_inbox
