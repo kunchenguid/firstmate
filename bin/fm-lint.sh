@@ -81,7 +81,9 @@
 # FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
 # cannot apply the address-space limit at all) each root still runs in its
 # own ShellCheck process with identical diagnostics, just unbounded.
-#
+# A root killed by that memory ceiling, or by an external OOM killer's SIGKILL,
+# produces no verdict, so the lint run must be retried; see the reason
+# vocabulary and run statuses below.
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
 # left in that root's original deadline; with under a second left, the
@@ -99,13 +101,39 @@
 # log is retained at
 # <telemetry-without-.tsv>.roots.tsv (or <telemetry>.roots.tsv if there is no
 # .tsv suffix); otherwise it lives only in the
-# run's scratch dir. Reason values are ok, findings, memory-fallback,
+# run's scratch dir. Reason values are ok, findings, memory-fallback, cut-off,
 # timeout, memory, signal:<sig>, limit-unavailable, or error:<rc>.
 # Memory requires process-level evidence (a GHC exhaustion status or runtime
 # error on stderr), not an echoed source excerpt or an OOM phrase in a
 # filename. In partition mode begin/end
 # lines also stream to stderr, and an abnormal root end is always reported
 # there.
+#
+# A kill is never findings. A SIGKILLed root - killed by the per-root memory
+# ceiling or by an external OOM killer - is classified cut-off: it names the
+# root, records the exit status and signal, and states in the replayed output
+# that the root produced no verdict and the run must be retried. Nothing on
+# that path claims the linter found issues.
+#
+# The run's status distinguishes a sweep that was cut off from a sweep that
+# found issues. Every root whose final reason is cut-off, timeout, memory,
+# signal:<sig>, or limit-unavailable produced no verdict. When any root produced
+# no verdict that way the run is a cut-off: it prints a summary that counts
+# every root that produced no verdict - cut off, failed, still unfinished, or
+# never begun - names up to four of them plus a count, then exits 75
+# (temporary failure: retry). A sweep whose selected roots all produced a
+# verdict and only found issues exits 1 with a completed-sweep summary.
+# Without such a root, a failed root or a root whose worker died before
+# recording its begin or end keeps the sweep from reading as completed, so the
+# sidecar records incomplete and no completed-sweep summary is printed; an
+# incomplete sweep exits with the failing root or worker status. Exit 0 is a
+# clean sweep, 75 is a cut-off sweep that must be retried, 1 is a completed
+# findings verdict, 2 is a usage error, a required-bounds refusal, a shard
+# worker that produced no result, a root failure ShellCheck itself reports as
+# 2, or a telemetry write failure, and any other nonzero code is a tool failure
+# that is neither a findings verdict nor a cut-off. The roots sidecar records
+# the same split in its shellcheck_sweep meta line, with the values ok,
+# findings, cut-off, or incomplete.
 #
 # Optional quiet telemetry writes one bounded TSV snapshot of content and source
 # graph identity, wall/CPU/RSS, shard load, and competing ShellCheck processes.
@@ -129,6 +157,9 @@ REQUIRED_SHELLCHECK=0.11.0
 # Cross-file codes that need --external-sources. No-source checks (local
 # changed-file mode and memory fallback) cannot judge them.
 LOCAL_NOX_EXCLUDE=SC1091,SC2034,SC2153,SC2329
+# Run status for a sweep that was cut off with no verdict for at least one
+# root: a temporary failure a consumer retries, distinct from 1 (findings).
+CUT_OFF_RC=75
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
@@ -231,10 +262,12 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
     case "$rc" in
       137)
         # The perl watchdog exits 124 on its own bound, so a bare 137 is a real
-        # SIGKILL of the child; GNU/BSD timeout instead report 137 when their
-        # configured kill had to fire at the bound.
+        # SIGKILL of the child: the per-root memory ceiling refusing the root or
+        # an external OOM killer taking it. Both leave it without a verdict, so
+        # the run must be retried. GNU/BSD timeout instead report 137 when their
+        # configured kill had to fire at the bound, which is a timeout.
         if [ "${FM_LINT_INTERNAL_BOUNDED:-}" = perl ]; then
-          printf 'signal:KILL\n'; return 0
+          printf 'cut-off\n'; return 0
         fi
         printf 'timeout\n'; return 0
         ;;
@@ -244,12 +277,38 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
     ''|*[!0-9]*) printf 'error\n' ;;
     *)
       if [ "$rc" -gt 128 ]; then
+        # An unbounded root SIGKILLed from outside is the same cut-off: no
+        # verdict, so retry rather than report findings.
+        if [ "$((rc - 128))" = 9 ]; then
+          printf 'cut-off\n'; return 0
+        fi
         printf 'signal:%s\n' "$(fm_lint_signal_name "$((rc - 128))")"
       else
         printf 'error:%s\n' "$rc"
       fi
       ;;
   esac
+}
+
+# Split the recorded per-root lifecycle into the sweep's outcome counts: a
+# verdict (ok, findings, or memory-fallback), a cut-off that produced no
+# verdict (cut-off, timeout, memory, signal:*, limit-unavailable), or a plain
+# tool failure. Prints "findings cut-off failed".
+fm_lint_sweep_awk() {  # <roots-log>
+  local log=$1
+  LC_ALL=C awk -F '\t' '
+    function cutoff(reason) { return reason == "cut-off" || reason == "timeout" || reason == "memory" || reason == "limit-unavailable" || reason ~ /^signal:/ }
+    $1 == "end" && NF >= 10 {
+      if ($10 == "findings") findings++
+      else if ($10 != "ok" && $10 != "memory-fallback") {
+        if (cutoff($10)) cut++
+        else failed++
+      }
+    }
+    END {
+      printf "%d %d %d\n", findings + 0, cut + 0, failed + 0
+    }
+  ' "$log"
 }
 
 # Run one ShellCheck invocation under the given deadline and the per-root
@@ -353,6 +412,13 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
   else
     rss_kib=$(fm_lint_root_rss "$rss_file")
     cat "$root_out" "$root_err" >> "$output_dir/shard.$shard_index.out"
+  fi
+  if [ "$reason" = cut-off ]; then
+    # A killed root's replayed output is a cut-off statement, never a findings
+    # report: it names the root, records the exit status and signal, and says
+    # the check produced no verdict.
+    printf 'fm-lint: CUT OFF: %s was killed (SIGKILL, exit %s); this root produced no lint verdict, so this is not a findings report and the lint run must be retried\n' \
+      "$path" "$invocation_rc" >> "$output_dir/shard.$shard_index.out"
   fi
   end_ms=$(fm_lint_now_ms)
   duration_ms=$((end_ms - start_ms))
@@ -1208,6 +1274,7 @@ if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
   fi
 fi
 
+
 PROGRESS=0
 if [ -n "$PARTITION" ]; then
   PROGRESS=1
@@ -1466,9 +1533,11 @@ if [ "$ROOT_COUNT" -gt 0 ]; then
   done
 fi
 
-# Close the roots log with completion counts so a mid-run kill leaves
-# begun-but-unfinished roots attributable by name. result_exit is appended
-# after the purity and workflow checks so it records the run's final status.
+# Count the roots that began but never recorded an end before classifying, so
+# a worker that died mid-root keeps the sweep from reading as a complete one.
+roots_completed=0
+roots_unfinished=0
+roots_begun=0
 if [ -s "$ROOTS_LOG" ]; then
   read -r roots_completed roots_unfinished roots_begun <<EOF
 $(awk -F '\t' '
@@ -1478,10 +1547,61 @@ $(awk -F '\t' '
         printf "%d %d %d\n", done_count + 0, unfinished, total + 0 }
 ' "$ROOTS_LOG")
 EOF
+fi
+
+# Classify the whole sweep before the ancillary checks run, so a run that was
+# cut off exits as a cut-off (CUT_OFF_RC: retry) instead of as a findings
+# failure. A cut-off root makes the run a cut-off regardless of what else the
+# sweep recorded; without one, any other root that produced no verdict - a
+# failed root, still unfinished, or never begun - makes the sweep incomplete,
+# because a sweep that did not finish cannot be reported as a complete
+# findings report.
+sweep_findings=0
+sweep_cut=0
+sweep_failed=0
+sweep_no_verdict=0
+sweep_no_verdict_names=
+sweep_verdict=ok
+if [ -s "$ROOTS_LOG" ]; then
+  read -r sweep_findings sweep_cut sweep_failed <<EOF
+$(fm_lint_sweep_awk "$ROOTS_LOG")
+EOF
+  read -r sweep_no_verdict sweep_no_verdict_names <<EOF
+$(LC_ALL=C awk -F '\t' '
+    NR == FNR {
+      if ($1 == "end" && NF >= 10 && ($10 == "ok" || $10 == "findings" || $10 == "memory-fallback")) verdict[$2] = 1
+      next
+    }
+    {
+      if ($2 in verdict) next
+      missing++
+      if (missing <= 4) names = names (names == "" ? "" : ", ") $3
+    }
+    END {
+      if (missing > 4) names = names ", and " (missing - 4) " more"
+      printf "%d\t%s\n", missing + 0, names
+    }
+  ' "$ROOTS_LOG" "$WEIGHTS")
+EOF
+  if [ "$sweep_cut" -gt 0 ]; then
+    sweep_verdict=cut-off
+    overall_rc=$CUT_OFF_RC
+  elif [ "$sweep_failed" -gt 0 ] || [ "$roots_completed" -ne "$ROOT_COUNT" ]; then
+    sweep_verdict=incomplete
+  elif [ "$sweep_findings" -gt 0 ]; then
+    sweep_verdict=findings
+  fi
+fi
+
+# Close the roots log with completion counts so a mid-run kill leaves
+# begun-but-unfinished roots attributable by name. result_exit is appended
+# after the purity and workflow checks so it records the run's final status.
+if [ -s "$ROOTS_LOG" ]; then
   {
     printf 'meta\t%s\t%s\n' 'roots_begun' "$roots_begun"
     printf 'meta\t%s\t%s\n' 'roots_completed' "$roots_completed"
     printf 'meta\t%s\t%s\n' 'roots_unfinished' "$roots_unfinished"
+    printf 'meta\t%s\t%s\n' 'shellcheck_sweep' "$sweep_verdict"
   } >> "$ROOTS_LOG"
 fi
 
@@ -1495,6 +1615,21 @@ if [ "$overall_rc" -eq 0 ]; then
   fm_lint_run_workflows || overall_rc=$?
 else
   fm_lint_run_workflows || true
+fi
+
+# State the sweep's outcome in plain words after the ancillary checks, so the
+# last thing a reader sees separates a cut-off sweep from a findings verdict.
+if [ "$ROOT_COUNT" -gt 0 ]; then
+  case "$sweep_verdict" in
+    cut-off)
+      printf 'fm-lint.sh: sweep cut off: %s of %s root(s) produced no lint verdict (%s); this is not a findings report, so the lint run must be retried.\n' \
+        "$sweep_no_verdict" "$ROOT_COUNT" "$sweep_no_verdict_names" >&2
+      ;;
+    findings)
+      printf 'fm-lint.sh: sweep complete: findings in %s of %s root(s); this is a lint verdict, not a cut-off.\n' \
+        "$sweep_findings" "$ROOT_COUNT" >&2
+      ;;
+  esac
 fi
 
 if [ -n "$TELEMETRY" ]; then
@@ -1597,6 +1732,7 @@ EOF
     printf 'load_average_end\t%s\n' "$TELEMETRY_LOAD_END"
     printf 'aggregate_cpu_percent_start\t%s\n' "$TELEMETRY_CPU_START"
     printf 'aggregate_cpu_percent_end\t%s\n' "$TELEMETRY_CPU_END"
+    printf 'shellcheck_sweep\t%s\n' "$sweep_verdict"
     printf 'result_exit\t%s\n' "$overall_rc"
   } > "$telemetry_tmp"
   if ! mv -f "$telemetry_tmp" "$TELEMETRY"; then
