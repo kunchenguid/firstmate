@@ -12,6 +12,7 @@
 # SC2034. A second axis was tool-version skew: CI's ShellCheck floated with the
 # runner image and still emitted SC2015, which ShellCheck retired in 0.11.0.
 set -u
+unset FM_LINT_CONSUMERS_ONLY
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -1219,6 +1220,142 @@ test_changed_flag_upgrades_when_a_sourced_helper_is_renamed() {
   pass "fm-lint.sh --changed upgrades to full lint when a sourced helper is renamed"
 }
 
+# A throwaway repository whose main holds a small source graph and whose feature
+# branch changes bin/helper.sh: direct <- transitive <- tests/far.test.sh.
+fm_lint_consumer_fixture() {  # <dir> [extra-line-for-bin/other.sh]
+  local dir=$1 extra=${2:-} directive='# shellcheck source='
+  mkdir -p "$dir/bin/backends" "$dir/tests"
+  cp "$LINT" "$ROOT/bin/fm-timeout-lib.sh" "$dir/bin/"
+  printf 'helper=1\n' > "$dir/bin/helper.sh"
+  printf '%sbin/helper.sh\n. bin/helper.sh\n' "$directive" > "$dir/bin/direct.sh"
+  printf 'true\n' > "$dir/bin/backends/unused.sh"
+  printf '%sdirect.sh\n. bin/direct.sh\n' "$directive" > "$dir/bin/transitive.sh"
+  printf '%sbin/transitive.sh\n. bin/transitive.sh\n' "$directive" > "$dir/tests/far.test.sh"
+  printf '%s/dev/null\n. bin/helper.sh\n' "$directive" > "$dir/tests/boundary.test.sh"
+  printf 'true\n%s\n' "$extra" > "$dir/bin/other.sh"
+  printf 'true\n' > "$dir/bin/edited.sh"
+  git -C "$dir" init -q -b main
+  git -C "$dir" add bin tests
+  git -C "$dir" -c user.name=t -c user.email=t@example.invalid commit -qm base
+  git -C "$dir" checkout -qb feature
+  printf 'helper=2\n' > "$dir/bin/helper.sh"
+  printf 'false\n' > "$dir/bin/edited.sh"
+}
+
+fm_lint_consumer_list() {  # <dir> <setting> <args...>
+  local dir=$1 setting=$2
+  shift 2
+  env CI='' GITHUB_ACTIONS='' FM_LINT_CONSUMERS_ONLY="$setting" \
+    "$dir/bin/fm-lint.sh" "$@" --list-files 2>"$dir/err"
+}
+
+fm_lint_all_roots() {  # <dir>
+  (cd "$1" && printf '%s\n' bin/*.sh bin/backends/*.sh tests/*.sh)
+}
+
+test_consumer_lint_is_off_by_default() {
+  local tmp listed setting
+  tmp=$(fm_test_tmproot fm-lint-consumers-off)
+  fm_lint_consumer_fixture "$tmp"
+  for setting in '' 0; do
+    listed=$(fm_lint_consumer_list "$tmp" "$setting")
+    [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] \
+      || fail "without the setting a helper change did not lint the full set: $listed"
+    [ "$(cat "$tmp/err")" = "fm-lint.sh: a sourced helper changed; using full canonical lint" ] \
+      || fail "without the setting the diagnostics changed: $(cat "$tmp/err")"
+  done
+  pass "fm-lint.sh keeps the full set for a changed helper without FM_LINT_CONSUMERS_ONLY"
+}
+
+test_consumer_lint_selects_changed_files_and_transitive_consumers() {
+  local tmp listed expected
+  tmp=$(fm_test_tmproot fm-lint-consumers-on)
+  fm_lint_consumer_fixture "$tmp"
+  listed=$(fm_lint_consumer_list "$tmp" 1)
+  expected=$(printf '%s\n' bin/direct.sh bin/edited.sh bin/helper.sh bin/transitive.sh tests/far.test.sh)
+  [ "$listed" = "$expected" ] || fail "consumer lint selected the wrong roots: $listed"
+  assert_contains "$(cat "$tmp/err")" "using consumer lint (5 roots)" \
+    "consumer lint did not report its mode and root count"
+  pass "fm-lint.sh consumer lint selects changed files plus direct and transitive consumers"
+}
+
+test_consumer_lint_keeps_source_following() {
+  local tmp fakebin
+  tmp=$(fm_test_tmproot fm-lint-consumers-follow)
+  fm_lint_consumer_fixture "$tmp"
+  fakebin=$(fm_fakebin "$tmp/stub")
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/shellcheck.log"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/bin/fm-lint-workflows.sh"
+  chmod +x "$tmp/bin/fm-lint-workflows.sh"
+  env PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_LINT_CONSUMERS_ONLY=1 \
+    FM_TEST_FLAG_LOG="$tmp/flags.log" "$tmp/bin/fm-lint.sh" >"$tmp/out" 2>&1 \
+    || fail "consumer lint run failed: $(cat "$tmp/out")"
+  fm_lint_assert_flag_log "$tmp/flags.log" yes none
+  pass "fm-lint.sh consumer lint runs ShellCheck with source following"
+}
+
+test_consumer_lint_falls_back_on_an_unresolved_source() {
+  local tmp listed line index=0 directive='# shellcheck source='
+  for line in "$directive\$dep" "${directive}bin/missing.sh" "$directive/opt/lib.sh" \
+    '# shellcheck disable=SC1091 source=bin/helper.sh'; do
+    index=$((index + 1))
+    tmp=$(fm_test_tmproot "fm-lint-consumers-unresolved-$index")
+    fm_lint_consumer_fixture "$tmp" "$line"
+    listed=$(fm_lint_consumer_list "$tmp" 1)
+    [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] \
+      || fail "an unresolved source ($line) did not fall back to the full set: $listed"
+    assert_contains "$(cat "$tmp/err")" "source target is unresolved (bin/other.sh" \
+      "the fallback did not name the unresolved source ($line)"
+  done
+  pass "fm-lint.sh consumer lint falls back to the full set on an unresolved source"
+}
+
+test_consumer_lint_falls_back_when_the_only_consumer_is_unsupported() {
+  local tmp listed
+  tmp=$(fm_test_tmproot fm-lint-consumers-only-unsupported)
+  fm_lint_consumer_fixture "$tmp" '# shellcheck disable=SC1091 source=bin/backends/unused.sh'
+  git -C "$tmp" checkout -q -- bin/helper.sh
+  printf 'false\n' > "$tmp/bin/backends/unused.sh"
+  listed=$(fm_lint_consumer_list "$tmp" 1)
+  [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] \
+    || fail "an unsupported only consumer did not fall back to the full set: $listed"
+  assert_contains "$(cat "$tmp/err")" "source target is unresolved (bin/other.sh: unsupported directive form)" \
+    "the fallback did not explain the unsupported only consumer"
+  pass "fm-lint.sh consumer lint falls back when a helper's only consumer is unsupported"
+}
+
+test_consumer_lint_keeps_full_lint_elsewhere() {
+  local tmp listed
+  tmp=$(fm_test_tmproot fm-lint-consumers-full)
+  fm_lint_consumer_fixture "$tmp"
+  listed=$(fm_lint_consumer_list "$tmp" 1 --changed)
+  [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] || fail "--changed was narrowed: $listed"
+  listed=$(env CI=true FM_LINT_CONSUMERS_ONLY=1 "$tmp/bin/fm-lint.sh" --list-files 2>"$tmp/err")
+  [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] || fail "a CI run was narrowed: $listed"
+  [ ! -s "$tmp/err" ] || fail "the setting added CI diagnostics: $(cat "$tmp/err")"
+  printf '# definition change\n' >> "$tmp/bin/fm-lint.sh"
+  listed=$(fm_lint_consumer_list "$tmp" 1)
+  [ "$listed" = "$(fm_lint_all_roots "$tmp")" ] || fail "a lint definition change was narrowed: $listed"
+  assert_contains "$(cat "$tmp/err")" "lint definition files changed" \
+    "the definition upgrade did not explain itself"
+  pass "fm-lint.sh consumer lint leaves --changed, CI, and definition changes on the full set"
+}
+
+test_consumer_lint_resolves_the_real_tree() {
+  local tmp fakebin diff_file listed
+  tmp=$(fm_test_tmproot fm-lint-consumers-real)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-busy-lib.sh"
+  listed=$(PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_LINT_CONSUMERS_ONLY=1 \
+    FM_TEST_GIT_DIFF_FILE="$diff_file" "$LINT" --list-files 2>"$tmp/err")
+  assert_contains "$(cat "$tmp/err")" "using consumer lint" \
+    "the repository's own source graph did not resolve: $(cat "$tmp/err")"
+  assert_contains "$listed" "bin/fm-busy-lib.sh" "the changed helper was not selected"
+  pass "fm-lint.sh consumer lint resolves every source directive in this repository"
+}
+
 test_changed_flag_upgrades_when_a_lint_definition_is_renamed() {
   local tmp fakebin listed expected status_file
   tmp=$(fm_test_tmproot fm-lint-renamed-definition)
@@ -2411,9 +2548,10 @@ SH
 #!/usr/bin/env bash
 owner_dependency_value=ok
 SH
+  local directive='# shellcheck source='
   cat > "$owner" <<SH
 #!/usr/bin/env bash
-# shellcheck source=$dep
+$directive$dep
 . "$dep"
 owner_bad() {
   printf '%s\n' "\$owner_dependency_value"
@@ -2504,5 +2642,12 @@ test_changed_flag_upgrades_when_a_sourced_helper_changes
 test_changed_flag_upgrades_when_a_sourced_helper_is_deleted
 test_changed_flag_upgrades_when_a_sourced_helper_is_renamed
 test_changed_flag_upgrades_when_a_lint_definition_is_renamed
+test_consumer_lint_is_off_by_default
+test_consumer_lint_selects_changed_files_and_transitive_consumers
+test_consumer_lint_keeps_source_following
+test_consumer_lint_falls_back_on_an_unresolved_source
+test_consumer_lint_falls_back_when_the_only_consumer_is_unsupported
+test_consumer_lint_keeps_full_lint_elsewhere
+test_consumer_lint_resolves_the_real_tree
 test_empty_changed_partition_is_a_successful_noop
 test_local_exclusion_list_covers_every_no_external_sources_code
