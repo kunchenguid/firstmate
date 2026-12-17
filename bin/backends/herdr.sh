@@ -1434,6 +1434,20 @@ fm_backend_herdr_pane_idle_shell_pid() {  # <session> <pane-id>
   done
 }
 
+# fm_backend_herdr_pane_process_pids: print the pane's own process ids, one per
+# line - its shell and every foreground process - from the same
+# `pane process-info` source the idle-shell proof reads. No idle proof: teardown
+# uses it only to name the roots of the task's process tree before the pane closes.
+fm_backend_herdr_pane_process_pids() {  # <session> <pane-id>
+  local info
+  info=$(fm_backend_herdr_cli "$1" pane process-info --pane "$2" 2>/dev/null) || return 1
+  printf '%s' "$info" | jq -er --arg pane "$2" '
+    select(.result.type == "pane_process_info" and .result.process_info.pane_id == $pane)
+    | .result.process_info
+    | ([.shell_pid] + [(.foreground_processes // [])[].pid])
+    | map(select(type == "number" and . > 1) | floor) | unique | .[]' 2>/dev/null
+}
+
 # fm_backend_herdr_pane_idle_shell_sample: one strict instantaneous
 # observation for fm_backend_herdr_pane_idle_shell_pid, which owns the proof
 # contract and the settle retry.

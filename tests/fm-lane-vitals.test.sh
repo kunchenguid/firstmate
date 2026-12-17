@@ -251,7 +251,7 @@ SH
 }
 
 test_disk_and_du() {
-  local fakebin out
+  local fakebin out start
   fakebin=$(fm_fakebin "$TMP_ROOT/disk")
   cat > "$fakebin/df" <<'SH'
 #!/usr/bin/env bash
@@ -266,6 +266,11 @@ SH
   printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/du"
   out=$(lv "$fakebin" /nonexistent /nonexistent 'fm_lane_vitals_du_gb /x 3 && echo measured || echo unknown')
   assert_equals unknown "$out" "a failed du must read unknown"
+  printf '#!/usr/bin/env bash\nsleep 60\n' > "$fakebin/df"
+  start=$SECONDS
+  out=$(lv "$fakebin" /nonexistent /nonexistent 'fm_lane_vitals_disk_mount /x')
+  assert_equals "" "$out" "a hung df must read as no disk sample"
+  [ $((SECONDS - start)) -lt 30 ] || fail "a hung df was not bounded"
   pass "disk free and worktree size read df and du, and degrade"
 }
 

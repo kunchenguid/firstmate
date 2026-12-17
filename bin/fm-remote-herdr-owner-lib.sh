@@ -50,11 +50,18 @@
 #     Aqua: a server that cannot prove its birth is treated like a foreign one,
 #     because leaving it in place silently reproduces the keychain failure.
 
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fm-timeout-lib.sh"
+
 fm_remote_herdr_socket_owner() { # <socket-path>
-  local socket=$1 real pid='' line candidates='' candidate cmd
+  local socket=$1 real pid='' line candidates='' candidate cmd lsof_out lsof_rc
   [ -n "$socket" ] || return 1
   command -v lsof >/dev/null 2>&1 || return 2
   real=$(CDPATH='' cd -- "$(dirname "$socket")" 2>/dev/null && printf '%s/%s' "$(pwd -P)" "$(basename "$socket")") || real=$socket
+  # A timed-out or failed scan (exit other than 0 or "no match" 1) cannot prove
+  # who holds the socket: report it as unresolvable (2), never as "no owner".
+  lsof_out=$(fm_run_timed "${FM_LSOF_TIMEOUT_SECS:-8}" lsof -b -w -U -a -c herdr -F pn 2>/dev/null </dev/null) && lsof_rc=0 || lsof_rc=$?
+  case "$lsof_rc" in 0|1) ;; *) return 2 ;; esac
   while IFS= read -r line; do
     case "$line" in
       p*) pid=${line#p} ;;
@@ -65,7 +72,9 @@ fm_remote_herdr_socket_owner() { # <socket-path>
         esac
         ;;
     esac
-  done < <(lsof -U -a -c herdr -F pn 2>/dev/null)
+  done <<EOF_LSOF
+$lsof_out
+EOF_LSOF
   [ -n "$candidates" ] || return 0
   while IFS= read -r candidate; do
     [ -n "$candidate" ] || continue

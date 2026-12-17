@@ -550,7 +550,7 @@ export function telemetryState(origin, probe = probeListenerEnv) {
 
 function probeListenerEnv(port) {
   try {
-    const pids = execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+    const pids = execFileSync("lsof", ["-b", "-w", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 8000, killSignal: "SIGKILL" })
       .split("\n")
       .filter(Boolean);
     if (pids.length !== 1) return null;
