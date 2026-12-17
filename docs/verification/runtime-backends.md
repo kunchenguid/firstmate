@@ -2711,7 +2711,7 @@ Every tool below printed `interrupt-delivered ... verified=agent-alive cancel=un
 | Tool and version | Model | Program status (OSC 7501) | Busy source read on Rex | Composer |
 | --- | --- | --- | --- | --- |
 | Claude Code 2.1.308 | `haiku` | `working`, `done`, `blocked` (`claude-code`) | `claude-hook` | `empty` idle and after each submit |
-| Codex 0.163.0 | `gpt-6-luna` | `working`, `idle` (`codex`) | `unknown codex-unverified`, the shared Codex contract | `empty` |
+| Codex 0.163.0 | `gpt-6-luna` | `working`, `idle` (`codex`) | `unknown codex-unverified` | `empty` |
 | Grok 1.0.67 | default | `working`, `done`, `blocked` (`grok-build`) | `rex-native` while working, `grok-regex` after | `empty` |
 | OpenCode 1.19.3 | `openai/gpt-6-luna-fast` | none | `opencode-plugin` | `empty` with the cursor-anchored read |
 | Pi 0.87.0 and Pi signed 0.87.0 | `openai-codex/gpt-6-luna` | none | `pi-ext` | `empty` |
@@ -3890,6 +3890,24 @@ ok - codex codex-cli 0.177.1: suspended consumer left the wake pending (unconfir
 
 Measured on 2026-10-29 with `hc 0.1.13` on macOS (Darwin 27.0.0, `/bin/bash` 3.2.57), against private cores only: a unique `HC_SESSION`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` under a short `/tmp/fmhc.*` directory, and `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` unset.
 The default socket path under the scratchpad temp directory exceeded the 103-byte unix socket limit, which `hc` reports as a usage error, so the private root must be short.
+
+### Native busy fallback
+
+On 2026-12-12 with hc 0.1.23 on Linux, `bash tests/fm-backend-hc-smoke.test.sh` printed `ok - hc smoke: hc 0.1.23 maps OSC 7501 working and done to busy and idle with no hook record`.
+The smoke test uses a controlled OSC reporter in a private lab core.
+
+In separate labeled lab terminals with clients launched directly, the comparison used `hc get --json "$addr"`, `fm_busy_classify hc "$target" "$harness" "$id" "$FM_HOME/state"` and `bash bin/fm-crew-state.sh "$id"` with a paused status log.
+The client probes establish native reporting for these direct launches, leaving reporting through Firstmate's worker launch path unverified here.
+Both interactive clients reported `idle` before a turn and `working` during it.
+With no record, the latter produced `busy hc-native` and `state: working · source: pane · harness busy (hc-native)`.
+
+| Client | Observed state and precedence |
+| --- | --- |
+| Claude Code 2.1.346 (`claude --setting-sources '' --model sonnet`, local simulated API response) | During `working`, inserting an idle record with `fm-busy-event.sh` changed the verdict to `idle claude-hook`. With the record removed, `done` produced `idle hc-native`. |
+| Codex CLI 0.177.3 (`codex --no-alt-screen -s read-only`) | A text reply ended with `done` and `idle hc-native`. During a second turn, inserting a Codex hook record produced `unknown codex-unverified`. With that record removed, an approval prompt reported `blocked` and the verdict remained `unknown codex-unverified`. |
+
+`tests/fm-backend-hc.test.sh` covers ownership, rejection of reports timestamped before terminal creation, bridge exclusion, and record precedence.
+`tests/fm-crew-state.test.sh` covers the no-run pane verdict and checks that an active pipeline still takes precedence.
 
 ### CLI facts the adapter depends on
 

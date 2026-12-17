@@ -155,9 +155,23 @@ Firstmate never names a space, and the app calls an unnamed space after its firs
 | Submit with confirmation | `hc send --wait`; see submit safety under Limits |
 | Named key | `hc keys` |
 | Current path | `hc get`, the foreground process's `cwd` |
-| Busy state | `hc get`, native `status.state` (`working` is busy) |
+| Busy state | `hc get`; see [Worker activity](#worker-activity) |
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
+
+### Worker activity
+
+The shared classifier can use the terminal's native OSC 7501 report when a task has no Firstmate busy-state record.
+A record blocks the fallback even if it is malformed, stale, or untrusted.
+Cursor uses its transcript before this check, and standalone Kimi returns `unknown kimi-unverified` while its lifecycle probe is unverified.
+For Codex without verified lifecycle hooks, a busy-state record or the lack of an eligible native verdict leaves the state at `unknown codex-unverified`.
+The classifier checks one `hc get` snapshot for a live terminal at the recorded address with matching task and home labels, an explicit status report, and a report timestamp at or after the terminal's creation.
+The report has no age cutoff, so it can stand throughout a long turn.
+The classifier excludes reports from Firstmate's own status bridge to avoid feeding synthesized display state back into supervision.
+Native `working` reads as `busy hc-native`, and `idle` or `done` reads as `idle hc-native`.
+Other native states, including `blocked`, and missing or rejected reports leave the classifier to use any remaining harness fallback or return unknown.
+
+See the [hc verification record](verification/runtime-backends.md#native-busy-fallback) for measured harness support and precedence checks.
 
 ## Limits
 
@@ -172,7 +186,7 @@ Firstmate never names a space, and the app calls an unnamed space after its firs
 - `--secondmate` spawns are refused.
 - On a native-Windows host, only Git for Windows is measured starting the worker shell in the project directory.
   A standalone MSYS2 or Cygwin bash is unmeasured: their stock login profile changes to the home directory unless `CHERE_INVOKING` is set, and Firstmate does not set it.
-- A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them; whether a real harness then reports native status under Firstmate's launch is not verified.
+- A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them.
 - Naming a Herdr.app space needs the running app and is not done; see [Herdr.app spaces](#herdrapp-spaces) for the name the app chooses.
   The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
 - hc has no event stream this adapter consumes; supervision polls like tmux.

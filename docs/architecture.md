@@ -330,13 +330,16 @@ Every classification returns a verdict of busy, idle, unknown, or dead together 
 
 Each converted adapter reports its own turn lifecycle through a machine-readable contract the vendor already exposes, rather than through rendered footer text: Pi and pi-signed through the Firstmate-owned extension's `agent_start` and `agent_settled` confirmed by `ctx.isIdle()`, omp through its extension's `agent_start` and `agent_end` without `willContinue`, OpenCode through its plugin's semantic `session.execution.*`, Claude through owned `UserPromptSubmit`, `Stop`, `StopFailure`, and `SessionEnd` hooks, Muse through its session log, and Cursor through its conversation transcript.
 Kimi behind Pi inherits Pi's lifecycle.
-Without native backend evidence, Codex and standalone Kimi classify unknown behind explicit probes until a semantic source is live-verified for them, and Grok, Rovo, and AGY each keep one clearly isolated rendered-tail busy fallback that can only ever classify their own task.
+Explicit probes gate use of the harness lifecycle for Codex and standalone Kimi.
+See [native backend classification](#runtime-session-backends) for backend-provided activity.
+Grok, Rovo, and AGY each keep an isolated rendered-tail busy fallback scoped to their own harness.
 The one case where the contract reads rendered text for a converted adapter is the launch-prompt backstop (`fm_busy_launch_prompt_parked` in `bin/fm-busy-lib.sh`): when a record is still the untouched `fm-spawn` seed and the caller supplied a captured pane matching that harness's own recognized interactive launch prompt - a workspace-trust dialog, sign-in screen, or first-run menu - `fm_busy_classify` reports `unknown launch-prompt` instead of `busy fm-spawn`.
 That keeps a launch that never began its brief from holding the busy-age exemption for the whole `FM_BUSY_TURN_MAX_SECS` bound and surfaces it through the ordinary not-provably-working path instead.
 A record any real hook event has advanced is never reclassified this way however its pane looks, no captured tail means the record's own state stands, and the general busy bound is unchanged.
 The per-harness signature table lives in `bin/fm-busy-lib.sh`'s header, and [runtime backend verification](verification/runtime-backends.md#launch-prompt-backstop-signatures) owns the live evidence.
 
-Missing, malformed, stale, untrusted, or unverified semantic state is unknown, never idle, and unknown is never promoted to busy either.
+When no eligible source establishes activity or idleness, the classifier reports unknown.
+A malformed or untrusted record yields unknown when the classifier reaches record validation.
 Consumers deciding whether work resumed act only on an exact busy verdict, so an unreadable worker surfaces for a closer look instead of being absorbed as still-working or written off as finished.
 Endpoint death is the only process-level override and yields dead; child processes, CPU, process sleep state, and marker modification times are not state signals.
 `state/<id>.turn-ended` files remain wake notifications, not current state.
@@ -358,6 +361,7 @@ For compatibility, default tmux tasks do not write `backend=tmux`; every reader 
 `fm-watch.sh` decides each window's busy state through the semantic contract above rather than by polling the backend for rendered text.
 Herdr's native `agent.get` verdict still participates, but only as evidence of activity: a native `busy` is accepted when the task has no record of its own, while a native `idle` is not, because `agent.get` reports generation state and reads idle while a worker blocks on its own long-running foreground tool call.
 Rex's OSC 7501 program status participates the same way, as positive activity evidence only, and only while the process that reported it is still in the block's foreground chain.
+[Worker activity](hc-backend.md#worker-activity) owns hc's native status classification and its precedence relative to Firstmate records.
 tern can supply native busy/idle/blocked vocabulary from `tern ctl` agent state when a window control endpoint is available (`working`→busy, `idle`→idle, `waiting_input`→blocked); Herdr's own busy_state folds blocked into idle, while tern keeps the extra distinction, and shared consumers still key only on the exact word `busy` so blocked is not-busy like herdr idle; when `ctl` is unavailable tern degrades to `unknown` rather than failing hard.
 tmux, zellij, orca, cmux, and Paseo expose no native busy primitive at all, so a task on those backends is classified purely from its adapter's own lifecycle record.
 [`t3code-backend.md`](t3code-backend.md#restart-and-liveness-behavior) owns T3's native classification and its precedence over harness records.

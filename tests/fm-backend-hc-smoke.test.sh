@@ -11,8 +11,8 @@
 #
 # Covers one task lifecycle through the bin/fm-backend.sh dispatcher: binary
 # and generation gates, container ensure, create, submitted input, cwd
-# tracking, capture, agent state for a shell and for an agent-named process,
-# and a proven close.
+# tracking, capture, native busy-state transitions, agent state for a shell
+# and for an agent-named process, and a proven close.
 #
 # Skips cleanly (exit 0, "skip: hc not found ...") when no herdr-core binary
 # is installed (optional-binary gate); to pin a specific binary run
@@ -80,6 +80,8 @@ export FM_HOME=$FM_HOME_DIR FM_ROOT_OVERRIDE=$FM_HOME_DIR
 
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-backend.sh"
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-busy-lib.sh"
 fm_backend_source hc || fail "could not source the hc adapter"
 
 # wait_for <seconds> <cmd...>: poll a condition without a fixed sleep budget.
@@ -121,6 +123,36 @@ esac
 sub_captured() { fm_backend_capture hc "$T" 50 "$LABEL" | grep -qx 'Sub-Line-7'; }
 wait_for 10 sub_captured || fail "send_text_submit's text never reached the terminal (verdict $verdict)"
 pass "hc smoke: send_text_submit delivers through send --wait (verdict $verdict)"
+
+mkdir -p "$FM_HOME_DIR/state"
+cat > "$WORK_DIR/hc-status.sh" <<'SH'
+#!/usr/bin/env bash
+await_marker() {
+  local n
+  for ((n=0; n<200; n++)); do
+    [ ! -f "$1" ] || return 0
+    sleep 0.1
+  done
+  return 1
+}
+printf '\033]7501;state=working:app=fm-smoke\007'
+await_marker "$1/finish-turn" || exit 1
+printf '\033]7501;state=done:app=fm-smoke\007'
+await_marker "$1/leave-program"
+SH
+status_verdict() { fm_busy_classify hc "$T" codex smoke1 "$FM_HOME_DIR/state"; }
+status_is() { [ "$(status_verdict)" = "$1" ]; }
+HC_VERSION=$("$HC_BIN" --version)
+assert_equals "$(status_verdict)" "unknown codex-unverified" "an unreported terminal has no native status"
+fm_backend_hc_send_text_line "$T" "bash '$WORK_DIR/hc-status.sh' '$WORK_DIR' && echo Status-Reporter-Exited" "$LABEL" \
+  || fail "status reporter launch failed"
+wait_for 10 status_is 'busy hc-native' || fail "$HC_VERSION: expected native working, got $(status_verdict)"
+: > "$WORK_DIR/finish-turn"
+wait_for 10 status_is 'idle hc-native' || fail "$HC_VERSION: expected native done, got $(status_verdict)"
+: > "$WORK_DIR/leave-program"
+reporter_exited() { fm_backend_capture hc "$T" 50 "$LABEL" | grep -qx 'Status-Reporter-Exited'; }
+wait_for 10 reporter_exited || fail "$HC_VERSION: status reporter did not return to its shell"
+pass "hc smoke: $HC_VERSION maps OSC 7501 working and done to busy and idle with no hook record"
 
 assert_equals "$(fm_backend_agent_state hc "$T")" dead "an idle shell is dead"
 STANDIN=$(fm_agent_standin "$TMP_ROOT/standin") || fail "no agent stand-in survives a foreign name here"
