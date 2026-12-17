@@ -119,6 +119,36 @@ SH
 # tmux kill-window etc.: succeed silently.
 exit 0
 SH
+  cat > "$fakebin/docker" <<'SH'
+#!/usr/bin/env bash
+[ -z "${FM_FAKE_DOCKER_CALL_LOG:-}" ] || printf '%s\n' "$*" >> "$FM_FAKE_DOCKER_CALL_LOG"
+case "$1" in
+  ps)
+    case "$*" in
+      *"label=com.docker.compose.project.working_dir=$FM_FAKE_DOCKER_DIR --format "*)
+        [ "${FM_FAKE_DOCKER_DISCOVERY_HANG:-0}" != 1 ] || exec sleep 60
+        [ "${FM_FAKE_DOCKER_DISCOVERY_FAIL:-0}" != 1 ] || exit 1
+        printf '%s\n' worker-stack worker-stack ;;
+      *'label=com.docker.compose.project=worker-stack --format '*)
+        printf '%s\n' 'worker-container running' 'stopped-container exited' ;;
+    esac
+    ;;
+  inspect)
+    [ "${FM_FAKE_DOCKER_INSPECTION_FAIL:-0}" != 1 ] || exit 1
+    case "${@: -1}" in
+      worker-container) printf '%s\n' "$FM_FAKE_DOCKER_DIR" ;;
+      stopped-container) printf '%s\n' "${FM_FAKE_DOCKER_STOPPED_DIR:-$FM_FAKE_DOCKER_DIR}" ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  stop)
+    printf '%s\n' "$*" >> "$FM_FAKE_DOCKER_LOG"
+    [ "${FM_FAKE_DOCKER_STOP_WRITE:-0}" != 1 ] || printf '%s\n' shutdown-write > "$FM_FAKE_DOCKER_DIR/tracked.txt"
+    [ "${FM_FAKE_DOCKER_STOP_FAIL:-0}" != 1 ] || exit 1
+    ;;
+  *) exit 1 ;;
+esac
+SH
   # Default gh-axi mock: no PR is associated with the branch, and viewing any PR
   # number fails. This keeps the landed-work check hermetic (never reaching the real
   # gh-axi) and represents the common "no GitHub PR" baseline. Tests that need a
@@ -201,7 +231,7 @@ case "${1:-}" in
 esac
 exit 0
 SH
-  chmod +x "$fakebin/treehouse" "$fakebin/tmux" "$fakebin/gh-axi" "$fakebin/gh" "$fakebin/no-mistakes"
+  chmod +x "$fakebin/treehouse" "$fakebin/tmux" "$fakebin/docker" "$fakebin/gh-axi" "$fakebin/gh" "$fakebin/no-mistakes"
 
   # Bare origin so the clone has an `origin` remote and origin/HEAD.
   git init -q --bare "$case_dir/origin.git"
@@ -962,6 +992,132 @@ test_local_only_landed_check_uses_recorded_base_branch() {
     || fail "local-base-missing: the refusal did not explain the missing base: $(cat "$case_dir/stderr")"
   assert_present "$case_dir/state/task-x1.meta" "local-base-missing: a refused teardown removed the task record"
   pass "local-only landed check reads the recorded base branch, not the clone's default-branch record"
+}
+
+test_teardown_stops_only_worker_compose_containers() {
+  local case_dir rc head
+  case_dir=$(make_case unconfigured-compose)
+  write_meta "$case_dir" local-only ship
+  FM_FAKE_DOCKER_CALL_LOG="$case_dir/docker-calls.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "unconfigured teardown failed"
+  [ ! -e "$case_dir/docker-calls.log" ] || fail "unconfigured teardown called Docker"
+
+  case_dir=$(make_case worker-compose)
+  write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "worker Compose teardown failed"
+  [ "$(cat "$case_dir/docker.log")" = 'stop worker-container' ] \
+    || fail "teardown did not stop only the worker container"
+  pass "teardown stops the worker-named Compose container"
+
+  case_dir=$(make_case compose-discovery-failure)
+  write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_DISCOVERY_FAIL=1 \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "Compose discovery failure must refuse"
+  grep -q 'REFUSED: Docker Compose project discovery failed for task task-x1' "$case_dir/stderr" \
+    || fail "teardown did not explain failed Compose discovery"
+  assert_refusal_retained_task_state "$case_dir" "Compose discovery failure" "$head"
+  [ ! -e "$case_dir/docker.log" ] || fail "discovery failure stopped a Compose container"
+
+  case_dir=$(make_case compose-discovery-timeout)
+  write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_DISCOVERY_HANG=1 \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "Compose discovery timeout must refuse"
+  grep -q 'REFUSED: Docker Compose project discovery timed out for task task-x1' "$case_dir/stderr" \
+    || fail "teardown did not explain timed-out Compose discovery"
+  assert_refusal_retained_task_state "$case_dir" "Compose discovery timeout" "$head"
+  [ ! -e "$case_dir/docker.log" ] || fail "discovery timeout stopped a Compose container"
+
+  case_dir=$(make_case compose-inspection-failure)
+  write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_INSPECTION_FAIL=1 \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "Compose inspection failure must refuse"
+  grep -q 'REFUSED: Docker Compose container inspection for worker-container failed for task task-x1' "$case_dir/stderr" \
+    || fail "teardown did not explain failed Compose inspection"
+  assert_refusal_retained_task_state "$case_dir" "Compose inspection failure" "$head"
+  [ ! -e "$case_dir/docker.log" ] || fail "inspection failure stopped a Compose container"
+
+  case_dir=$(make_case compose-stop-failure)
+  write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOP_FAIL=1 \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "Compose stop failure must refuse"
+  grep -q 'REFUSED: Docker Compose container stop failed for task task-x1' "$case_dir/stderr" \
+    || fail "teardown did not explain failed Compose stop"
+  assert_refusal_retained_task_state "$case_dir" "Compose stop failure" "$head"
+  [ "$(cat "$case_dir/docker.log")" = 'stop worker-container' ] \
+    || fail "stop failure did not attempt the worker container"
+
+  case_dir=$(make_case shared-compose)
+  write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/teardown-compose"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOPPED_DIR="$case_dir/project" \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forced mixed Compose project must refuse"
+  assert_refusal_retained_task_state "$case_dir" "forced mixed Compose project" "$head"
+  grep -q 'REFUSED: Compose project worker-stack' "$case_dir/stderr" || fail "teardown did not explain the Compose refusal"
+  [ ! -e "$case_dir/docker.log" ] || fail "teardown stopped a shared Compose container"
+  pass "teardown refuses failed Docker cleanup and forced mixed Compose projects without losing task state"
+}
+
+test_teardown_refuses_compose_shutdown_worktree_write() {
+  local case_dir rc head
+  case_dir=$(make_case compose-shutdown-write)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" tracked.txt original
+  add_fork_with_pushed_branch "$case_dir"
+  touch "$case_dir/config/teardown-compose"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  set +e
+  FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_STOP_WRITE=1 \
+    FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "Compose shutdown worktree write must refuse"
+  grep -q REFUSED "$case_dir/stderr" || fail "Compose shutdown worktree write did not refuse"
+  assert_refusal_retained_task_state "$case_dir" "Compose shutdown worktree write" "$head"
+  [ "$(cat "$case_dir/wt/tracked.txt")" = shutdown-write ] \
+    || fail "Compose shutdown worktree write was discarded"
+  [ "$(cat "$case_dir/docker.log")" = 'stop worker-container' ] \
+    || fail "Compose shutdown worktree write did not attempt Docker stop"
+  pass "teardown retains worktree writes made while stopping Compose containers"
 }
 
 # A merge-time cleanup request belongs to the detached cleanup that runs this
@@ -6782,6 +6938,8 @@ test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
 test_local_only_landed_check_uses_recorded_base_branch
+test_teardown_stops_only_worker_compose_containers
+test_teardown_refuses_compose_shutdown_worktree_write
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
 test_landed_on_other_origin_branch_with_stale_refs_allows
 test_refresh_failure_does_not_read_as_landed
