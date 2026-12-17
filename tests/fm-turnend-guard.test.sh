@@ -2304,6 +2304,105 @@ test_hook_claude_mode_budget_without_verified_failure_keeps_blocking() {
   pass "fm-turnend-guard --claude: budget exhaustion alone cannot permit a blind stop"
 }
 
+# Run the real --claude guard from a claude-named process, as Claude session
+# <id> when one is given, optionally writing its own pid as the lock owner first.
+run_hook_claude_in_session() {  # <dir> <session id or empty> <own the lock: 0|1>
+  local dir=$1 home
+  home=$(cd "$dir" && pwd)
+  # shellcheck disable=SC2016 # the fake harness expands these inside its child shell.
+  printf '{"stop_hook_active":true,"session_id":"sess-claude-mode"}' \
+    | CLAUDECODE=1 FM_HOME="$home" FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 \
+      FM_FIXTURE_SESSION_ID="$2" FM_FIXTURE_OWN_LOCK="$3" "$dir/fake-claude" -c '
+        [ -z "$FM_FIXTURE_SESSION_ID" ] || export CLAUDE_CODE_SESSION_ID="$FM_FIXTURE_SESSION_ID" CLAUDE_PID=$$
+        [ "$FM_FIXTURE_OWN_LOCK" != 1 ] || printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+        bash "$FM_HOME/bin/fm-turnend-guard.sh" --claude 2>&1
+        exit $?
+      '
+}
+
+# A session that does not own the home lock while a live process the lock
+# acquisition has not moved holds it is read-only: the Stop auto-arm never claims
+# a home for it, so no failure episode can ever be verified and the attended
+# fail-open stays shut. Its block budget must still end, with a diagnostic. The
+# issue's shape: after a host restart the recorded pid is reused by a live process
+# whose identity cannot be read, under the caller's own session id.
+test_hook_claude_mode_read_only_session_reaches_bounded_exit() {
+  local dir out status i victim count fakebin
+  # This suite may itself run inside a Claude session; only the fixture's own
+  # session id may reach the guard.
+  local -x CLAUDE_CODE_SESSION_ID='' CLAUDE_PID=''
+  local -x FM_TEST_REAL_PS FM_TEST_UNREADABLE_PID
+  FM_TEST_REAL_PS=$(command -v ps)
+
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-read-only")
+  : > "$dir/state/task1.meta"
+  ln -s /bin/bash "$dir/fake-claude"
+  fakebin=$(fm_fakebin "$dir")
+  fm_fake_unreadable_pid_ps "$fakebin"
+  sleep 120 &
+  victim=$!
+  FM_TEST_UNREADABLE_PID=$victim
+  printf '%s\n' "$victim" > "$dir/state/.lock"
+  printf 'S1\n' > "$dir/state/.lock-session"
+  # Non-vacuity: the owner is a live process the fake ps cannot name.
+  kill -0 "$victim" 2>/dev/null || fail "the fixture owner is not alive"
+  if PATH="$fakebin:$PATH" ps -o comm= -p "$victim" >/dev/null 2>&1; then
+    kill "$victim"; wait "$victim" 2>/dev/null
+    fail "the fixture ps named the owner, so the case proves nothing"
+  fi
+  for i in 1 2 3 4 5 6; do
+    out=$(PATH="$fakebin:$PATH" run_hook_claude_in_session "$dir" S1 0); status=$?
+    if [ "$i" -le 3 ]; then
+      expect_code 2 "$status" "read-only stop $i must still re-block within the budget"
+      assert_contains "$out" "TURN WOULD END BLIND" "read-only re-block $i lost the blind-turn banner"
+      assert_not_contains "$out" "OWNED BY ANOTHER LIVE SESSION" "the same session took the foreign-owner exit, so the budget path is not what is under test"
+    else
+      expect_code 0 "$status" "read-only stop $i must take the bounded exit past the budget"
+      assert_contains "$out" "THIS SESSION IS READ-ONLY" "the bounded exit did not say the session is read-only"
+      assert_not_contains "$out" "GENUINELY DOWN" "a read-only session was told the auto-arm exhausted its retries"
+    fi
+  done
+  assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "the read-only exit consumed the attended alarm"
+  count=$(sed -n '2s/^count=//p' "$dir/state/.turnend-claude-blocks")
+  [ "$count" -gt 3 ] 2>/dev/null || fail "the budget never ran out, so the exit above proves nothing (count ${count:-absent})"
+
+  # A different session is foreign to the same lock and leaves at once, as before.
+  rm -f "$dir/state/.turnend-claude-blocks"
+  out=$(PATH="$fakebin:$PATH" run_hook_claude_in_session "$dir" S2 0); status=$?
+  expect_code 0 "$status" "a different session must take the foreign-owner exit"
+  assert_contains "$out" "OWNED BY ANOTHER LIVE SESSION" "a different session was not reported as foreign"
+  kill "$victim" 2>/dev/null
+  wait "$victim" 2>/dev/null
+
+  # A dead recorded pid is reclaimable, not an obstacle: it keeps blocking, as the
+  # alarm-once contract requires.
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-read-only-dead-lock")
+  : > "$dir/state/task1.meta"
+  ln -s /bin/bash "$dir/fake-claude"
+  sleep 0.01 &
+  victim=$!
+  wait "$victim" 2>/dev/null
+  printf '%s\n' "$victim" > "$dir/state/.lock"
+  for i in 1 2 3 4 5 6; do
+    out=$(run_hook_claude_in_session "$dir" "" 0); status=$?
+    expect_code 2 "$status" "a dead lock must keep blocking at stop $i"
+    assert_not_contains "$out" "THIS SESSION IS READ-ONLY" "a reclaimable dead lock took the read-only exit at stop $i"
+  done
+
+  # The session that owns the lock keeps the stricter rule.
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-read-only-owner")
+  : > "$dir/state/task1.meta"
+  ln -s /bin/bash "$dir/fake-claude"
+  for i in 1 2 3 4 5 6; do
+    out=$(run_hook_claude_in_session "$dir" "" 1); status=$?
+    expect_code 2 "$status" "an owning session must keep blocking at stop $i"
+    assert_not_contains "$out" "THIS SESSION IS READ-ONLY" "an owning session took the read-only exit at stop $i"
+  done
+  count=$(sed -n '2s/^count=//p' "$dir/state/.turnend-claude-blocks")
+  [ "$count" -gt 3 ] 2>/dev/null || fail "the owner control never spent the budget, so it proves nothing (count ${count:-absent})"
+  pass "fm-turnend-guard --claude: a read-only session leaves its block budget with a diagnostic, a reclaimable or owned lock does not"
+}
+
 test_hook_claude_mode_verified_failure_alarm_is_loud_and_once() {
   local dir out out2 status status2
   dir=$(make_primary_dir "$TMP_ROOT/hook-claude-verified-alarm")
@@ -2743,6 +2842,7 @@ test_hook_claude_mode_autoarm_commits_attended_alarm_on_lost_handback
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption
 test_hook_claude_mode_stale_rewake_epoch_blocks
 test_hook_claude_mode_budget_without_verified_failure_keeps_blocking
+test_hook_claude_mode_read_only_session_reaches_bounded_exit
 test_hook_claude_mode_verified_failure_alarm_is_loud_and_once
 test_hook_claude_mode_fail_open_requires_notice_and_failure_epoch
 test_hook_claude_mode_away_mode_never_uses_stop_autoarm_fail_open

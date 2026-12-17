@@ -102,6 +102,8 @@ The hook handles the session lock as follows:
 
 - A well-formed session-lock owner is a numeric PID, or a tagged `win:<pid>` value on a Cygwin-family Git Bash host.
   The shared `fm_session_lock_pid_blocks_reclaim` verdict in `bin/fm-session-lock-lib.sh` is the one decision every recovery caller applies to that identity: an all-zero, proven-dead, reused non-harness, or live-but-unsignalable record stays reclaimable, while a readable verified harness and a live owner whose identity cannot be read keep recovery inert.
+  The one exception is a live owner whose identity cannot be read and whose lock was recorded under the caller's own trusted Claude session id, which the verdict treats as reclaimable when given the state directory; `bin/fm-lock.sh` acquisition and its status line apply it the same way, so none of them disagrees with another.
+  That reclaim moves the task leases recorded against the old pid to the new anchor, as a re-anchor does, and refuses without rewriting the lock when the lease-command lock stays busy.
   That library also owns the process-info fallback used when the `ps` binary cannot execute.
 - An absent lock keeps the competing hook inert: with no recorded owner there is nothing stale to recover.
 - A malformed, empty, or otherwise unusable record is not an identity, so it never reaches that verdict: the competing hook stays inert, and a later `bin/fm-lock.sh` acquisition replaces the record.
