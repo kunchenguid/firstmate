@@ -300,7 +300,7 @@ read_saved() {
     files+=("$file"); tasks+=("$task")
   done
   if [ "${#rejected[@]}" -gt 0 ]; then
-    printf '%s\0' "${rejected[@]}" | jq -Rs 'split("\u0000")[:-1]' > "$TMP/rejected.json"
+    printf '%s\0' "${rejected[@]}" | jq -Rs 'split("\u0000") | map(select(. != ""))' > "$TMP/rejected.json"
   fi
   # Validate records in bounded jq batches: one process per file outgrows the
   # watcher's check timeout, and one process for all files outgrows ARG_MAX.
@@ -309,7 +309,9 @@ read_saved() {
   local -a args=() part=()
   for ((start = 0; start < ${#files[@]}; start += batch)); do
     part=("${tasks[@]:start:batch}")
-    printf '%s\0' "${part[@]}" | jq -Rs 'split("\u0000")[:-1]' > "$TMP/tasks.json"
+    # jq 1.6 drops the trailing NUL of raw slurped input and jq 1.7 keeps it, so
+    # drop empty entries rather than the last one; a task id is never empty.
+    printf '%s\0' "${part[@]}" | jq -Rs 'split("\u0000") | map(select(. != ""))' > "$TMP/tasks.json"
     args=()
     for i in "${!part[@]}"; do args+=(--rawfile "rec$i" "${files[start + i]}"); done
     jq -L "$SCRIPT_DIR" -n --slurpfile tasks "$TMP/tasks.json" "${args[@]}" 'include "fm-contributions";
