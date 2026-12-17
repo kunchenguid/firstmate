@@ -6,6 +6,11 @@
 # newer branch outcome, OPEN DECISIONS, captain-call record divergence, and on
 # a supervision-host home the supervision session's new and unprocessed
 # outcomes (BRANCH OUTCOMES), then assert liveness.
+# With config/ack-outcome-count (docs/configuration.md), where this drain
+# presents BRANCH OUTCOMES its WAKE_ACK_REQUIRED line also counts the outcomes
+# the section presents, read before the section marks them read (unknown when
+# the store cannot be read), so an output filter that keeps only that line
+# still shows outcomes are waiting. Counting acknowledges nothing.
 #
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
@@ -51,6 +56,9 @@ ACK_FINGERPRINTS=
 ACK_NOTICE_FINGERPRINTS=
 PRESENTATION_LOCK_TIMEOUT=${FM_STATUS_PRESENTATION_LOCK_TIMEOUT:-10}
 BRANCH_OUTCOMES_RC=0
+ACK_ACTION='after handling completes run'
+ACK_OUTCOME_ROWS=
+ACK_OUTCOME_ROWS_READ=false
 case "$PRESENTATION_LOCK_TIMEOUT" in ''|*[!0-9]*|0) PRESENTATION_LOCK_TIMEOUT=10 ;; esac
 
 # --- per-actor consume (docs/watcher-continuity.md "Per-actor acknowledgement") --
@@ -665,7 +673,11 @@ print_branch_outcomes_section() {
     printf 'BRANCH OUTCOMES SKIPPED: jq is not installed, so the outcome store cannot be presented; nothing was marked read, and these outcomes are presented once jq is back.\n' >&2
     return 1
   fi
-  if ! rows=$("$SCRIPT_DIR/fm-branch-outcome.sh" present 2>/dev/null); then
+  # Present exactly the rows the acknowledgement line counted, so a row
+  # recorded since then stays unread rather than being marked read uncounted.
+  if [ "$ACK_OUTCOME_ROWS_READ" = true ]; then
+    rows=$ACK_OUTCOME_ROWS
+  elif ! rows=$("$SCRIPT_DIR/fm-branch-outcome.sh" present 2>/dev/null); then
     printf 'BRANCH OUTCOMES SKIPPED: the outcome store could not be read safely; repair it before relying on this section.\n' >&2
     return 1
   fi
@@ -757,6 +769,29 @@ ROWS
     printf 'BRANCH OUTCOMES: the store could not record this presentation, so these outcomes are presented again on the next drain and an acknowledgement above is refused until then.\n' >&2
     return 1
   fi
+}
+
+# With config/ack-outcome-count, prefix ACK_ACTION with the count of rows
+# print_branch_outcomes_section will present (every captain row it lists and
+# the unread visible routine rows), read before it marks any row read. Leaves
+# ACK_ACTION unchanged wherever that section would not run.
+count_ack_branch_outcomes() {
+  local config count=unknown
+  [ "$ACTOR" = main ] || return 0
+  config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+  [ -e "$config/ack-outcome-count" ] || return 0
+  fm_supervision_host_outcomes_drained "$config" || return 0
+  ! fm_afk_contract_away_present "$STATE" || return 0
+  if [ ! -s "$STATE/branch-outcomes.jsonl" ]; then
+    count=0
+    ACK_OUTCOME_ROWS_READ=true
+  elif command -v jq >/dev/null 2>&1 \
+    && ACK_OUTCOME_ROWS=$("$SCRIPT_DIR/fm-branch-outcome.sh" present 2>/dev/null); then
+    ACK_OUTCOME_ROWS_READ=true
+    count=$(printf '%s\n' "$ACK_OUTCOME_ROWS" | jq -s 'map(select(.verdict == "captain" or (.unread and .verdict == "routine" and .silent != true))) | length' 2>/dev/null) \
+      && case "$count" in ''|*[!0-9]*) false ;; esac || count=unknown
+  fi
+  ACK_ACTION="branch-outcomes=$count (full reader: bin/fm-branch-outcome.sh list). After handling completes run"
 }
 
 # BRANCH OUTCOMES' per-item cut: the shared digest marker in place of the
@@ -863,6 +898,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Count before taking the queue lock, so the extra store read never holds it.
+[ -n "$ACK_THROUGH" ] || count_ack_branch_outcomes
 if [ -n "$ACK_THROUGH" ]; then
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
 elif fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$PRESENTATION_LOCK_TIMEOUT"; then
@@ -1041,7 +1078,7 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
   (print_status_presentation) || true
   print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
-    printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
+    printf 'WAKE_ACK_REQUIRED: %s bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "$ACK_ACTION" "${RECOVERY_MARKER_TOKEN##*:}" >&2
   fi
   assert_watcher_liveness
   exit "$BRANCH_OUTCOMES_RC"
@@ -1120,8 +1157,8 @@ case "$RECOVERY_MARKER_TOKEN" in
 esac
 # Record main's rows as presented only once their acknowledgement line is out;
 # a failed print or record only keeps the guard on its ordinary drain warning.
-if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
-  "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2 && [ "$ACTOR" = main ]; then
+if printf 'WAKE_ACK_REQUIRED: %s bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
+  "$ACK_ACTION" "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2 && [ "$ACTOR" = main ]; then
   record_main_presented_rows_locked || rm -f -- "$MAIN_PRESENTED_FILE" || true
 fi
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
