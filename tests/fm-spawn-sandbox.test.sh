@@ -208,6 +208,22 @@ test_mapped_project_is_wrapped_at_the_seam() {
   pass "fm-spawn: a mapped scout is wrapped at the one seam with the task binds, never state/ or FM_HOME"
 }
 
+test_sandboxed_scout_brief_hands_off_completion() {
+  local id=sbx-done-a1 out status brief
+  read_case "$(make_case done "$id")"
+  out=$(run_spawn "$id" "$PROJ_DIR" --scout --harness omp)
+  expect_code 0 $? "an unsandboxed scout should succeed: $out"
+  assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" "Sandboxed completion" "an unsandboxed scout brief must keep its own completion step"
+  read_case "$(make_case done2 "$id")"
+  write_sandbox_config 'project:project=strict'
+  out=$(run_spawn "$id" "$PROJ_DIR" --scout --harness omp)
+  status=$?
+  expect_code 0 "$status" "a mapped scout should succeed: $out"
+  brief=$(cat "$HOME_DIR/data/$id/launch-brief.md")
+  assert_contains "$brief" "skip \`fm-captain-hold.sh complete\`" "a sandboxed scout brief must hand the completion step to firstmate"
+  pass "fm-spawn: a sandboxed scout brief hands the completion step to firstmate"
+}
+
 # wrapper_binds <launch>: run the launch's wrapper prefix under bash against the
 # recording stub and print each bind the wrapper received as "<flag> <path>".
 wrapper_binds() {
@@ -841,6 +857,7 @@ test_default_launch_is_byte_identical() {
 test_absent_config_changes_nothing
 test_mapped_project_is_wrapped_at_the_seam
 test_ship_kind_default_and_explicit_precedence
+test_sandboxed_scout_brief_hands_off_completion
 test_launch_env_allowlist_composes
 test_enforce_levels
 test_malformed_config_refuses
