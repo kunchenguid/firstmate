@@ -434,11 +434,8 @@ if (env && typeof env === "object" && !Array.isArray(env) && typeof env.FM_T3COD
 
 # --- pending requests ---------------------------------------------------------
 #
-# A pending runtime request (pendingRequestCount) waits on a human. T3's
-# pending-request tools read and answer user-input questions only; a
-# permission approval stays answerable in T3 Code itself, so it is surfaced
-# as an approval count and never answered here. bin/fm-t3-answer.sh is the
-# supervisor's entry point.
+# bin/fm-t3-answer.sh lets the supervisor answer questions only.
+# Permission approvals must stay in T3 Code (docs/t3code-backend.md).
 
 fm_backend_t3code_pending_requests() {  # <thread-id> -> requests JSON
   fm_backend_t3code_mcp requests --thread "$1"

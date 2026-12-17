@@ -44,9 +44,10 @@
 //       [--worktree <abs-path>] [--branch <name>] [--message-file <file>]
 //     t3_thread_launch at runtimeMode full-access. With --worktree the
 //     workspace strategy is existing_worktree; without it, root (the project's
-//     own checkout). Reads the thread and its t3_thread_configuration back and
-//     archives and refuses it unless T3 bound exactly that workspace, full
-//     access, instance, model, and every requested option value; a refused
+//     own checkout). Reads the thread and checks its configuration with
+//     t3_thread_configure. Archives and refuses the thread unless T3 bound
+//     the exact workspace, full access, instance, model, and every requested
+//     option value. A refused
 //     thread that does not then read back archived with no active run exits
 //     1, because it may still be live. A read-back that fails also archives
 //     and exits 1, since the thread exists but its binding is unproven. T3's
@@ -90,15 +91,14 @@
 //     and unconfirmed otherwise (timeout, or a wait that answered for a
 //     different run). T3 ends the run asynchronously after the request.
 //   fm-t3-mcp.mjs requests --thread <id>
-//     The thread's pending runtime requests: questions (each user-input
-//     request id with its questions, from t3_pending_request_list/read) and
-//     approvals, the count of pending requests those tools cannot see or
-//     answer (permission approvals, answered only in T3 Code itself). The
-//     signature names the question ids, the approval count, and the activity
+//     Returns each user-input request id and its questions via the list
+//     and read actions of t3_pending_request. The approvals count covers
+//     permission requests, answered only in T3 Code itself. The signature
+//     names the question ids, the approval count, and the activity
 //     item id of each approval T3 shows among the thread's last 100 items.
 //   fm-t3-mcp.mjs respond --thread <id> --request <request-id> --answers-file <file>
-//     t3_pending_request_respond with the JSON object in <file>, keyed by
-//     question id. It cannot approve a permission request.
+//     Sends the JSON object in <file>, keyed by question id, via the respond
+//     action of t3_pending_request. It cannot approve a permission request.
 //   fm-t3-mcp.mjs watch --thread <id>... --timeout-ms <n> [--escalated <id>=<signature>]...
 //     The T3 event wait for the watcher. It first reads every thread: one
 //     whose pending requests changed from its --escalated signature reports
@@ -167,12 +167,10 @@ export const REQUIRED_TOOLS = [
   "t3_thread_interrupt",
   "t3_thread_organize",
   "t3_thread_list",
-  "t3_thread_configuration",
+  "t3_thread_configure",
   "t3_project_list",
   "t3_project_create",
-  "t3_pending_request_list",
-  "t3_pending_request_read",
-  "t3_pending_request_respond",
+  "t3_pending_request",
   "orchestrator_capabilities",
 ];
 const ENVIRONMENT_TOOL = "t3_environment_read";
@@ -761,14 +759,18 @@ function modelSelection(flags) {
   return sel;
 }
 
-// An option selection is valid when the model's catalog describes its id and,
-// for a select, lists its value; a boolean option takes a boolean.
+// T3's inline values are exhaustive, even when a boolean option lists only
+// false. Only the legacy {type: "boolean"} without a values array implies
+// both choices. Legacy selects list choice ids in options instead.
 function optionProblem(model, option) {
   const descriptor = (model.options ?? []).find((d) => d.id === option.id);
   if (!descriptor) return `option '${option.id}' is not one model ${model.id} offers`;
-  if (descriptor.type === "boolean") return typeof option.value === "boolean" ? null : `option '${option.id}' takes true or false`;
-  const values = (descriptor.options ?? []).map((c) => c.id);
-  return values.includes(option.value) ? null : `option '${option.id}' value '${option.value}' is not one of ${values.join(", ")} for model ${model.id}`;
+  const values = Array.isArray(descriptor.values) ? descriptor.values
+    : descriptor.type === "boolean" ? [false, true]
+    : (descriptor.options ?? []).map((c) => c.id);
+  if (values.includes(option.value)) return null;
+  if (values.length === 2 && values.includes(false) && values.includes(true)) return `option '${option.id}' takes true or false`;
+  return `option '${option.id}' value '${option.value}' is not one of ${values.join(", ")} for model ${model.id}`;
 }
 
 async function resolveSelection(flags) {
@@ -874,7 +876,7 @@ async function launch(flags) {
   let config;
   try {
     t = threadOf(await session.call("t3_thread_read", { threadId: out.threadId, limit: 1, runLimit: 1 }));
-    config = await session.call("t3_thread_configuration", { threadId: out.threadId });
+    config = await session.call("t3_thread_configure", { threadId: out.threadId });
   } catch (e) {
     const archived = await archiveLaunched();
     throw new Refusal(
@@ -1035,17 +1037,16 @@ function threadOf(out) {
   return out?.thread ?? out ?? {};
 }
 
-// The pending runtime requests on one thread: the questions T3's
-// pending-request tools can read and answer, and the remainder of
-// pendingRequestCount, which are approvals those tools cannot see. Each
-// approval is identified by the id of its waiting approval_request item among
+// t3_pending_request lists only questions. The remaining requests in
+// pendingRequestCount are permission approvals. Each approval is identified
+// by the id of its waiting approval_request item among
 // the thread's last READ_LIMIT_MAX activity items, so an approval answered and
 // replaced by another between two reads is a new set; a pending request T3
 // shows no such item for is counted only.
 async function pendingOf(session, threadId, t) {
   const count = t.pendingRequestCount ?? 0;
   if (!count) return { questions: [], approvals: 0, approvalIds: [] };
-  const listed = await session.call("t3_pending_request_list", { threadId });
+  const listed = await session.call("t3_pending_request", { action: "list", threadId });
   const ids = [...new Set(listed?.requestIds ?? [])].sort();
   const approvals = Math.max(0, count - ids.length);
   if (!approvals) return { questions: ids, approvals, approvalIds: [] };
@@ -1066,7 +1067,7 @@ async function requests(flags) {
   const pending = await pendingOf(session, threadId, t);
   const questions = [];
   for (const requestId of pending.questions) {
-    const q = await session.call("t3_pending_request_read", { threadId, requestId });
+    const q = await session.call("t3_pending_request", { action: "read", threadId, requestId });
     questions.push({ requestId, questions: q?.questions ?? [] });
   }
   return { ok: true, threadId, pendingRequestCount: t.pendingRequestCount ?? 0, questions, approvals: pending.approvals, signature: pendingSignature(pending) };
@@ -1084,7 +1085,7 @@ async function respond(flags) {
   }
   if (!answers || typeof answers !== "object" || Array.isArray(answers)) usage("--answers-file must hold a JSON object keyed by question id");
   const { session } = await verifiedSession(flags);
-  await session.call("t3_pending_request_respond", { threadId, requestId, answers });
+  await session.call("t3_pending_request", { action: "respond", threadId, requestId, answers });
   return { ok: true, threadId, requestId };
 }
 
