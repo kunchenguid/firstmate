@@ -538,7 +538,8 @@
 #   forwarded name takes the caller's value instead of the session's.
 #   Names this script sets for the worker itself (every FM_*, GOTMPDIR,
 #   TRACEPARENT, COMPACT_ADVISER_DISABLE, LAVISH_AXI_HOST, CLAUDE_CONFIG_DIR,
-#   PI_CODING_AGENT_DIR, DISABLE_AUTOUPDATER, GIT_CONFIG_NOSYSTEM) and
+#   CODEX_HOME, PI_CODING_AGENT_DIR, DISABLE_AUTOUPDATER, GIT_CONFIG_NOSYSTEM,
+#   ABACUS_AUTO_UPDATE, ABACUS_ORCHESTRATOR_MODE) and
 #   SPAWN_CALLER_ENV are refused. backend=t3code has no pane and no launch
 #   file, so it refuses whenever the file names anything.
 # Codex permission mode: docs/configuration.md owns config/codex-permission-mode.
@@ -940,8 +941,9 @@ if [ "$LAUNCH_ENV_FORWARD_ENABLED" = 1 ]; then
   for env_copy_name in $LAUNCH_ENV_COPY_NAMES; do
     case "$env_copy_name" in
     FM_* | SPAWN_CALLER_ENV | GOTMPDIR | TRACEPARENT | COMPACT_ADVISER_DISABLE | \
-      LAVISH_AXI_HOST | CLAUDE_CONFIG_DIR | PI_CODING_AGENT_DIR | \
-      DISABLE_AUTOUPDATER | GIT_CONFIG_NOSYSTEM)
+      LAVISH_AXI_HOST | CLAUDE_CONFIG_DIR | CODEX_HOME | PI_CODING_AGENT_DIR | \
+      DISABLE_AUTOUPDATER | GIT_CONFIG_NOSYSTEM | ABACUS_AUTO_UPDATE | \
+      ABACUS_ORCHESTRATOR_MODE)
       echo "error: config/launch-env-forward names $env_copy_name, which firstmate sets for the worker itself; remove that line" >&2
       exit 1
       ;;

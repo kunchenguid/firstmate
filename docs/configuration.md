@@ -2420,7 +2420,7 @@ Absent means no change: nothing is copied, matching every home that predates thi
 
 Create the file with one environment variable **name** per line, in the same format as `launch-env-allowlist` (never a value, assignment, wildcard, or shell command; blank lines and `#` comments allowed).
 Values come only from the environment `bin/fm-spawn.sh` was started with, captured before the script assigns anything, so a spawn-internal shell variable of the same name (`ID`, `MODEL`) is never forwarded.
-Names Firstmate sets, pins, or removes for the worker itself are refused before any pane is created: every `FM_*` name, `GOTMPDIR`, `TRACEPARENT`, `COMPACT_ADVISER_DISABLE`, `LAVISH_AXI_HOST`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `DISABLE_AUTOUPDATER`, `GIT_CONFIG_NOSYSTEM`, and the internal `SPAWN_CALLER_ENV`.
+Names Firstmate sets, pins, or removes for the worker itself are refused before any pane is created: every `FM_*` name, `GOTMPDIR`, `TRACEPARENT`, `COMPACT_ADVISER_DISABLE`, `LAVISH_AXI_HOST`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `DISABLE_AUTOUPDATER`, `GIT_CONFIG_NOSYSTEM`, `ABACUS_AUTO_UPDATE`, `ABACUS_ORCHESTRATOR_MODE`, and the internal `SPAWN_CALLER_ENV`.
 A Claude [worker account pin](#worker-account-pin-configclaude-account-configpi-account) still sheds the credential names it ranks above the pinned login (`ANTHROPIC_API_KEY` and similar) after a forwarded export.
 
 Values are never typed into the pane.

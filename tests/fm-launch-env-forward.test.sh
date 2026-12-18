@@ -210,7 +210,7 @@ test_forward_source_at_literal_send() {
 test_forward_reserved_names_refuse() {
   local out status name
   make_forward_case forward-reserved
-  for name in FM_TASK_ID FM_HOME GOTMPDIR TRACEPARENT COMPACT_ADVISER_DISABLE LAVISH_AXI_HOST SPAWN_CALLER_ENV; do
+  for name in FM_TASK_ID FM_HOME GOTMPDIR TRACEPARENT COMPACT_ADVISER_DISABLE LAVISH_AXI_HOST CODEX_HOME ABACUS_AUTO_UPDATE SPAWN_CALLER_ENV; do
     printf 'FWD_TEST_FORWARD\n%s\n' "$name" > "$HOME_DIR/config/launch-env-forward"
     out=$(FWD_TEST_FORWARD="$VALUE" FM_TEST_PANE=none run_forward_spawn)
     status=$?
