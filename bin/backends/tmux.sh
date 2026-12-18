@@ -481,11 +481,12 @@ $argv0s
 EOF
 
   # Preserve argv boundaries where the platform exposes them. This is needed
-  # when a Gemini or Hermes script path, or an agy install path, contains
-  # whitespace, which flattened ps output cannot represent unambiguously.
+  # when a Gemini, Hermes, or QuarScope script path contains whitespace, which
+  # flattened ps output cannot represent unambiguously.
   while IFS= read -r pid; do
     [ -n "$pid" ] || continue
     if fm_gemini_pid_is_gemini "$pid" || fm_hermes_process_matches '' "$pid" \
+      || fm_quarscope_process_matches '' '' '' "$pid" \
       || fm_backend_tmux_pid_is_agy "$pid"; then
       printf 'alive'
       return 0
@@ -498,7 +499,8 @@ EOF
   # evidence only - a bare interpreter still reaches the negative verdicts.
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    if fm_gemini_args_are_gemini "$name" || fm_hermes_process_matches "$name"; then
+    if fm_gemini_args_are_gemini "$name" || fm_hermes_process_matches "$name" \
+      || fm_quarscope_process_matches '' '' "$name"; then
       printf 'alive'
       return 0
     fi
