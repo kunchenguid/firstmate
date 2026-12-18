@@ -1040,6 +1040,7 @@ scan() {
           [ "$decision_next" -le "$REMINDER_MAX_SECS" ] || decision_next=$REMINDER_MAX_SECS
         fi
         CS_LAST_REMINDER_AT=$now
+        CS_ACTION_SEEN=$(action_snapshot_for_task "$id" "$now")
         CS_CYCLE_INTERVAL=$decision_next
         CS_INTERVAL=$decision_next
         [ "$CS_STILL_SINCE" -gt 0 ] || CS_STILL_SINCE=$now

@@ -3604,6 +3604,32 @@ age_of() {  # seconds since file mtime; "due immediately" if missing
   echo $(( now - m ))
 }
 
+# The weekly audit stamp is an mtime marker, so an absent, unusable, future, or
+# older-than-interval stamp is due. Only a regular non-symlink file is a stamp.
+commitment_audit_due() {
+  local stamp="$STATE/.commitment-audit" age
+  [ -f "$stamp" ] && [ ! -L "$stamp" ] || return 0
+  age=$(age_of "$stamp")
+  [ "$age" -eq 999999 ] && return 0
+  [ "$age" -ge "$COMMITMENT_AUDIT_INTERVAL" ]
+}
+
+# Record the stamp atomically: an unexpected path is moved aside rather than
+# followed or written through, and the new stamp appears by rename.
+commitment_audit_stamp() {  # <epoch>
+  local stamp="$STATE/.commitment-audit" tmp
+  if [ -L "$stamp" ] || { [ -e "$stamp" ] && [ ! -f "$stamp" ]; }; then
+    mv -f -- "$stamp" "$stamp.invalid.$$" 2>/dev/null || return 0
+  fi
+  [ ! -e "$stamp" ] || return 0
+  tmp=$(umask 077; mktemp "$STATE/.commitment-audit.XXXXXX") || return 0
+  if set_mtime_epoch "$1" "$tmp" 2>/dev/null; then
+    mv -f -- "$tmp" "$stamp" 2>/dev/null || rm -f -- "$tmp"
+  else
+    rm -f -- "$tmp"
+  fi
+}
+
 # Layer 2 + 3 signal scan: status files and turn-end markers.
 # Each file is compared against its persisted reported signature in .seen-* rather
 # than mtime-vs-a-startup-touch, so signals that land while no watcher is running
@@ -5015,14 +5041,13 @@ while :; do
   # and scan failures into data/commitment-audit/, and files anomalies as
   # ordinary firstmate work. Silent unless an anomaly was found; the ledger is
   # read-only here.
-  if [ ! -e "$STATE/.commitment-audit" ] \
-      || [ "$(age_of "$STATE/.commitment-audit")" -ge "$COMMITMENT_AUDIT_INTERVAL" ]; then
+  if commitment_audit_due; then
     commitment_audit_out=
     if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
         run_check_capture "$SCRIPT_DIR/fm-commitment-review.sh" audit \
         && [ "$FM_CHECK_STATUS" -eq 0 ]; then
       commitment_audit_out=$FM_CHECK_RESULT
-      : > "$STATE/.commitment-audit"
+      commitment_audit_stamp "$(date +%s)"
       if [ -n "$commitment_audit_out" ]; then
         audit_summary=$(printf '%s\n' "$commitment_audit_out" | head -1)
         reason="check: commitment-audit: $audit_summary"
@@ -5035,7 +5060,7 @@ while :; do
       # an hour, and surface the failure while it is queued.
       triage_log "commitment audit unavailable (status $FM_CHECK_STATUS)"
       retry_back=$(( COMMITMENT_AUDIT_INTERVAL > 3600 ? COMMITMENT_AUDIT_INTERVAL - 3600 : 0 ))
-      set_mtime_epoch "$(( $(date +%s) - retry_back ))" "$STATE/.commitment-audit" 2>/dev/null || true
+      commitment_audit_stamp "$(( $(date +%s) - retry_back ))"
       reason="check: commitment audit unavailable (status $FM_CHECK_STATUS); retrying within an hour"
       if ! fm_wake_queued_keys check | grep -Fxq -- commitment-audit-failed; then
         fm_wake_append check commitment-audit-failed "$reason" || exit 1

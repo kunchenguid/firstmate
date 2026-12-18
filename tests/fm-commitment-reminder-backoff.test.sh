@@ -252,6 +252,25 @@ printf 'schema=fm-task-inbox.v1\nat=%s\n\na genuinely new delivery names act\n' 
 set_time $((steer_at + 1200)); settle
 expect_decision act 'tier=action evidence=inbox_delivery' 'a genuinely new delivery was not action evidence'
 
+# A reminder firing advances the inbox evidence window. The scan after it must
+# not read the window shift itself as a fresh delivery and undo the back-off.
+use_home window
+add_task window
+set_time "$base"; settle
+mkdir -p "$FM_HOME/state/window.inbox"
+printf 'schema=fm-task-inbox.v1\nat=%s\n\nan early delivery names window\n' \
+  "$(iso_epoch $((base + 100)))" > "$FM_HOME/state/window.inbox/001.msg"
+printf 'schema=fm-task-inbox.v1\nat=%s\n\na long-lived delivery names window\n' \
+  "$(iso_epoch $((base + 10000)))" > "$FM_HOME/state/window.inbox/002.msg"
+set_time $((base + 300)); settle
+expect_decision window 'tier=action evidence=inbox_delivery previous=300 next=300 fired=0' 'new deliveries were not action evidence'
+set_time $((base + 600)); settle
+expect_decision window 'previous=300 next=900 fired=1' 'the action cycle did not fire at its due time'
+set_time $((base + 900)); settle
+set_time $((base + 1200)); settle
+set_time $((base + 1500)); settle
+expect_decision window 'previous=900 next=2700 fired=1' 'a shifted evidence window reset the back-off'
+
 # Strong evidence: a changed artifact sha256 or a new repo HEAD resets to 300s, and
 # an identical-content artifact mtime change does not. A native task update
 # (priority) resets the cycle to 300 seconds. Both commitments share a home.
