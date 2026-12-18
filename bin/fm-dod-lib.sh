@@ -1065,11 +1065,13 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # project's own local copy - rather than a remote holding an independent copy. A
 # local-only project's origin is exactly that: a branch pushed there is only a
 # branch in the project the work came from, so it never proves the work landed
-# anywhere that survives cleanup. Any URL spelling of the same repository counts:
-# a plain path (absolute, relative to the repository's working tree, or home-
+# anywhere that survives cleanup. Any spelling of the same repository counts: a
+# plain path (absolute, relative to the repository's working tree, or home-
 # relative with ~), a file:// URL, a path to its git directory, and a path to
-# another working tree of it (same git common dir). A distinct local path - a
-# bare mirror, a fork on the same disk - is a real remote and keeps counting.
+# another working tree of it (same git common dir), including any of those named
+# by a url.<base>.insteadOf alias git rewrites before this reads the remote's
+# effective URL. A distinct local path - a bare mirror, a fork on the same disk
+# - is a real remote and keeps counting.
 # scp-like `[user@]host:path` URLs and every scheme URL other than file:// are
 # remote. Returns 1 when the remote or its
 # URL cannot be read or resolved, so a caller only exempts a remote it can

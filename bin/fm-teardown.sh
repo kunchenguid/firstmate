@@ -49,8 +49,8 @@
 # branch of a remote that resolves to the project's own local copy (a
 # self-referencing remote only holds a branch in the project the work came from,
 # so it proves nothing landed), after
-# refresh_remote_refs has updated those refs from each remote when the local ones
-# do not show the work, OR - for a
+# refresh_remote_refs has updated those refs from each remote that is not the
+# project's own copy when the local ones do not show the work, OR - for a
 # normal ship task whose commits are not so reachable - when its PR is merged and
 # the forge (GitHub, Forgejo, or - only when config/park-on-review or
 # config/auto-land opts this home in - a GitLab merge request) reports a PR head
@@ -1716,8 +1716,8 @@ patch_id_for_commit() {
 # project's own local copy (bin/fm-dod-lib.sh's fm_dod_remote_is_self_reference).
 # A self-referencing remote proves nothing landed - the branch pushed there lives
 # in the project the work came from - while a forge, and a distinct local mirror
-# or fork, keeps counting exactly as it does today. Sets REMOTE_LANDED_EXCLUDES to
-# the `--exclude` arguments that apply to `git log --remotes`.
+# or fork, still counts. Sets REMOTE_LANDED_EXCLUDES to the `--exclude` arguments
+# that apply to `git log --remotes`.
 REMOTE_LANDED_EXCLUDES=(--exclude='no-mistakes/*')
 remote_landed_excludes() {  # <repo>
   local repo=$1 remote
