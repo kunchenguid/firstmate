@@ -480,6 +480,124 @@ test_ring_stuck_doorbell_needs_native_and_recorded_busy() {
   pass "inbox: the stuck-doorbell submit defers only to a native busy the recorded verdict does not overrule"
 }
 
+make_herdr_composer_stub() {  # <dir>
+  mkdir -p "$1/fakebin"
+  cat > "$1/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+render() {
+  local rule prompt='❯ '
+  if [ -n "$FM_FAKE_HERDR_SCREEN" ] && [ -s "$FM_FAKE_COMPOSER" ]; then
+    printf '%s\n' "$FM_FAKE_HERDR_SCREEN"
+    return
+  fi
+  rule=$(printf '─%.0s' $(seq 40))
+  printf '● transcript line\n%s\n' "$rule"
+  [ "$FM_FAKE_HERDR_AGENT" != pi ] || prompt=
+  if [ -s "$FM_FAKE_COMPOSER" ]; then
+    fold -s -w 38 "$FM_FAKE_COMPOSER" | awk -v prompt="$prompt" 'NR == 1 { print prompt $0; next } { print "  " $0 }'
+  else
+    printf '%s\n' "$prompt"
+  fi
+  if [ "$FM_FAKE_HERDR_LOWER_RULE" = 1 ]; then printf '%s\n' "$rule"; else printf '\n'; fi
+  printf '  ⏵⏵ auto mode on (shift+tab to\n  cycle)\n'
+}
+case "${1:-} ${2:-}" in
+  'status --json')
+    printf '{"client":{"version":"0.8.0","protocol":19},"server":{"running":true}}\n'; exit 0 ;;
+  'agent get')
+    [ -n "$FM_FAKE_HERDR_AGENT" ] || exit 1
+    printf '{"result":{"agent":{"agent":"%s","agent_status":"idle"}}}\n' "$FM_FAKE_HERDR_AGENT"; exit 0 ;;
+  'pane read')
+    case " $* " in
+      *' --source visible '*) printf 'READ\n' >> "$FM_SEND_LOG"; render; exit 0 ;;
+    esac ;;
+  'pane send-keys')
+    [ "${4:-}" = enter ] || exit 1
+    printf 'ENTER\n' >> "$FM_SEND_LOG"
+    if [ -n "$FM_FAKE_DROP_ENTER" ] && [ ! -e "$FM_FAKE_DROP_ENTER" ]; then
+      : > "$FM_FAKE_DROP_ENTER"
+    elif [ -s "$FM_FAKE_COMPOSER" ]; then
+      printf 'SUBMIT: %s\n' "$(cat "$FM_FAKE_COMPOSER")" >> "$FM_SEND_LOG"
+      : > "$FM_FAKE_COMPOSER"
+    fi
+    exit 0 ;;
+  'pane send-text')
+    printf 'TYPED: %s\n' "$4" >> "$FM_SEND_LOG"; exit 0 ;;
+esac
+exit 1
+SH
+  chmod +x "$1/fakebin/herdr"
+}
+
+test_herdr_ring_submits_its_own_truncated_doorbell() {
+  local dir state rec doorbell log composer rc expected_rc sample scenario rule draft_rule transcript_screen screen=
+  local prefix=': Firstmate instruction waiting: list' agent=claude lower_rule=1 drop_enter=
+  dir="$TMP_ROOT/ring-herdr-narrow"
+  state="$dir/state"
+  mkdir -p "$state"
+  make_herdr_composer_stub "$dir"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  log="$dir/send.log"; composer="$dir/composer"
+  ring_herdr() {
+    PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
+      FM_FAKE_HERDR_AGENT="$agent" FM_FAKE_HERDR_LOWER_RULE="$lower_rule" FM_FAKE_DROP_ENTER="$drop_enter" \
+      FM_FAKE_HERDR_SCREEN="$screen" \
+      inbox_lib "$state" fm_task_inbox_ring herdr default:w1:p2 "$rec" fm-t1
+  }
+
+  # shellcheck disable=SC2016
+  for sample in "$doorbell" ': Firstmate instruction waiting:' "$prefix" \
+    ': Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your'; do
+    : > "$log"; printf '%s' "$sample" > "$composer"
+    ring_herdr || fail "a narrow Herdr Claude pane should submit its own doorbell: $sample"
+    [ "$(sed '/^READ$/d' "$log")" = "ENTER"$'\n'"SUBMIT: $sample" ] && [ ! -s "$composer" ] \
+      || fail "the Herdr doorbell should get one Enter without typing: $(cat "$log")"
+  done
+
+  rule=$(printf '─%.0s' $(seq 44))
+  transcript_screen=$(printf '%s\n' '● transcript line' '──────────' "$rule" "❯"$'\302\240'"$prefix" "$rule")
+  screen=$transcript_screen
+  : > "$log"; printf '%s' "$prefix" > "$composer"
+  ring_herdr || fail "an older transcript rule should not block the clipped Claude doorbell"
+  [ "$(sed '/^READ$/d' "$log")" = "ENTER"$'\n'"SUBMIT: $prefix" ] && [ ! -s "$composer" ] \
+    || fail "the clipped doorbell below the transcript rule should get one Enter without typing: $(cat "$log")"
+
+  for scenario in unreadable missing-rule blank-draft blank-prefix-draft quoted-draft indented-rule pi-quote; do
+    agent=claude; lower_rule=1; sample=$prefix; screen=; expected_rc=1
+    case "$scenario" in
+      unreadable) agent= ;;
+      missing-rule) lower_rule=0 ;;
+      blank-draft) sample+=$'\n\ndo not send: half-written note' ;;
+      blank-prefix-draft)
+        sample+=$'\n\n"$FM_TASK_INBOX"/*.msg'
+        screen=$(printf '%s\n' "$rule" "❯"$'\302\240'"$prefix" '' "  ${sample##*$'\n'}" "$rule")
+        ;;
+      quoted-draft) sample=$'do not send this\n──────────\n❯ '"$prefix" ;;
+      indented-rule)
+        draft_rule=$(printf '─%.0s' $(seq 40))
+        sample=$'first line of draft\n\n'"${draft_rule}────"$'\n'"$prefix"
+        screen=$(printf '%s\n' "$rule" $'❯\302\240first line of draft' '' \
+          "  $draft_rule" '  ────' "  $prefix" "$rule")
+        expected_rc=2
+        ;;
+      pi-quote) agent=pi; sample="❯ $prefix" ;;
+    esac
+    : > "$log"; printf '%s' "$sample" > "$composer"
+    rc=0; ring_herdr || rc=$?
+    [ "$rc" = "$expected_rc" ] && [ -z "$(sed '/^READ$/d' "$log")" ] && [ "$(cat "$composer")" = "$sample" ] \
+      || fail "the ring must leave $scenario untouched (rc=$rc): $(cat "$log")"
+  done
+
+  agent=claude; lower_rule=1; screen=$transcript_screen; drop_enter="$dir/dropped-enter"
+  : > "$log"; printf '%s' "$prefix" > "$composer"
+  ring_herdr || fail "a lost Enter should trigger a confirmed retry"
+  [ "$(sed -n '/^ENTER$/,$p' "$log")" = $'ENTER\nREAD\nENTER\n'"SUBMIT: $prefix" ] \
+    && [ ! -s "$composer" ] || fail "the retry must read back the composer between Enters: $(cat "$log")"
+  pass "inbox: Herdr Claude recovers a wrapped or clipped doorbell and leaves other input untouched"
+}
+
 test_idempotent_write_dedups_exact_body() {
   local state r1 r2 r3 r4 count text
   state="$TMP_ROOT/idem/state"; mkdir -p "$state"
@@ -1556,6 +1674,7 @@ test_doorbell_rejects_terminal_controls
 test_ring_skips_dead_agent
 test_ring_submits_its_own_stuck_doorbell
 test_ring_stuck_doorbell_needs_native_and_recorded_busy
+test_herdr_ring_submits_its_own_truncated_doorbell
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies

@@ -420,7 +420,7 @@ test_held_lock_mode_accepts_a_lock_owner_descendant() {
     . "$1"
     fm_lock_acquire_wait "$STATE/.branch-outcomes.lock" || exit 1
     trap "fm_lock_release \"$STATE/.branch-outcomes.lock\"" EXIT
-    sh -c '"'"'$1 processed-init --held-lock'"'"' _ "$2"
+    sh -c '"'"'"$1" processed-init --held-lock'"'"' _ "$2"
   ' _ "$ROOT/bin/fm-wake-lib.sh" "$OUTCOMES" \
     || fail "processed-init rejected a descendant of the outcome lock owner"
   [ -f "$state/.branch-outcome-index-ready" ] \

@@ -43,6 +43,11 @@ PAYLOAD='{"session_id":"sess-park-1","stop_hook_active":false}'
 # The fake codex binary and its impl script.
 FAKE_DIR="$TMP_ROOT/fake-codex"
 mkdir -p "$FAKE_DIR/bin"
+cat > "$FAKE_DIR/bin/logger" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/alerts.log"
+SH
+chmod +x "$FAKE_DIR/bin/logger"
 cat > "$FAKE_DIR/impl.sh" <<'SH'
 case "${1:-}" in
   --version)
@@ -51,7 +56,15 @@ case "${1:-}" in
     ;;
   queue)
     printf '%s\n' "$*" >> "$FM_HOME/queue.log"
-    exit "${FM_FAKE_CODEX_QUEUE_RC:-0}"
+    [ "${FM_FAKE_CODEX_QUEUE_RC:-0}" = 0 ] || exit "$FM_FAKE_CODEX_QUEUE_RC"
+    transcript="$FM_HOME/transcript.jsonl"
+    case "${FM_FAKE_RECEIPT:-}" in
+      absent) transcript="$FM_HOME/late.jsonl" ;;
+      replaced) echo 123 > "$FM_HOME/state/.lock" ;;
+      wrong) transcript="$FM_HOME/other.jsonl" ;;
+    esac
+    jq -cn --arg text "$5" '{type:"response_item",payload:{type:"message",role:"user",content:[{type:"input_text",$text}]}}' >> "$transcript"
+    exit 0
     ;;
 esac
 exec bash "$@"
@@ -141,14 +154,14 @@ make_home() {  # <name> <opted-in|plain>
 under_codex() {  # <home> <driver> [VAR=VAL ...]
   local home=$1 driver=$2
   shift 2
-  env FM_HOME="$home" PARK="$PARK" PAYLOAD="$PAYLOAD" SESSION_ID="$SESSION_ID" "$@" \
+  env PATH="$FAKE_DIR/bin:$PATH" FM_HOME="$home" PARK="$PARK" PAYLOAD="$PAYLOAD" SESSION_ID="$SESSION_ID" "$@" \
     "$FAKE_CODEX" -c 'printf "%s\n" "$PPID" > "$FM_HOME/state/.lock"
 '"$driver"
 }
 
 # The driver line that registers SESSION_ID the way a native SessionStart
 # does, bound to the lock-holding codex.
-REGISTER='printf "%s\n%s\n" "$SESSION_ID" "$PPID" > "$FM_HOME/state/.codex-park-session"
+REGISTER='printf "%s\n%s\n%s\n" "$SESSION_ID" "$PPID" "$FM_HOME/transcript.jsonl" > "$FM_HOME/state/.codex-park-session"
 '
 
 arm_count() {  # <home>
@@ -389,12 +402,50 @@ settle_idle_case() {  # <name> <queued|empty> [VAR=VAL ...]
     done
     rm -f "$FM_HOME/state/fixture-task.meta"
     i=0
-    while kill -0 "$park" 2>/dev/null && [ "$i" -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
+    while kill -0 "$park" 2>/dev/null && [ "$i" -lt 650 ]; do sleep 0.1; i=$((i + 1)); done
     kill -0 "$park" 2>/dev/null && { echo "park still running"; kill "$park"; }
     wait "$park"; echo "stop=$?"
     rm -f "$FM_HOME/arm-hold"
   ' "$@" > "$home/settle.out" 2>&1
   printf '%s\n' "$home"
+}
+
+test_unconfirmed_input_keeps_wake_pending() {
+  local home out mode
+  for mode in wrong replaced; do
+    home=$(make_home "unconfirmed-$mode" opted-in)
+    echo pending > "$home/state/.wake-queue"
+    out=$(under_codex "$home" "$REGISTER"'
+      printf "%s" "$PAYLOAD" | "$PARK"; echo "stop=$?"
+      printf "%s" "$PAYLOAD" | "$PARK"
+    ' FM_FAKE_RECEIPT="$mode" 2>&1)
+    assert_contains "$out" "stop=1" "$mode must fail delivery: $out"
+    assert_contains "$out" "Codex park delivery failed" "$mode must surface a diagnostic"
+    assert_equals delivery-failed "$(outcome "$home")" "$mode receipt must not prove consumption"
+    assert_equals pending "$(cat "$home/state/.wake-queue")" "delivery must never acknowledge pending work"
+    assert_equals 1 "$(queue_count "$home")" "a later Stop must not resubmit after $mode"
+  done
+  pass "another thread's input and a receipt after owner replacement cannot confirm delivery"
+}
+
+test_final_result_without_consumer() {
+  local home out
+  home=$(settle_idle_case no-consumer queued FM_FAKE_RECEIPT=absent)
+  out=$(cat "$home/settle.out")
+  assert_contains "$out" "stop=1" "successful enqueue without consumption must fail: $out"
+  assert_contains "$out" "unconfirmed" "missing receipt must be distinguished from submission failure"
+  assert_contains "$(cat "$home/alerts.log")" "delivery failed (unconfirmed)" "an independent observer must see the failure"
+  assert_equals delivery-failed "$(outcome "$home")" "the final result must remain unconfirmed"
+  assert_equals "signal: fixture-task finished" "$(cat "$home/state/.wake-queue")" "the final result must be retained"
+  cat "$home/late.jsonl" >> "$home/transcript.jsonl"
+  out=$(under_codex "$home" "$REGISTER"'
+    printf "%s" "$PAYLOAD" | "$PARK" --guard; echo "guard=$?"
+    "$PARK" --capable; echo "capable=$?"
+  ' 2>&1)
+  assert_contains "$out" "guard=2" "the guard must surface a pending final result: $out"
+  assert_contains "$out" "capable=1" "a late receipt must not clear fallback"
+  assert_equals 1 "$(queue_count "$home")" "the final result must be submitted once"
+  pass "an unconsumed final enqueue fails closed even when its receipt arrives late"
 }
 
 test_settle_idle_delivers_a_queued_result_once() {
@@ -861,6 +912,8 @@ test_stop_rearms_after_a_delivering_park_releases_its_claim delivered 1
 test_stop_rearms_after_a_delivering_park_releases_its_claim delivering 4
 test_failed_queue_delivery_latches_fallback
 test_latched_fallback_stays_quiet_without_supervision_need
+test_unconfirmed_input_keeps_wake_pending
+test_final_result_without_consumer
 test_settle_idle_delivers_a_queued_result_once
 test_settle_idle_failed_delivery_latches_fallback
 test_settle_idle_with_an_empty_queue_records_idle
