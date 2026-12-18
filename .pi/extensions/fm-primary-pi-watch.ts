@@ -26,9 +26,7 @@
 // a streaming main consumes at the user message_start carrying the exact wake
 // text. A no-prompt custom trigger cannot consume it, even with equal content.
 // Either user boundary finishes the pending record, and a still-unconsumed
-// record rides the replacement handoff. Queue reminders share one unconsumed
-// main follow-up per exact unread batch. Consumption releases that coverage,
-// not the rows: interrupted handling can resurface the same batch.
+// record rides the replacement handoff.
 //
 // Postures (stated once here; docs/pi-supervision-branch.md "Postures"):
 // the away-posture record state/.afk-contract is read as a file at every
@@ -100,7 +98,7 @@ type WatchToolRenderContext = {
 
 type UnconsumedWake = {
   content: string;
-  batch?: string;
+  batch?: ReadonlySet<string>;
   pending: PendingActionableClose;
 };
 
@@ -701,13 +699,13 @@ export default function (pi: ExtensionAPI) {
     !calmPresentation.stockExportRendering &&
     !calmTranscriptClassIsVisible(itemClass);
 
-  const replacementCohorts = new WeakMap<PendingActionableClose, { mainBatch?: string }>();
+  const replacementCohorts = new WeakMap<PendingActionableClose, { mainBatch?: ReadonlySet<string> }>();
 
   async function sendWake(
     owner: SessionGeneration,
     message: string,
     pending?: PendingActionableClose,
-    batch?: string,
+    batch?: ReadonlySet<string>,
   ): Promise<boolean> {
     if (!generationIsLive(owner)) return false;
     const content = encodeFirstmateOperationalInput(
@@ -846,14 +844,16 @@ export default function (pi: ExtensionAPI) {
       if (reminder || message === "check: rearm-resurface") {
         const cohort = replacementCohorts.get(pending);
         if (!branchDelivery && scope.status === "empty" && (reminder || cohort?.mainBatch)) return true;
-        if (scope.unreadSeqs?.length) {
-          const batch = scope.unreadSeqs.join(",");
-          if (!branchDelivery && cohort?.mainBatch === batch) return true;
+        const { unreadSeqs } = scope;
+        if (unreadSeqs?.length) {
+          const covers = (batch?: ReadonlySet<string>) => batch && unreadSeqs.every((seq) => batch.has(seq));
+          if (!branchDelivery && covers(cohort?.mainBatch)) return true;
           if (!branchDelivery && reminder) {
             for (const wake of owner.unconsumedWakes.values()) {
-              if (wake.batch === batch) return true;
+              if (covers(wake.batch)) return true;
             }
           }
+          const batch = new Set(unreadSeqs);
           const sent = await sendWake(owner, message, pending, batch);
           if (sent && cohort) cohort.mainBatch = batch;
           return sent;

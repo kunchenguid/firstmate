@@ -4028,6 +4028,21 @@ try {
     consume(result[0]);
     assert.equal(readFileSync(queue, "utf8"), branchRows);
   }
+  const decision = branchRows;
+  const mixed = decision + "3\t22\tsignal\troutine.status\tsignal: routine.status\n";
+  for (const extra of ["", "4\t23\tcheck\tnew\tcheck: new\n"]) {
+    for (const trailing of [recovery, old[0], "signal: decision.status"]) {
+      writeFileSync(queue, mixed);
+      branchRows = decision + extra;
+      const result = await replay("signal: decision.status", "signal: routine.status", trailing);
+      assert.deepEqual(accepted.splice(0), ["signal: routine.status"]);
+      assert.equal(readFileSync(queue, "utf8"), branchRows);
+      assert.equal(result.length, extra ? 2 : 1);
+      assert.ok(result[0].includes("signal: decision.status"));
+      if (extra) assert.ok(result[1].includes(trailing));
+      result.forEach(consume);
+    }
+  }
   branchRows = undefined;
   const routine = "1\t20\tsignal\troutine.status\tsignal: routine.status\n";
   const refreshed = routine + "2\t21\tcheck\tnew\tcheck: new\n";
