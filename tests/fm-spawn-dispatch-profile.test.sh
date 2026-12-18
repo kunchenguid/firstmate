@@ -2343,9 +2343,12 @@ test_claude_worker_turns_off_supervisor_skills_only_on_firstmate_repo() {
   # clone's origin is a bare copy whose HEAD names a branch at that commit.
   git clone -q --bare --shared "$ROOT" "$CASE_DIR/firstmate-origin.git" 2>/dev/null \
     || fail "could not make a firstmate origin"
-  git --git-dir="$CASE_DIR/firstmate-origin.git" update-ref refs/heads/main "$(git -C "$ROOT" rev-parse HEAD)" \
-    && git --git-dir="$CASE_DIR/firstmate-origin.git" symbolic-ref HEAD refs/heads/main \
-    || fail "could not name the firstmate origin's default branch"
+  if git --git-dir="$CASE_DIR/firstmate-origin.git" update-ref refs/heads/main "$(git -C "$ROOT" rev-parse HEAD)"; then
+    git --git-dir="$CASE_DIR/firstmate-origin.git" symbolic-ref HEAD refs/heads/main \
+      || fail "could not name the firstmate origin's default branch"
+  else
+    fail "could not name the firstmate origin's default branch"
+  fi
   git clone -q --shared --no-checkout "$CASE_DIR/firstmate-origin.git" "$proj" 2>/dev/null || fail "could not clone the code root"
   git -C "$proj" worktree add -q --detach "$wt" HEAD || fail "could not add a firstmate worktree"
   out=$(run_spawn "$HOME_DIR" "$wt" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$proj" --scout)
