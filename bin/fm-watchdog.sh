@@ -153,6 +153,31 @@ export PATH
 
 die() { printf 'fm-watchdog: %s\n' "$1" >&2; exit "${2:-1}"; }
 
+# This watchdog's own tmux addressing, restored before each subject's.
+WD_OWN_TMUX_SET=${TMUX+1}
+WD_OWN_TMUX=${TMUX-}
+
+# wd_address_subject <backend> <tmux-socket>: restore this watchdog's own tmux
+# addressing, then, for a tmux endpoint that records its server's socket,
+# address that server (bin/fm-supervisor-target-lib.sh owns tmux_socket).
+# Returns 1 when the recorded socket cannot be addressed; the caller then drops
+# the endpoint rather than read a same-numbered pane on another server.
+wd_address_subject() {
+  if [ -n "$WD_OWN_TMUX_SET" ]; then export TMUX="$WD_OWN_TMUX"; else unset TMUX; fi
+  [ "$1" = tmux ] && [ -n "$2" ] || return 0
+  fm_address_tmux_socket "$2"
+}
+
+# wd_lock_tmux_socket <state-dir> <terminal>: the tmux_socket the session lock
+# recorded for <terminal> when the lock's endpoint is that tmux terminal.
+wd_lock_tmux_socket() {
+  local side=$1/.lock-session
+  [ -f "$side" ] && [ ! -L "$side" ] || return 0
+  [ "$(sed -n 's/^backend=//p' "$side" | head -n 1)" = tmux ] || return 0
+  [ "$(sed -n 's/^terminal=//p' "$side" | head -n 1)" = "$2" ] || return 0
+  sed -n 's/^tmux_socket=//p' "$side" | head -n 1
+}
+
 wd_now() {
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_NOW:-}" ]; then printf '%s\n' "$FM_WD_NOW"; else date +%s; fi
 }
@@ -516,7 +541,7 @@ wd_lock_at() {
 # a terminal that only becomes known is not a move. docs/watchdog.md owns the
 # record's meaning.
 wd_publish_captain() {
-  local st=$1 source=$2 backend=$3 target=$4 last=$5 last_owner=$6 move=${7:-} rec now owner prev='' moved='' lock_at rb rt tmp
+  local st=$1 source=$2 backend=$3 target=$4 last=$5 last_owner=$6 move=${7:-} rec now owner prev='' moved='' lock_at rb rt tmp socket
   rec=$st/watchdog/captain
   now=$(wd_now)
   lock_at=$(wd_lock_at "$st")
@@ -540,10 +565,13 @@ wd_publish_captain() {
   fi
   moved=${moved:-$now}
   C_BACKEND=$backend C_TARGET=$target C_MOVED=$moved C_OWNER=$owner
+  # A tmux target is recorded with its server's socket.
+  socket=''
+  [ "$backend" != tmux ] || [ -z "$target" ] || socket=$(wd_lock_tmux_socket "$st" "$target")
   mkdir -p "$st/watchdog" 2>/dev/null || return 0
   tmp=$(mktemp "$st/watchdog/.captain.XXXXXX" 2>/dev/null) || return 0
-  if printf 'owner=%s\nlock_pid=%s\nsession=%s\nalive=%s\nusage_limit_autowait=%s\nbackend=%s\ntarget=%s\nmoved_at=%s\nlock_at=%s\nchecked_at=%s\nsource=%s\n' \
-    "$owner" "$O_LOCK_PID" "$O_SESSION" "$O_OWNER" "${O_AUTOWAIT:-0}" "$backend" "$target" "$moved" "$lock_at" "$now" "$source" > "$tmp"; then
+  if printf 'owner=%s\nlock_pid=%s\nsession=%s\nalive=%s\nusage_limit_autowait=%s\nbackend=%s\ntarget=%s\ntmux_socket=%s\nmoved_at=%s\nlock_at=%s\nchecked_at=%s\nsource=%s\n' \
+    "$owner" "$O_LOCK_PID" "$O_SESSION" "$O_OWNER" "${O_AUTOWAIT:-0}" "$backend" "$target" "$socket" "$moved" "$lock_at" "$now" "$source" > "$tmp"; then
     mv "$tmp" "$rec" 2>/dev/null || rm -f "$tmp"
   else
     rm -f "$tmp"
@@ -620,7 +648,7 @@ wd_observe() {
   O_BACKEND='' O_TARGET='' O_HARNESS='' O_SESSION='' O_HB_AGE=unknown O_HB_DEFAULT=900 O_CTX='' O_CTX_SRC='' O_CTX_READING='' O_CTX_RESET=''
   O_PANE='' O_HERDR_MISMATCH='' O_DIALOG_PANE='' O_SIG='' O_PANE_STATIC=0 O_DIALOG='' O_HUMAN_STEP='' O_AUTOWAIT=0 O_LIMIT_FOOTER=0 O_COMPOSER=unknown O_TURN=unknown
   O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none O_OWNER_PROOF='' O_CODEX_THREAD_STATUS='' O_DAEMON_PID='' O_DAEMON_START='' O_LOCK_TERMINAL='' O_CPU_BUSY=unknown O_TRANSCRIPT='' O_TR_AGE=unknown O_ACT_AGE=unknown O_ACT_SRC=''
-  C_BACKEND='' C_TARGET='' C_MOVED=''
+  C_BACKEND='' C_TARGET='' C_MOVED='' O_TMUX_SOCKET=''
   O_LOOP=none O_LOOP_N=0 O_EVENTS='' O_RESTART_REQ=0 O_OWED_N=0 O_OWED_AGE=0
   O_AFK=0 O_DAEMON=unknown O_PREV_COMPOSER='' O_PREV_SIG='' O_COMPOSER_TEXT='' O_COMPOSER_ABOVE='' O_DRAFT=''
   hb=$st/heartbeat.json
@@ -719,6 +747,19 @@ EOF
         ct=$lock_target
       fi
     fi
+  fi
+  # A tmux pane id addresses a pane only on its own server, so the endpoint is
+  # read on the server its record names: the meta for a second mate's meta
+  # endpoint, the session lock for a primary's.
+  if [ "$O_BACKEND" = tmux ] && [ -n "$O_TARGET" ]; then
+    if [ -n "$meta" ] && [ -f "$meta" ] && [ "$(fm_backend_target_of_meta "$meta" 2>/dev/null)" = "$O_TARGET" ]; then
+      O_TMUX_SOCKET=$(fm_meta_get "$meta" tmux_socket 2>/dev/null) || O_TMUX_SOCKET=''
+    elif [ "$parent" = - ]; then
+      O_TMUX_SOCKET=$(wd_lock_tmux_socket "$st" "$O_TARGET")
+    fi
+  fi
+  if ! wd_address_subject "$O_BACKEND" "$O_TMUX_SOCKET"; then
+    O_BACKEND='' O_TARGET='' O_TMUX_SOCKET='' cb='' ct=''
   fi
   prev=$WD/subjects/$O_KEY
   local p_sig='' p_since='' p_cpu='' p_at='' p_comp='' p_term='' p_term_owner=''
@@ -3389,7 +3430,7 @@ wd_worker_metas() {  # <home>
 # other key. mode=print reports the read and does not act. A gone endpoint is
 # not a dialog.
 wd_visit_worker_dialogs() {
-  local mode=$1 id meta backend target harness screen dialog mismatch prompt step workers f
+  local mode=$1 id meta backend target socket harness screen dialog mismatch prompt step workers f
   local saved_pane saved_dialog_pane saved_backend saved_target saved_harness saved_dialog saved_id
   local saved_composer saved_composer_text saved_composer_above saved_draft
   saved_pane=$O_PANE
@@ -3417,8 +3458,16 @@ wd_visit_worker_dialogs() {
       [ "$mode" = print ] && printf '  worker %s endpoint=none dialog=none\n' "$id"
       continue
     fi
-    # The home pane is already on the home path. Reading it again would page twice.
-    if [ -n "$saved_target" ] && [ "$backend" = "$saved_backend" ] && [ "$target" = "$saved_target" ]; then
+    socket=$(fm_meta_get "$meta" tmux_socket 2>/dev/null) || socket=
+    # The home pane is already on the home path. Reading it again would page
+    # twice. A tmux pane id names the same pane only on the same server.
+    if [ -n "$saved_target" ] && [ "$backend" = "$saved_backend" ] && [ "$target" = "$saved_target" ] \
+      && { [ "$backend" != tmux ] || [ "$socket" = "${O_TMUX_SOCKET:-}" ]; }; then
+      continue
+    fi
+    # Each worker's pane is read on the tmux server its meta records.
+    if ! wd_address_subject "$backend" "$socket"; then
+      [ "$mode" = print ] && printf '  worker %s endpoint=%s:%s dialog=unknown\n' "$id" "$backend" "$target"
       continue
     fi
     if ! fm_backend_target_exists "$backend" "$target" 2>/dev/null; then
@@ -3546,6 +3595,7 @@ wd_visit_worker_dialogs() {
   O_DIALOG_PANE=$saved_dialog_pane
   O_BACKEND=$saved_backend
   O_TARGET=$saved_target
+  wd_address_subject "$O_BACKEND" "${O_TMUX_SOCKET:-}" || true
   O_HARNESS=$saved_harness
   O_DIALOG=$saved_dialog
   O_ID=$saved_id

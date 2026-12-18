@@ -1250,6 +1250,68 @@ test_watcher_poll_sweeps_expired_acked_orders_without_spurious_work() {
   pass "watcher poll sweeps expired leased acked orders when pending/ is empty without spurious work"
 }
 
+
+# A tmux pane id names a pane only on its own server, and every server numbers
+# its panes from %0. Two real private servers each hold a %0 here: the "default"
+# one (this test's own TMUX_TMPDIR, never the user's) and the captain's.
+# claim-handle records the captain's socket, and the doorbell reaches %0 on that
+# server; without a recorded socket it reaches the default server's %0, and a
+# socket it cannot address is never rung at all.
+test_tmux_handle_names_its_server() {
+  command -v tmux >/dev/null 2>&1 || { pass "(t) tmux handle server (skip: tmux not installed)"; return 0; }
+  local home
+  home=$(make_home tmux-socket)
+  # The body runs in a subshell whose EXIT trap stops both private servers even
+  # when an assertion fails.
+  (
+  local out id tdir sock dflt seam rang
+  # AF_UNIX paths cap near 104 bytes, so the sockets live under a short /tmp dir.
+  tdir=$(mktemp -d /tmp/fm-ordsk.XXXXXX) || fail "mktemp for the socket dir failed"
+  tdir=$(cd -P -- "$tdir" && pwd -P)
+  sock="$tdir/captain.sock"
+  dflt="$tdir/tmux-$(id -u)/default"
+  rang="$TMP_ROOT/rang"
+  trap 'tx -S "$sock" kill-server 2>/dev/null; tx -S "$dflt" kill-server 2>/dev/null; rm -rf "$tdir"' EXIT
+  tx() { env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$tdir" tmux -f /dev/null "$@"; }
+  tx -S "$sock" new-session -d -s captain 'sleep 600'
+  tx new-session -d -s other 'sleep 600'
+  [ "$(tx -S "$sock" display-message -p -t %0 '#{socket_path}')" = "$sock" ] || fail "the captain server must hold %0"
+  [ "$(tx display-message -p -t %0 '#{socket_path}')" = "$dflt" ] || fail "the default server must hold its own %0"
+  seam="$TMP_ROOT/socket-seam.sh"
+  # shellcheck disable=SC2016 # $2 expands when the seam runs.
+  printf '#!/usr/bin/env bash\ntmux display-message -p -t "$2" "#{socket_path}" >> %q\n' "$rang" > "$seam"
+  chmod +x "$seam"
+
+  out=$(unset TMUX_PANE; TMUX="$sock,4242,0" FM_SUPERVISOR_TARGET=%0 FM_SUPERVISOR_BACKEND=tmux \
+    TMUX_TMPDIR="$tdir" run_order "$home" claim-handle)
+  assert_contains "$out" "handle: tmux:%0 on $sock" "claim-handle names the pane's server"
+  assert_equals "$sock" "$(sed -n 's/^tmux_socket=//p' "$home/state/captain-handle")" "the handle records the server socket"
+
+  out=$(unset TMUX TMUX_PANE; TMUX_TMPDIR="$tdir" ORDER_ENV="FM_ORDER_NUDGE_CMD=$seam" run_order "$home" send --from leash "check the socket")
+  id=$(only_id "$home" pending)
+  assert_contains "$out" "nudge=sent" "the doorbell rings"
+  assert_equals "$sock" "$(cat "$rang")" "the doorbell reaches %0 on the recorded server, not the default server's %0"
+
+  : > "$rang"
+  write_handle "$home" tmux %0
+  (unset TMUX TMUX_PANE; TMUX_TMPDIR="$tdir" ORDER_ENV="FM_ORDER_NUDGE_CMD=$seam" run_order "$home" resend "$id" >/dev/null)
+  assert_equals "$dflt" "$(cat "$rang")" "a handle with no recorded socket keeps the default server"
+
+  : > "$rang"
+  printf 'tmux_socket=relative.sock\n' >> "$home/state/captain-handle"
+  out=$(unset TMUX TMUX_PANE; TMUX_TMPDIR="$tdir" ORDER_ENV="FM_ORDER_NUDGE_CMD=$seam" run_order "$home" resend "$id")
+  assert_contains "$out" "nudge=failed" "a socket that cannot be addressed is reported"
+  assert_equals "" "$(cat "$rang")" "and no pane on any server is rung"
+
+  out=$(unset TMUX_PANE; TMUX="$tdir/a,b.sock,4242,0" FM_SUPERVISOR_TARGET=%0 FM_SUPERVISOR_BACKEND=tmux \
+    TMUX_TMPDIR="$tdir" run_order "$home" claim-handle)
+  assert_contains "$out" "handle: none" "a tmux pane whose server cannot be recorded is no handle"
+  [ ! -e "$home/state/captain-handle" ] || fail "no handle may remain for a pane without its server: $(cat "$home/state/captain-handle")"
+
+  ) || exit 1
+  pass "(t) a tmux handle records its server and the doorbell rings only there"
+}
+
 test_send_retry_and_resend_never_run_twice
 test_two_stage_ack_separates_receipt_from_completion
 test_handle_is_resolved_at_send_time
@@ -1276,3 +1338,4 @@ test_duplicate_order_state_directories_fail_closed
 test_bug_c_acked_order_lease_expiry_and_sweep_recovery
 test_acked_order_lease_backward_compat_and_edge_cases
 test_watcher_poll_sweeps_expired_acked_orders_without_spurious_work
+test_tmux_handle_names_its_server

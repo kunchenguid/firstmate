@@ -91,7 +91,9 @@
 # captain handle. The handle is read from state/captain-handle at send time,
 # never cached by a sender: each captain session records its own terminal there
 # at session start (`claim-handle`, run by bin/fm-session-start.sh on a locked
-# start and by bin/fm-sessionstart-run.sh on a lock owner's resume), so the newest captain always wins. The doorbell rings only when the
+# start and by bin/fm-sessionstart-run.sh on a lock owner's resume), so the newest captain always wins.
+# A tmux handle also records tmux_socket=, and the doorbell rings only on that
+# server; a socket that cannot be addressed reports nudge=failed. The doorbell rings only when the
 # terminal is alive and its composer is proven empty; any other composer state
 # defers it, so a draft is never overwritten. The order file and the wake carry
 # the order either way. Nudge outcomes print as
@@ -452,7 +454,7 @@ wake_delivered() {  # <id>
 # opens a new context: bin/fm-session-start.sh on every locked start, including
 # a clear or compact, and bin/fm-sessionstart-run.sh on a resume.
 cmd_claim_handle() {
-  local backend target rc=0 tmp
+  local backend target socket='' rc=0 tmp
   rm -f "$HANDOFF_RECORD"
   # shellcheck source=bin/fm-supervisor-target-lib.sh
   . "$SELF_DIR/fm-supervisor-target-lib.sh"
@@ -468,11 +470,19 @@ cmd_claim_handle() {
   fi
   backend=$(discover_supervisor_backend 2>/dev/null) || backend=
   [ -n "$backend" ] || { rm -f "$HANDLE_FILE"; printf 'handle: none\n'; return 0; }
+  # A tmux pane id is an address only on its own server (fm-supervisor-target-lib.sh):
+  # inside tmux, a pane whose server socket cannot be recorded is no handle.
+  if [ "$backend" = tmux ] && [ -n "${TMUX:-}" ] && ! socket=$(discover_supervisor_tmux_socket 2>/dev/null); then
+    rm -f "$HANDLE_FILE"
+    printf 'handle: none (the tmux server socket in TMUX cannot be recorded)\n'
+    return 0
+  fi
   mkdir -p "$STATE"
   tmp=$(mktemp "$STATE/.captain-handle.XXXXXX")
   printf 'backend=%s\ntarget=%s\nat=%s\n' "$backend" "$target" "$(now_epoch)" >"$tmp"
+  [ "$backend" != tmux ] || [ -z "$socket" ] || printf 'tmux_socket=%s\n' "$socket" >>"$tmp"
   mv "$tmp" "$HANDLE_FILE"
-  printf 'handle: %s:%s\n' "$backend" "$target"
+  printf 'handle: %s:%s%s\n' "$backend" "$target" "${socket:+ on $socket}"
 }
 
 # Print "<backend> <target>" for the current captain handle, or return 1.
@@ -483,6 +493,19 @@ current_handle() {
   target=$(sed -n 's/^target=//p' "$HANDLE_FILE" | head -n 1)
   [ -n "$backend" ] && [ -n "$target" ] || return 1
   printf '%s %s\n' "$backend" "$target"
+}
+
+# Address the tmux server the current handle records, if it records one.
+# Returns 1 when the handle names a socket that cannot be addressed, so a
+# caller never rings a same-numbered pane on another server.
+handle_address_socket() {
+  local socket
+  [ "$(sed -n 's/^backend=//p' "$HANDLE_FILE" 2>/dev/null | head -n 1)" = tmux ] || return 0
+  socket=$(sed -n 's/^tmux_socket=//p' "$HANDLE_FILE" 2>/dev/null | head -n 1)
+  [ -n "$socket" ] || return 0
+  # shellcheck source=bin/fm-supervisor-target-lib.sh
+  . "$SELF_DIR/fm-supervisor-target-lib.sh"
+  fm_address_tmux_socket "$socket"
 }
 
 # ---------------------------------------------------------------- nudge
@@ -516,6 +539,11 @@ nudge() {  # <id>
   backend=${h%% *}
   target=${h#* }
   line=$(doorbell_line "$1")
+  # nudge runs in a command substitution, so the address stays in this subshell.
+  if ! handle_address_socket; then
+    printf 'failed'
+    return 0
+  fi
   if [ -n "${FM_ORDER_NUDGE_CMD:-}" ]; then
     $FM_ORDER_NUDGE_CMD "$backend" "$target" "$line" >/dev/null 2>&1 || rc=$?
   else

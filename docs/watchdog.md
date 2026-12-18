@@ -420,6 +420,7 @@ It is the durable answer to which process and which terminal are that home's liv
 | `alive` | `live`, `dead`, `unconfirmed`, or `none` |
 | `usage_limit_autowait` | `1` when this pass read the primary pane's usage-limit auto-wait footer (`Continuing automatically at <reset>`), else `0` |
 | `backend`, `target` | The captain's terminal. Empty while neither a proving heartbeat nor the lock sidecar names a concrete endpoint. `unknown` is not an address |
+| `tmux_socket` | For a `tmux` terminal, the socket path of the server that owns `target`, from the lock sidecar; empty for other backends or when the session did not record one, which means the default server |
 | `moved_at` | Epoch of the last move to a new owner or a new terminal |
 | `lock_at` | Newest mtime of `state/.lock` and `state/.lock-session` when this record was written |
 | `checked_at` | Epoch of this write |

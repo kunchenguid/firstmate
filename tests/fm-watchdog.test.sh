@@ -39,6 +39,92 @@ done
 PATH="$FAKEBIN:$PATH"
 export PATH
 
+# A tmux pane id addresses a pane only on its own server, and every server
+# numbers its panes from %0. Here two private servers each hold a %0: the
+# captain's, and the test's own default (TMUX_TMPDIR, never the user's). The
+# watchdog reads the primary's pane on the server its session lock records,
+# keeps its own default server when none is recorded, drops an endpoint whose
+# recorded socket it cannot address, and pickup records the socket.
+test_tmux_endpoint_is_read_on_its_recorded_server() {
+  # The body runs in a subshell whose EXIT trap stops both private servers and
+  # restores the fake tmux even when an assertion fails.
+  (
+  local sd sh sock dflt pid start out f pane
+  # AF_UNIX paths cap near 104 bytes, so the sockets live under a short /tmp dir.
+  sd=$(mktemp -d /tmp/fm-wdsk.XXXXXX) || fail "mktemp for the socket dir failed"
+  sd=$(cd -P -- "$sd" && pwd -P)
+  sock="$sd/captain.sock"
+  dflt="$sd/tmux-$(id -u)/default"
+  sh="$sd/home"
+  mkdir -p "$sh/state" "$sh/config" "$sh/data"
+  printf 'mode=report\n' > "$sh/config/watchdog"
+  trap 'tx -S "$sock" kill-server 2>/dev/null; tx -S "$dflt" kill-server 2>/dev/null; restore_fake_tmux; rm -rf "$sd"' EXIT
+  printf '#!/usr/bin/env bash\nexec %q -f /dev/null "$@"\n' "$REAL_TMUX" > "$FAKEBIN/tmux"
+  chmod +x "$FAKEBIN/tmux"
+  tx() { env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$sd" tmux "$@"; }
+  tx -S "$sock" new-session -d -x 120 -y 30 "printf 'To continue, enter the verification code sent to your phone:\n'; sleep 300"
+  tx new-session -d -x 120 -y 30 "printf 'plain shell output\n'; sleep 300"
+  [ "$(tx display-message -p -t %0 '#{socket_path}')" = "$dflt" ] || fail "the default server must hold its own %0"
+  pid=$(tx -S "$sock" display-message -p -t %0 '#{pane_pid}')
+  printf '%s\n' "$pid" > "$sh/state/.lock"
+  start=$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$pid")
+  printf 'sess\nanchor_pid=%s\nanchor_start=%s\nbackend=tmux\nterminal=%%0\nworktree=%s\n' "$pid" "$start" "$sh" > "$sd/side"
+  wd_scan_socket() { (unset TMUX TMUX_PANE; TMUX_TMPDIR="$sd" FM_HOME="$sh" bash "$WD" scan 2>&1); }
+  sleep 1
+  { cat "$sd/side"; printf 'tmux_socket=%s\n' "$sock"; } > "$sh/state/.lock-session"
+  # A worker whose pane is %0 on the default server is another pane than the
+  # captain's %0, so its dialog visit still runs.
+  printf 'kind=ship\nbackend=tmux\nwindow=%%0\ntmux_socket=%s\n' "$dflt" > "$sh/state/wk1.meta"
+  out=$(wd_scan_socket)
+  assert_contains "$out" "endpoint=tmux:%0" "the lock's tmux endpoint is observed: $out"
+  assert_contains "$out" "human_step=verification-code" "the pane is read on the recorded server: $out"
+  assert_contains "$out" "worker wk1 endpoint=tmux:%0 dialog=none human_step=none" "a same-numbered pane on another server is visited: $out"
+  rm -f "$sh/state/wk1.meta"
+  cp "$sd/side" "$sh/state/.lock-session"
+  out=$(wd_scan_socket)
+  assert_contains "$out" "human_step=none" "with no recorded socket the default server's %0 is read: $out"
+  { cat "$sd/side"; printf 'tmux_socket=relative.sock\n'; } > "$sh/state/.lock-session"
+  out=$(wd_scan_socket)
+  assert_contains "$out" "endpoint=none:none" "a socket that cannot be addressed drops the endpoint: $out"
+  { cat "$sd/side"; printf 'tmux_socket=%s\n' "$sock"; } > "$sh/state/.lock-session"
+  (unset FM_SUPERVISOR_TARGET FM_SUPERVISOR_BACKEND; TMUX="$sock,1,0" TMUX_PANE=%0 TMUX_TMPDIR="$sd" FM_HOME="$sh" bash "$WD" pickup abc123 >/dev/null 2>&1) \
+    || fail "pickup failed"
+  assert_equals "tmux %0 $sock" \
+    "$(for k in backend target tmux_socket; do sed -n "s/^$k=//p" "$sh/state/watchdog/captain"; done | tr '\n' ' ' | sed 's/ $//')" \
+    "pickup records the captain's server socket"
+  # The watchdog acts on the recorded server too. Both servers get a %1 that
+  # shows the same dismissable survey and logs the key it receives; the lock
+  # names the captain server's %1, so only that pane may get the key.
+  for f in captain default; do
+    cat > "$sd/$f-agent.sh" <<SH
+#!/usr/bin/env bash
+printf 'work output\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n'
+stty -echo raw
+dd bs=1 count=1 of="$sd/$f-key" 2>/dev/null
+stty sane -echo
+clear
+printf '> \n'
+exec sleep 300
+SH
+    chmod +x "$sd/$f-agent.sh"
+  done
+  pane=$(tx -S "$sock" new-window -d -P -F '#{pane_id}' "$sd/captain-agent.sh")
+  assert_equals %1 "$pane" "the captain server's survey pane is %1"
+  assert_equals %1 "$(tx new-window -d -P -F '#{pane_id}' "$sd/default-agent.sh")" "the default server's survey pane is also %1"
+  sleep 0.5
+  pid=$(tx -S "$sock" display-message -p -t %1 '#{pane_pid}')
+  start=$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$pid")
+  printf '%s\n' "$pid" > "$sh/state/.lock"
+  printf 'sess\nanchor_pid=%s\nanchor_start=%s\nbackend=tmux\nterminal=%%1\nworktree=%s\ntmux_socket=%s\n' \
+    "$pid" "$start" "$sh" "$sock" > "$sh/state/.lock-session"
+  printf 'mode=act\nkey-settle-secs=1\nmodels=\nquota-guard=off\nmemory-guard=off\n' > "$sh/config/watchdog"
+  (unset TMUX TMUX_PANE; TMUX_TMPDIR="$sd" FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER=empty FM_HOME="$sh" bash "$WD" once >/dev/null 2>&1)
+  [ -s "$sd/captain-key" ] || fail "the dialog key must reach the captain server's %1: $(cat "$sh/state/watchdog/ledger.tsv" 2>/dev/null)"
+  [ ! -s "$sd/default-key" ] || fail "the default server's %1 must get no key, got: $(cat "$sd/default-key")"
+  ) || exit 1
+  pass "a tmux endpoint is read and acted on on the server its record names"
+}
+
 restore_fake_tmux() {
   cat > "$FAKEBIN/tmux" <<REST
 #!/usr/bin/env bash
@@ -9814,4 +9900,5 @@ fm_test_run \
   test_daemon_codex_active_turn_refuses_restart_and_close \
   test_daemon_codex_foreign_worktree_and_unconfirmed_owner_refuse \
   test_daemon_codex_heartbeat_frozen_recovers_via_endpoint_close \
-  test_daemon_codex_failed_endpoint_close_fails_closed
+  test_daemon_codex_failed_endpoint_close_fails_closed \
+  test_tmux_endpoint_is_read_on_its_recorded_server

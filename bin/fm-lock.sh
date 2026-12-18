@@ -33,6 +33,8 @@
 # with status 0: an Orca handle, a tmux pane, a Herdr session:pane, or
 # another confident supervisor backend. An illegal token fails publication.
 # The legacy tmux fallback is not a terminal and is never recorded.
+# A tmux terminal also records tmux_socket=, its server's socket from $TMUX
+# (bin/fm-supervisor-target-lib.sh), and a copied endpoint keeps it.
 # When that discovery does not return 0, a new publication records
 # backend=unknown and terminal=unknown. unknown is not an address.
 # Explicit launch metadata that is not a concrete endpoint writes no
@@ -234,10 +236,17 @@ publish_lock_endpoint() {
       case "$endpoint_target" in ''|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
       endpoint_backend=$(discover_supervisor_backend 2>/dev/null) || rc=$?
     fi
+    # A tmux pane id is an address only on its own server: inside tmux a pane
+    # whose server socket cannot be recorded is not a confident endpoint.
+    value=''
+    if [ "$rc" -eq 0 ] && [ "$endpoint_backend" = tmux ] && [ -n "${TMUX:-}" ]; then
+      value=$(discover_supervisor_tmux_socket 2>/dev/null) || rc=1
+    fi
     if [ "$rc" -eq 0 ]; then
       case "$endpoint_backend" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
       printf 'backend=%s\nterminal=%s\nworktree=%s\n' \
         "$endpoint_backend" "$endpoint_target" "${FM_HOME%/}"
+      [ -z "$value" ] || printf 'tmux_socket=%s\n' "$value"
       return 0
     fi
   fi
@@ -261,7 +270,7 @@ publish_lock_endpoint() {
     fi
   fi
   if [ -n "$source" ] && [ -f "$source" ] && [ ! -L "$source" ]; then
-    for field in backend terminal worktree spawn_gen; do
+    for field in backend terminal worktree spawn_gen tmux_socket; do
       value=$(sed -n "s/^$field=//p" "$source")
       case "$value" in *$'\n'*|*$'\r'*) return 1 ;; esac
       [ -z "$value" ] || printf '%s=%s\n' "$field" "$value"

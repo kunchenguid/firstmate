@@ -181,6 +181,36 @@ test_herdr_session_records_its_pane() {
   pass "a Herdr session records its pane when it takes the lock"
 }
 
+# A tmux pane id addresses a pane only on its own server, so a tmux session
+# records its server's socket beside the pane, and discovery reports both.
+test_tmux_session_records_its_server_socket() {
+  local home locate sock="$TMP_ROOT/fleet.sock"
+  home=$(new_home tmux-socket)
+  start_holder "$home" tmux-socket-session TMUX="$sock,4242,0" TMUX_PANE=%0
+  wait_ready "$home/ready" tmux-socket
+  assert_equals 0 "$(cat "$home/lock.rc")" "tmux lock refused: $(cat "$home/lock.out")"
+  assert_equals %0 "$(sidecar_terminal "$home")" "the pane is the recorded terminal"
+  assert_equals "$sock" "$(sed -n 's/^tmux_socket=//p' "$home/state/.lock-session")" "the pane's server socket is recorded with it"
+  locate=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-captain-locate.sh") \
+    || fail "tmux endpoint should be discoverable: $(cat "$home/state/.lock-session")"
+  assert_contains "$locate" "handle=%0" "locate names the pane"
+  assert_contains "$locate" "socket=$sock" "locate names the pane's server"
+  home=$(new_home tmux-no-socket)
+  start_holder "$home" tmux-no-socket-session TMUX_PANE=%3
+  wait_ready "$home/ready" tmux-no-socket
+  assert_equals "" "$(sed -n 's/^tmux_socket=//p' "$home/state/.lock-session")" "no TMUX records no socket"
+  locate=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-captain-locate.sh") || fail "tmux pane without a socket should still be discoverable"
+  assert_contains "$locate" "handle=%3" "locate names the pane"
+  assert_contains "$locate" "socket=none" "and says no server was recorded"
+  # A socket path with a comma cannot be split from $TMUX unambiguously.
+  home=$(new_home tmux-comma-socket)
+  start_holder "$home" tmux-comma-session TMUX="$TMP_ROOT/a,b.sock,4242,0" TMUX_PANE=%0
+  wait_ready "$home/ready" tmux-comma-socket
+  assert_equals "" "$(sed -n 's/^tmux_socket=//p' "$home/state/.lock-session")" "an ambiguous TMUX records no socket"
+  assert_not_contains "$(sidecar_terminal "$home")" "%0" "and its pane id is not published without its server"
+  pass "a tmux session records its server socket and discovery reports it"
+}
+
 test_undiscoverable_session_records_unknown() {
   local home locate
   home=$(new_home unknown)
@@ -737,6 +767,7 @@ SH
 
 fm_test_run \
   test_herdr_session_records_its_pane \
+  test_tmux_session_records_its_server_socket \
   test_undiscoverable_session_records_unknown \
   test_new_session_does_not_keep_the_predecessor_terminal \
   test_same_session_keeps_its_concrete_endpoint \

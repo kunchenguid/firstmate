@@ -111,6 +111,7 @@ fm_backend_herdr_composer_clear() {  # <target> <text>: Ctrl+U until empty, like
   return 0
 }
 fm_backend_send_text_submit() {
+  printf '%s\n' "${TMUX:-}" > "$FAKE_DIR/send-tmux"
   [ "$(fake_get send-fails 0)" = 1 ] && { printf 'text\t%s\t%s\n' "$2" "$3" >> "$FAKE_DIR/keys"; printf 'send-failed'; return 0; }
   fake_posture_once posture-during-send
   fm_backend_herdr_send_literal "$2" "$3" || { printf 'send-failed'; return 0; }
@@ -776,6 +777,21 @@ test_unproven_verdicts_send_no_extra_enter() {
   pass "resume doorbell: an unknown or unconfirmed first verdict sends zero resubmit Enters and finishes unverified"
 }
 
+test_tmux_handle_is_rung_on_its_recorded_server() {
+  local dir
+  dir=$(make_home tmux-socket)
+  printf 'backend=tmux\ntarget=%%0\ntmux_socket=/tmp/fm-fixture.sock\nat=1\n' > "$dir/state/captain-handle"
+  run_doorbell "$dir" --source compact
+  [ "$(typed_count "$dir")" = 1 ] || fail "the recorded tmux handle must receive the line once: $(cat "$dir/fake/keys" 2>/dev/null)"
+  [ "$(cat "$dir/fake/send-tmux")" = "/tmp/fm-fixture.sock,0,0" ] \
+    || fail "the send must address the recorded server, got TMUX=$(cat "$dir/fake/send-tmux")"
+  dir=$(make_home tmux-socket-relative)
+  printf 'backend=tmux\ntarget=%%0\ntmux_socket=relative.sock\nat=1\n' > "$dir/state/captain-handle"
+  run_doorbell "$dir" --source compact
+  [ "$(typed_count "$dir")" = 0 ] || fail "an unusable recorded socket must type nothing: $(cat "$dir/fake/keys")"
+  pass "resume doorbell: a tmux handle is rung only on the server it records"
+}
+
 test_idle_session_gets_one_line_and_submits
 test_unsafe_targets_stand_down_and_type_nothing
 test_idle_needs_native_idle_and_a_quiet_transcript
@@ -793,3 +809,4 @@ test_protocol_mismatch_retry_rechecks_posture
 test_second_doorbell_types_nothing_while_one_runs
 test_an_operator_draft_survives_an_unproven_payload_check
 test_unproven_verdicts_send_no_extra_enter
+test_tmux_handle_is_rung_on_its_recorded_server

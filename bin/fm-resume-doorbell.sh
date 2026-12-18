@@ -227,16 +227,30 @@ context_epoch_same() {
   [ "$(cksum < "$STATE/.context-epoch" 2>/dev/null || true)" = "$EPOCH_SUM" ]
 }
 
+# The doorbell's own tmux server, restored before each handle read so a
+# socket addressed for one read never outlives a later handle that has none.
+DOORBELL_OWN_TMUX_SET=${TMUX+1}
+DOORBELL_OWN_TMUX=${TMUX-}
+
 read_handle() {
+  local socket
+  if [ -n "$DOORBELL_OWN_TMUX_SET" ]; then export TMUX="$DOORBELL_OWN_TMUX"; else unset TMUX; fi
   BACKEND=$(sed -n 's/^backend=//p' "$STATE/captain-handle" 2>/dev/null | head -n 1)
   TARGET=$(sed -n 's/^target=//p' "$STATE/captain-handle" 2>/dev/null | head -n 1)
-  [ -n "$BACKEND" ] && [ -n "$TARGET" ]
+  [ -n "$BACKEND" ] && [ -n "$TARGET" ] || return 1
+  # A tmux handle is read and rung only on the server it records
+  # (bin/fm-supervisor-target-lib.sh owns the tmux_socket field).
+  socket=$(sed -n 's/^tmux_socket=//p' "$STATE/captain-handle" 2>/dev/null | head -n 1)
+  [ "$BACKEND" = tmux ] && [ -n "$socket" ] || return 0
+  fm_address_tmux_socket "$socket"
 }
 
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh" >/dev/null 2>&1 || finish failed "bin/fm-backend.sh could not be loaded"
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh" >/dev/null 2>&1 || finish failed "bin/fm-task-inbox-lib.sh could not be loaded"
+# shellcheck source=bin/fm-supervisor-target-lib.sh
+. "$SCRIPT_DIR/fm-supervisor-target-lib.sh" >/dev/null 2>&1 || finish failed "bin/fm-supervisor-target-lib.sh could not be loaded"
 if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_RESUME_DOORBELL_TEST_LIB:-}" ]; then
   # shellcheck source=/dev/null
   . "$FM_RESUME_DOORBELL_TEST_LIB" || finish failed "the test seam library could not be loaded"
