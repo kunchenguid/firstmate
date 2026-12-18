@@ -429,6 +429,11 @@ HEARTBEAT_MAX=${FM_HEARTBEAT_MAX:-7200}  # heartbeat backoff cap
 CHECK_INTERVAL=${FM_CHECK_INTERVAL:-300}  # seconds between *.check.sh sweeps
 CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
 COMMITMENT_AUDIT_INTERVAL=${FM_COMMITMENT_AUDIT_INTERVAL:-604800}  # weekly commitment audit
+case "$COMMITMENT_AUDIT_INTERVAL" in
+  ''|*[!0-9]*) COMMITMENT_AUDIT_INTERVAL=604800 ;;
+  *) COMMITMENT_AUDIT_INTERVAL=$((10#$COMMITMENT_AUDIT_INTERVAL)) ;;
+esac
+[ "$COMMITMENT_AUDIT_INTERVAL" -gt 0 ] || COMMITMENT_AUDIT_INTERVAL=604800
 HOME_SUMMARY_INTERVAL=${FM_HOME_SUMMARY_INTERVAL:-300}
 case "$HOME_SUMMARY_INTERVAL" in
   ''|*[!0-9]*|0) HOME_SUMMARY_INTERVAL=300 ;;
@@ -5010,7 +5015,8 @@ while :; do
   # and scan failures into data/commitment-audit/, and files anomalies as
   # ordinary firstmate work. Silent unless an anomaly was found; the ledger is
   # read-only here.
-  if [ "$(age_of "$STATE/.commitment-audit")" -ge "$COMMITMENT_AUDIT_INTERVAL" ]; then
+  if [ ! -e "$STATE/.commitment-audit" ] \
+      || [ "$(age_of "$STATE/.commitment-audit")" -ge "$COMMITMENT_AUDIT_INTERVAL" ]; then
     commitment_audit_out=
     if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
         run_check_capture "$SCRIPT_DIR/fm-commitment-review.sh" audit \
