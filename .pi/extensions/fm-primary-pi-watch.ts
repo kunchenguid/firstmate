@@ -53,6 +53,7 @@ import {
   branchOfferForWake,
   createBranchDispatchOffer,
   FM_BRANCH_DISPATCH_EVENT,
+  scopeForUnreadWake,
 } from "./lib/fm-branch-dispatch.ts";
 import {
   type CalmPresentationState,
@@ -538,6 +539,10 @@ function clearReplacementHandoff(pending: PendingActionableClose): void {
   }
 }
 
+function isQueueReminder(message: string): boolean {
+  return /^(?:signal|stale): [^\r\n]+$/.test(message);
+}
+
 function classifyClose(
   stdout: string,
   stderr: string,
@@ -834,7 +839,7 @@ export default function (pi: ExtensionAPI) {
       // Signal and stale closes point into the durable queue. A recovery
       // announcement may carry its own obligation even with no rows, and
       // arbitrary checks, heartbeats and appended diagnostics stand alone.
-      const reminder = /^(?:signal|stale): [^\r\n]+$/.test(message);
+      const reminder = isQueueReminder(message);
       if (reminder && scope.status === "empty") return true;
       if ((reminder || message === "check: rearm-resurface") && scope.unreadSeqs?.length) {
         const batch = scope.unreadSeqs.join(",");
@@ -1355,6 +1360,17 @@ export default function (pi: ExtensionAPI) {
     let loadFailure = "";
     try {
       pending = loadReplacementHandoff();
+      const reminders = pending.filter((item) =>
+        (isQueueReminder(item.message) || item.message === "check: rearm-resurface") &&
+        !owner.pendingActionables.some((active) => active.token === item.token) &&
+        !replacementCoordinator.deliveries.has(item.token),
+      );
+      if (reminders.length > 1 && scopeForUnreadWake(state, false, afkPostureRecordPresent(state)).unreadSeqs?.length) {
+        const redundant = new Set(reminders.slice(1));
+        const reconciled = pending.filter((item) => !redundant.has(item));
+        writeReplacementHandoff(reconciled);
+        pending = reconciled;
+      }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       loadFailure = `watcher: FAILED - Pi extension could not load a replacement-session actionable wake\n${detail}`;

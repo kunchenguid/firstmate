@@ -3915,13 +3915,20 @@ const queue = state + "/.wake-queue";
 const handoff = state + "/extensions/pi-primary-watch/session-replacement-actionable.json";
 const handlers = new Map();
 const prompts = [];
+let idle;
 let arm;
 const mod = await import(pathToFileURL(process.env.FM_ROOT_OVERRIDE + "/.pi/extensions/fm-primary-pi-watch.ts").href);
 mod.default({
   on(event, handler) { handlers.set(event, handler); },
   registerCommand() {},
   registerTool(tool) { if (tool.name === "fm_watch_arm_pi") arm = tool; },
-  sendUserMessage(message) { prompts.push(message); },
+  sendUserMessage(message) {
+    prompts.push(message);
+    if (idle && !message.includes("check: fence-")) {
+      handlers.get("before_agent_start")({ prompt: message });
+      if (idle === "ack") writeFileSync(queue, "");
+    }
+  },
   events: { on() {}, emit() {} },
 });
 writeFileSync(state + "/.lock", process.pid + "\n");
@@ -3956,6 +3963,18 @@ try {
   writeFileSync(queue, "");
   assert.deepEqual(await replay(...old, "signal: old.status"), []);
   assert.ok(!existsSync(handoff));
+  writeFileSync(queue, row);
+  idle = "consume";
+  assert.equal((await replay(...old, "signal: old.status", recovery)).length, 1);
+  assert.equal(readFileSync(queue, "utf8"), row);
+  assert.ok(!existsSync(handoff));
+  assert.equal((await replay(recovery)).length, 1);
+  idle = "ack";
+  assert.equal((await replay(...old, recovery)).length, 1);
+  assert.equal(readFileSync(queue, "utf8"), "");
+  assert.ok(!existsSync(handoff));
+  assert.equal((await replay(recovery)).length, 1);
+  idle = undefined;
   writeFileSync(queue, row);
   const batch = await replay(...old, recovery);
   assert.equal(batch.length, 1);
