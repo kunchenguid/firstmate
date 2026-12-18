@@ -16,6 +16,57 @@ set -u
 # shellcheck source=tests/supervision-host-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
 
+grant_process_exited() { ! kill -0 "$1" 2>/dev/null; }
+
+test_grant_cleanup_is_bounded_under_contention() {
+  local home action pid rc
+  home=$(make_home grant-cleanup attended)
+  FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" activate "$$" generation \
+    || fail "issue 9200: could not activate grant"
+  printf '1\n' > "$home/state/.branch-eligible-rows"
+  cp "$home/state/.branch-eligible-owner" "$home/owner.before"
+  mkdir "$home/state/.wake-queue.lock"
+  printf '%s\n' "$$" > "$home/state/.wake-queue.lock/pid"
+  for action in release deactivate; do
+    if [ "$action" = release ]; then
+      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" release generation &
+    else
+      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" deactivate "$$" generation &
+    fi
+    pid=$!
+    if ! wait_until 150 grant_process_exited "$pid"; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      fail "issue 9200: $action did not stop under contention"
+    fi
+    rc=0
+    wait "$pid" || rc=$?
+    [ "$rc" -ne 0 ] || fail "issue 9200: $action succeeded without the lock"
+    cmp -s "$home/owner.before" "$home/state/.branch-eligible-owner" \
+      || fail "issue 9200: $action changed the owner"
+    [ "$(cat "$home/state/.branch-eligible-rows")" = 1 ] \
+      || fail "issue 9200: $action changed grant rows"
+    [ "$(cat "$home/state/.wake-queue.lock/pid")" = "$$" ] \
+      || fail "issue 9200: $action changed the lock holder"
+  done
+  pass "grant cleanup stops under contention without changing another owner's state"
+}
+
+test_handback_diagnostic_headers() {
+  local home header
+  home=$(make_home handback-headers attended)
+  dump_host_handback_diagnostics "$home" hook_exited 2> "$home/diagnostics"
+  for header in '--- host.out ---' '--- .supervision-host.log ---' \
+    '--- .supervision-host-health ---' '--- hook.out ---' '--- hook.err ---' \
+    '--- process tree ---'; do
+    grep -Fx -- "$header" "$home/diagnostics" >/dev/null \
+      || fail "issue 9200: missing diagnostic header $header"
+  done
+  ! grep -F 'printf:' "$home/diagnostics" >/dev/null \
+    || fail "issue 9200: diagnostic header reported a printf error"
+  pass "handback diagnostics print every section header"
+}
+
 test_park_exit_probe_uses_half_second_child_sleeps() {
   local home host_pid
   home=$(make_home park-cadence attended)
@@ -917,6 +968,8 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
 }
 
 fm_test_run \
+  test_grant_cleanup_is_bounded_under_contention \
+  test_handback_diagnostic_headers \
   test_park_exit_probe_uses_half_second_child_sleeps \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
