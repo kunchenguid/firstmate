@@ -4251,7 +4251,7 @@ case "$command" in
 esac
 SH
   chmod +x "$dir/fakebin/tmux"
-  session=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_TEST_TMUX_WORLD="$dir" TMUX= bash -c '
+  session=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_TEST_TMUX_WORLD="$dir" TMUX='' bash -c '
     . "$1/bin/fm-backend.sh"
     fm_backend_source tmux || exit 1
     session=$(fm_backend_tmux_container_ensure) || exit 1
