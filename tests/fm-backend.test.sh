@@ -996,7 +996,7 @@ test_backend_capability_table_matches_prior_name_lists() {
         visible-capture) yes_list="tmux herdr zellij rex tern hc" ;;
         push) yes_list="herdr rex t3code" ;;
         state-verified) yes_list="tmux herdr rex t3code" ;;
-        exit) yes_list="tmux herdr zellij orca cmux paseo rex tern hc" ;;
+        exit) yes_list="tmux herdr zellij orca cmux paseo rex tern hc paradev" ;;
         relaunch) yes_list="tmux herdr rex" ;;
         secondmate) yes_list="tmux herdr zellij rex t3code" ;;
         remote-secondmate) yes_list="herdr rex" ;;
@@ -1011,7 +1011,7 @@ test_backend_capability_table_matches_prior_name_lists() {
       if [ "$want" = yes ]; then expect_code 0 "$rc" "fm_backend_capable $backend $cap"; else expect_code 1 "$rc" "fm_backend_capable $backend $cap"; fi
     done
     case "$backend" in
-      tmux|herdr|zellij|cmux|paseo|rex|tern|hc) keys='Escape Enter C-c C-u' ;;
+      tmux|herdr|zellij|cmux|paseo|rex|tern|hc|paradev) keys='Escape Enter C-c C-u' ;;
       orca) keys='Enter C-c' ;;
       t3code) keys='Escape Enter C-c' ;;
       *) fail "no prior key list for known backend $backend" ;;
@@ -1027,6 +1027,7 @@ test_backend_capability_table_matches_prior_name_lists() {
       hc) tools='hc jq treehouse' ;;
       orca) tools='orca' ;;
       t3code) tools='node treehouse' ;;
+      paradev) tools='superset jq' ;;
       *) fail "no prior required-tools set for known backend $backend" ;;
     esac
     got=$(fm_backend_capability "$backend" keys) || fail "fm_backend_capability refused $backend keys"
