@@ -1232,10 +1232,11 @@ SH
 
 # A Codex secondmate is a primary in its own home, so its hooks must run in a
 # process of its own: under the shared app-server daemon it can never take its
-# home lock. The flag rides only when the codex on PATH advertises it. The
-# supported launch is then run for real against a bash-backed native `codex`
-# that runs fm-lock.sh as that session would, proving the secondmate's own
-# process takes its own home's lock.
+# home lock. The flag rides only when the codex on PATH advertises it, and the
+# launch names that same probed executable. The supported launch is then run
+# for real, from a pane whose PATH resolves a different (stale) codex first,
+# against a bash-backed native `codex` that runs fm-lock.sh as that session
+# would, proving the secondmate's own probed process takes its own home lock.
 test_spawned_codex_secondmate_runs_in_its_own_process() {
   local w sm launchlog launch fakebin advertised help_flag out rc
   for advertised in yes no; do
@@ -1243,7 +1244,9 @@ test_spawned_codex_secondmate_runs_in_its_own_process() {
     sm="$w/sm"
     launchlog="$w/launch.log"
     fakebin="$w/tmux-sm/fakebin"
-    mkdir -p "$w/home/config" "$w/native" "$fakebin"
+    mkdir -p "$w/home/config" "$w/native" "$w/stale" "$fakebin"
+    printf '#!/usr/bin/env bash\nexit 31\n' > "$w/stale/codex"
+    chmod +x "$w/stale/codex"
     printf 'codex\n' > "$w/home/config/secondmate-harness"
     make_seeded_home "$sm" sm
     ln -s "$BASH" "$w/native/codex"
@@ -1271,10 +1274,10 @@ SH
         "Codex secondmate launch passed --no-daemon to a codex that does not advertise it"
       continue
     fi
-    assert_contains "$launch" "codex --dangerously-bypass-approvals-and-sandbox --no-daemon " \
-      "Codex secondmate launch did not request its own process"
+    assert_contains "$launch" "'$fakebin/codex' --dangerously-bypass-approvals-and-sandbox --no-daemon " \
+      "Codex secondmate launch did not run the probed codex in its own process"
     rc=0
-    out=$(cd "$sm" && PATH="$fakebin:$BASE_PATH" bash -c "$launch" 2>&1) || rc=$?
+    out=$(cd "$sm" && PATH="$w/stale:$fakebin:$BASE_PATH" bash -c "$launch" 2>&1) || rc=$?
     expect_code 0 "$rc" "the Codex secondmate session could not take its own home lock: $out"
     [ "$(cat "$sm/state/.lock")" = "$(cat "$w/session.pid")" ] \
       || fail "the Codex secondmate lock does not name its own session process: $(cat "$sm/state/.lock")"

@@ -26,12 +26,11 @@ PARENT="$TMP_ROOT/parent"
 REMOTE_ROOT="$TMP_ROOT/remote-root"
 REMOTE_HOME="$TMP_ROOT/remote-home"
 FAKEBIN=$(fm_fakebin "$TMP_ROOT/fake")
-PROBEBIN="$TMP_ROOT/probebin"
 HERDR_LOG="$TMP_ROOT/remote-herdr.log"
 HERDR_STATE="$TMP_ROOT/remote-herdr.state"
 CLAIMS="$TMP_ROOT/claims"
 mkdir -p "$PARENT/data" "$PARENT/state" "$PARENT/config" "$PARENT/projects" \
-  "$REMOTE_ROOT" "$CLAIMS" "$PROBEBIN" "$TMP_ROOT/pane-home"
+  "$REMOTE_ROOT" "$CLAIMS" "$TMP_ROOT/pane-home"
 trap 'FM_HOME="$PARENT" FM_PROCEVENT_CLAIM_ROOT="$CLAIMS" "$ROOT/bin/fm-procevent.sh" sweep-home >/dev/null 2>&1 || true; if [ -f "$TMP_ROOT/remote-jobs/worker.pid" ]; then kill "$(cat "$TMP_ROOT/remote-jobs/worker.pid")" 2>/dev/null || true; fi; rm -rf -- "$TMP_ROOT"' EXIT
 
 # A synthetic value the remote launch must override rather than inherit, so a
@@ -85,12 +84,13 @@ SH
 chmod +x "$FAKEBIN/fake-ssh"
 
 # The harness the remote pane would have started, replaced by a probe that
-# reports the one environment fact under test.
-cat > "$PROBEBIN/codex" <<'SH'
+# reports the one environment fact under test. It sits on the remote host's own
+# PATH, where the remote launch resolves the codex it names.
+cat > "$REMOTE_ROOT/bin/codex" <<'SH'
 #!/bin/sh
 printf '%s\n' "${COMPACT_ADVISER_DISABLE-unset}"
 SH
-chmod +x "$PROBEBIN/codex"
+chmod +x "$REMOTE_ROOT/bin/codex"
 
 printf 'codex\n' > "$PARENT/config/secondmate-harness"
 printf 'tmux\n' > "$PARENT/config/backend"
@@ -152,7 +152,7 @@ replay_remote_launch() {  # <preamble|bare>
   launch=$(remote_launch_command)
   [ -n "$launch" ] || fail "the remote pane received no launch command"
   [ "$shape" = bare ] || preamble=$(remote_pane_exports)
-  env -i HOME="$TMP_ROOT/pane-home" PATH="$PROBEBIN:$PATH" TERM=xterm \
+  env -i HOME="$TMP_ROOT/pane-home" PATH="$PATH" TERM=xterm \
     COMPACT_ADVISER_DISABLE="$CONTRARY" \
     /bin/sh -c "$preamble
 $launch"
