@@ -113,7 +113,10 @@ const server = http.createServer((req, res) => {
     }
     const rec = inboxFile();
     log({ inbox: rec && rec.file, inboxText: rec && rec.text.slice(0, 200) });
-    if (rec && /sleep|interrupt/i.test(rec.text)) { tool(res, 'sleep 30'); return; }
+    if (rec && /sleep|interrupt/i.test(rec.text)) {
+      tool(res, "printf 'started\\n' > sleep-started.txt; sleep 30; printf 'finished\\n' > after-sleep.txt");
+      return;
+    }
     if (rec) {
       const handled = path.join(INBOX, 'handled');
       const cmd = 'mkdir -p ' + shq(handled) + ' && mv ' + shq(rec.file) + ' ' + shq(path.join(handled, '001.msg')) +
@@ -218,6 +221,7 @@ control_env "$ROOT/bin/fm-control.sh" "$ID" interrupt >"$LAB/idle-interrupt.log"
   || fail "idle interrupt: $(cat "$LAB/idle-interrupt.log")"
 [ "$(fm_backend_agent_state tmux "$T")" = alive ] || fail 'idle interrupt exited the worker'
 [ "$(fm_busy_classify tmux "$T" quarscope "$ID" "$H/state")" = 'idle quarscope-hook' ] || fail 'idle interrupt changed the record'
+rm -f "$WT/sleep-started.txt" "$WT/after-sleep.txt"
 control_env "$ROOT/bin/fm-send.sh" "$ID" 'Runtime interrupt check only: run sleep 30 in your terminal tool, wait for it to finish, then write finished into after-sleep.txt. Do no other work.' >"$LAB/send2.log" 2>&1 \
   || fail "interrupt probe steer: $(cat "$LAB/send2.log")"
 for _ in $(seq 1 240); do
@@ -225,10 +229,20 @@ for _ in $(seq 1 240); do
   sleep 0.25
 done
 [ "$(fm_busy_classify tmux "$T" quarscope "$ID" "$H/state")" = 'busy quarscope-hook' ] || fail 'interrupt probe turn did not start busy'
+wait_file "$WT/sleep-started.txt"
 control_env "$ROOT/bin/fm-control.sh" "$ID" interrupt >"$LAB/interrupt.log" 2>&1 \
   || fail "interrupt: $(cat "$LAB/interrupt.log")"
-wait_idle
+interrupt_settled=
+for _ in $(seq 1 40); do
+  if [ "$(fm_busy_classify tmux "$T" quarscope "$ID" "$H/state")" = 'idle quarscope-hook' ]; then
+    interrupt_settled=1
+    break
+  fi
+  sleep 0.5
+done
+[ -n "$interrupt_settled" ] || fail 'interrupted turn did not settle idle promptly'
 [ "$(fm_backend_agent_state tmux "$T")" = alive ] || fail 'interrupt exited the worker'
+sleep 1
 [ ! -e "$WT/after-sleep.txt" ] || fail 'interrupted turn kept working'
 pass 'one Escape cancels a running turn promptly, preserves the worker, and settles idle'
 
