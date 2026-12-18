@@ -358,7 +358,7 @@ artifact_paths_for_task() {  # <id> <body>
       Artifact:*|Artifacts:*|"Artifact path":*|"Artifact paths":*|"Declared artifact":*|"Declared artifacts":*)
         value=${line#*:}
         IFS=',;' read -r -a parts <<< "$value"
-        for path in "${parts[@]}"; do
+        for path in ${parts[@]+"${parts[@]}"}; do
           path=${path#"${path%%[![:space:]]*}"}
           path=${path%"${path##*[![:space:]]}"}
           path=${path#\"}; path=${path%\"}
@@ -369,7 +369,7 @@ artifact_paths_for_task() {  # <id> <body>
       artifact=*|artifacts=*)
         value=${line#*=}
         IFS=',;' read -r -a parts <<< "$value"
-        for path in "${parts[@]}"; do
+        for path in ${parts[@]+"${parts[@]}"}; do
           path=${path#"${path%%[![:space:]]*}"}
           path=${path%"${path##*[![:space:]]}"}
           [ -n "$path" ] && printf '%s\n' "$path"
@@ -383,7 +383,7 @@ artifact_paths_for_task() {  # <id> <body>
         artifact=*|artifacts=*)
           value=${line#*=}
           IFS=',;' read -r -a parts <<< "$value"
-          for path in "${parts[@]}"; do
+          for path in ${parts[@]+"${parts[@]}"}; do
             path=${path#"${path%%[![:space:]]*}"}
             path=${path%"${path##*[![:space:]]}"}
             [ -n "$path" ] && printf '%s\n' "$path"
