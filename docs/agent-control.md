@@ -201,6 +201,7 @@ A Claude switch is an ordinary [transactional relaunch](#transactional-relaunch)
 
 After the launch the verb waits for the replacement's own session file to name the same session, and only then records `model_phase=<phase>`.
 A replacement that does not prove it within the launch wait fails loudly and records no phase, so the worker is inspected rather than trusted to remember its work.
+Any later relaunch that changes the model or effort drops `model_phase`, so the record never claims a phase the running worker is not on, and the next `phase` run switches again.
 The [ship-landing skill](../.agents/skills/ship-landing/SKILL.md) runs the verb when it registers a ready PR or branch.
 
 ## Fail-closed boundaries

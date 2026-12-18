@@ -3469,6 +3469,32 @@ test_phase_switch_resumes_the_conversation_on_the_landing_profile() {
   pass "fm-control phase: landing reopens the same Claude conversation on the declared profile and records it once"
 }
 
+test_relaunch_onto_another_profile_clears_the_recorded_phase() {
+  local dir out rc gen
+  dir=$(phase_case phase-override ph20 "$PHASE_DISPATCH")
+  out=$(run_control "$dir" ph20 phase landing); rc=$?
+  expect_code 0 "$rc" "a configured landing phase should switch"$'\n'"$out"
+  out=$(run_control "$dir" ph20 relaunch --note "keep the landing profile"); rc=$?
+  expect_code 0 "$rc" "a relaunch on the same profile should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" ph20 model_phase)" = landing ] \
+    || fail "a relaunch that keeps model and effort must keep model_phase"
+  out=$(run_control "$dir" ph20 relaunch --model opus --effort high --note "landing needs the strong model"); rc=$?
+  expect_code 0 "$rc" "an operator relaunch onto another model should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" ph20 model)" = opus ] || fail "the override must record its model"
+  [ -z "$(meta_field "$dir" ph20 model_phase)" ] \
+    || fail "a relaunch onto another model must clear model_phase"$'\n'"$(cat "$dir/home/state/ph20.meta")"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" ph20 --state idle --source claude-hook --event Stop)
+  sed -i.bak "s/^busy_gen=.*/busy_gen=$gen/" "$dir/home/state/ph20.meta"; rm -f "$dir/home/state/ph20.meta.bak"
+  out=$(run_control "$dir" ph20 phase landing); rc=$?
+  expect_code 0 "$rc" "the phase should apply again after an override"$'\n'"$out"
+  assert_contains "$out" "phase-switched ph20 phase=landing model=sonnet effort=medium" \
+    "a later phase must switch again rather than report already-applied"
+  out=$(run_control "$dir" ph20 relaunch --effort high --note "think harder"); rc=$?
+  expect_code 0 "$rc" "an operator relaunch onto another effort should succeed"$'\n'"$out"
+  [ -z "$(meta_field "$dir" ph20 model_phase)" ] || fail "a relaunch onto another effort must clear model_phase"
+  pass "fm-control relaunch: changing model or effort clears model_phase, keeping both keeps it"
+}
+
 test_phase_without_a_declaration_changes_nothing() {
   local dir out rc meta_before
   dir=$(phase_case phase-none ph2 '{"default":{"harness":"claude","model":"opus","effort":"high"}}')
@@ -3517,9 +3543,9 @@ test_phase_refuses_before_stopping_anything() {
   assert_not_contains "$(cat "$dir/fake/literal")" "/exit" "the worker must not be stopped"
   [ "$(meta_field "$dir" ph5 model)" = opus ] || fail "the record must keep its model"
   # No transcript: Claude could not reopen the conversation.
-  dir=$(phase_case phase-notranscript ph6 "$PHASE_DISPATCH")
+  dir=$(phase_case phase-notranscript ph20 "$PHASE_DISPATCH")
   rm -f "$dir/user-home/.claude/projects/p/$PHASE_SESSION.jsonl"
-  out=$(run_control "$dir" ph6 phase landing); rc=$?
+  out=$(run_control "$dir" ph20 phase landing); rc=$?
   expect_code 1 "$rc" "a session without a transcript must refuse"
   assert_contains "$out" "holds no transcript" "the refusal should say the transcript is missing"
   assert_not_contains "$(cat "$dir/fake/literal")" "/exit" "the worker must not be stopped"
@@ -3917,6 +3943,7 @@ test_rex_pi_to_claude_relaunch_does_not_resume_an_old_claude_session
 test_rex_claude_relaunch_without_a_live_session_file_drops_the_old_id
 test_rex_claude_resume_is_off_unless_the_home_opts_in
 test_phase_switch_resumes_the_conversation_on_the_landing_profile
+test_relaunch_onto_another_profile_clears_the_recorded_phase
 test_phase_without_a_declaration_changes_nothing
 test_phase_on_a_harness_that_cannot_switch_reports_unsupported
 test_phase_refuses_before_stopping_anything
