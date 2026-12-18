@@ -659,11 +659,6 @@ test_outcome_present_reads_without_advancing() {
   pass "outcome store: present shows each routine row once and each captain row until it is acknowledged"
 }
 
-# Both presenters name how long ago each captain row was recorded, in the one
-# wording the store owns: minutes under an hour, hours under two days, then
-# days, with a clock that moved backwards reading as just recorded. It is
-# computed at read time and never written into the store, and routine rows
-# carry no age.
 test_outcome_append_encodes_backslashes_and_control_characters() {
   local home store summary wake got
   home="$TMP_ROOT/store-escape-home"
@@ -686,6 +681,11 @@ test_outcome_append_encodes_backslashes_and_control_characters() {
   pass "outcome store: append encodes backslashes, quotes, and control characters as valid JSON"
 }
 
+# Both presenters name how long ago each captain row was recorded, in the one
+# wording the store owns: minutes under an hour, hours under two days, then
+# days, with a clock that moved backwards reading as just recorded. It is
+# computed at read time and never written into the store, and routine rows
+# carry no age.
 test_outcome_rows_carry_their_recorded_age() {
   local home store now snapshot out
   home="$TMP_ROOT/store-age-home"
