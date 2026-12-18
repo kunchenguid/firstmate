@@ -1567,25 +1567,29 @@ require_app_worktree_id() {  # <meta> <backend>
 # after the backend confirmed it released that exact worktree. It is a sidecar,
 # never part of the task record, so every meta parser sees the record unchanged.
 # A retry after a later reporting or export failure then skips the id/path
-# gate, the terminal close, and the release (the recorded folder is gone by
-# design) and finishes the rest. Retired together with the task record.
+# gate, the terminal close, the release, and every read, reap, or write of the
+# recorded path (gone by design, and possibly reused since) and finishes the
+# rest. Retired together with the task record. A forced secondmate teardown
+# keeps the same sidecar beside each child's record.
 APP_WORKTREE_RELEASED_FILE="$STATE/$ID.app-worktree-released"
+app_worktree_released_matches() {  # <file> <backend> <worktree-id>
+  [ "$(meta_value "$1" backend)" = "$2" ] && [ "$(meta_value "$1" worktree_id)" = "$3" ]
+}
 APP_WORKTREE_RELEASED=0
 if fm_backend_owns_worktree "$BACKEND" && [ "$KIND" != secondmate ]; then
   APP_WORKTREE_ID=$(require_app_worktree_id "$META" "$BACKEND") || exit 1
   T_APP=$(meta_value "$META" terminal)
   [ -z "$T_APP" ] || T=$T_APP
-  if [ "$(meta_value "$APP_WORKTREE_RELEASED_FILE" backend)" = "$BACKEND" ] \
-     && [ "$(meta_value "$APP_WORKTREE_RELEASED_FILE" worktree_id)" = "$APP_WORKTREE_ID" ]; then
+  if app_worktree_released_matches "$APP_WORKTREE_RELEASED_FILE" "$BACKEND" "$APP_WORKTREE_ID"; then
     APP_WORKTREE_RELEASED=1
   fi
 fi
 
 # Atomically write the released sidecar (temp file + rename).
-record_app_worktree_released() {
-  local tmp="$APP_WORKTREE_RELEASED_FILE.tmp.$$"
-  printf 'backend=%s\nworktree_id=%s\n' "$BACKEND" "$APP_WORKTREE_ID" > "$tmp" \
-    && mv -f -- "$tmp" "$APP_WORKTREE_RELEASED_FILE" && return 0
+record_app_worktree_released() {  # <file> <backend> <worktree-id>
+  local tmp="$1.tmp.$$"
+  printf 'backend=%s\nworktree_id=%s\n' "$2" "$3" > "$tmp" \
+    && mv -f -- "$tmp" "$1" && return 0
   rm -f -- "$tmp"
   return 1
 }
@@ -2805,7 +2809,8 @@ require_owned_worktree_slot_record() {  # <task-id> <worktree>
 
 # The one ownership determination for this task's recorded slot. Every later
 # step that would read or touch $WT consults teardown_owns_worktree, so a
-# reassigned slot is skipped consistently rather than by each step's own guess.
+# reassigned slot, or an app worktree an earlier attempt already released, is
+# skipped consistently rather than by each step's own guess.
 TEARDOWN_SLOT_REASSIGNED=0
 TEARDOWN_SLOT_REASSIGNED_TO=
 TEARDOWN_SLOT_REASSIGNED_HOME=
@@ -2826,7 +2831,7 @@ require_owned_task_worktree_slot() {
 }
 
 teardown_owns_worktree() {
-  [ "$TEARDOWN_SLOT_REASSIGNED" != 1 ]
+  [ "$TEARDOWN_SLOT_REASSIGNED" != 1 ] && [ "$APP_WORKTREE_RELEASED" != 1 ]
 }
 
 firstmate_home_has_treehouse_slot() {
@@ -3407,6 +3412,8 @@ preflight_descendant_treehouse_slots() {
   done
 }
 
+# An app-owned child must still resolve to its recorded path, a missing folder
+# included, unless its released sidecar proves an earlier attempt removed it.
 validate_firstmate_home_children_removal() {
   local home=$1 sub_state child_meta child_id child_wt child_proj child_kind child_home child_backend child_app_worktree_id
   sub_state="$home/state"
@@ -3429,9 +3436,11 @@ validate_firstmate_home_children_removal() {
       validate_firstmate_home_children_removal "$child_home" || return 1
     elif fm_backend_owns_worktree "$child_backend"; then
       child_app_worktree_id=$(require_app_worktree_id "$child_meta" "$child_backend") || return 1
-      if [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
-        child_proj=$(meta_value "$child_meta" project)
-        validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
+      if ! app_worktree_released_matches "$sub_state/$child_id.app-worktree-released" "$child_backend" "$child_app_worktree_id"; then
+        if [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
+          child_proj=$(meta_value "$child_meta" project)
+          validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
+        fi
         require_app_worktree_path_match "$child_backend" "$child_app_worktree_id" "$child_wt" || return 1
       fi
     elif [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
@@ -3635,13 +3644,16 @@ cleanup_firstmate_home_children() {
     else
       child_t=$(fm_backend_target_of_meta "$child_meta")
     fi
+    child_released=0
     if fm_backend_owns_worktree "$child_backend" && [ "$child_kind" != secondmate ]; then
       child_app_worktree_id=$(require_app_worktree_id "$child_meta" "$child_backend") || return 1
-      if [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
+      if app_worktree_released_matches "$sub_state/$child_id.app-worktree-released" "$child_backend" "$child_app_worktree_id"; then
+        child_released=1
+      elif [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
       fi
     fi
-    if [ -n "$child_t" ]; then
+    if [ -n "$child_t" ] && [ "$child_released" != 1 ]; then
       if [ "$child_backend" = herdr ]; then
         fm_backend_herdr_parse_target "$child_t" || return 1
         if ! teardown_herdr_session_lock_held "$FM_BACKEND_HERDR_SESSION"; then
@@ -3680,6 +3692,8 @@ cleanup_firstmate_home_children() {
         cleanup_firstmate_home_children "$child_home" "$archive_parent/children/$child_id" || return $?
         remove_firstmate_home "$child_home" "child firstmate home" "$child_id" "$child_backend" || return $?
       fi
+    elif [ "$child_released" = 1 ]; then
+      :
     elif fm_backend_owns_worktree "$child_backend"; then
       if [ -n "$child_wt" ] && [ -d "$child_wt" ]; then
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
@@ -3687,6 +3701,10 @@ cleanup_firstmate_home_children() {
           "$child_wt/.fm-grok-turnend" "$child_wt/.fm-kimi-turnend"
       fi
       fm_backend_remove_worktree "$child_backend" "$child_app_worktree_id" || return 1
+      record_app_worktree_released "$sub_state/$child_id.app-worktree-released" "$child_backend" "$child_app_worktree_id" || {
+        echo "error: released the worktree $child_app_worktree_id for child $child_id but could not record it; a retry will refuse at the id/path gate" >&2
+        return 1
+      }
     elif [ -n "$child_wt" ] && [ -d "$child_wt" ]; then
       # The same ownership determination as the parent's own slot: a child
       # slot reassigned to another task is not this child's to kill, reset,
@@ -3740,7 +3758,8 @@ cleanup_firstmate_home_children() {
     teardown_retire_status "$sub_state" "$child_id" "$archive_parent/children/$child_id" || return 1
     fm_wake_queue_prune_task "$sub_state" "$child_id" "$child_t" 2>/dev/null || true
     fm_backlog_atomic_transition remove "$sub_state/$child_id.meta" "task record" "$sub_state" || return 1
-    rm -f "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.progress" \
+    rm -f "$sub_state/$child_id.app-worktree-released" \
+      "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.progress" \
       "$(fm_wake_signal_seen_path "$sub_state" "$sub_state/$child_id.turn-ended")" \
       "$sub_state/$child_id.pi-ext.ts" "$sub_state/$child_id.omp-ext.ts" \
       "$sub_state/$child_id.grok-turnend-token" "$sub_state/$child_id.kimi-turnend-token" \
@@ -4179,7 +4198,7 @@ elif fm_backend_owns_worktree "$BACKEND" && [ "$KIND" != secondmate ]; then
     echo "error: could not release the $(fm_backend_worktree_owner_label "$BACKEND") worktree $APP_WORKTREE_ID for $ID; preserving the task record for retry" >&2
     exit 1
   }
-  record_app_worktree_released || {
+  record_app_worktree_released "$APP_WORKTREE_RELEASED_FILE" "$BACKEND" "$APP_WORKTREE_ID" || {
     echo "error: released the $(fm_backend_worktree_owner_label "$BACKEND") worktree $APP_WORKTREE_ID for $ID but could not record $APP_WORKTREE_RELEASED_FILE; a retry will refuse at the id/path gate" >&2
     exit 1
   }
@@ -4405,7 +4424,7 @@ if [ "$TEARDOWN_POOL_SLOT_LOST" = 1 ]; then
   echo "teardown $ID finished its cleanup and removed its task record, but a returned pool slot did not come back clean (see the warning above); clear those paths so the pool can reuse the slot" >&2
 elif [ "$TEARDOWN_LEGACY_ACCEPTED" = 1 ]; then
   echo "teardown $ID complete (window ${T:-none}, worktree $WT, legacy record accepted without spawn_gen: endpoint $TEARDOWN_LEGACY_ENDPOINT, incarnation $TEARDOWN_META_SPAWN_GEN)"
-elif teardown_owns_worktree; then
+elif teardown_owns_worktree || [ "$APP_WORKTREE_RELEASED" = 1 ]; then
   echo "teardown $ID complete (window ${T:-none}, worktree $WT)"
 else
   echo "teardown $ID complete (window ${T:-none}; pool slot $WT left to task $TEARDOWN_SLOT_REASSIGNED_TO${TEARDOWN_SLOT_REASSIGNED_HOME:+ (home $TEARDOWN_SLOT_REASSIGNED_HOME)}, which it was reassigned to)"

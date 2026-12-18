@@ -1109,6 +1109,39 @@ test_teardown_retry_after_archive_skips_released_workspace() {
   pass "fm-teardown.sh backend=paradev: a retry after a confirmed archive finishes without re-archiving, including a merged task with a pending poll receipt"
 }
 
+# After the archive the recorded path can be reused by unrelated work. The
+# retry must neither kill processes there nor touch its files.
+test_teardown_retry_leaves_a_reused_worktree_path_alone() {
+  local id out rc pid
+  id="pdreusez1"
+  teardown_fixture "$id" retry-reuse scout
+  respond workspaces-get "$(ws_row "$WS" "$WT")"
+  printf 'relative/export-root\n' > "$CONFIG/record-export-root"
+  out=$(teardown_paradev "$id" "$STATE" "$DATA" "$CONFIG")
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "reuse: the first attempt should fail at the record export"$'\n'"$out"
+  assert_present "$STATE/$id.app-worktree-released" "reuse: the archive should be recorded"
+  rm -f "$CONFIG/record-export-root"
+  git -C "$PROJ" worktree remove --force "$WT"
+  git -C "$PROJ" worktree add --quiet -b "fm/$id-reuse" "$WT"
+  printf 'theirs\n' > "$WT/scratch.txt"
+  (cd "$WT" && exec sleep 300) >/dev/null 2>&1 &
+  pid=$!
+  : > "$LOG"
+  out=$(teardown_paradev "$id" "$STATE" "$DATA" "$CONFIG")
+  rc=$?
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "reuse: the retry killed a process in the reused path"$'\n'"$out"
+  fi
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  expect_code 0 "$rc" "reuse: the retry should finish"$'\n'"$out"
+  [ "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = "fm/$id-reuse" ] || fail "reuse: the retry touched the reused checkout's branch"
+  assert_present "$WT/scratch.txt" "reuse: the retry touched the reused checkout's files"
+  assert_absent "$STATE/$id.meta" "reuse: the retry should retire the record"
+  pass "fm-teardown.sh backend=paradev: a retry after a confirmed archive leaves a reused worktree path and its processes alone"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -1164,3 +1197,4 @@ test_spawn_recovery_record_without_terminal_tears_down
 test_recovery_record_without_terminal_refuses_unsafe_release
 test_scout_teardown_refuses_missing_worktree_path
 test_teardown_retry_after_archive_skips_released_workspace
+test_teardown_retry_leaves_a_reused_worktree_path_alone

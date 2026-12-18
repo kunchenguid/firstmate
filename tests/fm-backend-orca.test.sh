@@ -1461,6 +1461,41 @@ test_secondmate_force_teardown_refuses_orca_child_id_path_mismatch() {
   assert_not_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm' \
     "refused mismatched Orca child cleanup should not remove worktrees"
   assert_present "$home/state/domain.meta" "refused forced secondmate teardown should preserve parent metadata"
+
+  # The workspace moved: the recorded folder is gone, which is not a match.
+  git -C "$childproj" worktree remove --force "$childwt"
+  orca_case secondmate-child-moved
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-child-mismatch::/orca/wt-child-mismatch","path":"%s"}}}\n' "$other_wt" > "$RESP/1.out"
+  add_tmux_fake "$FB"
+  set +e
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_ROOT_OVERRIDE="$neutral" FM_HOME="$home" "$ROOT/bin/fm-teardown.sh" domain --force 2>&1 )
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "forced secondmate teardown should refuse an Orca child whose recorded worktree is missing"
+  assert_contains "$out" "cannot canonicalize inspected worktree" \
+    "moved Orca child refusal should name the missing recorded worktree"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm' \
+    "refused moved Orca child cleanup should not remove worktrees"
+  assert_present "$other_wt" "the folder the moved Orca child resolves to must survive"
+  assert_present "$subhome/state/$child_id.meta" "refused moved Orca child cleanup should keep the child record"
+
+  # A recorded release is the exception: the retry finishes without Orca.
+  printf 'backend=orca\nworktree_id=wt-child-mismatch::/orca/wt-child-mismatch\n' \
+    > "$subhome/state/$child_id.app-worktree-released"
+  orca_case secondmate-child-released
+  add_tmux_fake "$FB"
+  set +e
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_ROOT_OVERRIDE="$neutral" FM_HOME="$home" "$ROOT/bin/fm-teardown.sh" domain --force 2>&1 )
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "forced secondmate teardown should finish a child whose Orca worktree was already released"$'\n'"$out"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm' \
+    "a released Orca child must not be removed again"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close' \
+    "a released Orca child's terminal must not be closed again"
+  assert_present "$other_wt" "the released retry must not touch other worktrees"
   pass "fm-teardown.sh --force: refuses Orca child id/path mismatches"
 }
 
