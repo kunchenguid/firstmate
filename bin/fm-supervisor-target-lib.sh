@@ -147,3 +147,23 @@ discover_supervisor_backend() {
   printf '%s' "$FM_SUPERVISOR_BACKEND_DEFAULT"
   return 1
 }
+
+# fm_supervisor_bind_t3code_target: the daemon's T3 target plus its creation
+# server. T3 discovery otherwise yields only a thread id, and every later read
+# or send must name the server that created that thread, so the target is
+# resolved through the adapter's binding mode. The thread-for-root contract
+# in bin/fm-t3-mcp.mjs distinguishes a pinned target from active-run discovery.
+# Sets FM_SUPERVISOR_TARGET and the FM_T3CODE_SUPERVISOR_* pair its callers use.
+fm_supervisor_bind_t3code_target() {
+  local binding thread server
+  fm_backend_source t3code || return 1
+  binding=$(fm_backend_t3code_thread_for_home "${FM_HOME:-.}" binding "${FM_SUPERVISOR_TARGET:-}") || return 1
+  thread=$(printf '%s' "$binding" | fm_backend_t3code_json_get threadId) || return 1
+  server=$(printf '%s' "$binding" | fm_backend_t3code_json_get serverIdentity) || return 1
+  [ -z "${FM_SUPERVISOR_TARGET:-}" ] || [ "$FM_SUPERVISOR_TARGET" = "$thread" ] || return 1
+  FM_SUPERVISOR_TARGET=$thread
+  # shellcheck disable=SC2034 # Output globals consumed by sourcing callers.
+  FM_T3CODE_SUPERVISOR_THREAD=$thread
+  # shellcheck disable=SC2034 # Output globals consumed by sourcing callers.
+  FM_T3CODE_SUPERVISOR_SERVER=$server
+}

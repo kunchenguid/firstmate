@@ -21,9 +21,11 @@ Firstmate does not support placing an individual worker remotely or failing a re
 
 ## Where the remote agent runs
 
-The remote second-mate agent runs on one of two session-provider backends, selected per launch.
+The remote second-mate agent itself runs on one of two session-provider backends, selected per launch.
 [Launch selection and placement](#launch-or-recover) define the backend contract.
 Provisioning checks any available supported backend; launch checks the selected one.
+For isolated validation, the [host controller](../bin/fm-remote-secondmate-control.sh) also accepts an explicitly named, owned Herdr lab session.
+Every path that provisions or launches one refuses a host that is not ready for it.
 
 - The code root's Herdr remote session is reserved for remote fleet work and must not be used for personal work; [launch placement](#launch-or-recover) identifies that session.
 - The user's interactive Herdr session remains `default` and is not a remote-secondmate prerequisite.
@@ -86,9 +88,9 @@ On macOS the worker is `dev.firstmate.remote-job`, an Aqua-scoped LaunchAgent at
 After that bootstrap, every non-doctor `fm-on.sh` target runs through that worker in the remote account's GUI session.
 It never runs in the SSH process or a Herdr pane.
 Linux uses the same queue and worker protocol without the Aqua-session requirement.
-Linux ownership records use the clock-stable `/proc` starttime when it is available, because `ps` start times can drift on hosts such as WSL2 and would otherwise make a healthy worker look dead.
-A pre-update worker whose lock still records bare `ps` lstart still verifies against that legacy rendering, so ensure does not treat the live owner as dead and pile another supervisor beside it; when the configured code root's identity is stale, the ordinary code-identity path stops that one worker and replaces it once.
-[`bin/fm-remote-job-lib.sh`](../bin/fm-remote-job-lib.sh) owns the start identity format and the legacy comparison.
+New worker ownership records bind the process start to the current boot so a reused PID and start time after a reboot cannot identify the previous owner.
+Linux uses the clock-stable `/proc` start time when available because `ps` start times can drift on hosts such as WSL2.
+[`bin/fm-remote-job-lib.sh`](../bin/fm-remote-job-lib.sh) also recognizes legacy start records so an update can replace a verified worker once without starting a second supervisor alongside it.
 The [`fm-remote-job-worker.sh` header](../bin/fm-remote-job-worker.sh) owns dispatch cadence and the quiet-scan latency for work arriving after its post-activity burst.
 Active-command and result waits use a separate sampling interval; the [`fm-remote-job-lib.sh` header](../bin/fm-remote-job-lib.sh) owns its defaults, overrides, and completion, cancellation, and timeout latency contract.
 
@@ -442,7 +444,7 @@ The primary then takes these steps:
 1. It resolves the verified secondmate harness and optional model and effort.
 2. It runs the same readiness gate the seed runs, gated on the selected backend.
 3. It transfers the inherited-material allowlist.
-4. It asks the remote host to launch on that backend.
+4. It checks [fleet seat admission](configuration.md#fleet-seat-pools-configfleet-seats) for the resolved model before asking the host to launch on that backend.
 
 A new route defaults to Herdr; pass `--backend rex` to select Rex.
 Without an explicit backend, a later launch or liveness recovery preserves the parent's recorded `remote_backend`; legacy records without that field use Herdr.
@@ -455,22 +457,19 @@ Placement is per backend:
 ### Refused and unsupported launches
 
 - An explicit request for any backend other than herdr or rex is refused rather than honored, and the remote host refuses one too.
-- An existing remote endpoint recorded outside its backend's contract - a Herdr session other than its code root's remote session, or a Rex route whose recorded server is not a local `unix://` endpoint - is classified as unverified and left untouched.
-  Launch, liveness recovery, control, and retirement refuse it until an operator explicitly migrates it, instead of attempting a live cutover.
+- An existing remote endpoint recorded outside its backend's contract - a Herdr session other than the one its caller expects (its code root's remote session, `fm-remote` for the account's primary root, or the owned `fm-lab-*` session its route records), or a Rex route whose recorded server is not a local `unix://` endpoint - is classified as unverified and left untouched.
+  Launch, liveness recovery, and control refuse it until an operator explicitly migrates it, instead of attempting a live cutover; only the calls that carry the recorded session, the [relaunch contract](#relaunch-a-live-remote-second-mate) and retirement, reach a lab route.
+- A Rex launch reply is judged on its own route metadata whatever endpoint the host already records: a server other than a host-local `unix://` endpoint, or a target whose session half is not the reported session, fails as a route refusal at admission, before the launch can be treated as one whose completion is unknown, and the recorded route is preserved.
 - A launch after a host has drifted out of readiness fails with the doctor's own gap text instead of leaving a half-created endpoint.
 - Raw launch commands are not accepted for remote secondmates.
 - Backends that already refuse secondmate launch, currently Orca, cmux, and paseo, remain unsupported on the remote host.
 
 ### Liveness recovery
 
-Startup liveness recovery relaunches a dead or missing remote second mate through this same command.
+Startup liveness recovery uses this same command when the shared recovery owner authorizes replacement.
 So recovery passes the same readiness gate rather than a weaker one.
 
-The watcher's liveness tick applies the identical rule during ordinary supervision through the shared `bin/fm-secondmate-liveness-lib.sh`:
-
-- The remote endpoint is probed read-only once per cadence.
-- Only a positive `dead` or `missing` reply relaunches through that command.
-- An unreachable transport or inconclusive state is left untouched rather than replaced locally.
+The watcher's liveness tick uses the same [`bin/fm-secondmate-liveness-lib.sh`](../bin/fm-secondmate-liveness-lib.sh), whose header owns generation-bound authorization, read-only remote probes, and refusal to replace an uncertain remote locally.
 
 ### Inventory reconcile for markerless routes
 
@@ -676,7 +675,13 @@ The primary passes `<harness> <model|default|-> <effort|default|->` explicitly, 
 It passes them explicitly because `config/secondmate-harness` is not inherited into a second mate's home, and the file on that host belongs to a different home.
 Letting the far side re-resolve it would silently move the mate onto another runtime.
 SSH exit 255 leaves completion unknown and the route preserved, exactly as every other verb here.
-Move a live remote second mate onto a newly pinned harness, model, or effort with [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly: the host-local relaunch it drives can only rewrite the host's own endpoint record, so this wrapper reads the confirmed identity back from that record afterward and republishes the primary's own route metadata to match, the same way launch already records a fresh route.
+Move a live remote second mate onto a newly pinned harness, model, or effort with [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh) rather than calling `relaunch` through `fm-on.sh` directly: the wrapper reads the confirmed identity back from the host's endpoint record and republishes the registering parent's route metadata to match.
+The [fleet seat contract](configuration.md#fleet-seat-pools-configfleet-seats) owns the parent-accounting prerequisite, including nested remote routes.
+[`bin/fm-secondmate-restart.sh`](../bin/fm-secondmate-restart.sh)'s header owns persistence-gated restart and the re-read fallback when the original incarnation cannot safely be replaced.
+A remote mate provisioned before `remote_spawn_gen` was recorded stays nudge-only during updates until one manual relaunch through `bin/fm-remote-secondmate-relaunch.sh` writes that generation into the primary's record.
+For a Herdr lab route, the wrapper carries the recorded session into both the host route lookup and the relaunch.
+[`bin/fm-remote-generation-lib.sh`](../bin/fm-remote-generation-lib.sh) resolves the predecessor for the registered host and home, including cancelled launches and launches after a recorded teardown release.
+The wrapper's header and [`bin/fm-remote-secondmate-control.sh`](../bin/fm-remote-secondmate-control.sh)'s header own the operation token and host outcome mechanics.
 
 ### Firstmate code convergence
 
@@ -703,14 +708,23 @@ It refuses while any of these holds:
 - The primary has an unfinished backlog outbox.
 - A routed reply remains unresolved.
 
-Herdr retirement closes only the retiring secondmate's panes or `2ndmate-<id>` workspace in its code root's remote session, never the shared session or a sibling's workspace or panes.
+Herdr retirement closes only the retiring secondmate's panes or `2ndmate-<id>` workspace in that route's recorded session - its code root's remote session (`fm-remote` for the account's primary root), or the owned `fm-lab-*` session it was recorded under - never the shared session or a sibling's workspace or panes.
+Retirement carries the recorded lab session into the host call, and both a pending retry and a completed replay must name the session the route was recorded under; evidence written for another session refuses instead of reconciling.
 Rex retirement follows the [recorded-block and empty-session cleanup contract](rex-backend.md#cleanup-and-the-absence-proof), never stopping the shared server.
 SSH exit 255 preserves both the route and local records because completion is unknown.
+The [fleet seat contract](configuration.md#fleet-seat-pools-configfleet-seats) owns counted-generation retention during retirement.
+If accounting fails after host retirement, the primary retains its route and local records for reconciliation; the remote home may already be removed.
+A retry for the same generation replays the host's retained destruction result, including a lost-slot exit, without touching a successor at the reused home path.
+A retry that finds the home still present without a parent-route record proving it belongs to that generation refuses instead of removing it.
+Before the host removes anything it publishes a durable pending record for that exact generation and route; a record that cannot be published refuses the retirement, so no home is deleted behind evidence that could never be produced.
+Both seed commands refuse that id while the owning home still holds its retirement evidence, so a retry never races a fresh route or home at the reused id.
+A retirement interrupted after the home is gone republishes its evidence from that pending record on the same generation's retry, after proving the recorded endpoint absent again.
+The primary retains matching evidence before local cleanup so cleanup or accounting failures can resume without another host retirement.
 `--force` remains the explicit discard path and requires the same captain authority as local secondmate discard.
 
 No generic remote delete or write surface exists:
 
-- Remote writes are confined to inherited allowlist files and backlog handoff scratch files.
+- Remote file transfers are confined to inherited allowlist files and backlog handoff scratch files; lifecycle commands own their operational records.
 - Remote home removal is reachable only through guarded secondmate retirement.
 
 ## Verification
@@ -752,6 +766,9 @@ bin/fm-test-run.sh tests/fm-remote-backlog-handoff.test.sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-lifecycle-e2e.test.sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-omp.test.sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-trace-context.test.sh
+bin/fm-test-run.sh tests/fm-remote-generation.test.sh
+bin/fm-test-run.sh tests/fm-remote-seat-adoption.test.sh
+bin/fm-test-run.sh tests/fm-teardown-remote-finalization.test.sh
 ```
 
 ### What the portable tests cannot prove

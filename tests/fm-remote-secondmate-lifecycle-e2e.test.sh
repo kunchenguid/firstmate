@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 # Full remote secondmate lifecycle over the deterministic generic SSH boundary.
+# Pass --watcher-only to exercise recovery without unrelated lifecycle cases.
 set -u
+WATCHER_ONLY=0
+SPAWN_RECOVERY_ONLY=0
+CLEANUP_ONLY=0
+case "${1:-}" in
+  --cleanup-only) CLEANUP_ONLY=1 ;;
+  --watcher-only) WATCHER_ONLY=1 ;;
+  --spawn-recovery-only) WATCHER_ONLY=1; SPAWN_RECOVERY_ONLY=1 ;;
+  '') ;;
+  *) printf 'usage: %s [--watcher-only|--spawn-recovery-only|--cleanup-only]\n' "$0" >&2; exit 2 ;;
+esac
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -33,14 +44,91 @@ TMUX_STATE="$TMP_ROOT/remote-tmux.state"
 PARENT_ROUTE_INBOX="$REMOTE_HOME/state/parent-route/ios.inbox"
 CLAIMS="$TMP_ROOT/claims"
 mkdir -p "$PARENT/data" "$PARENT/state" "$PARENT/config" "$PARENT/projects" "$REMOTE_ROOT" "$CLAIMS"
+stop_fixture_watcher() {
+  local pid=$1 signal deadline member group status own_group snapshot owned alive
+  local -a pids groups
+  own_group=$(ps -o pgid= -p "$$" | tr -d ' ') || return 1
+  pids=("$pid"); groups=("$pid")
+  kill -STOP "$pid" 2>/dev/null || true
+  deadline=$((SECONDS + 2))
+  while :; do
+    snapshot=$(ps -eo pid=,ppid=,pgid=,stat=) || return 1
+    owned=$(printf '%s\n' "$snapshot" | awk -v root="$pid" '
+    { parent[$1]=$2; group[$1]=$3; state[$1]=$4 }
+    END {
+      owned[root]=1
+      do {
+        changed=0
+        for (p in parent) if (!owned[p] && owned[parent[p]]) { owned[p]=1; changed=1 }
+      } while (changed)
+      for (p in owned) if (owned[p]) print p, group[p], state[p]
+    }') || return 1
+    alive=''
+    while read -r member group status; do
+      case " ${pids[*]} " in
+        *" $member "*) ;;
+        *) pids+=("$member"); alive=1 ;;
+      esac
+      case "$status" in T*|Z*|'') ;; *) alive=1 ;; esac
+      kill -STOP "$member" 2>/dev/null || true
+      if [ -n "$group" ] && [ "$group" != "$own_group" ]; then
+        groups+=("$group")
+      fi
+    done <<<"$owned"
+    [ -n "$alive" ] || break
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+  done
+  for signal in TERM KILL; do
+    for group in "${groups[@]}"; do
+      kill -s "$signal" -- "-$group" 2>/dev/null || true
+    done
+    for member in "${pids[@]}"; do
+      kill -s "$signal" "$member" 2>/dev/null || true
+    done
+    deadline=$((SECONDS + 2))
+    while :; do
+      snapshot=$(ps -eo pid=,pgid=,stat=) || return 1
+      alive=$(printf '%s\n' "$snapshot" | awk -v pids="${pids[*]}" -v groups="${groups[*]}" '
+        BEGIN {
+          n=split(pids,a," "); for (i=1;i<=n;i++) p[a[i]]=1
+          n=split(groups,a," "); for (i=1;i<=n;i++) g[a[i]]=1
+        }
+        $3 !~ /^Z/ && (p[$1] || g[$2]) { print $1 }
+      ')
+      [ -n "$alive" ] || break
+      [ "$SECONDS" -lt "$deadline" ] || break
+      sleep 0.02
+    done
+    [ -n "$alive" ] || break
+  done
+  [ -z "$alive" ] || return 1
+  wait "$pid" 2>/dev/null || true
+}
 cleanup() {
+  local status=$? log
   local worker_pid=''
+  if [ "$status" -ne 0 ]; then
+    for log in spawn-concurrent.out spawn-retirement.out watch-liveness.out watch-liveness.err watch-unreachable.err; do
+      [ ! -f "$TMP_ROOT/$log" ] || { printf 'diagnostic: %s\n' "$log"; cat "$TMP_ROOT/$log"; }
+    done
+    if [ -n "${watch_pid:-}" ]; then
+      printf 'diagnostic: fixture watcher pid=%s\n' "$watch_pid"
+      for log in "${WATCH_STATE:-$PARENT/state}/.wake-queue" \
+        "${WATCH_STATE:-$PARENT/state}/.secondmate-relaunch-ios" \
+        "${WATCH_STATE:-$PARENT/state}/ios.meta" \
+        "${WATCH_STATE:-$PARENT/state}/.watch.lock/"* \
+        "$REMOTE_HOME/state/parent-route/"*; do
+        [ ! -f "$log" ] || { printf 'diagnostic: %s\n' "$log"; cat "$log"; }
+      done
+      printf 'diagnostic: recent host endpoint operations\n'
+      tail -60 "$HERDR_LOG" 2>/dev/null || true
+    fi
+  fi
   touch "$TMP_ROOT/provision.release" "$TMP_ROOT/seed.release" "$TMP_ROOT/handoff.release" \
     "$TMP_ROOT/inherit.release" "$TMP_ROOT/launch.release" "$TMP_ROOT/race-clone.release" 2>/dev/null || true
   # A watcher leg cut short by a failed assertion is still polling the root.
   if [ -n "${watch_pid:-}" ]; then
-    kill "$watch_pid" 2>/dev/null || true
-    wait "$watch_pid" 2>/dev/null || true
+    stop_fixture_watcher "$watch_pid" || { printf 'error: fixture watcher cleanup failed\n' >&2; return 1; }
   fi
   FM_HOME="$PARENT" FM_PROCEVENT_CLAIM_ROOT="$CLAIMS" \
     "$ROOT/bin/fm-procevent.sh" sweep-home >/dev/null 2>&1 || true
@@ -51,9 +139,57 @@ cleanup() {
     . "$ROOT/bin/fm-remote-job-lib.sh"
     fm_remote_job_stop_worker_tree "$worker_pid" || true
   fi
+  if [ "$status" -ne 0 ] && [ -n "${FM_PRESERVE_FIXTURE_ROOT:-}" ]; then
+    cp -a -- "$TMP_ROOT" "$FM_PRESERVE_FIXTURE_ROOT"
+  fi
   fm_test_remove_tree "$TMP_ROOT"
 }
 trap cleanup EXIT
+
+cat >"$TMP_ROOT/recovery.sh" <<'SH'
+#!/usr/bin/env bash
+trap '' TERM
+printf '%s\n' "$$" >"$1"
+while :; do sleep 1; done
+SH
+set -m
+bash -c '
+  . "$1/bin/fm-timeout-lib.sh"
+  fm_run_timed 120 bash "$2/recovery.sh" "$2/recovery.pid"
+' _ "$ROOT" "$TMP_ROOT" &
+watch_pid=$!
+set +m
+deadline=$((SECONDS + 10))
+while [ ! -s "$TMP_ROOT/recovery.pid" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.02; done
+[ -s "$TMP_ROOT/recovery.pid" ] || fail "recovery child did not start"
+recovery_pid=$(cat "$TMP_ROOT/recovery.pid")
+recovery_group=$(ps -o pgid= -p "$recovery_pid" | tr -d ' ')
+[ "$recovery_group" != "$watch_pid" ] || fail "recovery must use a separate process group"
+stop_fixture_watcher "$watch_pid" || fail "recovery descendants survived cleanup"
+watch_pid=''
+if ps -eo pgid=,stat= | awk -v group="$recovery_group" '$1 == group && $2 !~ /^Z/ { found=1 } END { exit !found }'; then
+  fail "orphan recovery group survived interrupt"
+fi
+pass "watcher cleanup stops a separate timeout recovery process group"
+set -m
+bash -c '
+  printf ready >"$2/recovery-launch.ready"
+  while [ ! -e "$2/recovery-launch.release" ]; do sleep 0.02; done
+  . "$1/bin/fm-timeout-lib.sh"
+  fm_run_timed 120 bash "$2/recovery.sh" "$2/recovery-late.pid"
+' _ "$ROOT" "$TMP_ROOT" &
+watch_pid=$!
+set +m
+deadline=$((SECONDS + 10))
+while [ ! -s "$TMP_ROOT/recovery-launch.ready" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.02; done
+[ -s "$TMP_ROOT/recovery-launch.ready" ] || fail "recovery launcher did not start"
+stop_fixture_watcher "$watch_pid" || fail "recovery launch escaped cleanup"
+watch_pid=''
+touch "$TMP_ROOT/recovery-launch.release"
+sleep 0.2
+assert_absent "$TMP_ROOT/recovery-late.pid" "interrupted launcher started recovery after cleanup"
+pass "watcher cleanup prevents a pending timeout recovery launch"
+[ "$CLEANUP_ONLY" -eq 0 ] || exit 0
 
 # Materialize the current branch as the remote host's tracked code root. The
 # fixture is a real git repository because provisioning and guarded sync exercise
@@ -140,12 +276,15 @@ cat > "$FAKEBIN/fake-ssh" <<'SH'
 #!/usr/bin/env bash
 # The encoded remote argv is the last argument. Decoding it before the
 # transport checks below counts even a malformed call.
+argv_b64=${!#}
 command_fields=$(perl -MMIME::Base64=decode_base64 -e '
   my $data=decode_base64($ARGV[0]);
   my @args=split(/\0/, $data);
-  print join("\t", map { defined $_ ? $_ : "" } @args[0..2]);
-' "${!#}")
-IFS=$'\t' read -r command_name _command_action command_rel <<EOF
+  my $op = "-";
+  for (my $i = 0; $i < @args; $i++) { $op = $args[$i + 1] if $args[$i] eq "--operation"; }
+  print join("\t", (map { defined $_ ? $_ : "" } @args[0..2]), $op);
+' "$argv_b64")
+IFS=$'\t' read -r command_name _command_action command_rel seat_op <<EOF
 $command_fields
 EOF
 # The remote reply source keeps reading through this transport in the
@@ -164,6 +303,31 @@ shift 2
 [ "$host" = remote-mac ] || exit 91
 [ "$entry" = fm-remote-entrypoint.sh ] || exit 92
 cd "$FM_FAKE_REMOTE_CWD" || exit 93
+case "${FM_FAKE_SSH_MODE:-normal}:$command_name:$_command_action" in
+  launch-rex-bad-server-route:fm-remote-secondmate-control.sh:launch|launch-rex-mismatched-route:fm-remote-secondmate-control.sh:launch)
+    argv_b64=$(perl -MMIME::Base64=decode_base64,encode_base64 -e '
+      my @args=split(/\0/, decode_base64($ARGV[0]));
+      $args[6] = "herdr";
+      print encode_base64(join("\0", @args) . "\0", "");
+    ' "$argv_b64") || exit $?
+    set -- "$1" "$2" "$3" "$argv_b64"
+    ;;
+esac
+# Launch-response overrides must preserve the host's predecessor evidence.
+case "${FM_FAKE_SSH_MODE:-normal}:$command_name:$_command_action" in
+  launch-*:fm-remote-secondmate-control.sh:disposition)
+    exec "$FM_FAKE_REMOTE_ENTRYPOINT" "$@" ;;
+esac
+# fake_seat_disposition <disposition> <startup> [actual]: an operation-bound host answer.
+fake_seat_disposition() {
+  local actual=null route=null
+  if [ -n "${3:-}" ]; then
+    actual="\"$3\""
+    route='{"placement":"remote","backend":"herdr","target":"fm-remote:w1:p2","home":null,"host":null,"remote_root":null,"spawn_gen":null}'
+  fi
+  printf 'seat_disposition={"schema":"fm-remote-seat-operation.v2","task":"ios","operation":"%s","requested_generation":"%s","actual_generation":%s,"previous_generation":null,"disposition":"%s","startup_confirmed":%s,"old_stopped":false,"route":%s,"actual_model":null,"complete":true}\n' \
+    "$seat_op" "$seat_op" "$actual" "$1" "$2" "$route"
+}
 case "${FM_FAKE_SSH_MODE:-normal}:$command_name:$command_rel" in
   inherit-partial:fm-remote-inherit.sh:config/crew-harness) exit 255 ;;
   inherit-block:fm-remote-inherit.sh:data/captain-shared.md)
@@ -229,25 +393,61 @@ if [ "${FM_FAKE_SSH_MODE:-normal}" = doctor-fixable ] \
   exit 0
 fi
 case "${FM_FAKE_SSH_MODE:-normal}:$command_name:$command_rel" in
-  launch-nonherdr-route:fm-remote-secondmate-control.sh:*)
+  state-dead:fm-remote-secondmate-control.sh:*)
+    [ "$_command_action" = state ] || exit 93
+    printf 'dead\n'
+    exit 0
+    ;;
+  state-missing:fm-remote-secondmate-control.sh:*)
+    [ "$_command_action" = state ] || exit 93
+    printf 'missing\n'
+    exit 0
+    ;;
+  launch-prelaunch-refusal:fm-remote-secondmate-control.sh:*)
+    [ "$_command_action" = launch ] || exit 93
+    [ "$seat_op" = - ] || fake_seat_disposition prelaunch false >&2
+    printf 'relaunch_failure=prelaunch\n' >&2
+    exit 1
+    ;;
+  launch-missing-model:fm-remote-secondmate-control.sh:*)
     [ "$_command_action" = launch ] || exit 93
     printf 'schema=fm-remote-secondmate-control.v1\n'
-    printf 'backend=tmux\n'
-    printf 'target=firstmate:fm-ios\n'
+    printf 'backend=herdr\n'
+    printf 'target=fm-remote:w1:p2\n'
+    printf 'herdr_session=fm-remote\n'
     printf 'harness=codex\n'
+    [ "$seat_op" = - ] || fake_seat_disposition started true "$seat_op"
+    exit 0
+    ;;
+  launch-default-model:fm-remote-secondmate-control.sh:*)
+    [ "$_command_action" = launch ] || exit 93
+    printf 'schema=fm-remote-secondmate-control.v1\n'
+    printf 'backend=herdr\n'
+    printf 'target=%s\n' "$FM_FAKE_ROUTE_TARGET"
+    printf 'herdr_session=fm-remote\n'
+    printf 'harness=codex\n'
+    printf 'model=default\n'
+    exit 0
+    ;;
+  launch-nonherdr-route:fm-remote-secondmate-control.sh:*)
+    [ "$_command_action" = launch ] || exit 93
+    route_out=$("$FM_FAKE_REMOTE_ENTRYPOINT" "$@") || exit $?
+    printf '%s\n' "$route_out" | sed 's/^backend=.*/backend=tmux/; s/^target=.*/target=firstmate:fm-ios/'
     exit 0
     ;;
   launch-default-session-route:fm-remote-secondmate-control.sh:*)
     [ "$_command_action" = launch ] || exit 93
-    printf 'schema=fm-remote-secondmate-control.v1\n'
-    printf 'backend=herdr\n'
-    printf 'target=default:w1:p2\n'
-    printf 'herdr_session=default\n'
-    printf 'harness=codex\n'
+    route_out=$("$FM_FAKE_REMOTE_ENTRYPOINT" "$@") || exit $?
+    printf '%s\n' "$route_out" | sed 's/^target=.*/target=default:w1:p2/; s/^herdr_session=.*/herdr_session=default/'
     exit 0
     ;;
   launch-rex-bad-server-route:fm-remote-secondmate-control.sh:*)
-    [ "$_command_action" = launch ] || exit 93
+    # A host that launches normally but answers the launch with a route the
+    # parent must refuse: the real launch still writes the host-side seat
+    # receipt, so a later reconciliation can account for the endpoint the
+    # refused reply left behind.
+    [ "$_command_action" = launch ] || exec "$FM_FAKE_REMOTE_ENTRYPOINT" "$@"
+    "$FM_FAKE_REMOTE_ENTRYPOINT" "$@" >/dev/null 2>&1 || exit $?
     printf 'schema=fm-remote-secondmate-control.v1\n'
     printf 'backend=rex\n'
     printf 'target=00000001-0000-7000-8000-000000000002:00000002-0000-7000-8000-000000000003\n'
@@ -257,7 +457,8 @@ case "${FM_FAKE_SSH_MODE:-normal}:$command_name:$command_rel" in
     exit 0
     ;;
   launch-rex-mismatched-route:fm-remote-secondmate-control.sh:*)
-    [ "$_command_action" = launch ] || exit 93
+    [ "$_command_action" = launch ] || exec "$FM_FAKE_REMOTE_ENTRYPOINT" "$@"
+    "$FM_FAKE_REMOTE_ENTRYPOINT" "$@" >/dev/null 2>&1 || exit $?
     printf 'schema=fm-remote-secondmate-control.v1\n'
     printf 'backend=rex\n'
     printf 'target=99999999-0000-7000-8000-000000000009:00000002-0000-7000-8000-000000000003\n'
@@ -280,20 +481,6 @@ esac
 case "${FM_FAKE_SSH_MODE:-normal}" in
   unreachable) exit 255 ;;
   ambiguous) "$FM_FAKE_REMOTE_ENTRYPOINT" "$@"; exit 255 ;;
-  # The remote retirement really runs, then reports what its forced secondmate
-  # teardown reports for a lost child slot: tests/fm-teardown.test.sh owns that
-  # remote-side exit 4.
-  retire-lost-slot)
-    rc=0
-    "$FM_FAKE_REMOTE_ENTRYPOINT" "$@" || rc=$?
-    if [ "$rc" -eq 0 ] && [ "$command_name:$_command_action" = fm-remote-secondmate-control.sh:retire ]; then
-      printf 'warning: treehouse return left pool slot 3 (/remote/slot-3) dirty or unverified; the pool lost this slot. Remaining paths:\n' >&2
-      printf '  ?? left-behind-clone/\n' >&2
-      printf 'teardown ios finished its cleanup and removed its task record, but a returned pool slot did not come back clean\n' >&2
-      exit 4
-    fi
-    exit "$rc"
-    ;;
   *) exec "$FM_FAKE_REMOTE_ENTRYPOINT" "$@" ;;
 esac
 SH
@@ -906,9 +1093,54 @@ EOF
 remote_env "$ROOT/bin/fm-home-seed.sh" validate >/dev/null || fail "mixed local and remote registry validation failed"
 pass "mixed local and remote routes validate without migration"
 
+printf 'wrong\n' > "$REMOTE_HOME/.fm-secondmate-home"
+if FM_HOME="$REMOTE_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
+  "$REMOTE_ROOT/bin/fm-remote-secondmate-control.sh" launch ios codex pool-model-a - herdr \
+  > "$TMP_ROOT/launch-bad-home.out" 2>&1; then
+  fail "host control accepted an invalid secondmate home"
+fi
+assert_grep 'relaunch_failure=prelaunch' "$TMP_ROOT/launch-bad-home.out" \
+  "host home validation did not confirm prelaunch failure"
+printf 'ios\n' > "$REMOTE_HOME/.fm-secondmate-home"
+if FM_HOME="$REMOTE_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
+  "$REMOTE_ROOT/bin/fm-remote-secondmate-control.sh" launch ios codex pool-model-a ultra herdr \
+  > "$TMP_ROOT/launch-bad-effort.out" 2>&1; then
+  fail "host control accepted unsupported native effort"
+fi
+assert_grep 'relaunch_failure=prelaunch' "$TMP_ROOT/launch-bad-effort.out" \
+  "native effort validation did not confirm prelaunch failure"
+pass "host launch validation confirms refusal before any agent starts"
+
 # Launch on the remote home's own configured backend. Parent metadata records
 # host placement separately from that backend and arms the reply source.
 printf 'pi\n' > "$PARENT/config/crew-harness"
+if [ "$WATCHER_ONLY" = 1 ]; then
+  if [ "$SPAWN_RECOVERY_ONLY" = 1 ]; then
+    printf '{"pools":[{"name":"shared","capacity":1,"models":["pool-model-a"]}]}\n' > "$PARENT/config/fleet-seats"
+    remote_env "$ROOT/bin/fm-fleet-seats.sh" serve-remotes >/dev/null || fail "recovery policy could not be confirmed"
+    # shellcheck disable=SC2016 # Positional parameters expand in the child shell.
+    remote_env bash -c '
+      "$1/bin/fm-fleet-seats.sh" reserve ios --generation prepared-recovery --kind secondmate \
+        --harness codex --model pool-model-a --holder-pid "$$" >/dev/null
+    ' _ "$ROOT" || fail "could not reserve the abandoned initial launch"
+  fi
+  if [ "$SPAWN_RECOVERY_ONLY" = 1 ]; then
+    out=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --model pool-model-a) || fail "recovery fixture launch failed: $out"
+  else
+    out=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate) || fail "watcher fixture launch failed: $out"
+  fi
+  if [ "$SPAWN_RECOVERY_ONLY" = 1 ]; then
+    recovery_ledger=$(remote_env "$ROOT/bin/fm-fleet-seats.sh" show ios)
+    assert_equals reclaimed "$(printf '%s\n' "$recovery_ledger" | jq -r '.incarnations[] | select(.generation == "prepared-recovery") | .lifecycle')" "abandoned initial launch was not reclaimed"
+    assert_equals true "$(printf '%s\n' "$recovery_ledger" | jq '[.incarnations[] | select(.lifecycle == "confirmed")] | length == 1 and (.[0] | .previous_generation == null and .route.spawn_gen == .generation and .route.target != null)')" "recovered launch did not bind its own host generation without a predecessor"
+    bound_generation=$(printf '%s\n' "$recovery_ledger" | jq -r '.incarnations[] | select(.lifecycle == "confirmed") | .generation')
+    out=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --model pool-model-a) || fail "retry with the bound host predecessor failed: $out"
+    recovery_ledger=$(remote_env "$ROOT/bin/fm-fleet-seats.sh" show ios)
+    assert_equals true "$(printf '%s\n' "$recovery_ledger" | jq --arg g "$bound_generation" '(.incarnations | last | .previous_generation == $g and .lifecycle == "released") and ([.incarnations[] | select(.lifecycle == "confirmed") | .generation] == [$g])')" "retry failed to preserve the host-bound generation and release its unused candidate"
+    pass "initial remote launch recovery never names a never-dispatched host predecessor"
+    exit 0
+  fi
+else
 launches_before_inherit=0
 [ ! -f "$HERDR_LOG" ] || launches_before_inherit=$(grep -c '^tab create' "$HERDR_LOG" || true)
 if FM_FAKE_SSH_MODE=inherit-partial remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate \
@@ -920,7 +1152,148 @@ launches_after_inherit=0
 [ "$launches_before_inherit" -eq "$launches_after_inherit" ] \
   || fail "remote spawn reached launch after ambiguous partial inheritance"
 assert_absent "$PARENT/state/ios.meta" "failed remote inheritance published launch metadata"
-out=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate)
+printf '{"pools":[{"name":"shared","capacity":1,"models":["pool-model-a"]},{"name":"other","capacity":1,"models":["pool-model-b"]}]}\n' \
+  > "$PARENT/config/fleet-seats"
+remote_env "$ROOT/bin/fm-fleet-seats.sh" serve-remotes >/dev/null \
+  || fail "remote seat policy could not be confirmed before launch"
+ios_seats() { remote_env "$ROOT/bin/fm-fleet-seats.sh" show ios; }
+ios_latest() {  # the counted incarnation, else the most recent terminal one
+  ios_seats | jq -r '(([.incarnations[] | select(.lifecycle == "reserved" or .lifecycle == "confirmed")] | last)
+    // (.incarnations | last)) | .generation + " " + .lifecycle'
+}
+# The host is now pooled: a launch that does not come through the parent's
+# seat operation is refused before anything is touched.
+if remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh launch ios codex pool-model-a - herdr \
+  > "$TMP_ROOT/launch-unaccounted.out" 2>&1; then
+  fail "a pooled host accepted a supervisor launch with no parent seat operation"
+fi
+assert_grep "parent's seat operation" "$TMP_ROOT/launch-unaccounted.out" \
+  "the unaccounted host launch was not refused by name"
+if FM_FAKE_SSH_MODE=launch-prelaunch-refusal remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate \
+  --model pool-model-a > "$TMP_ROOT/spawn-prelaunch-refusal.out" 2>&1; then
+  fail "remote spawn accepted a confirmed prelaunch refusal"
+fi
+assert_grep 'relaunch_failure=prelaunch' "$TMP_ROOT/spawn-prelaunch-refusal.out" \
+  "the remote launch did not reach its confirmed prelaunch refusal"
+assert_absent "$PARENT/state/ios.meta" "confirmed prelaunch refusal published metadata"
+case "$(ios_latest)" in *" released") ;; *) fail "a token-scoped prelaunch refusal retained its reservation: $(ios_seats)" ;; esac
+if FM_FAKE_SSH_MODE=launch-missing-model remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate \
+  --model pool-model-a > "$TMP_ROOT/spawn-missing-model.out" 2>&1; then
+  fail "remote spawn accepted a route without a confirmed model"
+fi
+assert_grep 'did not confirm its model' "$TMP_ROOT/spawn-missing-model.out" \
+  "a route without a model was not refused before publication"
+assert_absent "$PARENT/state/ios.meta" "an unconfirmed model was published to the parent route"
+missing_model_gen=$(ios_latest)
+case "$missing_model_gen" in *" confirmed") ;; *) fail "a started launch without a confirmed model lost its seat: $(ios_seats)" ;; esac
+missing_model_gen=${missing_model_gen%% *}
+# The fixture's synthetic agent never ran on the host, so its death receipt
+# for that exact operation ends it.
+printf '{"schema":"fm-remote-seat-operation.v2","task":"ios","operation":"%s","requested_generation":"%s","actual_generation":"%s","previous_generation":null,"disposition":"dead-after-start","startup_confirmed":true,"old_stopped":false,"route":null,"actual_model":null,"complete":true}\n' \
+  "$missing_model_gen" "$missing_model_gen" "$missing_model_gen" > "$TMP_ROOT/missing-model-death.json"
+chmod 0600 "$TMP_ROOT/missing-model-death.json"
+remote_env "$ROOT/bin/fm-fleet-seats.sh" reconcile-remote ios --generation "$missing_model_gen" \
+  --response-file "$TMP_ROOT/missing-model-death.json" >/dev/null \
+  || fail "the exact death receipt did not end the unconfirmed launch"
+cat > "$FAKEBIN/mv" <<SH
+#!/usr/bin/env bash
+for arg in "\$@"; do last=\$arg; done
+[ "\$last" != "$PARENT/state/ios.meta" ] || exit 1
+exec /bin/mv "\$@"
+SH
+chmod +x "$FAKEBIN/mv"
+if PATH="$FAKEBIN:$PATH" remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate \
+  --model pool-model-a > "$TMP_ROOT/spawn-publication-failure.out" 2>&1; then
+  fail "remote spawn reported success after parent publication failed"
+fi
+assert_grep 'task record could not be published' "$TMP_ROOT/spawn-publication-failure.out" \
+  "the injected parent publication failure was not reached"
+assert_absent "$PARENT/state/ios.meta" "failed parent publication unexpectedly published metadata"
+[ "$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh state ios)" = alive ] \
+  || fail "the publication failure fixture did not launch a remote agent"
+started_gen=$(ios_latest)
+case "$started_gen" in *" confirmed") ;; *) fail "the host-confirmed start was not confirmed despite the failed publication: $(ios_seats)" ;; esac
+started_gen=${started_gen%% *}
+assert_grep "requested_generation=$started_gen" "$REMOTE_HOME/state/parent-route/ios.seat-operation.$started_gen" \
+  "the host receipt does not name the parent's operation"
+if remote_env "$ROOT/bin/fm-fleet-seats.sh" reserve another --generation g-another1 --harness codex --model pool-model-a \
+  --holder-pid "$$" > "$TMP_ROOT/spawn-held-seat.out" 2>&1; then
+  fail "an unpublished remote agent lost its primary reservation"
+fi
+assert_grep 'pool shared is full' "$TMP_ROOT/spawn-held-seat.out" \
+  "the unpublished remote agent did not consume the sole seat"
+assert_grep 'ios' "$TMP_ROOT/spawn-held-seat.out" \
+  "the retained seat did not identify the launched remote supervisor"
+# A retry replaces the ledger's confirmed generation, not the stale record: the
+# host reports the live agent as existing and launches nothing twice.
+if PATH="$FAKEBIN:$PATH" remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate \
+  --model pool-model-a > "$TMP_ROOT/spawn-same-model-retry.out" 2>&1; then
+  fail "a repeated publication failure was reported as a successful retry"
+fi
+assert_grep 'task record could not be published' "$TMP_ROOT/spawn-same-model-retry.out" \
+  "the matching-model retry did not reach publication"
+assert_equals confirmed "$(ios_seats | jq -r --arg g "$started_gen" '.incarnations[] | select(.generation == $g) | .lifecycle')" \
+  "the retry disturbed the running generation"
+# Transport failure and repeated reconciliation never free the running seat.
+if FM_FAKE_SSH_MODE=unreachable remote_env "$ROOT/bin/fm-fleet-seats.sh" reserve uncertain --generation g-uncertain \
+  --harness codex --model pool-model-a --holder-pid "$$" \
+  > "$TMP_ROOT/spawn-unknown-seat.out" 2>&1; then
+  fail "an unavailable remote host freed an unpublished supervisor seat"
+fi
+assert_grep 'pool shared is full' "$TMP_ROOT/spawn-unknown-seat.out" \
+  "unknown remote liveness did not keep the unpublished seat"
+remote_env "$ROOT/bin/fm-fleet-seats.sh" reclaim ios --generation "$started_gen" > "$TMP_ROOT/reclaim-live.out" 2>&1 \
+  || fail "reconciling a live generation failed: $(cat "$TMP_ROOT/reclaim-live.out")"
+assert_equals confirmed "$(ios_seats | jq -r --arg g "$started_gen" '.incarnations[] | select(.generation == $g) | .lifecycle')" \
+  "reconciliation freed a live remote supervisor"
+rm -f "$PARENT"/state/ios.meta.tmp.*
+out=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --model pool-model-a) \
+  || fail "the publication repair launch failed: $out"
+assert_grep "fleet_seat_generation=$started_gen" "$PARENT/state/ios.meta" \
+  "the repaired record does not name the running generation"
+if remote_env "$ROOT/bin/fm-fleet-seats.sh" reserve another --generation g-another2 --harness codex --model pool-model-a \
+  --holder-pid "$$" > "$TMP_ROOT/spawn-published-seat.out" 2>&1; then
+  fail "a published remote supervisor lost its seat"
+fi
+assert_grep 'pool shared is full' "$TMP_ROOT/spawn-published-seat.out" \
+  "the published supervisor did not consume the sole seat"
+if out_mismatch=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --model pool-model-b 2>&1); then
+  fail "a remote retry reported the unlaunched requested model as successful"
+fi
+assert_contains "$out_mismatch" 'remains on confirmed model pool-model-a' \
+  "the retry did not report the model the host kept running"
+assert_equals pool-model-a "$(sed -n 's/^model=//p' "$PARENT/state/ios.meta")" \
+  "the retry published its unconfirmed requested model"
+if remote_env "$ROOT/bin/fm-fleet-seats.sh" reserve another --generation g-another3 --harness codex --model pool-model-a \
+  --holder-pid "$$" > "$TMP_ROOT/spawn-mismatch-shared.out" 2>&1; then
+  fail "the confirmed model lost its seat after a mismatched retry"
+fi
+assert_grep 'pool shared is full' "$TMP_ROOT/spawn-mismatch-shared.out" \
+  "the confirmed model was not counted after the retry"
+remote_env "$ROOT/bin/fm-fleet-seats.sh" reserve another --generation g-another4 --harness codex --model pool-model-b \
+  --holder-pid "$$" > "$TMP_ROOT/spawn-mismatch-other.out" 2>&1 \
+  || fail "the unlaunched requested model kept a seat"
+rm -f "$PARENT/config/fleet-seats"
+remote_env "$ROOT/bin/fm-fleet-seats.sh" serve-remotes >/dev/null \
+  || fail "the cleared seat policy could not be delivered"
+pass "remote initial launch accounts started, refused, unconfirmed, and republished generations exactly"
+default_parent="$TMP_ROOT/default-parent"
+mkdir -p "$default_parent/state"
+cp -R "$PARENT/config" "$PARENT/data" "$default_parent/"
+cp "$PARENT/state/ios.meta" "$default_parent/state/ios.meta"
+cp "$PARENT/state/.remote-inherit-ios.generation" "$default_parent/state/.remote-inherit-ios.generation"
+default_route_target=$(sed -n 's/^remote_target=//p' "$PARENT/state/ios.meta")
+if ! default_out=$(PARENT="$default_parent" FM_FAKE_ROUTE_TARGET="$default_route_target" FM_FAKE_SSH_MODE=launch-default-model \
+  remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate 2>&1); then
+  fail "an undeclared unpinned remote spawn was refused: $default_out"
+fi
+assert_not_contains "$default_out" 'requested model' \
+  "equivalent default spellings were reported as a model mismatch"
+assert_equals '' "$(sed -n 's/^model=//p' "$default_parent/state/ios.meta")" \
+  "an unpinned remote route gained an explicit model"
+cp "$default_parent/state/.remote-inherit-ios.generation" "$PARENT/state/.remote-inherit-ios.generation"
+pass "undeclared unpinned remote spawn preserves default-model behavior"
+fi
 assert_contains "$out" 'remote=remote-mac backend=herdr' "remote spawn did not report separate host and backend dimensions"
 assert_grep 'remote_host=remote-mac' "$PARENT/state/ios.meta" "parent metadata omitted the remote host"
 assert_grep 'remote_backend=herdr' "$PARENT/state/ios.meta" "parent metadata omitted the remote-local backend"
@@ -940,6 +1313,7 @@ publish_healthy_watcher_identity "$PARENT/state" "$PARENT" "$ROOT/bin/fm-watch.s
   || fail "remote endpoint delivery observation did not execute on its own host"
 pass "remote spawn launches on the remote-local backend and records a host-qualified route"
 
+if [ "$WATCHER_ONLY" != 1 ]; then
 remote_route_meta="$REMOTE_HOME/state/parent-route/ios.meta"
 cp "$remote_route_meta" "$TMP_ROOT/remote-ios-before-default-session.meta"
 legacy_pane=$(sed -n 's/^herdr_pane_id=//p' "$remote_route_meta")
@@ -1212,24 +1586,29 @@ remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios 3 "$CONFIG_RESULT
 pass "remote inherited config retains and retries a failed live reread nudge"
 
 resolve_ios_pending() {
-  local pending_record pending_corr pending_result pending_seq before_results now_results pending_seen
+  local pending_record pending_corr pending_result pending_seq before_results candidate pending_seen handle_out handle_rc
   for pending_record in "$PARENT/state/pending-replies"/*; do
     [ -f "$pending_record" ] || continue
     [ "$(grep '^task_id=' "$pending_record" | cut -d= -f2-)" = ios ] || continue
     [ "$(grep '^phase=' "$pending_record" | cut -d= -f2-)" != resolved ] || continue
     pending_corr=$(basename "$pending_record")
-    before_results=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" 2>/dev/null | wc -l | tr -d ' ')
+    before_results=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" -print 2>/dev/null | LC_ALL=C sort)
     printf 'done [corr=%s]: concurrent inherited data re-read\n' "$pending_corr" \
       >> "$REMOTE_HOME/state/parent-replies.status"
     if [ "$(reply_owner)" != live ]; then
       remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" >/dev/null 2>&1 &
     fi
     pending_seen=0
+    pending_result=
     for _ in $(seq 1 800); do
-      now_results=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" 2>/dev/null | wc -l | tr -d ' ')
-      pending_result=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" -print 2>/dev/null | sort | tail -1)
-      if [ "$now_results" -gt "$before_results" ] && [ -n "$pending_result" ] \
-        && [ -f "${pending_result%.result}.handled" ]; then
+      for candidate in "$PARENT/state/procevent-inbox/$SID".*.result; do
+        [ -f "$candidate" ] || continue
+        printf '%s\n' "$before_results" | grep -Fxq -- "$candidate" && continue
+        [ -f "${candidate%.result}.handled" ] || continue
+        pending_result=$candidate
+        break
+      done
+      if [ -n "$pending_result" ]; then
         pending_seen=1
         break
       fi
@@ -1237,11 +1616,13 @@ resolve_ios_pending() {
     done
     [ "$pending_seen" -eq 1 ] \
       || fail "remote reply source did not capture a concurrent inheritance acknowledgment"
-    pending_result=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" -print | sort | tail -1)
     pending_seq=${pending_result%.result}
     pending_seq=${pending_seq##*.}
-    remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios "$pending_seq" "$pending_result" >/dev/null \
-      || fail "concurrent inheritance acknowledgment was not ingested"
+    handle_rc=0
+    handle_out=$(remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios "$pending_seq" "$pending_result" 2>&1) \
+      || handle_rc=$?
+    [ "$handle_rc" -eq 0 ] \
+      || fail "concurrent inheritance acknowledgment was not ingested (exit $handle_rc): $handle_out"
   done
 }
 resolve_ios_pending
@@ -1323,24 +1704,22 @@ launches_after_repair=$(grep -c '^tab create' "$HERDR_LOG" || true)
 [ "$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh state ios)" = alive ] \
   || fail "the endpoint was not probed successfully after readiness repair"
 pass "startup repairs remote readiness before probing without relaunching"
+fi
 
 # --- ordinary-supervision recovery of a dead remote endpoint -----------------
 # The watcher's cadence-gated liveness tick (bin/fm-watch.sh
 # secondmate_liveness_tick) drives the same shared probe+relaunch library the
 # startup sweep used above: a positively dead remote endpoint relaunches
 # through the guarded remote spawn and emits exactly one check wake, while an
-# unreachable host is preserved untouched. The tick runs against a dedicated
-# state dir holding only this mate's endpoint meta so no other supervision
-# source can fire first.
+# unreachable host is preserved untouched. The tick uses the real fixture
+# parent state so the replacement and its seat ledger retain one owner.
 
 remote_route_meta="$REMOTE_HOME/state/parent-route/ios.meta"
-WATCH_STATE="$TMP_ROOT/watch-liveness-state"
-mkdir -p "$WATCH_STATE"
-cp "$PARENT/state/ios.meta" "$WATCH_STATE/ios.meta"
-# The remote spawn path mints its inheritance generation from a counter that
-# lives beside the task record, so the dedicated watch state needs the real
-# one; otherwise the pushed payload reads as superseded on the remote home.
-cp "$PARENT/state/.remote-inherit-ios.generation" "$WATCH_STATE/" 2>/dev/null || true
+WATCH_STATE="$PARENT/state"
+# Replace the synthetic healthy watcher identity with the real test watcher,
+# and make its first liveness tick due before other supervision sources run.
+rm -rf -- "$WATCH_STATE/.watch.lock"
+rm -f -- "$WATCH_STATE/.wake-queue" "$WATCH_STATE/.secondmate-liveness-tick"
 touch "$WATCH_STATE/home-summary.json"
 
 # A graceful agent exit leaves the pane with no registered agent - the exact
@@ -1361,19 +1740,26 @@ tabs_before=$(grep -c '^tab create' "$HERDR_LOG" || true)
 watch_relaunch_timeout=120
 # exec keeps $! the watcher itself rather than the function's subshell, so a
 # kill reaches the process that probes and writes into the fixture root.
+set -m
 FM_STATE_OVERRIDE="$WATCH_STATE" FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 \
   FM_SECONDMATE_LIVENESS_TIMEOUT="$watch_relaunch_timeout" \
   FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
   remote_env exec "$ROOT/bin/fm-watch.sh" \
   > "$TMP_ROOT/watch-liveness.out" 2> "$TMP_ROOT/watch-liveness.err" &
 watch_pid=$!
-watch_deadline=$((SECONDS + watch_relaunch_timeout + 30))
-while kill -0 "$watch_pid" 2>/dev/null && [ "$SECONDS" -lt "$watch_deadline" ]; do
-  sleep 0.1
+set +m
+# Use a wall-clock deadline because each poll forks kill(1); allow the bounded
+# relaunch window plus startup headroom on a loaded runner.
+watch_exit_budget=$((watch_relaunch_timeout + 30))
+watch_exit_deadline=$((SECONDS + watch_exit_budget))
+while kill -0 "$watch_pid" 2>/dev/null && [ "$SECONDS" -lt "$watch_exit_deadline" ]; do
+  sleep 0.02
 done
-if kill -0 "$watch_pid" 2>/dev/null; then
-  kill "$watch_pid" 2>/dev/null || true
-  fail "the watcher did not exit on its auto-relaunch wake within its ${watch_relaunch_timeout}s relaunch bound: $(cat "$TMP_ROOT/watch-liveness.out" "$TMP_ROOT/watch-liveness.err" 2>/dev/null)"
+watch_still_alive=no
+kill -0 "$watch_pid" 2>/dev/null && watch_still_alive=yes
+if [ "$watch_still_alive" = yes ]; then
+  stop_fixture_watcher "$watch_pid" || true
+  fail "the watcher did not exit on its auto-relaunch wake within ${watch_exit_budget}s (still alive: yes; pid $watch_pid): stdout: $(cat "$TMP_ROOT/watch-liveness.out" 2>/dev/null); stderr: $(cat "$TMP_ROOT/watch-liveness.err" 2>/dev/null)"
 fi
 wait "$watch_pid" \
   || fail "the liveness watcher leg exited non-zero: $(cat "$TMP_ROOT/watch-liveness.err")"
@@ -1398,11 +1784,12 @@ assert_grep '- ios ' "$PARENT/data/secondmates.md" \
   "the watcher relaunch changed the registry route"
 [ "$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh state ios)" = alive ] \
   || fail "the auto-relaunched remote endpoint did not read alive"
-# Production relaunch updates the parent route meta and inheritance generation
-# in place; the dedicated watch state above kept the rest of this suite's
-# parent state out of scope, so fold both records back now.
-cp "$WATCH_STATE/ios.meta" "$PARENT/state/ios.meta"
-cp "$WATCH_STATE/.remote-inherit-ios.generation" "$PARENT/state/" 2>/dev/null || true
+if [ -d "$WATCH_STATE/fleet-seats/holders" ]; then
+  replacement_gen=$(sed -n 's/^fleet_seat_generation=//p' "$WATCH_STATE/ios.meta")
+  remote_env "$ROOT/bin/fm-fleet-seats.sh" show ios | jq -e --arg gen "$replacement_gen" \
+    '.incarnations | any(.generation == $gen and .lifecycle == "confirmed")' >/dev/null \
+    || fail "the watcher replacement is not confirmed in the parent's seat ledger"
+fi
 pass "watch liveness: a dead remote secondmate is auto-relaunched on its own host with one wake"
 
 # Host loss mid-supervision is never evidence of death: the same tick on an
@@ -1412,12 +1799,14 @@ mkdir -p "$WATCH_STATE_UNREACHABLE"
 cp "$WATCH_STATE/ios.meta" "$WATCH_STATE_UNREACHABLE/ios.meta"
 touch "$WATCH_STATE_UNREACHABLE/home-summary.json"
 ssh_before=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
+set -m
 FM_FAKE_SSH_MODE=unreachable FM_STATE_OVERRIDE="$WATCH_STATE_UNREACHABLE" \
   FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
   FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
   remote_env exec "$ROOT/bin/fm-watch.sh" \
   > "$TMP_ROOT/watch-unreachable.out" 2> "$TMP_ROOT/watch-unreachable.err" &
 watch_pid=$!
+set +m
 i=0
 processed=0
 while [ "$i" -lt 80 ]; do
@@ -1437,8 +1826,7 @@ while [ "$i" -lt 80 ]; do
 done
 kill -0 "$watch_pid" 2>/dev/null \
   || fail "the watcher exited against an unreachable remote secondmate: $(cat "$TMP_ROOT/watch-unreachable.out" "$TMP_ROOT/watch-unreachable.err")"
-kill "$watch_pid" 2>/dev/null || true
-wait "$watch_pid" 2>/dev/null || true
+stop_fixture_watcher "$watch_pid" || fail "the unreachable watcher could not be stopped"
 watch_pid=''
 sleep 1
 ssh_after=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
@@ -1460,6 +1848,7 @@ assert_grep 'remote_host=remote-mac' "$WATCH_STATE_UNREACHABLE/ios.meta" \
 assert_grep '- ios ' "$PARENT/data/secondmates.md" \
   "an unreachable remote probe changed the registry route"
 pass "watch liveness: an unreachable remote secondmate is probed, preserved, and never failed over"
+[ "$WATCHER_ONLY" != 1 ] || exit 0
 
 # --- a stale herdr client shadowing the one the server accepts --------------
 # The remote host's job PATH can resolve an older self-updated herdr ahead of
@@ -1468,8 +1857,14 @@ pass "watch liveness: an unreachable remote secondmate is probed, preserved, and
 # the live endpoint through the accepted client.
 make_herdr_client_pair "$TMP_ROOT/client-pair" 0.7.1 14 0.7.5 16
 export FM_HERDR_PAIR_DIR="$TMP_ROOT/client-pair"
+# The tail after the fixtures supplies only the ordinary toolchain (jq, sed,
+# grep, ...); a host can keep it outside /usr/bin (NixOS ships it in
+# /run/current-system/sw/bin), so resolve the running jq's directory instead of
+# pinning FHS paths. The compatible fixture still precedes it on this PATH, so
+# client selection never reaches a package-managed herdr.
+system_tools=$(dirname "$(command -v jq)")
 SHADOWED_STATE=$(FM_HOME="$REMOTE_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
-  PATH="$TMP_ROOT/client-pair/stale:$REMOTE_ROOT/bin:$TMP_ROOT/client-pair/tools:/usr/bin:/bin" \
+  PATH="$TMP_ROOT/client-pair/stale:$REMOTE_ROOT/bin:$TMP_ROOT/client-pair/tools:$system_tools:/usr/bin:/bin" \
   "$REMOTE_ROOT/bin/fm-remote-secondmate-control.sh" state ios 2>"$TMP_ROOT/shadowed-state.err")
 [ "$SHADOWED_STATE" = alive ] \
   || fail "a live endpoint behind a stale shadowing client must still read alive, got: $SHADOWED_STATE ($(cat "$TMP_ROOT/shadowed-state.err"))"
@@ -1515,8 +1910,6 @@ pass "startup reports alive legacy backends without changing their routes"
 # rex server: the parent asks for the backend explicitly, and the remote home's
 # own control script launches, states, and reports the rex route.
 remote_route_meta="$REMOTE_HOME/state/parent-route/ios.meta"
-cp "$remote_route_meta" "$TMP_ROOT/remote-ios-before-rex.meta"
-cp "$PARENT/state/ios.meta" "$TMP_ROOT/parent-ios-before-rex.meta"
 
 # A remote still on the herdr-only doctor exits 2 on --backend: a herdr request
 # retries bare, a rex request does not, because that remote cannot run rex.
@@ -1545,33 +1938,106 @@ assert_grep 'runs only on the herdr or rex backend' "$TMP_ROOT/spawn-tmux-backen
 
 # A rex route reply that breaks the contract at the parent boundary is refused
 # and leaves the recorded route untouched: a non-local server, or a target
-# whose session half is not the reported session.
+# whose session half is not the reported session. The reply is judged even
+# though the host already has an endpoint recorded for this task.
+#
+# Each malformed reply is its own launch. The real host launch the reply is
+# checked against leaves the refused generation counted in the parent's seat
+# ledger, and a second launch of the same task is refused while it is pending,
+# so the next case starts from the ledger as it stood before this scenario.
+cp -a "$PARENT/state/fleet-seats" "$TMP_ROOT/fleet-seats-before-malformed-replies"
 cp "$PARENT/state/ios.meta" "$TMP_ROOT/parent-ios-pre-launch.meta"
 if FM_FAKE_SSH_MODE=launch-rex-bad-server-route remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --backend rex \
   >"$TMP_ROOT/spawn-rex-bad-server.out" 2>&1; then
   fail "a rex route naming a non-local server was accepted"
 fi
 assert_grep 'malformed Rex route metadata' "$TMP_ROOT/spawn-rex-bad-server.out" \
-  "a non-local rex server route did not fail with the rex metadata refusal"
+  "a non-local rex server route did not fail with the rex metadata refusal: $(cat "$TMP_ROOT/spawn-rex-bad-server.out" 2>/dev/null)"
 cmp -s "$TMP_ROOT/parent-ios-pre-launch.meta" "$PARENT/state/ios.meta" \
   || fail "a refused rex server route rewrote the recorded route"
+rm -rf "$PARENT/state/fleet-seats"
+cp -a "$TMP_ROOT/fleet-seats-before-malformed-replies" "$PARENT/state/fleet-seats"
 if FM_FAKE_SSH_MODE=launch-rex-mismatched-route remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --backend rex \
   >"$TMP_ROOT/spawn-rex-mismatched.out" 2>&1; then
   fail "a rex route whose target did not match its session was accepted"
 fi
 assert_grep 'malformed Rex route metadata' "$TMP_ROOT/spawn-rex-mismatched.out" \
-  "a session-mismatched rex route did not fail with the rex metadata refusal"
+  "a session-mismatched rex route did not fail with the rex metadata refusal: $(cat "$TMP_ROOT/spawn-rex-mismatched.out" 2>/dev/null)"
 cmp -s "$TMP_ROOT/parent-ios-pre-launch.meta" "$PARENT/state/ios.meta" \
   || fail "a refused rex session route rewrote the recorded route"
+rm -rf "$PARENT/state/fleet-seats"
+cp -a "$TMP_ROOT/fleet-seats-before-malformed-replies" "$PARENT/state/fleet-seats"
 pass "remote secondmate backend selection is strict on both sides of the boundary"
 
 # The remote host itself launches on rex: with no recorded endpoint (a
 # never-launched route) the remote control script runs the host-local spawn on
 # the remote's own rex server and both sides record the rex route.
+#
+# Getting there is a backend migration, not a file deletion. The herdr endpoint
+# the policy-opt-out launch left running is still the counted predecessor of
+# this route, and the parent refuses to reserve a replacement until it can
+# resolve a counted generation (bin/fm-spawn.sh "REMOTE SUPERVISORS"), so the
+# endpoint is retired on its own host and its generation is settled on that
+# host's destruction proof - the same evidence bin/fm-teardown.sh feeds the
+# release. Deleting the endpoint record alone would leave a generation the host
+# can no longer bind to a route, which is exactly what the reclaim refuses.
 install_remote_rex_fixture "$REMOTE_ROOT" "$REX_FAKE" "unix://$REX_FAKE/rex.sock" codex
-rm -f "$remote_route_meta"
-remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --backend rex >/dev/null \
-  || fail "a remote rex secondmate launch was refused"
+# The current endpoint is still herdr, so a rex request is refused until the
+# existing route is retired through the host's lifecycle contract. This refusal
+# must preserve the parent route, host route, and counted predecessor.
+cp "$PARENT/state/ios.meta" "$TMP_ROOT/parent-ios-before-rex-migration.meta"
+cp "$remote_route_meta" "$TMP_ROOT/remote-ios-before-rex-migration.meta"
+predecessor_generation=$(sed -n 's/^fleet_seat_generation=//p' "$PARENT/state/ios.meta")
+[ -n "$predecessor_generation" ] || fail "the herdr predecessor has no recorded fleet-seat generation"
+if remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --backend rex \
+  >"$TMP_ROOT/spawn-rex-before-retirement.out" 2>&1; then
+  fail "a rex launch replaced the live herdr endpoint without explicit retirement"
+fi
+assert_grep "endpoint is recorded on backend 'herdr', expected 'rex'" \
+  "$TMP_ROOT/spawn-rex-before-retirement.out" \
+  "the rex refusal did not identify the existing herdr route: $(cat "$TMP_ROOT/spawn-rex-before-retirement.out" 2>/dev/null)"
+cmp -s "$TMP_ROOT/parent-ios-before-rex-migration.meta" "$PARENT/state/ios.meta" \
+  || fail "the refused rex migration rewrote the parent route"
+cmp -s "$TMP_ROOT/remote-ios-before-rex-migration.meta" "$remote_route_meta" \
+  || fail "the refused rex migration rewrote the host route"
+seat_state=$(remote_env "$ROOT/bin/fm-fleet-seats.sh" show ios) \
+  || fail "the counted herdr predecessor could not be read after the rex refusal"
+jq -e --arg generation "$predecessor_generation" \
+  '.incarnations[] | select(.generation == $generation and .lifecycle == "confirmed")' \
+  <<<"$seat_state" >/dev/null \
+  || fail "the refused rex migration lost the counted herdr predecessor"
+retire_out=$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh retire ios 2>&1) \
+  || fail "the counted herdr endpoint refused retirement before the rex handoff: $retire_out"
+case "$retire_out" in
+  *seat_retirement=*) ;;
+  *) fail "the herdr endpoint retirement published no destruction proof: $retire_out" ;;
+esac
+printf '%s\n' "${retire_out#*seat_retirement=}" > "$TMP_ROOT/rex-handoff-retirement.json"
+chmod 0600 "$TMP_ROOT/rex-handoff-retirement.json"
+while IFS= read -r counted_gen; do
+  [ -n "$counted_gen" ] || continue
+  remote_env "$ROOT/bin/fm-fleet-seats.sh" release ios --generation "$counted_gen" \
+    --reason teardown --response-file "$TMP_ROOT/rex-handoff-retirement.json" >/dev/null \
+    || fail "the rex handoff left counted generation $counted_gen counted"
+done <<EOF_COUNTED
+$(remote_env "$ROOT/bin/fm-fleet-seats.sh" show ios | jq -r \
+  '.incarnations[] | select(.lifecycle == "reserved" or .lifecycle == "confirmed") | .generation')
+EOF_COUNTED
+[ ! -e "$remote_route_meta" ] || fail "the retired herdr endpoint kept its host record"
+# The remote home is replaced below, so the reply stream the parent cursor
+# tracks is new. Retire the old channel before re-provisioning; otherwise the
+# first delta from the new home is correctly escalated as a continuity break
+# and the channel stays stopped instead of following the replacement route.
+remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" retire ios >/dev/null \
+  || fail "the retired remote endpoint's reply channel did not retire"
+FM_SECONDMATE_CHARTER='Own iOS delivery on the build Mac.' \
+FM_SECONDMATE_SCOPE='iOS implementation and Xcode validation' \
+  remote_env "$ROOT/bin/fm-remote-home-seed.sh" ios remote-mac "$REMOTE_ROOT" "$REMOTE_HOME" alpha \
+  >/dev/null || fail "the remote home was not re-provisioned for the rex handoff"
+if ! remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --backend rex \
+  >"$TMP_ROOT/spawn-rex-legit.out" 2>&1; then
+  fail "a remote rex secondmate launch was refused: $(cat "$TMP_ROOT/spawn-rex-legit.out" 2>/dev/null)"
+fi
 assert_grep 'remote_backend=rex' "$PARENT/state/ios.meta" "the rex launch did not record its backend"
 assert_grep 'remote_rex_session_id=session:' "$PARENT/state/ios.meta" "the rex launch did not record its session"
 assert_grep 'remote_rex_server=unix://' "$PARENT/state/ios.meta" "the rex launch did not record its server"
@@ -1706,8 +2172,42 @@ done
   || fail "the rex agent did not survive refused retirement"
 pass "rex retirement refuses server drift and unreadable or unreachable identity without closing or deleting"
 
-mv -f "$TMP_ROOT/remote-ios-before-rex.meta" "$remote_route_meta"
-mv -f "$TMP_ROOT/parent-ios-before-rex.meta" "$PARENT/state/ios.meta"
+# The earlier herdr endpoint was retired before the rex handoff, so return to a
+# fresh live herdr endpoint before the shared-session sibling and retirement
+# cases below: settle the rex generation through its host proof, replace the
+# remote home, and launch herdr as the ordinary replacement.
+rex_retire_out=$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh retire ios 2>&1) \
+  || fail "the rex endpoint refused retirement before returning to herdr: $rex_retire_out"
+case "$rex_retire_out" in
+  *seat_retirement=*) ;;
+  *) fail "the rex endpoint retirement published no destruction proof: $rex_retire_out" ;;
+esac
+printf '%s\n' "${rex_retire_out#*seat_retirement=}" > "$TMP_ROOT/rex-to-herdr-retirement.json"
+chmod 0600 "$TMP_ROOT/rex-to-herdr-retirement.json"
+while IFS= read -r counted_gen; do
+  [ -n "$counted_gen" ] || continue
+  remote_env "$ROOT/bin/fm-fleet-seats.sh" release ios --generation "$counted_gen" \
+    --reason teardown --response-file "$TMP_ROOT/rex-to-herdr-retirement.json" >/dev/null \
+    || fail "the herdr return left counted generation $counted_gen counted"
+done <<EOF_COUNTED
+$(remote_env "$ROOT/bin/fm-fleet-seats.sh" show ios | jq -r \
+  '.incarnations[] | select(.lifecycle == "reserved" or .lifecycle == "confirmed") | .generation')
+EOF_COUNTED
+[ ! -e "$remote_route_meta" ] || fail "the retired rex endpoint kept its host record"
+remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" retire ios >/dev/null \
+  || fail "the retired rex endpoint's reply channel did not retire"
+FM_SECONDMATE_CHARTER='Own iOS delivery on the build Mac.' \
+FM_SECONDMATE_SCOPE='iOS implementation and Xcode validation' \
+  remote_env "$ROOT/bin/fm-remote-home-seed.sh" ios remote-mac "$REMOTE_ROOT" "$REMOTE_HOME" alpha \
+  >/dev/null || fail "the remote home was not re-provisioned for the herdr return"
+if ! remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --backend herdr \
+  >"$TMP_ROOT/spawn-herdr-return.out" 2>&1; then
+  fail "a remote herdr secondmate launch was refused after the rex section: $(cat "$TMP_ROOT/spawn-herdr-return.out" 2>/dev/null)"
+fi
+assert_grep 'remote_backend=herdr' "$PARENT/state/ios.meta" \
+  "the herdr return did not record its backend"
+assert_grep 'backend=herdr' "$remote_route_meta" \
+  "the herdr return did not record the remote herdr route"
 pass "a remote secondmate may run on rex with strict route validation both ways"
 
 # Host loss never creates a local replacement. Remove both the published ledger
@@ -1851,12 +2351,14 @@ FM_FAKE_SSH_MODE=launch-block remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmat
   > "$TMP_ROOT/spawn-retirement.out" 2>&1 &
 spawn_retirement_pid=$!
 launch_wait=0
-# The respawn performs readiness and inheritance jobs before launch. Allow
-# the configured convergence budget, just as for the inheritance barriers.
+# The respawn performs readiness, inheritance, and fleet-seat reconciliation
+# jobs before launch. Allow the configured convergence budget plus the remote
+# seat wait bound, as for the inheritance barriers, under a loaded CI runner.
 while [ ! -f "$TMP_ROOT/launch.entered" ]; do
   kill -0 "$spawn_retirement_pid" 2>/dev/null || fail "remote respawn exited before its blocked launch"
   launch_wait=$((launch_wait + 1))
-  [ "$launch_wait" -le "$(( ${FM_SECONDMATE_CONVERGENCE_TIMEOUT:-900} * 50 ))" ] || fail "remote respawn never reached its blocked launch"
+  [ "$launch_wait" -le "$(( ${FM_SECONDMATE_CONVERGENCE_TIMEOUT:-900} * 50 + 4500 ))" ] || fail "remote respawn never reached its blocked launch"
+
   sleep 0.02
 done
 # Both opt-in archives must cover the parent-side records on the real remote path.
@@ -1868,6 +2370,15 @@ mkdir -p "$PARENT/state/ios.inbox/handled"
 printf 'pending remote steer\n' > "$PARENT/state/ios.inbox/001.msg"
 printf 'handled remote steer\n' > "$PARENT/state/ios.inbox/handled/002.msg"
 grep '^- ios ' "$PARENT/data/secondmates.md" > "$TMP_ROOT/remote-route.saved"
+mv "$REMOTE_ROOT/bin/fm-teardown.sh" "$REMOTE_ROOT/bin/fm-teardown-real.sh"
+cat > "$REMOTE_ROOT/bin/fm-teardown.sh" <<'SH'
+#!/usr/bin/env bash
+"$(dirname "$0")/fm-teardown-real.sh" "$@" || exit "$?"
+printf 'warning: treehouse return left pool slot 3 (/remote/slot-3) dirty or unverified; the pool lost this slot. Remaining paths:\n' >&2
+printf '  ?? left-behind-clone/\n' >&2
+exit 4
+SH
+chmod +x "$REMOTE_ROOT/bin/fm-teardown.sh"
 FM_FAKE_SSH_MODE=retire-lost-slot remote_env "$ROOT/bin/fm-teardown.sh" ios \
   > "$TMP_ROOT/teardown-serialized.out" 2> "$TMP_ROOT/teardown-serialized.err" &
 teardown_pid=$!
@@ -1892,6 +2403,7 @@ touch "$TMP_ROOT/handoff.release"
 wait "$handoff_holder_pid" || fail "handoff lock holder failed to release"
 teardown_rc=0
 wait "$teardown_pid" || teardown_rc=$?
+mv "$REMOTE_ROOT/bin/fm-teardown-real.sh" "$REMOTE_ROOT/bin/fm-teardown.sh"
 if [ "$teardown_rc" -ne 4 ]; then
   printf 'serialized retirement output:\n%s\n%s\n' "$(cat "$TMP_ROOT/teardown-serialized.out")" \
     "$(cat "$TMP_ROOT/teardown-serialized.err")" >&2
@@ -1941,6 +2453,27 @@ assert_grep 'handled remote steer' "$remote_record_archive/inbox/handled/002.msg
 assert_present "$remote_record_archive/manifest.v1.json" "remote retirement did not commit the record export manifest"
 pass "remote retirement commits parent-side metadata, status, and inbox records before cleanup"
 
+cp "$TMP_ROOT/remote-meta.saved" "$PARENT/state/ios.meta"
+cat "$TMP_ROOT/remote-route.saved" >> "$PARENT/data/secondmates.md"
+cp "$TMP_ROOT/remote-status.expected" "$PARENT/state/ios.status"
+mv "$PARENT/data/ios" "$TMP_ROOT/status-archive.saved"
+ln -s "$TMP_ROOT/status-archive.saved" "$PARENT/data/ios"
+archive_retry_rc=0
+remote_env "$ROOT/bin/fm-teardown.sh" ios > "$TMP_ROOT/archive-retry.out" 2> "$TMP_ROOT/archive-retry.err" || archive_retry_rc=$?
+expect_code 1 "$archive_retry_rc" "unsafe local archive must retain the remote route"
+assert_grep 'unsafe status archive directory' "$TMP_ROOT/archive-retry.err" "retirement did not reach status archival"
+assert_present "$PARENT/state/ios.meta" "failed archival lost the retry metadata"
+assert_grep '- ios ' "$PARENT/data/secondmates.md" "failed archival lost the retry registry route"
+rm "$PARENT/data/ios"
+mv "$TMP_ROOT/status-archive.saved" "$PARENT/data/ios"
+archive_retry_rc=0
+remote_env "$ROOT/bin/fm-teardown.sh" ios > "$TMP_ROOT/archive-retry-ok.out" 2> "$TMP_ROOT/archive-retry-ok.err" \
+  || archive_retry_rc=$?
+expect_code 4 "$archive_retry_rc" "archive repair retry must replay the retained retirement exit"
+assert_absent "$PARENT/state/ios.meta" "successful retirement retry retained metadata"
+assert_no_grep '- ios ' "$PARENT/data/secondmates.md" "successful retry retained the registry route"
+pass "remote retirement retains its route through a failed local archive and succeeds on retry"
+
 # Reconcile an already-retired remote home with no parent-side status. Holding
 # an unrelated presentation lock proves the no-op without risking an unbounded
 # hang if that fast path regresses.
@@ -1956,7 +2489,7 @@ cp "$PARENT/state/.status-presentation-cursor" "$TMP_ROOT/remote-cursor.expected
 remote_noop_rc=0
 remote_env fm_run_timed 60 "$ROOT/bin/fm-teardown.sh" ios \
   > "$TMP_ROOT/remote-noop.out" 2> "$TMP_ROOT/remote-noop.err" || remote_noop_rc=$?
-[ "$remote_noop_rc" -eq 0 ] || fail "remote missing-status retirement failed or timed out ($remote_noop_rc): $(cat "$TMP_ROOT/remote-noop.err")"
+expect_code 4 "$remote_noop_rc" "missing-status retirement must replay the retained retirement exit"
 assert_grep 'teardown ios complete (remote ' "$TMP_ROOT/remote-noop.out" "no-op did not drive remote retirement"
 cmp -s "$TMP_ROOT/remote-cursor.expected" "$PARENT/state/.status-presentation-cursor" \
   || fail "remote no-op rewrote the neighboring cursor"

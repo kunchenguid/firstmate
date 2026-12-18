@@ -115,16 +115,27 @@
 //     archived:true and activeRunId:null (closed=true). A thread the verified
 //     server no longer has is already closed (missing=true). A close the
 //     read-back does not prove within the timeout exits 1 (close_unproven).
-//   fm-t3-mcp.mjs thread-for-root --root <abs-path>
+//   fm-t3-mcp.mjs thread-for-root --root <abs-path> [--target <thread-id>]
 //     The one unarchived, worktree-less thread with an active run on the live
 //     project rooted at <root>, across every t3_thread_list page; a fork
-//     counts, a delegated subagent does not: exit 0 with threadId; exit 5
-//     when there is none; exit 6 when there are several (threadIds names
-//     them).
+//     counts, a delegated subagent does not: exit 0 with threadId and
+//     serverIdentity, the JSON [origin, environment_id] pair that created it.
+//     With --target the named thread is verified directly instead of being
+//     searched for among the active ones: it must be one of that project's
+//     threads, unarchived, carry no worktree of its own, and not be a delegated
+//     subagent, and it needs no active run, because the supervisor it names may
+//     already be idle or completed when supervision starts.
+//     Either way a caller binds the creation server of the supervisor it
+//     already named; exit 5 when there is no such thread, and exit 6 when
+//     several match and no --target was given (threadIds names them).
 //
 // Every verb accepts --token-file <path>. It defaults to
 // $FM_T3CODE_TOKEN_FILE, else ${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/t3code-token,
 // with FM_HOME defaulting to this repository.
+// Every verb that opens a session also accepts --expected-server <identity>,
+// a caller's admitted [origin, environment_id] pair; a different credential
+// refuses before the session opens, so a caller never drives another server's
+// thread.
 //
 // The capability gate (every verb, login included) runs tools/list and refuses
 // unless all of REQUIRED_TOOLS and t3_environment_read are present, then reads
@@ -308,8 +319,8 @@ export function readCredential(file, now = Date.now()) {
   let cred;
   try {
     cred = JSON.parse(readFileSync(file, "utf8"));
-  } catch (err) {
-    throw new Refusal("credential_unreadable", `T3 credential ${file} is not valid JSON: ${err.message}`);
+  } catch {
+    throw new Refusal("credential_unreadable", `T3 credential ${file} could not be read as valid JSON; sign in again`);
   }
   for (const key of ["origin", "access_token", "expires_at", "environment_id"]) {
     if (!cred[key]) throw new Refusal("credential_unreadable", `T3 credential ${file} lacks ${key}; sign in again`);
@@ -520,6 +531,9 @@ export async function gate(session, cred) {
 
 async function verifiedSession(flags) {
   const cred = readCredential(tokenFile(flags));
+  if (flags["expected-server"] && flags["expected-server"] !== JSON.stringify([cred.origin, cred.environment_id])) {
+    throw new Refusal("environment_mismatch", "T3 creation server does not match the current credential; refusing to drive a different server", 4);
+  }
   const session = new McpSession(cred.origin, cred.access_token);
   const g = await gate(session, cred);
   return { cred, session, gate: g };
@@ -595,7 +609,7 @@ async function login(flags) {
   try {
     pairing = JSON.parse(execFileSync(t3, pairingArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
   } catch (err) {
-    throw new Refusal("pairing_failed", `could not mint a pairing code with '${t3} auth pairing create': ${err.status !== undefined ? `exit ${err.status}` : err.message}`, 1);
+    throw new Refusal("pairing_failed", `could not mint a pairing code with '${t3} auth pairing create': ${Number.isInteger(err.status) ? `exit ${err.status}` : "command failed or returned invalid JSON"}`, 1);
   }
   if (!pairing?.credential) throw new Refusal("pairing_failed", "t3 auth pairing create returned no credential", 1);
   const decision = await postJson(`${origin}/oauth/mcp/decision`, {
@@ -1190,12 +1204,29 @@ async function listThreads(session, projectId, statuses) {
 // project rooted at <root>, the unarchived thread with no worktree of its own
 // whose run is active (the daemon starts from inside the captain's own turn).
 // A fork is an ordinary conversation and counts; a delegated subagent does not.
+// An explicit --target is verified directly instead: it is a supervisor the
+// operator pinned, so it must belong to this project, be unarchived, and have
+// no worktree, but it does not need an active turn - the daemon must be able to
+// bind an idle or completed captain thread before it starts supervision.
 async function threadForRoot(flags) {
   const rootPath = need(flags, "root");
   if (!path.isAbsolute(rootPath)) usage("--root must be an absolute path");
-  const { session } = await verifiedSession(flags);
+  const { session, cred } = await verifiedSession(flags);
   const project = await projectForRoot(session, rootPath);
   if (!project) throw new Refusal("no_thread", `T3 has no project rooted at ${rootPath}`, 5);
+  if (flags.target) {
+    let t;
+    try {
+      t = threadOf(await session.call("t3_thread_read", { threadId: flags.target, limit: 1, runLimit: 1 }));
+    } catch {
+      throw new Refusal("no_thread", `T3 supervisor ${flags.target} does not run in ${rootPath}`, 5);
+    }
+    const archived = t.archived === true || Boolean(t.archivedAt);
+    if (t.projectId !== project.id || archived || t.relationshipToParent === "subagent" || (t.worktreePath ?? null) !== null) {
+      throw new Refusal("no_thread", `T3 supervisor ${flags.target} does not run in ${rootPath}`, 5);
+    }
+    return { ok: true, threadId: flags.target, serverIdentity: JSON.stringify([cred.origin, cred.environment_id]) };
+  }
   const live = [];
   for (const item of await listThreads(session, project.id, ACTIVE_STATUSES)) {
     if (item.relationshipToParent === "subagent") continue;
@@ -1203,7 +1234,7 @@ async function threadForRoot(flags) {
     if (t.relationshipToParent === "subagent" || t.archived === true || t.archivedAt || (t.worktreePath ?? null) !== null) continue;
     if (ACTIVE_STATUSES.includes(t.status)) live.push(item.threadId);
   }
-  if (live.length === 1) return { ok: true, threadId: live[0] };
+  if (live.length === 1) return { ok: true, threadId: live[0], serverIdentity: JSON.stringify([cred.origin, cred.environment_id]) };
   if (live.length === 0) throw new Refusal("no_thread", `no live T3 thread runs in ${rootPath}`, 5);
   throw new Refusal("ambiguous_thread", `${live.length} live T3 threads run in ${rootPath} (${live.join(", ")}); set FM_SUPERVISOR_TARGET to the captain thread id`, 6, { threadIds: live });
 }

@@ -7,6 +7,11 @@
 # refreshed: 2026-12-03
 # fm-mail-check carries its measured sample plus the budget timeouts its
 # new .env budget cases wait out, pending a refresh from green CI.
+# The seven pull-request-added suites below carry the 2026-11-01 slowest-successful
+# portable timing samples measured on run 41340713659 and its completed shards;
+# they await replacement by a green main CI median at the next refresh:
+# fm-fleet-seats, fm-pending-reply-id, fm-remote-generation, fm-remote-seat-adoption,
+# fm-remote-secondmate-session, fm-teardown-remote-finalization, fm-teardown-tmux-child-seat.
 path	duration_ms
 tests/fm-abacusai-harness.test.sh	15000
 tests/fm-abacusai-signals-live-e2e.test.sh	345
@@ -121,6 +126,7 @@ tests/fm-dod-lib.test.sh	10805
 tests/fm-ensure-agents-md.test.sh	972
 tests/fm-extension-binding.test.sh	23853
 tests/fm-fleet-ledger.test.sh	20536
+tests/fm-fleet-seats.test.sh	246052
 tests/fm-fleet-snapshot-contribution-input.test.sh	217
 tests/fm-fleet-snapshot-view.test.sh	16734
 tests/fm-fleet-sync.test.sh	37803
@@ -192,6 +198,7 @@ tests/fm-osc7501.test.sh	82360
 tests/fm-parent-channel-scan-exclusion.test.sh	3415
 tests/fm-park.test.sh	77279
 tests/fm-peek-remote.test.sh	1532
+tests/fm-pending-reply-id.test.sh	144
 tests/fm-pending-reply.test.sh	52843
 tests/fm-pi-bash-timeout.test.sh	304
 tests/fm-pi-branch-extension.test.sh	82469
@@ -235,6 +242,7 @@ tests/fm-remote-backlog-handoff.test.sh	108178
 tests/fm-remote-delta-read.test.sh	5008
 tests/fm-remote-doctor.test.sh	26841
 tests/fm-remote-entrypoint.test.sh	201
+tests/fm-remote-generation.test.sh	387
 tests/fm-remote-herdr-guard.test.sh	3016
 tests/fm-remote-herdr-identity.test.sh	4939
 tests/fm-remote-inherit-generation.test.sh	3398
@@ -245,10 +253,12 @@ tests/fm-remote-job-orphan-reap.test.sh	2812
 tests/fm-remote-job-process-start.test.sh	3100
 tests/fm-remote-job.test.sh	133296
 tests/fm-remote-reply.test.sh	177674
+tests/fm-remote-seat-adoption.test.sh	7150
 tests/fm-remote-secondmate-lifecycle-e2e.test.sh	959433
 tests/fm-remote-secondmate-omp.test.sh	4097
 tests/fm-remote-secondmate-parent-binding.test.sh	83674
 tests/fm-remote-secondmate-relaunch.test.sh	783
+tests/fm-remote-secondmate-session.test.sh	800
 tests/fm-remote-secondmate-trace-context.test.sh	141287
 tests/fm-remote-transport-lanes.test.sh	72632
 tests/fm-review-check.test.sh	1569
@@ -316,6 +326,8 @@ tests/fm-task-delivery.test.sh	58740
 tests/fm-task-inbox.test.sh	80253
 tests/fm-tasks-axi.test.sh	2999
 tests/fm-teardown-endpoint-safety.test.sh	50401
+tests/fm-teardown-remote-finalization.test.sh	2104
+tests/fm-teardown-tmux-child-seat.test.sh	14077
 tests/fm-teardown.test.sh	548829
 tests/fm-test-fixture-cleanup.test.sh	2036
 tests/fm-test-fixtures.test.sh	9585

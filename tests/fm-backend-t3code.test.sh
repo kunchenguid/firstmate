@@ -174,7 +174,7 @@ t3_run() {  # <bash snippet run after sourcing fm-backend.sh with t3code loaded>
   local snippet=$1
   shift
   FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="${FM_STATE_OVERRIDE:-$CASE_DIR/state}" \
-    bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source t3code || exit 1; '"$snippet" "$ROOT" "$@"
+    bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source t3code || exit 1; FM_T3CODE_TASK_SERVER=$(fm_backend_t3code_server_identity 2>/dev/null) || FM_T3CODE_TASK_SERVER=; '"$snippet" "$ROOT" "$@"
 }
 
 t3_request() {  # <line-number> <js expression over `r`>
@@ -579,7 +579,7 @@ test_unreadable_thread_defers_like_busy() {
   mkdir -p "$state"
   # A previously idle hook record must not override native uncertainty.
   "$ROOT/bin/fm-busy-event.sh" arm "$state" worker --state idle --source claude-hook --event stop >/dev/null
-  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_thread_id=thread-live" "harness=claude"
+  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=thread-live" "harness=claude"
   for harness in claude codex; do
     got=$(t3_run '. "$0/bin/fm-busy-lib.sh"; fm_busy_classify t3code thread-live "$1" worker "$2"' "$harness" "$state")
     [ "$got" = 'unknown t3code-native' ] || fail "$harness must preserve native uncertainty, got $got"
@@ -724,7 +724,7 @@ test_helper_through_symlinked_root_reaches_t3_and_kill_fails_closed() {
   link="$CASE_DIR/root-link"
   ln -s "$ROOT" "$link"
   FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$CASE_DIR/state" \
-    bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source t3code || exit 1; fm_backend_t3code_kill thread-live' "$link" \
+    bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source t3code || exit 1; fm_backend_t3code_kill thread-live "$(fm_backend_t3code_server_identity)"' "$link" \
     || fail "a kill through a symlinked Firstmate root must close the thread"
   [ "$(t3_dispatch_types)" = "t3_thread_interrupt t3_thread_organize" ] \
     || fail "a kill through a symlinked root must interrupt, then archive, got '$(t3_dispatch_types)'"
@@ -741,7 +741,7 @@ test_reported_unknown_stall_is_not_escalated_again_when_idle() {
   t3_unknown completed
   state="$CASE_DIR/state"; mkdir -p "$state"
   marker="$state/.subsuper-stale-worker"
-  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" \
+  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" \
     "t3_thread_id=thread-live" "harness=claude"
   printf 'working: waiting for results\n' > "$state/worker.status"
   t3_run '
@@ -771,9 +771,187 @@ test_reported_unknown_stall_is_not_escalated_again_when_idle() {
   pass "away daemon on T3: a stall reported while unknown is not reported again once T3 reads idle"
 }
 
+test_recorded_t3_callers_refuse_server_switch() (
+  local id=switched thread=mcp:8f9a0b1c-3d4e-4f5a-8b6c-56789abcdef0
+  local first_url=$T3_FAKE_URL first_case=$T3_FAKE_CASE_FILE
+  local first_world first_log original replacement other_log out rc server
+  make_t3_control_task recorded-server-switch "$id" "$thread" failed
+  server=$(t3_run fm_backend_t3code_server_identity)
+  fm_write_meta "$CTRL_STATE/$id.meta" "window=fm-$id" "endpoint_task_id=$id" "kind=secondmate" "home=$CASE_DIR/sm-home" "worktree=$CASE_DIR/sm-home" "project=$CTRL_PROJ" "harness=claude" "backend=t3code" "t3_server=$server" "t3_thread_id=$thread"
+  original="$CASE_DIR/original-token" replacement="$CASE_DIR/replacement-token"
+  cp "$CONFIG/t3code-token" "$original"
+  first_world=$T3_FAKE_WORLD first_log=$T3_FAKE_LOG
+  t3_fake_start "$CASE_DIR/other-server"
+  trap t3_fake_stop EXIT
+  t3_fake_case "$CASE_DIR/other-server/data"
+  t3_world "$(t3_thread_json "$thread" failed false)"
+  t3_fake_credential "$replacement"
+  other_log=$T3_FAKE_LOG
+  t3_fake_point "$first_url" "$first_case" "$first_world" "$first_log"
+  cp "$replacement" "$CONFIG/t3code-token"
+  out=$(FM_HOME="$CASE_DIR/home" FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$CTRL_STATE" FM_DATA_OVERRIDE="$CTRL_DATA" \
+    "$ROOT/bin/fm-send.sh" "$id" /status 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "metadata-routed send accepted the replacement server"
+  [ ! -s "$other_log" ] || fail "metadata-routed send contacted the replacement server"
+  cp "$original" "$CONFIG/t3code-token"
+  out=$(FM_HOME="$CASE_DIR/home" FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$CTRL_STATE" FM_DATA_OVERRIDE="$CTRL_DATA" \
+    STATE="$CTRL_STATE" bash -c '
+      . "$0/bin/fm-secondmate-liveness-lib.sh"
+      fm_secondmate_liveness_probe "$1" switched poll
+      [ "$FM_SM_LIVE_RESUME" = 1 ] || { printf "%s|%s|%s" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_STATE" "$FM_SM_LIVE_REASON"; exit 9; }
+      eval "$(declare -f fm_backend_source | sed "1s/fm_backend_source/original_source/")"
+      fm_backend_source() {
+        original_source "$@" || return
+        [ "$1" = t3code ] || return 0
+        eval "$(declare -f fm_backend_t3code_resume_failed | sed "1s/fm_backend_t3code_resume_failed/original_resume/")"
+        fm_backend_t3code_resume_failed() {
+          cp "$replacement" "$(fm_backend_t3code_token_file)"
+          original_resume "$@"
+        }
+      }
+      replacement=$2
+      fm_secondmate_liveness_relaunch "$1" switched
+    ' "$ROOT" "$CTRL_STATE/$id.meta" "$replacement" 2>&1); rc=$?
+  [ "$rc" -ne 0 ] && [ "$rc" -ne 9 ] || fail "failed-run recovery did not refuse the switched credential: $out"
+  [ ! -s "$other_log" ] || fail "failed-run recovery contacted the replacement server"
+  [ -z "$(t3_dispatch_types)" ] || fail "a refused caller dispatched work"
+  pass "metadata send and failed-run recovery preserve the recorded T3 server"
+)
+
+test_discovered_t3_supervisor_delivers_without_task_metadata() {
+  local state out
+  t3_case discovered-supervisor running
+  state="$CASE_DIR/state"
+  mkdir -p "$state"
+  out=$(t3_run '
+    unset FM_T3CODE_TASK_SERVER FM_T3CODE_EXPECTED_SERVER FM_SUPERVISOR_TARGET
+    . "$0/bin/fm-supervise-daemon.sh"
+    FM_HOME=$2 FM_SUPERVISOR_BACKEND=t3code FM_DAEMON_PRIMARY_HARNESS=codex
+    fm_supervisor_bind_t3code_target || exit 1
+    node -e "const fs=require(\"fs\"), f=process.argv[1], w=JSON.parse(fs.readFileSync(f)); w.threads[\"thread-live\"].status=\"completed\"; w.threads[\"thread-live\"].activeRunId=null; fs.writeFileSync(f,JSON.stringify(w));" "$3"
+    afk_enter "$1"
+    escalate_add "$1" "discovered supervisor event"
+    escalate_flush "$1"
+  ' "$state" "$REPO" "$T3_FAKE_WORLD" 2>&1) || fail "discovered T3 supervisor did not receive its digest: $out"
+  [ ! -s "$state/.subsuper-escalations" ] || fail "delivered supervisor digest stayed buffered"
+  [ "$(t3_fake_calls t3_thread_send | grep -c .)" = 1 ] || fail "supervisor discovery did not deliver exactly once"
+  pass "T3 supervisor discovery retains its verified server through digest delivery"
+}
+
+# A pinned supervisor is the operator's explicit choice, so an idle or completed
+# captain thread must still bind: the daemon starts long after the turn that
+# launched it has ended, and requiring an active run would refuse to supervise.
+test_explicit_t3_supervisor_binds_idle_target() {
+  local state out
+  t3_case explicit-supervisor-idle completed
+  state="$CASE_DIR/state"
+  mkdir -p "$state"
+  out=$(t3_run '
+    unset FM_T3CODE_TASK_SERVER FM_T3CODE_EXPECTED_SERVER
+    . "$0/bin/fm-supervise-daemon.sh"
+    FM_HOME=$2 FM_SUPERVISOR_TARGET=thread-live FM_SUPERVISOR_BACKEND=t3code FM_DAEMON_PRIMARY_HARNESS=codex
+    fm_supervisor_bind_t3code_target || exit 1
+    afk_enter "$1"
+    escalate_add "$1" "idle supervisor event"
+    escalate_flush "$1"
+  ' "$state" "$REPO" 2>&1) || fail "an explicitly targeted idle T3 supervisor did not bind: $out"
+  [ "$(t3_fake_calls t3_thread_send | grep -c .)" = 1 ] || fail "an idle pinned supervisor did not receive its digest: $out"
+  pass "T3 supervisor discovery binds an explicitly targeted idle thread"
+}
+
+test_t3_watch_refuses_mixed_recorded_servers() {
+  local state server other out rc marker
+  t3_case mixed-watch completed
+  t3_world "$(t3_thread_json thread-old completed false)" "$(t3_thread_json thread-new completed false)"
+  state="$CASE_DIR/state"
+  mkdir -p "$state"
+  server=$(t3_run fm_backend_t3code_server_identity)
+  other='["http://127.0.0.1:9","env-other"]'
+  fm_write_meta "$state/old.meta" "window=fm-old" "backend=t3code" "t3_thread_id=thread-old" "t3_server=$other"
+  fm_write_meta "$state/new.meta" "window=fm-new" "backend=t3code" "t3_thread_id=thread-new" "t3_server=$server"
+  marker=$(t3_run 'fm_backend_t3code_escalation_marker "$1" thread-old' "$state")
+  printf 'pending-signature' > "$marker"
+  out=$(t3_run '
+    unset FM_T3CODE_TASK_SERVER FM_T3CODE_EXPECTED_SERVER
+    fm_backend_t3code_wait_transition ignored 0.01 "$1" thread-old thread-new
+  ' "$state" 2>&1); rc=$?
+  expect_code 2 "$rc" "mixed-server watch must refuse: $out"
+  [ ! -s "$LOG" ] || fail "mixed-server watch contacted the selected server"
+  [ "$(cat "$marker")" = pending-signature ] || fail "mixed-server watch cleared another server task marker"
+  # The order must not matter: a current-server thread first, then the foreign
+  # record, still refuses the batch instead of querying the foreign thread on
+  # the current server.
+  out=$(t3_run '
+    unset FM_T3CODE_TASK_SERVER FM_T3CODE_EXPECTED_SERVER
+    fm_backend_t3code_wait_transition ignored 0.01 "$1" thread-new thread-old
+  ' "$state" 2>&1); rc=$?
+  expect_code 2 "$rc" "mixed-server watch in reverse order must refuse: $out"
+  [ ! -s "$LOG" ] || fail "reverse-order mixed-server watch contacted the selected server"
+  [ "$(cat "$marker")" = pending-signature ] || fail "reverse-order mixed-server watch cleared another server task marker"
+  fm_write_meta "$state/old.meta" "window=fm-old" "backend=t3code" "t3_thread_id=thread-old" "t3_server=$server"
+  out=$(t3_run '
+    unset FM_T3CODE_TASK_SERVER FM_T3CODE_EXPECTED_SERVER
+    fm_backend_t3code_wait_transition ignored 0.01 "$1" thread-old thread-new
+  ' "$state" 2>&1); rc=$?
+  expect_code 1 "$rc" "same-server idle batch should complete normally: $out"
+  [ -s "$LOG" ] || fail "same-server watch did not read its threads"
+  pass "T3 watch validates every recorded server before opening a shared session"
+}
+
+test_discovery_and_watch_server_bindings() {
+  test_discovered_t3_supervisor_delivers_without_task_metadata || return
+  test_explicit_t3_supervisor_binds_idle_target || return
+  test_t3_watch_refuses_mixed_recorded_servers
+}
+
+test_server_bound_cleanup_paths() {
+  test_recorded_t3_callers_refuse_server_switch || return
+  test_failed_t3_secondmate_is_resumed_in_place
+  test_lost_send_reply_to_secondmate_names_armed_correlation
+  test_cleanup_refuses_switched_server_credential
+  test_kill_interrupts_then_archives_and_tolerates_gone
+  test_startup_cleanup_lifecycle_variants
+}
+
+test_cleanup_refuses_switched_server_credential() (
+  local first_url=$T3_FAKE_URL first_case=$T3_FAKE_CASE_FILE
+  local first_world first_log second_log second_world replacement out rc
+  t3_case cleanup-server-switch
+  t3_world "$(t3_thread_json thread-live running false)"
+  first_world=$T3_FAKE_WORLD first_log=$T3_FAKE_LOG
+  replacement="$CASE_DIR/replacement-token"
+  t3_fake_start "$CASE_DIR/other-server"
+  trap t3_fake_stop EXIT
+  t3_fake_case "$CASE_DIR/other-server/case-data"
+  t3_world "$(t3_thread_json thread-live running false)"
+  t3_fake_credential "$replacement"
+  second_log=$T3_FAKE_LOG second_world=$T3_FAKE_WORLD
+  t3_fake_point "$first_url" "$first_case" "$first_world" "$first_log"
+  out=$(t3_run '
+    replacement=$1
+    fm_backend_t3code_thread_state() {
+      fm_backend_t3code_mcp state --thread "$1" || return
+      cp "$replacement" "$(fm_backend_t3code_token_file)"
+    }
+    fm_backend_t3code_kill thread-live
+  ' "$replacement" 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "cleanup accepted a credential switch after its state read"
+  assert_contains "$out" "creation server does not match" "cleanup must refuse the switched credential"
+  [ ! -s "$second_log" ] || fail "cleanup contacted the replacement server"
+  node -e '
+    const w=JSON.parse(require("fs").readFileSync(process.argv[1]));
+    const t=w.threads["thread-live"];
+    if (t.archived || !t.activeRunId) process.exit(1);
+  ' "$second_world" || fail "cleanup changed the replacement server thread"
+  [ -z "$(t3_dispatch_types)" ] || fail "cleanup mutated a thread after the credential switch"
+  pass "T3 cleanup refuses a credential switch before interrupt or archive on another server"
+)
+
 test_kill_interrupts_then_archives_and_tolerates_gone() {
   local archive down
   t3_case kill
+  if t3_run 'fm_backend_t3code_kill thread-live wrong-server'; then fail "T3 kill accepted a different creation server"; fi
+  [ -z "$(t3_dispatch_types)" ] || fail "T3 mismatch mutated the endpoint"
   t3_run 'fm_backend_t3code_kill thread-live' || fail "kill of an idle thread should succeed"
   [ "$(t3_dispatch_types)" = t3_thread_organize ] || fail "kill of an idle thread must only archive, got '$(t3_dispatch_types)'"
   archive=$(t3_log_line_of 'r.tool === "t3_thread_organize"')
@@ -810,7 +988,7 @@ test_dispatcher_routes_and_validates_t3code_meta() {
   state="$CASE_DIR/state"; mkdir -p "$state"
   fm_write_meta "$state/$id.meta" \
     "window=fm-$id" "endpoint_task_id=$id" "worktree=$REPO" "project=$REPO" "harness=claude" "kind=scout" \
-    "backend=t3code" "t3_thread_id=$thread" "t3_project_id=proj-1"
+    "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=$thread" "t3_project_id=proj-1"
   out=$(t3_run 'fm_backend_capture t3code "$1" 1' "$thread") || fail "dispatcher capture failed"
   [ "$out" = 't3code: status=completed run=none' ] || fail "dispatcher must route capture to the adapter, got '$out'"
   t3_run 'fm_backend_target_exists t3code "$1"' "$thread" || fail "dispatcher target_exists must route to the adapter"
@@ -823,10 +1001,10 @@ test_dispatcher_routes_and_validates_t3code_meta() {
   [ "$out" = "t3code $thread" ] || fail "validation must bind the thread id as the target, got '$out'"
   [ "$(t3_run 'fm_backend_resolve_selector "$1" "$2"' "fm-$id" "$state")" = "$thread" ] || fail "fm-<id> must resolve to t3_thread_id"
   [ "$(t3_run 'fm_backend_of_selector "$1" "$1" "$2"' "$thread" "$state")" = t3code ] || fail "a raw thread id selector must inherit backend=t3code"
-  fm_write_meta "$state/$id.meta" "window=fm-$id" "endpoint_task_id=$id" "worktree=$REPO" "project=$REPO" "backend=t3code"
+  fm_write_meta "$state/$id.meta" "window=fm-$id" "endpoint_task_id=$id" "worktree=$REPO" "project=$REPO" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)"
   out=$(t3_run 'fm_backend_validate_task_endpoint "$1" "$2"' "$state/$id.meta" "$id" 2>&1) && fail "a record without t3_thread_id must refuse"
   assert_contains "$out" "missing t3_thread_id" "the refusal must name the missing field"
-  fm_write_meta "$state/$id.meta" "window=fm-$id" "endpoint_task_id=$id" "worktree=$REPO" "project=$REPO" "backend=t3code" "t3_thread_id=thread;rm"
+  fm_write_meta "$state/$id.meta" "window=fm-$id" "endpoint_task_id=$id" "worktree=$REPO" "project=$REPO" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=thread;rm"
   t3_run 'fm_backend_validate_task_endpoint "$1" "$2"' "$state/$id.meta" "$id" 2>/dev/null && fail "a thread id outside the id charset must refuse"
   [ "$(t3_run 'fm_backend_required_tools t3code')" = 'node treehouse' ] || fail "t3code requires node and treehouse"
   t3_run 'fm_backend_has_push t3code' || fail "t3code pushes through its bounded t3_thread_wait event wait"
@@ -873,7 +1051,7 @@ test_stale_classifier_resolves_t3_thread() {
   local state out declaration
   t3_case stale-task-mapping
   state="$CASE_DIR/state"; mkdir -p "$state"
-  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_thread_id=thread-live"
+  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=thread-live"
   for declaration in 'paused: waiting for upstream release' 'captain-held: awaiting captain review'; do
     printf '%s\n' "$declaration" > "$state/worker.status"
     out=$(t3_run '. "$0/bin/fm-supervise-daemon.sh"; classify_stale thread-live "$1"' "$state")
@@ -891,7 +1069,7 @@ test_native_restart_rearms_undelivered_stale_warning() {
     home="$CASE_DIR/home"; state="$home/state"
     mkdir -p "$state"
     marker="$state/.subsuper-stale-worker"
-    fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" \
+    fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" \
       "t3_thread_id=thread-live" "harness=claude"
     printf 'working: waiting for results\n' > "$state/worker.status"
     (
@@ -978,7 +1156,7 @@ test_housekeeping_preserves_unknown_stale_recheck() {
     t3_unknown "$session"
     state="$CASE_DIR/state"; mkdir -p "$state"
     marker="$state/.subsuper-stale-worker"
-    fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" \
+    fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" \
       "t3_thread_id=thread-live" "harness=claude"
     printf 'working: waiting for results\n' > "$state/worker.status"
     out=$(t3_run 'fm_backend_t3code_busy_state thread-live')
@@ -1128,7 +1306,7 @@ test_t3_stale_watcher() {  # <thread-status> <absorb|surface|dead> [harness] [fr
   mkdir -p "$state" "$fb" "$CASE_DIR/data"
   fm_git_init_commit "$REPO"
   git -C "$REPO" checkout -qb fm/worker
-  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" \
+  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" \
     "t3_thread_id=$thread" "worktree=$REPO" "project=$REPO" "harness=$harness" "kind=ship"
   if [ "$fresh" = fresh ]; then
     busy_bound=999999
@@ -1210,7 +1388,7 @@ make_t3_control_task() {  # <case-name> <id> <thread-id> <thread-status>
   fm_write_meta "$CTRL_STATE/$2.meta" \
     "window=fm-$2" "endpoint_task_id=$2" "worktree=$CTRL_WT" "project=$CTRL_PROJ" \
     "harness=claude" "kind=scout" "mode=no-mistakes" "yolo=off" \
-    "backend=t3code" "t3_thread_id=$3" "t3_project_id=proj-1" \
+    "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=$3" "t3_project_id=proj-1" \
     "decisions_reviewed=1" "decision_keys="
 }
 
@@ -1729,6 +1907,9 @@ test_spawn_secondmate_runs_thread_in_home_with_env() {
   local id home out thread project create turn settings
   id=$(t3_uid t3smz1)
   t3_case spawn-secondmate
+  if [ "${1:-}" = pooled ]; then
+    printf '{"pools":[{"name":"t3","capacity":1,"models":["claude-sonnet-5"]}]}' > "$CONFIG/fleet-seats"
+  fi
   home="$CASE_DIR/sm-home"
   make_t3_secondmate_home "$home" "$id"
   # The home's own settings, plus a key an earlier spawn wrote that this one does not.
@@ -1739,6 +1920,11 @@ test_spawn_secondmate_runs_thread_in_home_with_env() {
   expect_code 0 $? "fm-spawn.sh --backend t3code --secondmate should succeed against the fake T3 server"$'\n'"$out"
   [ "$(t3_dispatch_types)" = "t3_project_create t3_thread_launch t3_thread_send" ] \
     || fail "a secondmate spawn must create the home's project, then launch the thread, then send the charter, got '$(t3_dispatch_types)'"
+  if [ "${1:-}" = pooled ]; then
+    local seat
+    seat=$(FM_HOME="$CASE_DIR/home" "$ROOT/bin/fm-fleet-seats.sh" show "$id")
+    assert_equals true "$(printf '%s' "$seat" | jq 'any(.incarnations[]; .startup_confirmed == true and .route.backend == "t3code" and .route.target != null)')" "pooled T3 startup did not preserve and confirm its route"
+  fi
   create=$(t3_log_line_of 'r.tool === "t3_project_create"')
   [ "$(t3_request "$create" 'r.arguments.title')" = fm-sm-home ] || fail "the home's T3 project must carry the fm- prefixed title, got '$(t3_request "$create" 'r.arguments.title')'"
   [ "$(t3_request "$create" 'r.arguments.workspaceRoot')" = "$(cd "$home" && pwd -P)" ] || fail "the home's T3 project workspaceRoot must be the home"
@@ -2106,6 +2292,69 @@ test_aborted_t3_secondmate_spawn_removes_home_env() {
   pass "fm-spawn.sh --backend t3code --secondmate: an aborted spawn archives its thread, then removes the T3 environment it wrote into the home"
 }
 
+# The failed-startup cleanup owns the task's supervisor lifecycle episode until
+# it is finished. A pooled T3 secondmate's first turn is refused after the
+# thread exists and before its record is published, so the seat stays counted
+# and the thread is still addressable while the abort archives it. A concurrent
+# explicit-thread turn must be refused by the episode mutex: if the abort
+# released the mutex first, that turn would be accepted and then interrupted
+# and archived by this same cleanup.
+t3_concurrent_turn() {  # <thread> -> turn-start output; status in $?
+  HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$CASE_DIR/home/state" \
+    FM_DATA_OVERRIDE="$CASE_DIR/home/data" FM_CONFIG_OVERRIDE="$CONFIG" \
+    FM_PROJECTS_OVERRIDE="$CASE_DIR/home/projects" FM_SPAWN_NO_GUARD=1 \
+    bash -c '. "$1/bin/fm-backend.sh"; fm_backend_source t3code || exit 1
+      fm_backend_t3code_turn_start "$2" "concurrent explicit-thread turn"' _ "$ROOT" "$1" 2>&1
+}
+
+test_failed_startup_cleanup_keeps_lifecycle_through_t3_archive() {
+  local id home hold thread out send_out send_rc rc waited pooled=${1:-pooled}
+  id=$(t3_uid t3abortlock)
+  t3_case "spawn-abort-lifecycle-$pooled"
+  if [ "$pooled" = pooled ]; then
+    printf '{"pools":[{"name":"shared","capacity":1,"models":["claude-sonnet-5"]}]}\n' > "$CONFIG/fleet-seats"
+  fi
+  hold="$CASE_DIR/hold-archive"
+  : > "$hold"
+  t3_world_set 'w.failTools = { t3_thread_send: { code: "turn_refused", message: "launch turn refused" } };
+    w.holdTools = { t3_thread_organize: "'"$hold"'" }' \
+    || fail "could not arm the archive hold"
+  home="$CASE_DIR/sm-home"
+  make_t3_secondmate_home "$home" "$id"
+  (spawn_t3_secondmate "$id" "$home" claude claude-sonnet-5 > "$CASE_DIR/spawn.out" 2>&1; echo $? > "$CASE_DIR/spawn.rc") &
+  waited=0
+  while [ ! -e "$hold.reached" ] && [ ! -e "$CASE_DIR/spawn.rc" ] && [ "$waited" -lt 300 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  out=$(cat "$CASE_DIR/spawn.out" 2>/dev/null || true)
+  [ -e "$hold.reached" ] || fail "the failed secondmate spawn never reached its T3 archive: $out"
+  thread=$(jq -r .thread "$CASE_DIR/home/state/.t3-launch-$id")
+  [ -n "$thread" ] || fail "the secondmate launch did not record its T3 thread: $out"
+  # The launch was refused; let the concurrent turn be acceptable to T3 so only
+  # the lifecycle mutex can refuse it.
+  t3_world_set 'delete w.failTools' || fail "could not clear the launch-turn refusal"
+  send_out=$(t3_concurrent_turn "$thread"); send_rc=$?
+  expect_code 1 "$send_rc" "a turn during failed-startup cleanup must be refused"$'\n'"$send_out"
+  assert_contains "$send_out" "active lifecycle operation" "the refusal must name the cleanup's lifecycle operation"
+  [ "$(t3_fake_calls t3_thread_send | grep -c .)" = 1 ] \
+    || fail "the refused turn must never reach T3, got '$(t3_dispatch_types)'"
+  rm -f "$hold"
+  waited=0
+  while [ ! -e "$CASE_DIR/spawn.rc" ] && [ "$waited" -lt 300 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  rc=$(cat "$CASE_DIR/spawn.rc" 2>/dev/null || echo running)
+  [ "$rc" != running ] || fail "the failed secondmate spawn never finished after the archive was released"
+  [ "$rc" -ne 0 ] || fail "the aborted secondmate spawn reported success: $(cat "$CASE_DIR/spawn.out")"
+  assert_absent "$CASE_DIR/home/state/.t3-launch-$id" "abort must remove the launch-owner binding"
+  [ "$(t3_log_line_of 'r.tool === "t3_thread_organize"')" -gt "$(t3_log_line_of 'r.tool === "t3_thread_send"')" ] \
+    || fail "the failed startup must still archive its idle thread"
+  pass "fm-spawn.sh --backend t3code --secondmate: failed-startup cleanup holds the lifecycle episode through the T3 archive, so a concurrent turn is refused, never accepted and archived"
+}
+
 test_uncertain_launch_message_keeps_task_record() {
   local id out rc thread
   id=$(t3_uid t3uncertainturn)
@@ -2165,73 +2414,86 @@ test_scout_teardown_stops_and_archives_before_slot_return() {
 }
 
 test_secondmate_teardown_archives_thread_before_home_removal_without_project_delete() {
-  local home data state config id out rc thread=mcp:4e0f2a6b-9d3c-4b5e-af4f-0123456789cd archive_line harness=${1:-claude} journal='' nolsof
+  local home data state config id out rc thread=mcp:4e0f2a6b-9d3c-4b5e-af4f-0123456789cd archive_line harness=${1:-claude} journal='' nolsof scenario
   t3_require_tomllib test_secondmate_teardown_archives_thread_before_home_removal_without_project_delete || return 0
   command -v lsof >/dev/null 2>&1 || { printf 'note: %s skipped: lsof is required to prove a process left the home\n' "${FUNCNAME[0]}"; return 0; }
-  id=$(t3_uid "t3smtdz1-$harness")
-  t3_case "teardown-secondmate-$harness" running
-  t3_world "$(t3_thread_json "$thread" running false)"
-  home="$CASE_DIR/sm-home"; data="$CASE_DIR/data"; state="$CASE_DIR/state"; config="$CONFIG"
-  if [ "$harness" = codex ]; then
-    fm_git_worktree "$CASE_DIR/home-project" "$home" "fm/$id"
-    mkdir "$home/.codex"
-    printf 'model = "gpt-5.6-sol"\n' > "$home/.codex/config.toml"
-    git -C "$home" add .codex/config.toml
-    git -C "$home" -c user.name=t -c user.email=t@example.invalid commit -qm config
-    "$ROOT/bin/fm-t3code-codex-env.sh" install "$home" "FM_HOME=$home" || fail "install secondmate overlay"
-    journal=$(git -C "$home" rev-parse --git-path fm-t3code-codex-env.json)
-  fi
-  mkdir -p "$data" "$state" "$home/state" "$home/data" "$home/config" "$home/projects" "$home/bin" "$home/.claude"
-  printf '%s\n' "$id" > "$home/.fm-secondmate-home"
-  printf '# Firstmate\n' > "$home/AGENTS.md"
-  printf '{"env":{"FM_HOME":"%s"}}\n' "$home" > "$home/.claude/settings.local.json"
-  touch "$state/.last-watcher-beat"
-  fm_write_meta "$state/$id.meta" \
-    "window=fm-$id" "endpoint_task_id=$id" "worktree=$home" "project=$home" \
-    "harness=$harness" "kind=secondmate" "mode=secondmate" "yolo=off" \
-    "backend=t3code" "t3_thread_id=$thread" "t3_project_id=proj-sm" "home=$home"
-  FM_T3_HOME="$home" t3_world_set 'w.probePath = process.env.FM_T3_HOME'
-  # T3 detaches the provider asynchronously after the archive reads back, so a
-  # process rooted in the home can outlive the proven archive.
-  (cd "$home/state" && exec sleep 300) &
-  PROVIDER_PID=$!
-  out=$( PATH="$(fm_test_base_path_sans "$PATH" lsof)" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
-    FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
-    "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
-  rc=$?
-  [ "$rc" -ne 0 ] || fail "teardown must refuse a T3 secondmate when lsof is unavailable"$'\n'"$out"
-  assert_contains "$out" "lsof is unavailable" "the refusal names the missing lsof"
-  [ -z "$(t3_dispatch_types)" ] || fail "a missing lsof must refuse before the thread is interrupted or archived, got '$(t3_dispatch_types)'"
-  assert_present "$state/$id.meta" "a missing lsof keeps the endpoint record"
-  [ -z "$journal" ] || assert_present "$journal" "a missing lsof keeps the T3 environment the home still runs on"
-  nolsof="$CASE_DIR/nolsof"
-  mkdir -p "$nolsof"
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$nolsof/lsof"
-  chmod +x "$nolsof/lsof"
-  out=$( PATH="$nolsof:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
-    FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
-    "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
-  rc=$?
-  [ "$rc" -ne 0 ] || fail "teardown must refuse when it cannot prove the home's processes ended"$'\n'"$out"
-  assert_contains "$out" "cannot determine leaked processes" "the refusal names the unproven process scan"
-  assert_present "$home/AGENTS.md" "an unproven shutdown keeps the secondmate home"
-  assert_present "$state/$id.meta" "an unproven shutdown keeps the endpoint record"
-  kill -0 "$PROVIDER_PID" 2>/dev/null || fail "the refused teardown must not have touched the provider"
-  out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
-    FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
-    "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
-  rc=$?
-  expect_code 0 "$rc" "t3code secondmate teardown should succeed"$'\n'"$out"
-  ! kill -0 "$PROVIDER_PID" 2>/dev/null || fail "a provider process rooted in the home must be ended before the home is removed"
-  wait "$PROVIDER_PID" 2>/dev/null || true
-  PROVIDER_PID=
-  [ "$(t3_dispatch_types)" = "t3_thread_interrupt t3_thread_organize" ] \
-    || fail "secondmate teardown must interrupt then archive exactly once and never delete the project, got '$(t3_dispatch_types)'"
-  archive_line=$(t3_log_line_of 'r.tool === "t3_thread_organize"')
-  [ "$(t3_request "$archive_line" 'r.probe')" = true ] || fail "the thread must be archived while the home still exists"
-  assert_absent "$home" "teardown should remove the secondmate home"
-  [ -z "$journal" ] || assert_absent "$journal" "secondmate cleanup must retire its tracked Codex overlay before removing the home"
-  assert_absent "$state/$id.meta" "teardown should remove task metadata"
+  # The retirement and the unprovable-scan refusal are separate homes. A refusal
+  # raised once the home's removal evidence is published leaves that evidence
+  # behind, and a retirement retry deliberately refuses to remove a public home
+  # it cannot prove was the generation that evidence names.
+  for scenario in retirement unprovable-scan; do
+    id=$(t3_uid "t3smtdz1-$scenario-$harness")
+    t3_case "teardown-secondmate-$scenario-$harness" running
+    t3_world "$(t3_thread_json "$thread" running false)"
+    home="$CASE_DIR/sm-home"; data="$CASE_DIR/data"; state="$CASE_DIR/state"; config="$CONFIG"
+    journal=''
+    if [ "$harness" = codex ]; then
+      fm_git_worktree "$CASE_DIR/home-project" "$home" "fm/$id"
+      mkdir "$home/.codex"
+      printf 'model = "gpt-5.6-sol"\n' > "$home/.codex/config.toml"
+      git -C "$home" add .codex/config.toml
+      git -C "$home" -c user.name=t -c user.email=t@example.invalid commit -qm config
+      "$ROOT/bin/fm-t3code-codex-env.sh" install "$home" "FM_HOME=$home" || fail "install secondmate overlay"
+      journal=$(git -C "$home" rev-parse --git-path fm-t3code-codex-env.json)
+    fi
+    mkdir -p "$data" "$state" "$home/state" "$home/data" "$home/config" "$home/projects" "$home/bin" "$home/.claude"
+    printf '%s\n' "$id" > "$home/.fm-secondmate-home"
+    printf '# Firstmate\n' > "$home/AGENTS.md"
+    printf '{"env":{"FM_HOME":"%s"}}\n' "$home" > "$home/.claude/settings.local.json"
+    touch "$state/.last-watcher-beat"
+    fm_write_meta "$state/$id.meta" \
+      "window=fm-$id" "endpoint_task_id=$id" "worktree=$home" "project=$home" \
+      "harness=$harness" "kind=secondmate" "mode=secondmate" "yolo=off" \
+      "backend=t3code" "t3_thread_id=$thread" "t3_project_id=proj-sm" "home=$home"
+    FM_T3_HOME="$home" t3_world_set 'w.probePath = process.env.FM_T3_HOME'
+    # T3 detaches the provider asynchronously after the archive reads back, so a
+    # process rooted in the home can outlive the proven archive.
+    (cd "$home/state" && exec sleep 300) &
+    PROVIDER_PID=$!
+    if [ "$scenario" = unprovable-scan ]; then
+      nolsof="$CASE_DIR/nolsof"
+      mkdir -p "$nolsof"
+      printf '#!/usr/bin/env bash\nexit 1\n' > "$nolsof/lsof"
+      chmod +x "$nolsof/lsof"
+      out=$( PATH="$nolsof:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
+        FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+        "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
+      rc=$?
+      [ "$rc" -ne 0 ] || fail "teardown must refuse when it cannot prove the home's processes ended"$'\n'"$out"
+      assert_contains "$out" "cannot determine leaked processes" "the refusal names the unproven process scan"
+      assert_present "$home/AGENTS.md" "an unproven shutdown keeps the secondmate home"
+      assert_present "$state/$id.meta" "an unproven shutdown keeps the endpoint record"
+      kill -0 "$PROVIDER_PID" 2>/dev/null || fail "the refused teardown must not have touched the provider"
+      kill "$PROVIDER_PID" 2>/dev/null || true
+      wait "$PROVIDER_PID" 2>/dev/null || true
+      PROVIDER_PID=
+      continue
+    fi
+    out=$( PATH="$(fm_test_base_path_sans "$PATH" lsof)" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
+      FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+      "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
+    rc=$?
+    [ "$rc" -ne 0 ] || fail "teardown must refuse a T3 secondmate when lsof is unavailable"$'\n'"$out"
+    assert_contains "$out" "lsof is unavailable" "the refusal names the missing lsof"
+    [ -z "$(t3_dispatch_types)" ] || fail "a missing lsof must refuse before the thread is interrupted or archived, got '$(t3_dispatch_types)'"
+    assert_present "$state/$id.meta" "a missing lsof keeps the endpoint record"
+    [ -z "$journal" ] || assert_present "$journal" "a missing lsof keeps the T3 environment the home still runs on"
+    out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
+      FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+      "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
+    rc=$?
+    expect_code 0 "$rc" "t3code secondmate teardown should succeed"$'\n'"$out"
+    ! kill -0 "$PROVIDER_PID" 2>/dev/null || fail "a provider process rooted in the home must be ended before the home is removed"
+    wait "$PROVIDER_PID" 2>/dev/null || true
+    PROVIDER_PID=
+    [ "$(t3_dispatch_types)" = "t3_thread_interrupt t3_thread_organize" ] \
+      || fail "secondmate teardown must interrupt then archive exactly once and never delete the project, got '$(t3_dispatch_types)'"
+    archive_line=$(t3_log_line_of 'r.tool === "t3_thread_organize"')
+    [ "$(t3_request "$archive_line" 'r.probe')" = true ] || fail "the thread must be archived while the home still exists"
+    assert_absent "$home" "teardown should remove the secondmate home"
+    [ -z "$journal" ] || assert_absent "$journal" "secondmate cleanup must retire its tracked Codex overlay before removing the home"
+    assert_absent "$state/$id.meta" "teardown should remove task metadata"
+  done
   pass "fm-teardown.sh backend=t3code secondmate: interrupts and archives, then ends the home's lingering provider process before the home is removed; an unprovable scan keeps the home"
 }
 
@@ -2247,7 +2509,7 @@ test_teardown_refuses_when_t3_is_unreachable() {
   fm_write_meta "$state/$id.meta" \
     "window=fm-$id" "endpoint_task_id=$id" "worktree=$wt" "project=$proj" \
     "harness=claude" "kind=scout" "mode=no-mistakes" "yolo=off" \
-    "backend=t3code" "t3_thread_id=$thread" "t3_project_id=proj-1" \
+    "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=$thread" "t3_project_id=proj-1" \
     "decisions_reviewed=1" "decision_keys="
   fb=$(make_treehouse_fakebin "$CASE_DIR")
   neutral=$(neutral_fm_root "$CASE_DIR/neutral")
@@ -2365,7 +2627,7 @@ test_lost_send_reply_to_secondmate_names_armed_correlation() {
   make_t3_control_task send-lost-secondmate "$id" "$thread" completed
   fm_write_meta "$CTRL_STATE/$id.meta" \
     "window=fm-$id" "endpoint_task_id=$id" "home=$CASE_DIR/sm-home" "project=$CTRL_PROJ" \
-    "harness=claude" "kind=secondmate" "backend=t3code" "t3_thread_id=$thread" "t3_project_id=proj-1"
+    "harness=claude" "kind=secondmate" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=$thread" "t3_project_id=proj-1"
   t3_world_set 'w.dropReplyTools = { t3_thread_send: 1 }'
   out=$(FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$CTRL_STATE" FM_DATA_OVERRIDE="$CTRL_DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$ROOT/bin/fm-send.sh" "$id" "/status" 2>&1); rc=$?
@@ -2394,7 +2656,7 @@ test_push_wait_escalates_pending_question_once() {
   FM_T3_T="$thread" t3_world_set 'w.threads[process.env.FM_T3_T].runtimeRequests = [{ id: "req-q1", kind: "user_input", status: "pending", questions: [{ id: "q1", header: "h", question: "Which?", options: [] }] }, { id: "req-perm", kind: "approval", status: "pending" }]'
   state="$CASE_DIR/state"
   mkdir -p "$state"
-  fm_write_meta "$state/t3push1.meta" "window=fm-t3push1" "backend=t3code" "t3_thread_id=$thread" "kind=ship" "harness=claude"
+  fm_write_meta "$state/t3push1.meta" "window=fm-t3push1" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=$thread" "kind=ship" "harness=claude"
   t3_watch_cycles "$state" 2 || fail "the watcher's event wait failed"
   [ "$(wc -l < "$CASE_DIR/wakes")" -eq 1 ] || fail "one pending request set must wake exactly once, got: $(cat "$CASE_DIR/wakes")"
   assert_grep "$thread (t3code: agent blocked - waiting on human" "$CASE_DIR/wakes" "the wake names the T3 worker and the blocked cause"
@@ -2440,7 +2702,21 @@ test_failed_t3_secondmate_is_resumed_in_place() {
   t3_world "$(t3_thread_json "$thread" failed false)"
   state="$CASE_DIR/state"
   mkdir -p "$state"
-  fm_write_meta "$state/smfail.meta" "window=fm-smfail" "kind=secondmate" "harness=claude" "backend=t3code" "t3_thread_id=$thread" "home=$CASE_DIR/sm-home"
+  fm_write_meta "$state/smfail.meta" "window=fm-smfail" "endpoint_task_id=smfail" "worktree=$CASE_DIR/sm-home" "project=$REPO" \
+    "kind=secondmate" "harness=claude" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" \
+    "t3_thread_id=$thread" "t3_project_id=proj-1" "home=$CASE_DIR/sm-home"
+  mkdir -p "$CASE_DIR/home/data"
+  printf '{"pools":[{"name":"recovery","capacity":1,"models":["pool-model-a"]}]}' > "$CONFIG/fleet-seats"
+  printf 'spawn_gen=g-failed\nmodel=pool-model-a\n' >> "$state/smfail.meta"
+  t3_world "$(t3_thread_json "$thread" running false)"
+  FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG" \
+    SEATS="$ROOT/bin/fm-fleet-seats.sh" TARGET="$thread" SERVER="$(t3_run fm_backend_t3code_server_identity)" bash -c '
+      "$SEATS" reserve smfail --generation g-failed --kind secondmate --harness claude --model pool-model-a --holder-pid "$$" || exit
+      route="$FM_HOME/route.json"
+      (umask 077; jq -cn --arg t "$TARGET" --arg server "$SERVER" "{placement: \"local\", backend: \"t3code\", target: \$t, spawn_gen: \"g-failed\", server_identity: \$server, host: null, remote_root: null}" > "$route")
+      "$SEATS" dispatch smfail --generation g-failed --route-file "$route" && "$SEATS" confirm smfail --generation g-failed
+    ' > "$CASE_DIR/seat.out" 2>&1 || fail "preparing pooled failed T3 generation: $(cat "$CASE_DIR/seat.out")"
+  t3_world "$(t3_thread_json "$thread" failed false)"
   out=$(STATE="$state" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG" FM_HOME="$CASE_DIR/home" bash -c '
 . "$0/bin/fm-secondmate-liveness-lib.sh"
 fm_secondmate_liveness_probe "$1" smfail poll
@@ -2455,6 +2731,41 @@ fm_secondmate_liveness_relaunch "$1" smfail && echo relaunched=yes || echo relau
     "Re-read your AGENTS.md and your home's config first" "the resumed conversation is told to re-read, as a fresh launch would"
   assert_grep "t3_thread_id=$thread" "$state/smfail.meta" "the endpoint record is unchanged"
   assert_grep relaunched "$state/.secondmate-relaunch-smfail" "the resume is recorded in the relaunch ledger"
+  local seat
+  seat=$(FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG" "$ROOT/bin/fm-fleet-seats.sh" show smfail)
+  assert_equals confirmed "$(printf '%s' "$seat" | jq -r '.incarnations[] | select(.generation == "g-failed") | .lifecycle')" "in-place resume freed its counted incarnation"
+  local probe_rc=0
+  FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$ROOT/bin/fm-fleet-seats.sh" reserve contender --generation g-other --kind secondmate --harness claude --model pool-model-a --holder-pid "$$" > "$CASE_DIR/probe.out" 2>&1 || probe_rc=$?
+  expect_code 4 "$probe_rc" "resumed T3 supervisor must retain full capacity: $(cat "$CASE_DIR/probe.out")"
+  t3_world "$(t3_thread_json "$thread" failed false)"
+  FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG" "$ROOT/bin/fm-fleet-seats.sh" reclaim smfail --generation g-failed >/dev/null || fail "terminalizing the failed generation"
+  : > "$LOG"
+  out=$(STATE="$state" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG" FM_HOME="$CASE_DIR/home" bash -c '
+    . "$0/bin/fm-secondmate-liveness-lib.sh"
+    fm_secondmate_liveness_probe "$1" smfail poll
+    printf "%s|%s" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_REASON"
+  ' "$ROOT" "$state/smfail.meta")
+  assert_contains "$out" "terminal; normal capacity admission" "terminal T3 resume was not refused"
+  [ -z "$(t3_dispatch_types)" ] || fail "terminal T3 generation received executable work"
+  FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$ROOT/bin/fm-fleet-seats.sh" reserve contender --generation g-other --kind secondmate --harness claude --model pool-model-a --holder-pid "$$" \
+    > "$CASE_DIR/probe.out" 2>&1 || fail "reclaimed capacity was not available: $(cat "$CASE_DIR/probe.out")"
+  out=$(FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" t3_run 'fm_backend_t3code_send_text_submit "$1" continue 1 0 0' "$thread" 2>&1)
+  assert_contains "$out" send-failed "explicit-target delivery resumed a reclaimed generation: $out"
+  probe_rc=0
+  FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" t3_run 'fm_backend_t3code_resume_failed "$1"' "$thread" > "$CASE_DIR/resume.out" 2>&1 || probe_rc=$?
+  expect_code 1 "$probe_rc" "direct recovery resumed a reclaimed generation"
+  mv "$state/smfail.meta" "$state/smfail.saved"
+  out=$(FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" t3_run 'fm_backend_t3code_send_text_submit "$1" continue 1 0 0' "$thread" 2>&1)
+  assert_contains "$out" send-failed "missing task metadata bypassed terminal seat ownership: $out"
+  mkdir -p "$CASE_DIR/other-home/state"
+  ln -s "$state" "$CASE_DIR/home/state"
+  ln -s "$CONFIG" "$CASE_DIR/home/config"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$CASE_DIR/home" > "$CASE_DIR/other-home/.fm-secondmate-parent"
+  out=$(FM_HOME="$CASE_DIR/other-home" FM_STATE_OVERRIDE="$CASE_DIR/other-home/state" t3_run 'fm_backend_t3code_send_text_submit "$1" continue 1 0 0' "$thread" 2>&1)
+  assert_contains "$out" send-failed "another caller state bypassed terminal seat ownership: $out"
+  [ -z "$(t3_dispatch_types)" ] || fail "reclaimed T3 generation received executable work beside its replacement"
   pass "secondmate liveness backend=t3code: a failed run is resumed on its own thread, never archived and replaced"
 }
 
@@ -2462,16 +2773,16 @@ fm_secondmate_liveness_relaunch "$1" smfail && echo relaunched=yes || echo relau
 # proven closed: recovery leaves it in place instead of launching a second
 # supervisor beside the draining one.
 test_draining_archived_t3_secondmate_is_not_relaunched() {
-  local thread=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 state out
+  local thread=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 state home out
   t3_case secondmate-draining running
   t3_world "$(t3_thread_json "$thread" running true)"
-  state="$CASE_DIR/state"
-  mkdir -p "$state"
+  state="$CASE_DIR/state" home="$CASE_DIR/home"
+  mkdir -p "$state" "$home"
   fm_write_meta "$state/smdrain.meta" "window=fm-smdrain" "kind=secondmate" "harness=claude" "backend=t3code" "t3_thread_id=$thread" "home=$CASE_DIR/sm-home"
-  out=$(STATE="$state" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG" FM_HOME="$CASE_DIR/home" bash -c '
+  out=$(STATE="$state" FM_ROOT_OVERRIDE="$CASE_DIR" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG" FM_HOME="$home" bash -c '
 . "$0/bin/fm-secondmate-liveness-lib.sh"
 fm_secondmate_liveness_probe "$1" smdrain poll
-printf "probe=%s state=%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_STATE"
+printf "probe=%s state=%s reason=%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_STATE" "$FM_SM_LIVE_REASON"
 ' "$ROOT" "$state/smdrain.meta" 2>&1)
   assert_not_contains "$out" "probe=relaunchable" "an archived thread with an active run must not be relaunchable: $out"
   assert_contains "$out" "state=unreadable" "an archived thread with an active run reads unreadable: $out"
@@ -2497,7 +2808,7 @@ test_pooled_t3_secondmate_home_returned_only_after_provider_exits() {
   fm_write_meta "$state/$id.meta" \
     "window=fm-$id" "endpoint_task_id=$id" "worktree=$home" "project=$home" \
     "harness=claude" "kind=secondmate" "mode=secondmate" "yolo=off" \
-    "backend=t3code" "t3_thread_id=$thread" "t3_project_id=proj-sm" "home=$home"
+    "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=$thread" "t3_project_id=proj-sm" "home=$home"
   # What the T3 spawn wrote into the home, beside the home's own settings.
   mkdir -p "$home/.claude" "$home/.codex"
   printf '{"permissions":{"allow":["Bash(ls:*)"]},"env":{"CAPTAIN_VAR":"keep","FM_SUPERVISOR_TARGET":"%s","FM_T3CODE_ENV_KEYS":"FM_SUPERVISOR_TARGET"}}\n' \
@@ -2553,11 +2864,11 @@ test_nested_t3_secondmate_home_reaped_before_removal() {
   fm_write_meta "$state/$id.meta" \
     "window=fm-$id" "endpoint_task_id=$id" "worktree=$home" "project=$home" \
     "harness=claude" "kind=secondmate" "mode=secondmate" "yolo=off" \
-    "backend=t3code" "t3_thread_id=$thread" "t3_project_id=proj-sm" "home=$home"
+    "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=$thread" "t3_project_id=proj-sm" "home=$home"
   fm_write_meta "$home/state/$child.meta" \
     "window=fm-$child" "endpoint_task_id=$child" "worktree=$child_home" "project=$child_home" \
     "harness=claude" "kind=secondmate" "mode=secondmate" "yolo=off" \
-    "backend=t3code" "t3_thread_id=$child_thread" "t3_project_id=proj-sm" "home=$child_home"
+    "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=$child_thread" "t3_project_id=proj-sm" "home=$child_home"
   (cd "$child_home/state" && exec sleep 300) &
   PROVIDER_PID=$!
   out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
@@ -2600,6 +2911,8 @@ test_t3_secondmate_missing_thread_reproves_close_before_replacement() {
   local thread=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 root state out
   t3_case secondmate-missing completed
   t3_world "$(t3_thread_json "$thread" completed true)"
+  printf '{"pools":[]}\n' > "$CONFIG/fleet-seats"
+  mkdir -p "$CASE_DIR/home/state" "$CASE_DIR/home/data"
   root="$CASE_DIR/fake-root"
   mkdir -p "$root/bin"
   printf '#!/usr/bin/env bash\nprintf "SPAWN %%s\\n" "$*" >> "%s"\n' "$CASE_DIR/spawns" > "$root/bin/fm-spawn.sh"
@@ -2612,6 +2925,7 @@ test_t3_secondmate_missing_thread_reproves_close_before_replacement() {
 . "$0/bin/fm-secondmate-liveness-lib.sh"
 fm_secondmate_liveness_probe "$1" smgone poll
 printf "probe=%s kill=%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_KILL"
+[ -n "$(fm_meta_get "$1" t3_server)" ] || exit 1
 node -e "const fs=require(\"fs\"); let w=JSON.parse(fs.readFileSync(process.env.WORLD,\"utf8\")); eval(process.env.BETWEEN); fs.writeFileSync(process.env.WORLD, JSON.stringify(w))"
 fm_secondmate_liveness_relaunch "$1" smgone && echo relaunched=yes || echo "relaunched=no status=$FM_SM_LIVE_STATUS reason=$FM_SM_LIVE_REASON"
 ' "$ROOT" "$1/smgone.meta" 2>&1
@@ -2622,10 +2936,10 @@ fm_secondmate_liveness_relaunch "$1" smgone && echo relaunched=yes || echo "rela
   assert_grep "SPAWN smgone --secondmate" "$CASE_DIR/spawns" "the guarded secondmate spawn runs after the proven close"
   : > "$CASE_DIR/spawns"
   out=$(run_relaunch "$CASE_DIR/state-fail" 'w.failTools = { t3_thread_read: { code: "unavailable", message: "read unavailable" } }')
-  assert_contains "$out" "relaunched=no status=skipped reason=could not prove the old t3code endpoint $thread closed" "an unproved close must stop recovery: $out"
+  assert_contains "$out" "relaunched=no status=skipped reason=the recorded incarnation or its endpoint changed since it was probed (now unreadable); left for the next check" "an unreadable endpoint recheck must stop recovery: $out"
   [ ! -s "$CASE_DIR/spawns" ] || fail "no replacement may be spawned after an unproved close, got $(cat "$CASE_DIR/spawns")"
   assert_grep "t3_thread_id=$thread" "$CASE_DIR/state-fail/smgone.meta" "the endpoint record is kept"
-  assert_grep failed "$CASE_DIR/state-fail/.secondmate-relaunch-smgone" "the refused attempt is recorded in the relaunch ledger"
+  assert_absent "$CASE_DIR/state-fail/.secondmate-relaunch-smgone" "a recheck refusal was recorded as a relaunch attempt"
   pass "secondmate liveness backend=t3code: a missing thread re-proves its archive before replacement, and an unproved close spawns nothing"
 }
 
@@ -2668,7 +2982,7 @@ test_teardown_keeps_tracked_claude_local_md() {
   fm_write_meta "$state/$id.meta" \
     "window=fm-$id" "endpoint_task_id=$id" "worktree=$wt" "project=$proj" \
     "harness=codex" "kind=scout" "mode=no-mistakes" "yolo=off" \
-    "backend=t3code" "t3_thread_id=$thread" "t3_project_id=proj-1" \
+    "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=$thread" "t3_project_id=proj-1" \
     "decisions_reviewed=1" "decision_keys="
   fb=$(make_treehouse_fakebin "$CASE_DIR")
   neutral=$(neutral_fm_root "$CASE_DIR/neutral")
@@ -2714,8 +3028,8 @@ test_housekeeping_removes_the_iterated_stale_marker() {
   local state
   t3_case housekeeping-shared-endpoint running
   state="$CASE_DIR/state"; mkdir -p "$state"
-  fm_write_meta "$state/aworker.meta" "window=fm-aworker" "backend=t3code" "t3_thread_id=thread-live" "harness=claude"
-  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_thread_id=thread-live" "harness=claude"
+  fm_write_meta "$state/aworker.meta" "window=fm-aworker" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=thread-live" "harness=claude"
+  fm_write_meta "$state/worker.meta" "window=fm-worker" "backend=t3code" "t3_server=$(t3_run fm_backend_t3code_server_identity)" "t3_thread_id=thread-live" "harness=claude"
   printf 1 > "$state/.subsuper-stale-worker"
   t3_run '
     . "$0/bin/fm-supervise-daemon.sh"
@@ -2728,11 +3042,112 @@ test_housekeeping_removes_the_iterated_stale_marker() {
   pass "away housekeeping clears the stale marker it rechecked when two records share an endpoint"
 }
 
+test_refused_pooled_launch_reclaims_without_metadata() {
+  local id out rc ledger gen
+  id=$(t3_uid t3pooledrefusal)
+  t3_case pooled-turn-refusal
+  t3_world_set 'w.failTools = { t3_thread_send: {code:"refused", message:"first-turn refusal"} }'
+  t3_worker_setup "$id"
+  printf '{"pools":[{"name":"t3","capacity":1,"models":["claude-sonnet-5"]}]}' > "$CONFIG/fleet-seats"
+  out=$(t3_worker_spawn "$id" claude --model claude-sonnet-5); rc=$?
+  expect_code 1 "$rc" "a definite first-turn refusal must fail: $out"
+  assert_absent "$CASE_DIR/state/$id.meta" "a definite refusal retained provisional metadata"
+  ledger=$(FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$CASE_DIR/state" FM_CONFIG_OVERRIDE="$CONFIG" "$ROOT/bin/fm-fleet-seats.sh" show "$id")
+  gen=$(printf '%s' "$ledger" | jq -r '.incarnations[-1].generation')
+  assert_equals true "$(printf '%s' "$ledger" | jq '.incarnations[-1] | .lifecycle == "reserved" and .launch_phase == "dispatching" and (.route.server_identity | length > 0)')" "refusal did not leave an exact dispatched route"
+  out=$(FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$CASE_DIR/state" FM_CONFIG_OVERRIDE="$CONFIG" "$ROOT/bin/fm-fleet-seats.sh" reclaim "$id" --generation "$gen" 2>&1) || fail "archived T3 route could not be reclaimed without metadata: $out"
+  ledger=$(FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$CASE_DIR/state" FM_CONFIG_OVERRIDE="$CONFIG" "$ROOT/bin/fm-fleet-seats.sh" show "$id")
+  assert_equals reclaimed "$(printf '%s' "$ledger" | jq -r '.incarnations[-1].lifecycle')" "T3 capacity remained stranded"
+  pass "a refused pooled T3 launch is reclaimed from its durable route after metadata rollback"
+}
+
+test_adoption_inherits_metadata_lock() {
+  local dir
+  dir="$TMP_ROOT/adoption-inherited-lock"
+  mkdir -p "$dir"
+  bash -c '
+    . "$1/bin/fm-backend.sh"
+    fm_backend_source t3code
+    . "$1/bin/fm-wake-lib.sh"
+    meta="$2/task.meta"
+    printf "t3_thread_id=test-thread\n" > "$meta"
+    lock=$(fm_meta_lock_path "$meta")
+    fm_lock_try_acquire "$lock" || exit 1
+    trap "fm_lock_release \"$lock\"" EXIT
+    fm_backend_t3code_adopt_server_for_thread() { printf test-server; }
+    fm_backend_t3code_server_matches() { [ "$1" = test-server ]; }
+    export FM_T3_META_LOCK_CARRIERS="$lock|$(fm_lock_link_owner "$lock")"
+    [ "$(fm_backend_t3code_server_for_meta "$meta")" = test-server ] || exit 2
+    [ "$(fm_meta_get "$meta" t3_server)" = test-server ] || exit 3
+    [ -e "$lock/pid" ] || exit 4
+    printf "t3_thread_id=test-thread\n" > "$meta"
+    FM_T3_META_LOCK_CARRIERS=
+    ! fm_backend_t3code_server_for_meta "$meta" || exit 7
+    [ -e "$lock/pid" ] || exit 8
+    FM_T3_META_LOCK_CARRIERS="$lock|$2/wrong-owner"
+    ! fm_backend_t3code_server_for_meta "$meta" || exit 5
+    [ -z "$(fm_meta_get "$meta" t3_server)" ] || exit 6
+  ' bash "$ROOT" "$dir" || fail "adoption failed inherited-lock ownership contract"
+  pass "T3 adoption borrows verified metadata ownership and refuses forged carriers"
+}
+
+test_legacy_control_adoption_survives_shared_checks() {
+  local id out rc thread=mcp:7a1b2c3d-4e5f-4a6b-8c7d-0123456789ab
+  id=$(t3_uid t3legacyshared)
+  make_t3_control_task legacy-shared "$id" "$thread" running
+  sed '/^t3_server=/d' "$CTRL_STATE/$id.meta" > "$CTRL_STATE/legacy-meta"
+  mv "$CTRL_STATE/legacy-meta" "$CTRL_STATE/$id.meta"
+  printf 'pr=https://github.com/example/repo/pull/1\n' >> "$CTRL_STATE/$id.meta"
+  out=$(FM_CONFIG_OVERRIDE="$CONFIG" bash -c '
+    . "$1/bin/fm-backend.sh"
+    . "$1/bin/fm-control-lib.sh"
+    fm_control_endpoint_state t3code "$2" "$3"
+  ' _ "$ROOT" "$thread" "$CTRL_STATE/$id.meta")
+  assert_equals alive "$out" "cold shared state reader rejected verified legacy adoption"
+  sed '/^t3_server=/d' "$CTRL_STATE/$id.meta" > "$CTRL_STATE/legacy-meta"
+  mv "$CTRL_STATE/legacy-meta" "$CTRL_STATE/$id.meta"
+  out=$(run_t3_control "$id" interrupt); rc=$?
+  expect_code 0 "$rc" "legacy interrupt failed after verified adoption: $out"
+  assert_contains "$out" cancel=confirmed "legacy interrupt was not confirmed"
+  assert_grep 't3_server=' "$CTRL_STATE/$id.meta" "verified adoption was not persisted"
+  bash -c '. "$1/bin/fm-pr-lib.sh"; fm_pr_metadata_identity_parse "$2" && [ "$FM_PR_META_URL" = "$3" ]' \
+    _ "$ROOT" "$CTRL_STATE/$id.meta" 'https://github.com/example/repo/pull/1' \
+    || fail "legacy adoption during interrupt made the armed PR identity unreadable"
+  sed '/^t3_server=/d' "$CTRL_STATE/$id.meta" > "$CTRL_STATE/legacy-meta"
+  mv "$CTRL_STATE/legacy-meta" "$CTRL_STATE/$id.meta"
+  t3_world_set 'for (const t of Object.values(w.threads)) { t.archived = true; t.activeRunId = null; }'
+  out=$(FM_CONFIG_OVERRIDE="$CONFIG" bash -c '
+    . "$1/bin/fm-backend.sh"
+    . "$1/bin/fm-control-lib.sh"
+    fm_control_endpoint_absence_verdict t3code "$2" "$3"
+  ' _ "$ROOT" "$thread" "$CTRL_STATE/$id.meta")
+  assert_contains "$out" gone "legacy archive absence proof discarded adoption"
+  assert_grep 't3_server=' "$CTRL_STATE/$id.meta" "absence proof did not retain adoption"
+  sed '/^t3_server=/d' "$CTRL_STATE/$id.meta" > "$CTRL_STATE/legacy-meta"
+  mv "$CTRL_STATE/legacy-meta" "$CTRL_STATE/$id.meta"
+  t3_world_set 'w.threads = {}'
+  out=$(run_t3_control "$id" interrupt); rc=$?
+  expect_code 1 "$rc" "missing thread established legacy origin: $out"
+  assert_present "$CTRL_STATE/$id.meta" "unverifiable origin removed legacy metadata"
+  pass "legacy control adoption loads its backend, reads alive, interrupts, and refuses absent-thread evidence"
+}
+
+test_startup_cleanup_lifecycle_variants() {
+  test_failed_startup_cleanup_keeps_lifecycle_through_t3_archive
+  test_failed_startup_cleanup_keeps_lifecycle_through_t3_archive uncapped
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit
 fi
 
+
+if [ "${1:-}" = seat-review ]; then
+  test_spawn_secondmate_runs_thread_in_home_with_env pooled
+  test_uncertain_launch_message_keeps_task_record
+  exit 0
+fi
 
 test_native_restart_rearms_undelivered_stale_warning
 test_housekeeping_preserves_unknown_stale_recheck
@@ -2772,6 +3187,11 @@ test_frozen_flush_keeps_the_next_generation_arrival
 test_daemon_defers_digest_while_supervisor_waits_on_request
 test_helper_through_symlinked_root_reaches_t3_and_kill_fails_closed
 test_draining_archived_t3_secondmate_is_not_relaunched
+test_discovered_t3_supervisor_delivers_without_task_metadata
+test_explicit_t3_supervisor_binds_idle_target
+test_t3_watch_refuses_mixed_recorded_servers
+test_recorded_t3_callers_refuse_server_switch
+test_cleanup_refuses_switched_server_credential
 test_kill_interrupts_then_archives_and_tolerates_gone
 test_dispatcher_routes_and_validates_t3code_meta
 test_harness_admission_and_typing_refusals
@@ -2805,6 +3225,8 @@ test_spawn_refuses_launch_settings_t3_cannot_honor codex-permission-mode restric
 test_spawn_codex_accepts_bypass_approval_mode
 test_spawn_refuses_launch_settings_t3_cannot_honor launch-env-allowlist HOME "config/launch-env-allowlist"
 test_spawn_refuses_raw_launch_command
+test_failed_startup_cleanup_keeps_lifecycle_through_t3_archive
+test_failed_startup_cleanup_keeps_lifecycle_through_t3_archive uncapped
 test_spawn_abort_returns_lease_only_after_archive ok
 test_spawn_abort_returns_lease_only_after_archive fail
 test_uncertain_thread_launch_keeps_lease
@@ -2822,3 +3244,8 @@ test_spawn_rejected_lease_is_neither_cleaned_nor_returned
 test_teardown_keeps_tracked_claude_local_md
 test_fractional_poll_event_wait
 test_housekeeping_removes_the_iterated_stale_marker
+
+test_refused_pooled_launch_reclaims_without_metadata
+
+test_adoption_inherits_metadata_lock
+test_legacy_control_adoption_survives_shared_checks

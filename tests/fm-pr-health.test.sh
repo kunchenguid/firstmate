@@ -28,6 +28,7 @@ new_home() { # name -> home with the monitor flag on
   cat > "$home/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 set -eu
+[ "${GH_HOST:-}" = github.com ] || { echo "wrong GitHub host" >&2; exit 1; }
 printf '%s\n' "$*" >> "$FORGE/calls.log"
 model() {
   local n=$1 attempt
@@ -1233,6 +1234,10 @@ test_final_report_forgets_open_seen_when_the_flag_is_removed() {
   pass 'open_seen does not survive a poll with the flag off'
 }
 
+if [ -n "${FM_TEST_ONLY:-}" ]; then
+  "$FM_TEST_ONLY"
+  exit
+fi
 failures=0
 for test_name in test_any_failure_off_still_reports_only_required_checks \
   test_any_failure_confirms_on_the_next_pass test_any_failure_clears_when_the_check_passes \

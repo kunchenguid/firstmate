@@ -71,16 +71,18 @@ Revoke it with `t3 auth session revoke <id>` and delete `config/t3code-token` wh
 Spawn resolves the selection against T3's own catalog (`orchestrator_capabilities`) before anything is leased: the instance must exist, be usable, and run the harness's driver (`claudeAgent` for claude, `codex` for codex), so a mapping onto another driver's instance is refused.
 The file is part of the primary's inherited local material, so every secondmate home receives the primary's mapping and its own T3 workers launch on the same provider instances; a home without the file falls back to those bare defaults, which need not name a configured account.
 A task's `--model` must be a model that instance lists in T3's catalog.
-`--model default` uses the T3 project's default model only when its instance matches `config/t3code-instances`; otherwise it refuses and asks for an explicit `--model`.
+When [fleet seat admission](configuration.md#fleet-seat-pools-configfleet-seats) permits defaults, `--model default` uses the T3 project's default model only if its instance matches `config/t3code-instances`.
+An instance mismatch requires an explicit `--model`.
 `--effort` rides as the driver's reasoning option, `effort` for claude and `reasoningEffort` for codex, and must be one of the values the catalog lists for that model.
 An effort replaces only that option: `--model default` keeps every other project default option, such as Codex's service tier or Claude's fast mode, while an explicit model sends only the effort.
 Every selected option is checked against the model's catalog descriptors.
 
 ### Capability gate
 
-Every call first runs `tools/list` and refuses unless T3 offers every tool in `REQUIRED_TOOLS` in `bin/fm-t3-mcp.mjs` (the thread, project, configuration, pending-request, and catalog tools) and `t3_environment_read`.
+Calls bound to a [creation server](#current-lifecycle-and-safety) check the credential against that identity before opening a session.
+The session gate runs `tools/list` and refuses unless T3 offers every tool in `REQUIRED_TOOLS` in `bin/fm-t3-mcp.mjs` (the thread, project, configuration, pending-request, and catalog tools) and `t3_environment_read`.
 It then refuses unless `t3_environment_read` reports the environment id recorded at sign-in, so a different T3 server behind the same address is never driven with this credential.
-A refusal names the missing tool or both environment ids, and spawn, control, and teardown stop before their first mutation.
+If a tool is missing or the environment differs, the session gate names the missing tool or both environment ids and stops the operation before it changes T3 state.
 This gate replaces the HTTP dispatch probe and version floor of the pre-V2 transport, which T3 0.0.46 removed.
 
 ## Task shape and metadata
@@ -127,6 +129,9 @@ Exact call payloads are owned by `bin/fm-t3-mcp.mjs` and `bin/backends/t3code.sh
 
 `fm-peek.sh` renders the newest items of the thread's activity view as `[type/status] text` lines followed by a `t3code: status=<status> run=<active run>` line.
 T3 pages that view oldest first, so the helper starts from the thread's visible item count to read the tail.
+When the [fleet seat ledger](configuration.md#fleet-seat-pools-configfleet-seats) accounts for the endpoint, a turn is refused as proven non-delivery unless every incarnation recorded for that endpoint is still `reserved` or `confirmed`, so a released or reclaimed generation is never resumed and needs a fresh launch instead.
+A secondmate turn also holds that mate's supervisor lifecycle episode, for an endpoint a seat accounts for as well as one recognized only by its in-flight launch binding, so it is refused while another lifecycle operation on that mate is active.
+A failed spawn's rollback is one such operation: it keeps the episode through its thread archive and environment cleanup, so a turn cannot start in that interval and then be interrupted by the same rollback.
 An ordinary metadata-routed `fm-send.sh` text steer becomes a durable steering-inbox record, and its doorbell is a `t3_thread_send` in `auto` mode, which starts an idle thread's next turn or steers the running one.
 T3 derives the message id from the client request id within the auth session that sent it and commits a send before it replies, so retries must reuse that id, under the same sign-in, to reach the message T3 already committed.
 For ordinary sends and doorbells, the adapter reuses the id stored in a record keyed by thread and text for up to 60 minutes from creation, ending that delivery earlier on confirmation or a typed send refusal.
@@ -136,8 +141,8 @@ The submit primitive reports `empty` when T3 accepts the message, `unconfirmed` 
 The direct-submit plane of `fm-send.sh` reports `unconfirmed` as exit 3 with any reply expectation kept armed; an inbox steer's exit status still follows the [durable-record contract](../bin/fm-send.sh).
 After `unconfirmed`, an unmarked send can reuse its request id by resending identical text within that window; a marked secondmate request is not resent, because a rerun mints a new reply correlation and so a new message.
 While the logical delivery still holds its id, a retry that fails for any reason other than T3 refusing the send, including an unreachable server, stays `unconfirmed` and keeps that id.
-The away daemon mints a request id for each T3 digest.
-It freezes an unconfirmed digest and retries its exact text under that id, with no expiry, until T3 accepts or refuses it, while events that arrive meanwhile wait for the next digest.
+Before the first submit, the away daemon saves the exact encoded message and request id for each T3 digest.
+If delivery is unconfirmed, it retries that same message and id without expiry while new events wait for the next digest.
 Task completion remains a separate worker status event.
 Escape and Ctrl-C are both a `t3_thread_interrupt`; Enter is a no-op and Ctrl-U is unsupported.
 
@@ -173,7 +178,9 @@ When the thread id is known, the helper archives it and reports its id and wheth
 An unproven launch-brief outcome (a lost reply or a T3 error that can follow a commit) means the brief may already be running, so spawn keeps the task record, lease, and thread, never resends the brief itself, and exits nonzero with the thread to inspect.
 An identical brief resend follows the [ordinary-send retention window above](#current-lifecycle-and-safety); verify delivery in T3 Code before resending after that window.
 Before returning a retained slot by hand, prove both the archive with no active run and the end of its provider and worktree-owned processes, as teardown does above.
-The kill is idempotent, so an already archived thread, or one the verified server no longer has, is the end state, and an unreachable or gate-refused server refuses the teardown rather than returning a slot a live thread still points at.
+The kill is idempotent, so an already archived thread, or one the creation server no longer has, is the end state, and an unreachable or gate-refused server refuses the teardown rather than returning a slot a live thread still points at.
+The record binds its thread to the server it was created on in `t3_server`, and every later read, turn, watched-thread batch, close, and absence proof runs against that server: a credential that now names another server reads `unreadable`, refuses a turn, and refuses cleanup instead of acting on a different server's thread, and a request whose thread carries no recorded or admitted identity at all is refused rather than served by whichever server the credential now names.
+A record written before that field existed adopts the selected server only when the thread is positively present there; without that proof teardown preserves the task and its worktree, and only `--force` authorizes cleanup through the selected server, whose gate [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) owns.
 Archiving keeps the transcript visible in T3 Code; this backend never deletes a thread.
 The `fm-` project of a torn-down secondmate home stays in T3 Code pointing at the removed directory until the operator deletes it there, because deleting a nonempty project takes the archived thread's transcript with it.
 
@@ -189,13 +196,14 @@ Thread persistence alone does not prove a live agent.
 - `preparing`, `queued`, `starting`, `running`, and `waiting` (the run's post-turn drain) read busy/alive.
 - `idle`, `completed`, `interrupted`, `cancelled`, and `rolled_back` read idle/alive.
 - `failed` reads unknown/dead.
-- An archived thread with no active run, or one the verified server does not have, reads missing.
+- An archived thread with no active run, or one the recorded creation server does not have, reads missing.
 - An archived thread whose run is still draining is not proven closed, so it reads `unknown unreadable` until the run ends.
 - An unreachable server, a refused gate, or a failed read reads `unknown unreadable`, which is never treated as proof that a replacement agent is safe.
 
 Inspect a failed worker's thread error before sending a new turn through its normal steer path.
 A new turn continues the same driver and transcript; `fm-control.sh relaunch` remains refused.
 Automatic secondmate recovery treats a failed run the same way: the thread is still readable, so recovery resumes it in place with one recovery turn instead of archiving it and launching a second thread, and the relaunch ledger bounds repeats.
+Automatic recovery skips a generation whose seat was released or reclaimed, and the [turn admission above](#current-lifecycle-and-safety) would refuse the resume anyway, so it needs a fresh launch that reserves a new generation.
 That turn tells the secondmate to re-read its `AGENTS.md` and config first, and startup still delivers its queued config re-read retries, because a resumed conversation does not re-read on its own the way a fresh launch does.
 A secondmate thread that reads missing is closed again through the idempotent archive before a replacement thread is launched, and when that close cannot be proven the thread and its record stay as recorded and nothing is spawned; other backends keep their existing best-effort close ([`bin/fm-secondmate-liveness-lib.sh`](../bin/fm-secondmate-liveness-lib.sh)).
 Teardown still requires a proven archive before returning the worktree.
@@ -207,7 +215,7 @@ T3 accepts an `mcp-client` session only on `/mcp`, so its WebSocket event stream
 A new or changed set of pending requests is escalated at once, once per set, as a `blocked` wake that names the question ids and any permission approvals.
 Each approval is identified by its `approval_request` activity item, which T3 holds at status `waiting` until it is answered, among the thread's last 100 items, so an approval answered and replaced by another before the next cycle is a new set ([source evidence](verification/runtime-backends.md#permission-approvals-in-the-activity-view)).
 Otherwise the call waits on each thread's exact active run and returns as soon as one turns terminal, so the poll loop reconciles that turn without waiting out its interval; with no active run it sleeps the interval instead of re-arming.
-The poll loop, its wedge timer, and the `FM_BUSY_TURN_MAX_SECS` bound on a running thread remain the backstop, and a server the call cannot read drops the cycle to plain polling.
+The poll loop, its wedge timer, and the `FM_BUSY_TURN_MAX_SECS` bound on a running thread remain the backstop, and a server the call cannot read - including a batch whose threads are recorded on more than one creation server - drops the cycle to plain polling.
 Secondmate threads stay off the splice, as on Herdr.
 In a home that also records Herdr or Rex workers, that backend keeps the push wait and the T3 workers stay on the poll loop, so adding a T3 task never slows Herdr or Rex escalation.
 
@@ -222,8 +230,12 @@ The away daemon can supervise a captain that runs inside a T3 thread.
 [`configuration.md`](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) owns discovery precedence and the explicit-selection and credential prerequisites.
 T3 puts nothing about the thread into the agent's environment, so eligible discovery matches this home's real path to a live project's `workspaceRoot`, lists its threads with an active run through every `t3_thread_list` page, and selects the one unarchived thread with no worktree of its own.
 A forked conversation counts; a delegated subagent does not.
-Multiple matching threads print an ambiguity diagnostic naming their ids and fall through to the legacy tmux fallback, as do no matches or an unreachable server.
-Resolve ambiguity by explicitly setting both `FM_SUPERVISOR_BACKEND=t3code` and `FM_SUPERVISOR_TARGET` to the intended thread id.
+During automatic backend detection, multiple matches, no matches, or an unreachable server lead to the legacy tmux fallback.
+Once T3 is selected, the daemon refuses startup if it cannot bind a single supervisor thread and server.
+The ambiguity diagnostic lists the matching thread ids.
+To pin one, set `FM_SUPERVISOR_BACKEND=t3code` and set `FM_SUPERVISOR_TARGET` to the intended thread id.
+An explicit target is verified directly instead of looked up among the active threads: it must belong to this home's own T3 project, be unarchived, carry no worktree of its own, and not be a delegated subagent, and it needs no active run, so a pinned captain thread that has gone idle or completed still binds.
+The daemon binds that thread's creation server at startup and then sends only through it, so a target that fails any of those checks refuses at startup instead of falling back to whichever server the credential now names.
 Injection is a `t3_thread_send` only into a settled supervisor thread, one the [thread status table](#restart-and-liveness-behavior) reads idle/alive with no pending request; any other row, including `blocked` and an unreadable thread, defers the digest exactly as a busy pane does on every other backend.
 An unknown native busy verdict defers new-turn delivery but does not prove that work resumed.
 Away housekeeping keeps an overdue stale alert pending and buffers one possible-wedge report while the verdict remains unknown, including a failed run or a transient thread-read failure.
@@ -235,7 +247,7 @@ Declared external-wait rechecks also survive native uncertainty; the worker's de
 `stale_window_is_busy` and `housekeeping` in `bin/fm-supervise-daemon.sh` own stale tracking; `fm_afk_clear_stale_artifacts` in `bin/fm-afk-start.sh` and the launcher in `bin/fm-afk-launch.sh` own queue discard and startup rollback.
 `tests/fm-backend-t3code.test.sh` covers retention, deduplication, and re-arming across native restart.
 Only `bin/fm-afk-launch.sh start-native` launches the daemon here, as the captain's own tracked background job; `start` refuses because T3 hosts no terminal to create.
-A secondmate spawned on this backend carries its supervisor identity in its environment, so its own daemon needs no discovery.
+A secondmate spawned on this backend inherits an explicit supervisor target and follows the same startup verification as any other pinned thread.
 
 ## Switching back to Herdr
 

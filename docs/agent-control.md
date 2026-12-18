@@ -99,6 +99,7 @@ With `config/rex-claude-resume` set to `on`, a Claude worker relaunched on Rex r
    The recorded worktree must exist and be a worktree root; its head and dirty state are recorded.
    For a `kind=secondmate` task, the home's identity marker must match and its child records must be readable, so a relaunch can never strand child work behind an unreadable home.
    A secondmate's own crewmates run in their own endpoints and outlive its relaunch; the relaunched secondmate reconciles them from its home's durable records at startup.
+   Before any note or stop, the transaction reserves the replacement under the [fleet seat contract](configuration.md#fleet-seat-pools-configfleet-seats); `bin/fm-control.sh`'s header owns the generation check and seat rollback mechanics.
 3. **Record the note.**
    A ship or scout relaunch requires `--note`, because the replacement inherits the local copy but none of the conversation; the note is appended to the instructions it reads.
    A secondmate relaunch does not require one and never rewrites its standing charter.
@@ -119,7 +120,7 @@ The task's worktree, branch, commits, and uncommitted changes all survive that; 
 
 **Reclaim is Herdr- and Rex-only.** On tmux, both verbs refuse a `missing` endpoint, leaving it exactly as deadlocked as it was before this mechanism existed - deliberately, and with the reason stated rather than guessed past.
 
-Two endpoint verdicts are agent-free, and both license a relaunch:
+Two endpoint verdicts are agent-free candidates for relaunch, subject to the [fleet seat predecessor proof](configuration.md#fleet-seat-pools-configfleet-seats):
 
 - `dead` - the endpoint exists and confidently holds no agent. It is **adopted**, so the task keeps its exact recorded address.
 - gone, **proven** - there is no endpoint and therefore no agent, and it cannot be adopted, so the launch owner **creates one fresh endpoint in the recorded worktree** and the republished record rebinds the task to it.
@@ -140,7 +141,8 @@ An unreachable endpoint can still hold the live agent a rebind would duplicate, 
   Rex's passive reads never start a server, so a stopped Rex server reads `unreadable` rather than `missing`; a Rex `unreadable` therefore goes through this recheck too, and still refuses unless the recheck settles it.
 - **tmux cannot.** `list-windows -a` describes only the tmux server the *current process* addresses (its `TMUX_TMPDIR`/socket), and a task record carries no socket identity for its endpoint.
   A different but running server would answer "not anywhere" about a window it was never able to see, so a server-wide read cannot tell a destroyed window from one on a server this process cannot address.
-  There is no read available that closes that gap, so tmux always refuses - for a renamed session, a moved window, a foreign socket, and a dead server alike.
+  This control plane has no read that closes that gap, so its `exit` and `relaunch` always refuse - for a renamed session, a moved window, a foreign socket, and a dead server alike.
+  A new tmux dispatch can still record its owning socket in its [fleet seat route](configuration.md#fleet-seat-pools-configfleet-seats), which [secondmate recovery authorization](../bin/fm-secondmate-liveness-lib.sh) uses; that is a separate owner and not a control-plane absence proof.
 - **T3 Code refuses `exit` before this proof.** Its [native status table](t3code-backend.md#restart-and-liveness-behavior) owns absence and unreadability, including an archived thread whose active run is still draining.
   T3 Code still cannot reclaim the task because a thread keeps its conversation, so no fresh agent can replace it and `relaunch` refuses before this proof can authorize a replacement.
 
@@ -190,7 +192,8 @@ The worktree and the task's records are unaffected either way.
 - A remotely placed secondmate is refused by name.
   Its agent runs on another host, so none of the postconditions this plane verifies could be read for it here; local endpoint validation would refuse the record regardless, because `window=remote:<id>` can never match a local backend's required shape.
   Drive that lifecycle on its own host and reconcile it through the secondmate recovery path.
-  For `relaunch`, drive the host through [`bin/fm-remote-secondmate-relaunch.sh`](../bin/fm-remote-secondmate-relaunch.sh), which runs `bin/fm-on.sh <id> fm-remote-secondmate-control.sh relaunch ...` and then republishes this home's route record from the identity the host confirmed; the host-local leg runs this same plane against a record that is ordinary and local there, so every checkpoint, journal, rollback, and postcondition below applies unchanged ([`docs/remote-secondmates.md`](remote-secondmates.md)); `interrupt` and `exit` have no such route.
+  Use the [remote relaunch wrapper](remote-secondmates.md#relaunch-a-live-remote-second-mate) for `relaunch`.
+  Neither `interrupt` nor `exit` has a remote route.
 - An unverified harness is refused rather than guessed at.
 - An implicit relaunch from a prefixed raw-command basename is refused before the agent or durable state is touched because its original launch command cannot be reconstructed.
 - An adapter that is not verified for this task's kind is refused **before** the running agent is stopped, not after.
