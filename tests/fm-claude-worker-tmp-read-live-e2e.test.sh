@@ -65,6 +65,7 @@ cleanup() {
   for d in $STAGED_GLOB; do
     [ -e "$d" ] && rm -rf "$d"
   done
+  fm_test_cleanup
 }
 trap cleanup EXIT
 
