@@ -98,8 +98,7 @@ A secondmate's recorded worktree is never probed for write activity, because it 
 
 The watcher can queue a `stale:` wake carrying the backend's `dead` or `missing` verdict as `agent dead` or `agent missing`.
 Direct exit reporting covers only tmux, Herdr, and Tern.
-Direct exit notifications do not cover hc or Rex.
-Existing stale patrol still handles hc and Rex tasks.
+All other backends, including hc, Rex, and T3 Code, retain their existing stale patrol.
 Other verdicts leave ordinary triage in charge.
 On the wedge path, the watcher uses the shared backend liveness probe, normally at the escalation threshold after the wait and worktree-write checks let escalation proceed.
 Before ordinary stale triage, the watcher also probes recorded ships and scouts when ordinary capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
@@ -118,6 +117,7 @@ The wedge and direct checks share a report marker for each eligible endpoint, ke
 For other tasks, the wedge check keys the marker to the busy generation when available and the pane hash otherwise.
 The watcher writes the marker after appending the wake, so a failed append can be retried.
 For eligible endpoints, the watcher absorbs both `dead` and `missing` verdicts with the same key while the marker stands, including a later disappearance of the pane.
+After absorbing a repeat direct exit report, it still applies ordinary stale triage and declared-wait rechecks to readable panes.
 For other tasks, the watcher absorbs only a repeat of the same verdict and clears the marker after an inconclusive read.
 A replacement launch gets its own key.
 The watcher clears the marker when the wedge check reports `alive`.

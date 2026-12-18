@@ -101,11 +101,8 @@
 #                                   supported as supervisor backends; the daemon
 #                                   refuses loudly at startup rather than trying
 #                                   tmux primitives against an unsupported endpoint.
-#          FM_INJECT_SKIP           |-prefixes force-self-handle bypassing
-#                                   classification (default "heartbeat"); empty
-#                                   disables. Use sparingly: it overrides the
-#                                   captain-relevant escalation for matching
-#                                   kinds.
+#          FM_INJECT_SKIP           wake-reason prefix filter; see
+#                                   docs/configuration.md "Environment variables".
 #          FM_STALE_ESCALATE_SECS   idle seconds before a stale pane escalates
 #                                   as a possible wedge (default 240)
 #          FM_PAUSE_RESURFACE_SECS  seconds a declared wait stays declared,
