@@ -393,6 +393,17 @@ fm_backend_tmux_foreground_comms "$SESSION:no-such-window" >/dev/null \
   || fail "an absent window in a readable session must classify missing, not whatever the fallback pane runs"
 pass "tmux liveness: an absent window classifies missing rather than inheriting tmux's active-window fallback"
 
+"$REAL_TMUX" -L "$SOCKET" new-session -d -s "$SESSION-worker" -n fm-worker -- "$LAB/bin/pi" 900 \
+  || fail "could not start the worker session"
+wait_for_state "$SESSION-worker:fm-worker" alive || fail "the worker never came up"
+"$REAL_TMUX" -L "$SOCKET" rename-session -t "=$SESSION-worker" "$SESSION-worker-renamed" \
+  || fail "could not rename the worker session"
+[ "$(tmux list-windows -t "$SESSION-worker" -F '#{session_name}:#{window_name}')" = "$SESSION-worker-renamed:fm-worker" ] \
+  || fail "tmux did not resolve the renamed session by its original name"
+[ "$(fm_backend_agent_state tmux "$SESSION-worker:fm-worker")" = alive ] \
+  || fail "shared liveness lost the live worker after its session was renamed"
+pass "tmux liveness: the shared probe still sees a live worker after a prefix-preserving session rename"
+
 # --- Cursor's composer: the terminal cursor is NOT a composer locator --------
 # Cursor Agent CLI parks its terminal cursor below its footer with cursor_flag 0,
 # so tmux's #{cursor_y} answers `unknown` for every Cursor pane state and the

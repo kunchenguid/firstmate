@@ -28,15 +28,15 @@ Only after that explicit word, load `harness-adapters` and use `FM_HOME=<owning-
 Report the saved model-reviewed remedy and actual recovery result, preserving explicit settings and work rather than changing vendor policy or answering approval or hook-trust prompts.
 A `backend=t3code` worker already runs at T3's `full-access` runtime mode, so the command refuses it before changing anything; approve its pending request in T3 Code itself ([T3 pending-request procedure](../../../docs/t3code-backend.md#push-events-and-polling-fallback)) or move the work to another backend.
 
-## Session-start reconciliation for a dead ordinary direct report
+## Reconciling an ordinary worker exit
 
-This procedure covers ordinary `kind=ship` and `kind=scout` direct reports.
+Use this procedure for a `kind=ship` or `kind=scout` worker reported gone at session start or by the watcher.
 Load `secondmate-provisioning` instead for `kind=secondmate` recovery.
 
 For a REMOTE secondmate, `fm-crew-state` and `fm-peek` read the actual remote endpoint over `fm-on.sh`, and `fm-send` reports a delivered-with-pending-confirmation steer as delivered (their headers own the contracts); an `unknown-remote` read or unreachable-host failure means the remote state could not be read, never that the mate is dead or the send failed.
 Recover a genuinely stuck remote mate only through `bin/fm-spawn.sh <id> --secondmate`, never raw herdr pane close/kill surgery, which strands the endpoint binding.
 
-Treat the digest's endpoint result as a presence signal, not proof that the task's work or validation run is gone.
+Treat the session-start digest's endpoint result or the [watcher's exit report](../../../docs/architecture.md#event-driven-supervision) as evidence about the worker endpoint only.
 Read the targeted current state with `bin/fm-crew-state.sh <id>` before deciding to relaunch.
 A no-mistakes run matched to the crew's branch and current code remains authoritative when the endpoint is dead: handle a terminal or parked run through the normal lifecycle, and keep supervising an active run instead of creating a duplicate worker.
 

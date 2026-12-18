@@ -170,16 +170,19 @@ It self-handles the routine majority without consuming a firstmate turn.
 Events selected by the routing below escalate to firstmate's context as one pre-read, single-line, batched digest.
 The digest is byte-bounded so every transport can carry it; when it cuts an event or omits events past its budget, it names a `state/.subsuper-digests/` file that holds every buffered event verbatim, so read that file before acting on a cut event.
 The captain-relevant verb set, declared-wait vocabulary, status-span classifier, and presentation-marker contract live in shared `bin/fm-classify-lib.sh`, while each supervisor owns its routing and fleet scan as a consumer of that policy.
-While `state/.afk` exists the daemon owns the watcher, so the watcher reverts to one-shot and lets the daemon do the triage - the two never run their triage at the same time.
+While `state/.afk` exists the daemon owns the watcher, so the watcher reverts to one-shot mode and the daemon owns ordinary status and stale triage.
 
-Classify each wake this way, applying the steering-inbox exception before status-based routing:
+The daemon first self-handles wake reasons that match a prefix in [`FM_INJECT_SKIP`](../../../docs/configuration.md#environment-variables).
+For other wakes, it applies the following routes in order.
 
+- A [direct worker exit report](../../../docs/architecture.md#event-driven-supervision) goes straight into the escalation buffer with the watcher's verdict, even when the pane or status file is unavailable.
+  This route leaves worker status-span classification to the ordinary routes below.
 - `stale` whose detail begins `unread firstmate instruction: stuck-busy ` or `steering-inbox busy bookkeeping unwritable: ` -> buffer the explicit inbox escalation for supervision in away and quiet mode, without consuming worker status or entering transient-stale recovery.
   [`bin/fm-task-inbox-lib.sh`](../../../bin/fm-task-inbox-lib.sh) owns the busy budget and bookkeeping contract; `tests/fm-daemon.test.sh` covers this consumer boundary.
 - `signal` whose newly classified status span contains captain-relevant events -> escalate every event in source order.
   A nonterminal progress verb remains nonterminal even when its prose contains a legacy free-text token such as `PR ready`, `checks green`, `ready in branch`, or `merged`; only a bare legacy line with such a token escalates.
   Other signals with no captain-relevant event in the span -> self-handle.
-- `signal` or `stale` whose latest status declares a wait, either a `paused:` external wait or a verified `captain-held` transfer, tracks the pause rather than a wedge whether its pane reads idle or busy.
+- If status-based routing finds a `paused:` external wait or a verified `captain-held` transfer in the latest status, it tracks that pause for a `signal` or `stale` wake whether the pane reads idle or busy.
   An unreported captain-relevant event in the newly classified span still escalates immediately while the current declaration independently keeps the pause cadence.
   With no unreported actionable event, the wake self-handles, and the current declaration outranks an enriched possible-wedge reason so it never escalates on the `FM_STALE_ESCALATE_SECS` cadence.
   If a declared external wait is still declared past `FM_PAUSE_RESURFACE_SECS` (default four hours), housekeeping sends one recheck and resets the pause window, unless the home's `config/pause-ceiling` flag turns an overdue pause into one keyed decision ([configuration](../../../docs/configuration.md#pause-ceiling-configpause-ceiling)); a captain-held transfer is never rechecked while the posture record exists.
@@ -229,7 +232,7 @@ The single-line format makes submission unambiguous across harnesses; the carrie
   already stripped.
 - **Portable singleton lock** - the daemon uses the repo's portable lock helper
   (`fm-wake-lib.sh`) instead of `flock`, which is absent on macOS.
-- **Dedupe across signal/stale/scan** - all three paths use the shared status presentation markers defined by `bin/fm-classify-lib.sh`, so a successfully classified span is not re-escalated by another path in the same digest.
+- **Dedupe across signal/stale/scan** - the status-span classification paths use the shared status presentation markers defined by `bin/fm-classify-lib.sh`, so a successfully classified span is not re-escalated by another path in the same digest.
   Never treat a reported unreadable state as classified; the shared library header owns that marker contract, and the marker does not clear or suppress possible-wedge aging for a nonterminal progress line.
 - **Auto-discovered supervisor pane** - [supervisor backend configuration](../../../docs/configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) owns backend and target resolution and unsupported-transport refusals.
   Both resolution sources are logged at startup so a wrong-but-resolving fallback is detectable.
@@ -255,6 +258,4 @@ These properties must hold:
   a pane-gone guard, and a signal-trapped shutdown that flushes buffered
   escalations before exit.
 
-`FM_INJECT_SKIP` (default `heartbeat`) force-self-handles matching kinds,
-overriding classification.
-Use it sparingly.
+Use `FM_INJECT_SKIP` sparingly.

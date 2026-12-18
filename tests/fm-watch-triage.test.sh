@@ -26,6 +26,8 @@ set -u
 
 # shellcheck source=tests/watch-triage-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/watch-triage-helpers.sh"
+# shellcheck source=tests/rex-fake-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/rex-fake-fixture.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-watch-triage-tests)
 
@@ -3938,8 +3940,19 @@ working [at=2]: still parked' armed)
 }
 
 test_parked_gate_wake_skips_running_crewmate_owed_and_scout() {
-  local dir r
+  local dir r tmux_fixture
   dir=$(gate_wake_case gate-wake-running 'paused [at=1]: waiting on CI' armed)
+  tmux_fixture="$dir/fakebin/tmux"
+  # Exercise gate wakeups against a live, updating pane.
+  cat > "$tmux_fixture" <<'SH'
+#!/usr/bin/env bash
+case "${1-}" in
+  list-windows) printf 'fm-gate-task\n' ;;
+  capture-pane) printf 'render %s\n' "$$" ;;
+  display-message) printf 'opencode\n' ;;
+  *) exit 1 ;;
+esac
+SH
   r=$(gate_wake_round "$dir" 'state: working · source: run-step · ci running · run: 01RUNA')
   [ "$r" = quiet ] || fail "a running step woke as a parked gate: $(cat "$dir/watch.out")"
   r=$(gate_wake_round "$dir" 'state: parked · source: run-step · parked at review: 1 finding(s) · run: 01RUNA')
@@ -3947,6 +3960,7 @@ test_parked_gate_wake_skips_running_crewmate_owed_and_scout() {
   r=$(gate_wake_round "$dir" 'state: parked · source: run-step · parked at review: 1 finding(s) · ask-user: authority decision · run: 01RUNA')
   [ "$r" = quiet ] || fail "a human-owed gate with no findings checksum woke: $(cat "$dir/watch.out")"
   dir=$(gate_wake_case gate-wake-scout 'working [at=1]: investigating' armed scout)
+  cp "$tmux_fixture" "$dir/fakebin/tmux"
   r=$(gate_wake_round "$dir" "$(gate_verdict 01RUNA ci aaa111)")
   [ "$r" = quiet ] || fail "a scout woke as a parked ship gate: $(cat "$dir/watch.out")"
   pass "a running step, a crewmate-owed gate, an unkeyable verdict and a scout do not wake"
@@ -4091,6 +4105,899 @@ EOF
   pass "punctuation, percent escapes and Unicode have distinct stable filename keys"
 }
 
+# --- direct-report liveness: dead and vanished workers ---------------------
+# A direct report that dies must wake firstmate even without a status line.
+# The same fixture exercises the exemptions and the per-launch repeat bound.
+
+# A direct report `lane` on window test:fm-lane, launched <age> seconds ago, with
+# an empty worktree and no status file. <harness> decides whether fm-busy-event
+# seeds a launch record (opencode does here, agy does not).
+liveness_fixture() {  # <name> <harness> <record-age-secs> [kind [spawn-gen]]
+  local name=$1 harness=$2 age=$3 kind=${4:-ship} spawn_gen=${5:-sg-1} dir state wt back
+  dir=$(make_case "$name"); state="$dir/state"; wt="$dir/wt"
+  mkdir -p "$wt" "$dir/config"
+  printf 'idle prompt\n' > "$dir/pane.txt"
+  printf 'window=test:fm-lane\nkind=%s\nharness=%s\nbackend=tmux\nworktree=%s\nspawn_gen=%s\n' \
+    "$kind" "$harness" "$wt" "$spawn_gen" > "$state/lane.meta"
+  if [ "$harness" = opencode ]; then
+    "$ROOT/bin/fm-busy-event.sh" arm "$state" lane >/dev/null || fail "could not seed the launch busy record"
+  fi
+  back=$(( $(date +%s) - age ))
+  set_mtime "$back" "$state/lane.meta"
+  set_mtime "$back" "$wt"
+  printf '%s\n' "$dir"
+}
+
+# One watcher round against a fixture. `exit` requires a wake, `absorb` requires
+# three whole poll cycles with none. The endpoint is shaped by the caller's
+# exported FM_FAKE_TMUX_* variables; the crew-state reader reports a working run
+# so the ordinary pane-stale paths absorb and only the liveness checks can fire.
+liveness_round() {  # <dir> <exit|absorb> [env assignments...]
+  local dir=$1 mode=$2 pid cycles=0
+  shift 2
+  : > "$dir/watch.out"
+  env PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW=test:fm-lane FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
+    FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_FAKE_CREW_STATE='state: working · source: run-step · ci running' \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_SECONDMATE_LIVENESS_SECS=99999999 FM_STALE_ESCALATE_SECS=99999 \
+    "$@" \
+    "$WATCH" > "$dir/watch.out" 2>/dev/null &
+  pid=$!
+  if [ "$mode" = exit ]; then
+    wait_for_exit "$pid" 150 || { reap "$pid"; return 1; }
+    return 0
+  fi
+  while [ "$cycles" -lt 3 ]; do
+    wait_poll_cycle "$dir/state" "$pid" 300 || { reap "$pid"; return 1; }
+    cycles=$((cycles + 1))
+  done
+  reap "$pid"
+  return 0
+}
+
+lane_wakes() {  # <dir>
+  wedge_stale_wakes "$1/state" test:fm-lane
+}
+
+recheck_lane_exit_after_cooldown() {  # <dir>
+  local dir=$1 probe expired
+  probe="$dir/state/.gone-probed-$(watch_window_key test:fm-lane)"
+  [ -s "$probe" ] || fail "the first exit did not record a probe"
+  expired=$(( $(date +%s) - 61 ))
+  set_mtime "$expired" "$probe" || fail "could not age the exit probe"
+  liveness_round "$dir" absorb || return 1
+  [ "$(file_mtime "$probe")" -gt "$expired" ] || fail "the watcher did not re-probe after cooldown"
+}
+
+# The endpoint shapes, as bin/backends/tmux.sh's recovery-grade classifier
+# reads them through the fake: `missing` is a capture that fails and a session
+# inventory without the window; `husk` is the window still listed with a bare
+# shell in front; `alive` is a listed window running the harness.
+endpoint_missing() {  # <dir>
+  printf '0\n' > "$1/capture.count"
+  FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$1/capture.count"
+  FM_FAKE_TMUX_CAPTURE_FAIL_AFTER=0
+  FM_FAKE_TMUX_WINDOWS=fm-neighbour
+  FM_FAKE_TMUX_CURRENT_COMMAND=bash
+  export FM_FAKE_TMUX_CAPTURE_COUNT_FILE FM_FAKE_TMUX_CAPTURE_FAIL_AFTER FM_FAKE_TMUX_WINDOWS FM_FAKE_TMUX_CURRENT_COMMAND
+}
+endpoint_husk() {
+  FM_FAKE_TMUX_WINDOWS=fm-lane
+  FM_FAKE_TMUX_CURRENT_COMMAND=bash
+  export FM_FAKE_TMUX_WINDOWS FM_FAKE_TMUX_CURRENT_COMMAND
+}
+endpoint_alive() {  # <harness>
+  FM_FAKE_TMUX_WINDOWS=fm-lane
+  FM_FAKE_TMUX_CURRENT_COMMAND=$1
+  export FM_FAKE_TMUX_WINDOWS FM_FAKE_TMUX_CURRENT_COMMAND
+}
+endpoint_reset() {
+  unset FM_FAKE_TMUX_CAPTURE_COUNT_FILE FM_FAKE_TMUX_CAPTURE_FAIL_AFTER \
+    FM_FAKE_TMUX_WINDOWS FM_FAKE_TMUX_CURRENT_COMMAND
+}
+
+test_vanished_endpoint_without_status_reports_once() {
+  local dir
+  dir=$(liveness_fixture vanished opencode 300)
+  endpoint_missing "$dir"
+  liveness_round "$dir" exit || fail "a vanished endpoint never woke firstmate: $(cat "$dir/watch.out")"
+  grep -F 'stale: test:fm-lane (its pane could not be read, agent missing' "$dir/watch.out" >/dev/null \
+    || fail "the vanished endpoint's wake did not name it gone: $(cat "$dir/watch.out")"
+  [ ! -e "$dir/state/lane.status" ] || fail "the fixture grew a status file"
+  [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the vanished endpoint queued $(lane_wakes "$dir") wakes, not one"
+  ack_stopped_cycle "$dir/state" >/dev/null || fail "could not acknowledge the vanished-endpoint wake"
+  recheck_lane_exit_after_cooldown "$dir" || fail "the vanished endpoint re-alarmed: $(cat "$dir/watch.out")"
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "the vanished endpoint queued a repeat wake"
+  endpoint_reset
+  pass "a vanished endpoint with no status file wakes firstmate once and stays quiet after"
+}
+
+test_detached_tmux_prefix_records_resolved_session() {
+  local dir state session window
+  local -a fixture_env
+  dir=$(liveness_fixture detached-prefix agy 300)
+  state="$dir/state"
+  printf 'firstmate-neighbor\n' > "$dir/session"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+command=$1 target= name= previous=
+for arg in "$@"; do
+  [ "$previous" != -t ] || target=$arg
+  [ "$previous" != -n ] || name=$arg
+  previous=$arg
+done
+live=$(cat "$FM_TEST_TMUX_WORLD/session")
+case "$command" in
+  set-window-option) exit 0 ;;
+esac
+session=${target%%:*}
+case "$session" in
+  =*) [ "${session#=}" = "$live" ] || { printf 'can\x27t find session: %s\n' "$session" >&2; exit 1; } ;;
+  *) case "$live" in "$session"*) ;; *) exit 1 ;; esac ;;
+esac
+case "$command" in
+  has-session) exit 0 ;;
+  display-message) [ "$previous" = '#S' ] && printf '%s\n' "$live" ;;
+  list-windows) [ ! -e "$FM_TEST_TMUX_WORLD/window" ] || cat "$FM_TEST_TMUX_WORLD/window" ;;
+  new-window)
+    printf '%s\n' "$name" > "$FM_TEST_TMUX_WORLD/window"
+    printf '%s\n' "$live" > "$FM_TEST_TMUX_WORLD/placement"
+    printf '@1\n'
+    ;;
+  capture-pane) printf 'live render %s\n' "$$" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/tmux"
+  session=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_TEST_TMUX_WORLD="$dir" TMUX='' bash -c '
+    . "$1/bin/fm-backend.sh"
+    fm_backend_source tmux || exit 1
+    session=$(fm_backend_tmux_container_ensure) || exit 1
+    fm_backend_tmux_create_task "$session" fm-lane "$2" >/dev/null || exit 1
+    printf "%s" "$session"
+  ' _ "$ROOT" "$dir/wt") || fail "the detached fixture could not select and create its worker window"
+  window="$session:fm-lane"
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=tmux "worktree=$dir/wt" spawn_gen=sg-1
+  assert_equals firstmate-neighbor "$(cat "$dir/placement")" "the worker must remain in the prefix-selected session"
+  assert_grep 'window=firstmate-neighbor:fm-lane' "$state/lane.meta" "the recorded endpoint must use the actual session name"
+  fixture_env=(FM_HOME="$dir" FM_TEST_TMUX_WORLD="$dir")
+  liveness_round "$dir" absorb "${fixture_env[@]}" || fail "the prefix-selected live worker was reported missing"
+  assert_absent "$state/.wake-queue" "the live worker must not queue an exit"
+
+  printf 'firstmate-neighbor-next\n' > "$dir/session"
+  liveness_round "$dir" exit "${fixture_env[@]}" || fail "the missing recorded session was hidden by its neighbor"
+  assert_grep 'agent missing' "$dir/watch.out" "the exact recorded session's disappearance must be reported"
+  assert_equals 1 "$(wedge_stale_wakes "$state" "$window")" "the vanished session must queue one exit"
+  pass "detached tmux spawn records the selected session and reports its subsequent disappearance"
+}
+
+test_legacy_task_skips_direct_exit_probe() {
+  local dir state key marker marker_time
+  dir=$(liveness_fixture legacy-vanished agy 300)
+  state="$dir/state"
+  key=$(watch_window_key test:fm-lane)
+  marker="$state/.dead-reported-$key"
+  fm_write_meta "$state/lane.meta" window=test:fm-lane kind=ship harness=agy backend=tmux "worktree=$dir/wt"
+  printf 'dead legacy-pane-hash\n' > "$marker"
+  set_mtime 100 "$marker" || fail "could not age the legacy exit marker"
+  marker_time=$(file_mtime "$marker")
+  endpoint_missing "$dir"
+  if ! liveness_round "$dir" absorb; then
+    [ "$(lane_wakes "$dir")" -eq 0 ] || fail "a legacy task queued a direct exit report"
+    fail "the watcher did not keep polling the legacy task"
+  fi
+  [ "$(cat "$dir/capture.count")" -ge 1 ] || fail "ordinary patrol did not attempt to capture the legacy endpoint"
+  assert_absent "$state/.gone-probed-$key" "a legacy task must skip the direct probe"
+  assert_absent "$state/.wake-queue" "a legacy task must not queue a direct exit report"
+  assert_equals 'dead legacy-pane-hash' "$(cat "$marker" 2>/dev/null)" "the legacy exit marker must remain"
+  assert_equals "$marker_time" "$(file_mtime "$marker")" "the legacy exit marker must not be rewritten"
+  endpoint_reset
+  pass "a task without a recorded launch keeps its ordinary patrol and exit marker"
+}
+
+test_hc_skips_direct_exit_probe() {
+  local dir state key window=fixture:t1
+  dir=$(liveness_fixture hc-vanished agy 300)
+  state="$dir/state"
+  key=$(watch_window_key "$window")
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=hc "worktree=$dir/wt" spawn_gen=sg-1
+  printf '{}\n' > "$state/home-summary.json"
+  cat > "$dir/fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = 'get --json t1' ] || exit 1
+printf 'get\n' >> "$FM_TEST_HC_CALLS"
+exit 3
+SH
+  chmod +x "$dir/fakebin/hc"
+  if ! liveness_round "$dir" absorb FM_HOME="$dir" FM_BACKEND=hc FM_HC_BIN="$dir/fakebin/hc" FM_TEST_HC_CALLS="$dir/calls"; then
+    [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] || fail "a vanished hc endpoint queued a direct exit report"
+    fail "the watcher did not keep polling the hc task"
+  fi
+  assert_present "$dir/calls" "ordinary hc capture must still read the endpoint"
+  assert_absent "$state/.gone-probed-$key" "hc must skip the direct probe"
+  assert_absent "$state/.wake-queue" "hc must not queue a direct exit report"
+  pass "hc keeps its ordinary capture without a direct exit probe"
+}
+
+test_hc_ordinary_wedge_preserves_exit_records() {
+  local dir state key hash marker home verdict
+  local window=fixture:t1
+  local -a fixture_env
+  command -v jq >/dev/null || { pass "hc ordinary wedge # SKIP jq not found"; return 0; }
+  dir=$(liveness_fixture hc-wedge agy 300)
+  state="$dir/state"
+  key=$(watch_window_key "$window")
+  hash=$(hash_text 'idle prompt')
+  marker="$state/.dead-reported-$key"
+  home=$(FM_HOME="$dir" FM_ROOT="${FM_ROOT_OVERRIDE:-$ROOT}" bash -c \
+    '. "$1"; fm_backend_hometag' _ "$ROOT/bin/fm-backend-hometag-lib.sh") || fail "could not resolve the hc fixture home label"
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=hc "worktree=$dir/wt" "spawn_gen=$hash"
+  printf '{}\n' > "$state/home-summary.json"
+  cat > "$dir/fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'get --json t1')
+    if [ "$FM_TEST_HC_VERDICT" = missing ] && [ -f "$FM_TEST_HC_CAPTURED" ]; then exit 3; fi
+    foreground=zsh
+    [ "$FM_TEST_HC_VERDICT" != unreadable ] || foreground=
+    printf '{"state":"live","labels":{"firstmate.home":"%s","firstmate.task":"fm-lane"},"foreground":{"name":"%s"}}\n' \
+      "$FM_TEST_HC_HOME" "$foreground"
+    ;;
+  'read --lines 40 t1')
+    : > "$FM_TEST_HC_CAPTURED"
+    printf 'idle prompt\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/hc"
+  fixture_env=(FM_HOME="$dir" FM_BACKEND=hc FM_HC_BIN="$dir/fakebin/hc" FM_TEST_HC_HOME="$home"
+    FM_TEST_HC_CAPTURED="$dir/captured" FM_STALE_ESCALATE_SECS=10)
+  for verdict in unreadable missing dead; do
+    rm -f "$dir/captured"
+    printf '%s\n' "$hash" > "$state/.hash-$key"
+    printf '%s\n' "$hash" > "$state/.stale-$key"
+    printf '3\n' > "$state/.count-$key"
+    printf '%s\n' "$(( $(date +%s) - 100 ))" > "$state/.stale-since-$key"
+    case "$verdict" in
+      unreadable|missing) printf 'dead %s\n' "$hash" > "$marker" ;;
+      dead)
+        fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=hc "worktree=$dir/wt" spawn_gen=sg-1 ;;
+    esac
+    liveness_round "$dir" exit "${fixture_env[@]}" FM_TEST_HC_VERDICT="$verdict" \
+      || fail "hc ordinary patrol did not wake for $verdict"
+    assert_present "$dir/captured" "ordinary hc capture must succeed before the wedge check"
+    case "$verdict" in
+      unreadable)
+        assert_grep 'possible wedge' "$dir/watch.out" "an unreadable hc endpoint must follow ordinary escalation"
+        assert_absent "$marker" "ordinary hc patrol must clear the exit marker after an unreadable probe"
+        ;;
+      *)
+        assert_grep "agent $verdict" "$dir/watch.out" "ordinary hc patrol must report the changed exit verdict"
+        assert_equals "$verdict $hash" "$(cat "$marker" 2>/dev/null)" "ordinary hc patrol must record the verdict and pane hash"
+        ;;
+    esac
+    assert_equals 1 "$(wedge_stale_wakes "$state" "$window")" "ordinary hc patrol must queue one wake for $verdict"
+    FM_HOME="$dir" PATH="$dir/fakebin:$PATH" FM_HC_BIN="$dir/fakebin/hc" \
+      ack_stopped_cycle "$state" >/dev/null || fail "could not acknowledge the hc ordinary wake"
+  done
+  pass "ordinary hc patrol clears inconclusive records and keeps verdict-specific exit deduplication"
+}
+
+test_unsupported_backend_skips_exit_probes() {
+  local dir state shape harness title window=ws:surface key
+  command -v jq >/dev/null || { pass "watcher skips cmux exit probes # SKIP jq not found"; return 0; }
+  key=$(watch_window_key "$window")
+  for shape in missing busy paused; do
+    harness=agy
+    [ "$shape" != busy ] || harness=opencode
+    dir=$(liveness_fixture "cmux-$shape" "$harness" 300)
+    state="$dir/state"
+    fm_write_meta "$state/lane.meta" "window=$window" kind=ship "harness=$harness" backend=cmux "worktree=$dir/wt" spawn_gen=sg-1
+    title=$(FM_HOME="$dir" bash -c '. "$1/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-lane' _ "$ROOT") \
+      || fail "could not build the cmux fixture title"
+    if [ "$shape" = paused ]; then
+      printf 'paused: waiting for review\n' > "$state/lane.status"
+      prime_status_seen "$state" "$state/lane.status" || fail "could not mark the pause as seen"
+    fi
+    cat > "$dir/fakebin/cmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  workspace) printf '{"workspaces":[{"id":"ws","title":"%s"}]}\n' "$FM_TEST_CMUX_TITLE" ;;
+  list-panes) printf '{"panes":[{"surface_ids":["surface"]}]}\n' ;;
+  read-screen)
+    : > "$FM_TEST_CMUX_CAPTURED"
+    [ "$FM_TEST_CMUX_SHAPE" != missing ] || exit 1
+    printf '{"text":"idle prompt"}\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$dir/fakebin/cmux"
+    liveness_round "$dir" absorb FM_HOME="$dir" FM_TEST_CMUX_TITLE="$title" \
+      FM_TEST_CMUX_SHAPE="$shape" FM_TEST_CMUX_CAPTURED="$dir/captured" \
+      || fail "cmux $shape woke firstmate: $(cat "$dir/watch.out")"
+    [ -f "$dir/captured" ] || fail "ordinary capture did not run for cmux $shape"
+    if [ "$shape" != missing ]; then
+      [ "$(cat "$state/.count-$key" 2>/dev/null)" -ge 2 ] \
+        || fail "ordinary patrol did not track the stable cmux $shape pane"
+    fi
+    [ ! -e "$state/.gone-probed-$key" ] || fail "cmux $shape recorded an unsupported exit probe"
+    [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] || fail "cmux $shape queued a stale wake"
+  done
+  pass "cmux retains ordinary capture and patrol without scheduling exit probes"
+}
+
+test_t3code_skips_direct_exit_checks() {
+  local dir state shape node_bin key marker marker_time output thread=thread-live
+  node_bin=$(command -v node) || { pass "T3 Code exit coverage # SKIP node not found"; return 0; }
+  key=$(watch_window_key "$thread")
+  for shape in missing unreadable failed running paused; do
+    dir=$(liveness_fixture "t3code-$shape" agy 300)
+    state="$dir/state"; marker="$state/.dead-reported-$key"
+    fm_write_meta "$state/lane.meta" window=fm-lane kind=ship harness=codex backend=t3code \
+      "t3_thread_id=$thread" "worktree=$dir/wt" spawn_gen=sg-1
+    printf '{}\n' > "$state/home-summary.json"
+    case "$shape" in
+      running|paused)
+        printf 'dead sg-1\n' > "$marker"
+        set_mtime 100 "$marker" || fail "could not age the report marker"
+        marker_time=$(file_mtime "$marker")
+        ;;
+    esac
+    if [ "$shape" = paused ]; then
+      printf 'paused: waiting for review\n' > "$state/lane.status"
+      prime_status_seen "$state" "$state/lane.status" || fail "could not mark the pause as seen"
+    fi
+    cat > "$dir/fakebin/node" <<'SH'
+#!/usr/bin/env bash
+[ "${1##*/}" = fm-t3-mcp.mjs ] || exec "$FM_TEST_NODE_BIN" "$@"
+case "$2:$FM_TEST_T3_SHAPE" in
+  capture:*)
+    printf 'capture\n' >> "$FM_TEST_T3_CALLS"
+    case "$FM_TEST_T3_SHAPE" in missing|unreadable) exit 1 ;; esac
+    printf 'idle prompt\n'
+    ;;
+  state:*)
+    printf 'state\n' >> "$FM_TEST_T3_CALLS"
+    case "$FM_TEST_T3_SHAPE" in
+      missing) printf '{"ok":true,"exists":false}\n' ;;
+      unreadable) exit 1 ;;
+      paused) printf '{"ok":true,"exists":true,"status":"completed"}\n' ;;
+      *) printf '{"ok":true,"exists":true,"status":"%s","worktreePath":"%s"}\n' \
+        "$FM_TEST_T3_SHAPE" "$FM_TEST_T3_WORKTREE" ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$dir/fakebin/node"
+    liveness_round "$dir" absorb FM_HOME="$dir" FM_BACKEND=t3code FM_TEST_NODE_BIN="$node_bin" \
+      FM_TEST_T3_SHAPE="$shape" FM_TEST_T3_CALLS="$dir/calls" FM_TEST_T3_WORKTREE="$dir/wt" \
+      FM_BUSY_TURN_MAX_SECS=99999 \
+      || fail "T3 Code $shape woke firstmate before ordinary expiry"
+    case "$shape" in
+      missing|unreadable)
+        awk '$0 != "capture" { bad = 1 } END { exit (bad || NR < 2) }' "$dir/calls" \
+          || fail "T3 Code $shape made a state probe after capture failed"
+        ;;
+      *)
+        awk '$0 == "capture" && NR % 2 == 1 { next }
+             $0 == "state" && NR % 2 == 0 { completed++; next }
+             { bad = 1 }
+             END { exit (bad || completed < 3) }' "$dir/calls" \
+          || fail "T3 Code $shape made a state probe beyond the ordinary busy read"
+        ;;
+    esac
+    assert_absent "$state/.gone-probed-$key" "T3 Code $shape must leave no direct probe marker"
+    case "$shape" in
+      running|paused)
+        assert_equals 'dead sg-1' "$(cat "$marker" 2>/dev/null)" "T3 Code $shape must keep the report marker"
+        assert_equals "$marker_time" "$(file_mtime "$marker")" "T3 Code $shape must not rewrite the report marker"
+        ;;
+      *) assert_absent "$marker" "T3 Code $shape must not write a report marker" ;;
+    esac
+    assert_absent "$state/.wake-queue" "T3 Code $shape must not queue an exit before ordinary expiry"
+    output=$(cat "$dir/watch.out")
+    assert_not_contains "$output" 'agent ' "T3 Code $shape must not report an exit before ordinary expiry"
+  done
+  pass "T3 Code uses ordinary patrol without direct exit probes or marker changes"
+}
+
+test_vanished_tmux_session_reports_beside_refreshing_neighbor() {
+  (
+    local dir lab socket_dir before after i tmux_client
+    FM_TEST_TMUX=$(command -v tmux) || { pass "watcher uses the exact tmux session # SKIP tmux not found"; exit 0; }
+    dir=$(liveness_fixture tmux-prefix opencode 300)
+    lab="$dir/lab"
+    "$ROOT/bin/fm-lab-home.sh" create "$lab" >/dev/null || fail "could not create the tmux lab home"
+    socket_dir=$("$ROOT/bin/fm-lab-home.sh" tmux-dir "$lab") || fail "could not allocate the private tmux socket directory"
+    FM_TEST_TMUX_SOCKET="$socket_dir/tmux-$(id -u)/watch"
+    export FM_TEST_TMUX FM_TEST_TMUX_SOCKET
+    trap '"$FM_TEST_TMUX" -S "$FM_TEST_TMUX_SOCKET" kill-server >/dev/null 2>&1 || true
+      "$ROOT/bin/fm-lab-home.sh" teardown "$lab"' EXIT
+    mkdir -m 700 "${FM_TEST_TMUX_SOCKET%/*}" || fail "could not create the private tmux socket directory"
+    cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+exec "$FM_TEST_TMUX" -S "$FM_TEST_TMUX_SOCKET" "$@"
+SH
+    tmux_client="$dir/fakebin/tmux"
+    chmod +x "$tmux_client"
+    # The fixture's child shell expands its own frame counter.
+    # shellcheck disable=SC2016
+    "$tmux_client" -f /dev/null new-session -d -s test-neighbor -n fm-lane /bin/sh -c \
+      'n=0; while :; do n=$((n + 1)); printf "neighbor frame %s\n" "$n"; sleep 0.2; done' \
+      || fail "could not start the neighboring session on the fixture socket"
+    before=$("$tmux_client" capture-pane -p -t test:fm-lane) || fail "the missing session did not prefix-match the neighbor"
+    after=$before
+    for ((i = 0; i < 30; i++)); do
+      sleep 0.1
+      after=$("$tmux_client" capture-pane -p -t test:fm-lane) || fail "the neighboring pane stopped responding"
+      [ "$before" = "$after" ] || break
+    done
+    [ "$before" != "$after" ] || fail "the neighboring pane did not refresh"
+    "$tmux_client" new-window -d -t test-neighbor: -n fm-mate /bin/sh \
+      || fail "could not start the secondmate fixture window"
+    fm_write_meta "$dir/state/companion.meta" window=test:fm-mate kind=secondmate backend=tmux harness=agy
+    printf 'paused: waiting for review\n' > "$dir/state/companion.status"
+    prime_status_seen "$dir/state" "$dir/state/companion.status" || fail "could not mark the secondmate pause as seen"
+    liveness_round "$dir" exit FM_HOME="$dir" || fail "the neighboring pane hid the vanished session: $(cat "$dir/watch.out")"
+    grep -F 'stale: test:fm-lane (its pane could not be read, agent missing' "$dir/watch.out" >/dev/null \
+      || fail "the watcher did not report the missing recorded endpoint: $(cat "$dir/watch.out")"
+    [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the vanished session did not queue exactly one wake"
+    [ -s "$dir/state/.hash-$(watch_window_key test:fm-mate)" ] || fail "the paused secondmate lost its original capture behavior"
+    pass "the vanished tmux worker wakes beside a refreshing prefix match and the paused secondmate still captures"
+  ) || exit 1
+}
+
+rex_readable_pane_fixture() {  # <dir> <window>
+  local dir=$1 window=$2
+  printf '{"sessions":[{"session_id":"session:%s","windows":[{"blocks":[{"block_id":"block:%s"}]}]}]}\n' \
+    "${window%%:*}" "${window#*:}" > "$dir/fake/state.json"
+  cp "$dir/pane.txt" "$dir/fake/capture/${window#*:}.txt"
+  printf '{"foreground":null,"ancestors":[],"last_exit":0}\n' > "$dir/fake/process/${window#*:}.json"
+}
+
+test_rex_skips_direct_exit_probes() {
+  local scenario dir server key harness
+  local window=00000001-0000-7000-8000-000000000001:00000002-0000-7000-8000-000000000002
+  local recorded=unix:///fake/recorded.sock
+  command -v jq >/dev/null || { pass "Rex direct exit exclusion # SKIP jq not found"; return 0; }
+  key=$(watch_window_key "$window")
+  for scenario in other-server matching-server no-metadata no-endpoint unreadable stopped busy paused; do
+    harness=agy
+    [ "$scenario" != busy ] || harness=opencode
+    dir=$(liveness_fixture "rex-$scenario" "$harness" 300)
+    make_rex_fake "$dir" && [ -x "$dir/bin/rex" ] || fail "could not install the Rex fixture CLI"
+    fm_write_meta "$dir/state/lane.meta" "window=$window" kind=ship "harness=$harness" backend=rex \
+      "worktree=$dir/wt" spawn_gen=sg-1
+    if [ "$scenario" != no-metadata ]; then
+      printf 'rex_server=%s\n' "$recorded" >> "$dir/state/lane.meta"
+    fi
+    printf '{}\n' > "$dir/state/home-summary.json"
+    server=$recorded
+    case "$scenario" in
+      other-server) server=unix:///fake/other.sock ;;
+      no-endpoint) printf '{}\n' > "$dir/fake/whoami.json" ;;
+      unreadable) touch "$dir/fake/whoami-fail" ;;
+      stopped) touch "$dir/fake/down" ;;
+      busy|paused) rex_readable_pane_fixture "$dir" "$window" ;;
+    esac
+    if [ "$scenario" = paused ]; then
+      printf 'paused: waiting for review\n' > "$dir/state/lane.status"
+      prime_status_seen "$dir/state" "$dir/state/lane.status" || fail "could not mark the Rex pause as seen"
+    fi
+    printf '%s\n' "$server" > "$dir/fake/endpoint"
+    liveness_round "$dir" absorb FM_HOME="$dir" FM_BACKEND=rex FM_BACKEND_REX_EVENTS_FORCE=0 \
+      FM_REX_FAKE_DIR="$dir/fake" REX_BIN_DIR="$dir/bin" FM_BACKEND_REX_NO_AUTOSTART=0 \
+      || fail "Rex $scenario woke firstmate: $(cat "$dir/watch.out")"
+    assert_grep 'rex --autostart=false capture ' "$dir/fake/log" "ordinary Rex capture must still run"
+    if [ "$scenario" = busy ] || [ "$scenario" = paused ]; then
+      assert_equals "$(hash_text 'idle prompt')" "$(cat "$dir/state/.hash-$key" 2>/dev/null)" "ordinary Rex patrol must track the readable pane"
+    fi
+    assert_absent "$dir/state/.gone-probed-$key" "Rex $scenario recorded a direct exit probe"
+    assert_equals 0 "$(wedge_stale_wakes "$dir/state" "$window")" "Rex $scenario queues no wake"
+    assert_no_regex '^rex (whoami |capture |block call .* process$)' "$dir/fake/log" "Rex patrol reads disable autostart"
+    [ "$scenario" != stopped ] || [ -f "$dir/fake/down" ] || fail "the watcher started the stopped Rex server"
+  done
+  pass "Rex retains ordinary capture and patrol without direct exit probes"
+}
+
+test_rex_ordinary_wedge_preserves_exit_records() {
+  local dir state key hash marker verdict
+  local window=00000001-0000-7000-8000-000000000001:00000002-0000-7000-8000-000000000002
+  local -a fixture_env
+  command -v jq >/dev/null || { pass "Rex ordinary wedge # SKIP jq not found"; return 0; }
+  dir=$(liveness_fixture rex-wedge agy 300)
+  state="$dir/state"
+  key=$(watch_window_key "$window")
+  hash=$(hash_text 'idle prompt')
+  marker="$state/.dead-reported-$key"
+  make_rex_fake "$dir" && [ -x "$dir/bin/rex" ] || fail "could not install the Rex fixture CLI"
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=rex \
+    "worktree=$dir/wt" spawn_gen=sg-1 rex_server=unix:///fake/rex.sock
+  printf '{}\n' > "$state/home-summary.json"
+  rex_readable_pane_fixture "$dir" "$window"
+  fixture_env=(FM_HOME="$dir" FM_BACKEND=rex FM_BACKEND_REX_EVENTS_FORCE=0
+    FM_REX_FAKE_DIR="$dir/fake" REX_BIN_DIR="$dir/bin" FM_STALE_ESCALATE_SECS=10)
+  printf 'missing %s\n' "$hash" > "$marker"
+  for verdict in dead unreadable; do
+    printf '%s\n' "$hash" > "$state/.hash-$key"
+    printf '%s\n' "$hash" > "$state/.stale-$key"
+    printf '3\n' > "$state/.count-$key"
+    printf '%s\n' "$(( $(date +%s) - 100 ))" > "$state/.stale-since-$key"
+    if [ "$verdict" = unreadable ]; then
+      printf '{\n' > "$dir/fake/process/${window#*:}.json"
+    fi
+    liveness_round "$dir" exit "${fixture_env[@]}" || fail "ordinary Rex patrol did not wake for $verdict"
+    if [ "$verdict" = dead ]; then
+      assert_grep 'agent dead' "$dir/watch.out" "ordinary Rex patrol must report the changed verdict"
+      assert_equals "dead $hash" "$(cat "$marker" 2>/dev/null)" "ordinary Rex patrol must record the verdict and pane hash"
+    else
+      assert_grep 'possible wedge' "$dir/watch.out" "an unreadable Rex process must follow ordinary escalation"
+      assert_absent "$marker" "ordinary Rex patrol must clear the exit marker after an unreadable probe"
+    fi
+    assert_absent "$state/.gone-probed-$key" "ordinary Rex patrol must skip direct probes"
+    assert_equals 1 "$(wedge_stale_wakes "$state" "$window")" "ordinary Rex patrol must queue one wake for $verdict"
+    FM_HOME="$dir" FM_REX_FAKE_DIR="$dir/fake" REX_BIN_DIR="$dir/bin" \
+      ack_stopped_cycle "$state" >/dev/null || fail "could not acknowledge the Rex ordinary wake"
+  done
+  pass "ordinary Rex patrol clears inconclusive records and keeps verdict-specific exit deduplication"
+}
+
+test_herdr_handoff_does_not_report_missing_endpoint() {
+  local dir window=handoff:w1:p2 key real_sleep
+  command -v jq >/dev/null || { pass "watcher respects Herdr handoff # SKIP jq not found"; return 0; }
+  real_sleep=$(command -v sleep)
+  dir=$(liveness_fixture herdr-handoff agy 300)
+  fm_write_meta "$dir/state/lane.meta" "window=$window" kind=ship harness=agy backend=herdr "worktree=$dir/wt" spawn_gen=sg-1
+  set_mtime "$(( $(date +%s) - 300 ))" "$dir/state/lane.meta"
+  printf '{}\n' > "$dir/state/home-summary.json"
+  mkdir -p "$dir/herdr"
+  : > "$dir/herdr/firstmate-server-replacing"
+  jq -n --arg socket "$dir/herdr/server.socket" '{server: {running: false, socket: $socket}}' > "$dir/herdr/status"
+  cat > "$dir/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1:$2" in
+  status:--json) cat "$FM_FAKE_HERDR_FIXTURE/status"; exit 0 ;;
+  pane:*|agent:*|server:*) printf '%s\n' "$*" >> "$FM_FAKE_HERDR_FIXTURE/endpoint-calls" ;;
+esac
+printf '{"error":{"code":"server_not_running"}}\n'
+exit 1
+SH
+  cat > "$dir/fakebin/sleep" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = 0.5 ] || exec "$FM_REAL_SLEEP" "$@"
+SH
+  chmod +x "$dir/fakebin/herdr" "$dir/fakebin/sleep"
+  liveness_round "$dir" absorb FM_HOME="$dir" FM_FAKE_HERDR_FIXTURE="$dir/herdr" \
+    FM_REAL_SLEEP="$real_sleep" FM_BACKEND_HERDR_CLIENT_SESSION=handoff FM_BACKEND_HERDR_BIN="$dir/fakebin/herdr" \
+    FM_BACKEND_HERDR_EVENTS_FORCE=0 \
+    || fail "a stopped server during handoff woke firstmate: $(cat "$dir/watch.out")"
+  key=$(watch_window_key "$window")
+  [ -s "$dir/state/.gone-probed-$key" ] || fail "the watcher did not reach the direct liveness probe"
+  [ ! -s "$dir/herdr/endpoint-calls" ] || fail "Herdr endpoint calls during handoff: $(cat "$dir/herdr/endpoint-calls")"
+  [ "$(wedge_stale_wakes "$dir/state" "$window")" -eq 0 ] || fail "the watcher queued a wake during handoff"
+  pass "a stopped Herdr server under handoff queues no gone notification"
+}
+
+test_herdr_park_rechecks_without_a_socket_in_status() {
+  local dir state window=park-test:w1:p2 key park
+  local -a fixture_env
+  command -v jq >/dev/null || { pass "Herdr park recheck # SKIP jq not found"; return 0; }
+  dir=$(liveness_fixture herdr-park agy 300)
+  state="$dir/state"
+  key=$(watch_window_key "$window")
+  park="$state/lane.control-parked"
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=herdr "worktree=$dir/wt" spawn_gen=sg-1
+  printf '{}\n' > "$state/home-summary.json"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+  date +%s > "$state/.afk"
+  : > "$dir/config/control-park-stale-bound"
+  cat > "$dir/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1:$2" in
+  status:--json) printf '{"server":{"running":true}}\n' ;;
+  pane:get) printf '{"result":{"pane":{"pane_id":"w1:p2"}}}\n' ;;
+  pane:read) printf 'quiet shell prompt\n' ;;
+  agent:get) printf '{"result":{"agent":{"agent":"pi","agent_status":"idle"}}}\n' ;;
+  pane:process-info)
+    printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":4242,"foreground_processes":[{"pid":4242,"name":"zsh","argv":["-zsh"]}]}}}\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$dir/fakebin/herdr-ps" <<'SH'
+#!/usr/bin/env bash
+printf '4242 1 zsh\n'
+SH
+  chmod +x "$dir/fakebin/herdr" "$dir/fakebin/herdr-ps"
+  fixture_env=(FM_HOME="$dir" FM_BACKEND_HERDR_CLIENT_SESSION=park-test FM_BACKEND_HERDR_BIN="$dir/fakebin/herdr"
+    FM_BACKEND_HERDR_EVENTS_FORCE=0 FM_HERDR_PS_BIN="$dir/fakebin/herdr-ps" FM_PAUSE_RESURFACE_SECS=3600)
+  liveness_round "$dir" absorb "${fixture_env[@]}" || fail "a fresh Herdr park woke firstmate: $(cat "$dir/watch.out")"
+  [ -s "$state/.stale-since-$key" ] || fail "ordinary patrol did not arm the Herdr park timer"
+  [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] || fail "a fresh Herdr park queued a wake"
+
+  set_mtime "$(( $(date +%s) - 5000 ))" "$park" || fail "could not age the Herdr park"
+  liveness_round "$dir" exit "${fixture_env[@]}" FM_STALE_ESCALATE_SECS=1 \
+    || fail "the due Herdr park did not recheck: $(cat "$dir/watch.out")"
+  grep -F 'by fm-control exit, agent dead - rechecked on a long cadence' "$state/.wake-queue" >/dev/null \
+    || fail "the queued wake was not a Herdr park recheck: $(cat "$state/.wake-queue")"
+  [ "$(wedge_stale_wakes "$state" "$window")" -eq 1 ] || fail "the due Herdr park did not queue exactly one wake"
+  pass "a quiet Herdr park rechecks when the server status omits the socket"
+}
+
+test_dead_agent_under_launch_seed_reports_once() {
+  local dir
+  dir=$(liveness_fixture husk opencode 300)
+  endpoint_husk
+  liveness_round "$dir" exit || fail "a dead agent under its launch seed never woke firstmate: $(cat "$dir/watch.out")"
+  grep -F 'agent dead' "$dir/watch.out" >/dev/null \
+    || fail "the dead agent's wake did not name the dead verdict: $(cat "$dir/watch.out")"
+  [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the dead agent queued $(lane_wakes "$dir") wakes, not one"
+  ack_stopped_cycle "$dir/state" >/dev/null || fail "could not acknowledge the dead-agent wake"
+  recheck_lane_exit_after_cooldown "$dir" || fail "the dead agent re-alarmed: $(cat "$dir/watch.out")"
+  endpoint_missing "$dir"
+  liveness_round "$dir" absorb || fail "closing the dead agent's shell repeated its alert: $(cat "$dir/watch.out")"
+  fm_write_meta "$dir/state/lane.meta" window=test:fm-lane kind=ship harness=opencode backend=tmux \
+    "worktree=$dir/wt" spawn_gen=sg-2
+  set_mtime "$(( $(date +%s) - 300 ))" "$dir/state/lane.meta"
+  liveness_round "$dir" exit || fail "the next launch did not get its own alert: $(cat "$dir/watch.out")"
+  [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the next launch did not queue exactly one wake"
+  endpoint_reset
+  pass "an agent that died under the launch busy seed wakes firstmate once, not after the busy-turn hour"
+}
+
+test_dead_agent_with_an_unchanged_display_is_rechecked() {
+  local dir probe
+  dir=$(liveness_fixture unchanged-husk opencode 300)
+  endpoint_alive opencode
+  liveness_round "$dir" absorb || fail "a live agent was reported gone: $(cat "$dir/watch.out")"
+  probe="$dir/state/.gone-probed-$(watch_window_key test:fm-lane)"
+  [ -s "$probe" ] || fail "the watcher never probed the live endpoint"
+  endpoint_husk
+  # The pane bytes and busy seed stay the same. Advance the probe cooldown
+  # without spending a real minute in this fixture.
+  set_mtime "$(( $(date +%s) - 61 ))" "$probe"
+  liveness_round "$dir" exit || fail "an unchanged pane hid its dead agent: $(cat "$dir/watch.out")"
+  grep -F 'agent dead' "$dir/watch.out" >/dev/null || fail "the recheck did not report agent death"
+  [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the recheck did not queue exactly one wake"
+  endpoint_reset
+  pass "the watcher rechecks a previously live busy pane even when its display never changes"
+}
+
+test_control_park_exempts_direct_reports_until_cleared() {
+  local dir park
+  dir=$(liveness_fixture control-park opencode 900)
+  park="$dir/state/lane.control-parked"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$park"
+  endpoint_missing "$dir"
+  liveness_round "$dir" absorb || fail "a parked worker was reported without the cadence flag: $(cat "$dir/watch.out")"
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "a parked worker queued an exit report"
+  rm -f "$park" || fail "could not clear the park as a relaunch would"
+  liveness_round "$dir" exit || fail "the endpoint was not reported after its park was cleared"
+  [ "$(lane_wakes "$dir")" -eq 1 ] || fail "clearing the park did not restore exit reporting"
+  endpoint_reset
+  pass "the park record suppresses direct exit reports until cleared, even without the cadence flag"
+}
+
+test_pending_teardown_exempts_direct_reports_until_cleared() {
+  local dir marker
+  dir=$(liveness_fixture pending-teardown opencode 900)
+  marker="$dir/state/lane.backlog-close"
+  fm_write_meta "$marker" id=lane "data=$dir/data" spawn_gen=sg-1 cleanup_incomplete=0 mode=retain
+  endpoint_missing "$dir"
+  if ! liveness_round "$dir" absorb FM_HOME="$dir" FM_DATA_OVERRIDE="$dir/data"; then
+    [ "$(lane_wakes "$dir")" -eq 0 ] || fail "pending teardown queued an exit report"
+    fail "the watcher did not keep polling during pending teardown"
+  fi
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "pending teardown queued an exit report"
+  assert_absent "$dir/state/.gone-probed-$(watch_window_key test:fm-lane)" "pending teardown must skip the direct probe"
+  rm -f "$marker" || fail "could not clear the pending teardown"
+  liveness_round "$dir" exit FM_HOME="$dir" FM_DATA_OVERRIDE="$dir/data" \
+    || fail "the endpoint was not reported after pending teardown cleared"
+  [ "$(lane_wakes "$dir")" -eq 1 ] || fail "clearing pending teardown did not restore exit reporting"
+  endpoint_reset
+  pass "pending teardown suppresses direct exit reports until cleared"
+}
+
+# Each exemption against the vanished-endpoint fixture that fires without it.
+test_exempt_direct_reports_are_never_reported() {
+  local dir case_name holder
+  sleep 600 >/dev/null 2>&1 &
+  holder=$!
+  for case_name in review-park secondmate spawn-in-flight; do
+    case "$case_name" in
+      secondmate) dir=$(liveness_fixture "exempt-$case_name" opencode 900 secondmate) ;;
+      *) dir=$(liveness_fixture "exempt-$case_name" opencode 900) ;;
+    esac
+    case "$case_name" in
+      review-park) printf 'pending=0\n' > "$dir/state/lane.review-park" ;;
+      spawn-in-flight)
+        mkdir -p "$dir/state/.spawn-lane.lock"
+        printf '%s\n' "$holder" > "$dir/state/.spawn-lane.lock/pid"
+        ;;
+    esac
+    endpoint_missing "$dir"
+    liveness_round "$dir" absorb || fail "an exempt ($case_name) record was reported: $(cat "$dir/watch.out")"
+    [ "$(lane_wakes "$dir")" -eq 0 ] || fail "an exempt ($case_name) record queued a wake"
+    endpoint_reset
+  done
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  pass "review-parked workers, secondmates, and launches in flight are exempt"
+}
+
+assert_stale_task_blocks_exit_report() {
+  local change=$1 dir state fakebin out pid poll_rc=0 backend=tmux target=test:fm-lane gen=sg-1
+  dir=$(liveness_fixture "exempt-$change" opencode 900)
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
+  printf '{}\n' > "$state/home-summary.json"
+  case "$change" in
+    retargeted) target=test:fm-replacement ;;
+    rebound) backend=cmux ;;
+    relaunched) gen=sg-2 ;;
+    reused) backend=cmux; target=ws:surface; gen=sg-2 ;;
+  esac
+  fm_write_meta "$dir/replacement.meta" "window=$target" kind=ship harness=opencode "backend=$backend" "spawn_gen=$gen"
+  fm_fake_exit0 "$fakebin" cmux
+  mv "$fakebin/tmux" "$fakebin/tmux-base"
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ -s "$FM_TEST_PROBE_DIR/probe-answered" ]; then
+  case "$FM_TEST_PROBE_CHANGE" in
+    retargeted|relaunched)
+      unset FM_FAKE_TMUX_CAPTURE_COUNT_FILE
+      export FM_FAKE_TMUX_WINDOWS="$FM_TEST_REPLACEMENT_WINDOW" FM_FAKE_TMUX_CURRENT_COMMAND=opencode
+      exec "${0%/*}/tmux-base" "$@"
+      ;;
+  esac
+fi
+if [ "$1" = capture-pane ] && [ "$FM_TEST_PROBE_CHANGE" = reused ] && [ -f "$FM_TEST_PROBE_DIR/replacement.meta" ]; then
+  mv "$FM_TEST_PROBE_DIR/replacement.meta" "$FM_TEST_PROBE_DIR/state/lane.meta" || exit 1
+fi
+if [ "$*" = 'list-windows -t =test -F #{window_name}' ] && [ -s "$FM_TEST_PROBE_MARKER" ]; then
+  printf '1\n' > "$FM_TEST_PROBE_DIR/probe-entered"
+  for ((i = 0; i < 150; i++)); do
+    if [ -f "$FM_TEST_PROBE_DIR/probe-release" ]; then
+      printf '1\n' > "$FM_TEST_PROBE_DIR/probe-answered"
+      exec "${0%/*}/tmux-base" "$@"
+    fi
+    sleep 0.1
+  done
+  exit 1
+fi
+exec "${0%/*}/tmux-base" "$@"
+SH
+  chmod +x "$fakebin/tmux"
+  endpoint_missing "$dir"
+  FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config" FM_DATA_OVERRIDE="$dir/data" FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_FAKE_TMUX_WINDOW=test:fm-lane FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
+    FM_TEST_PROBE_CHANGE="$change" FM_TEST_PROBE_DIR="$dir" \
+    FM_TEST_REPLACEMENT_WINDOW="${target#*:}" \
+    FM_TEST_PROBE_MARKER="$state/.gone-probed-$(watch_window_key test:fm-lane)" \
+    watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  endpoint_reset
+  if [ "$change" != reused ]; then
+    wait_numeric_file "$dir/probe-entered" 150 || { reap "$pid"; fail "the watcher did not reach the blocked liveness probe"; }
+    case "$change" in
+      removed) rm -f "$state/lane.meta" ;;
+      pending-teardown)
+        fm_write_meta "$state/lane.backlog-close" id=lane "data=$dir/data" spawn_gen=sg-1 cleanup_incomplete=0 ;;
+      *) mv "$dir/replacement.meta" "$state/lane.meta" ;;
+    esac || { reap "$pid"; fail "could not apply $change during the probe"; }
+    : > "$dir/probe-release"
+  fi
+  wait_poll_cycle "$state" "$pid" || poll_rc=$?
+  reap "$pid"
+  [ "$poll_rc" -eq 0 ] || fail "the watcher did not complete the poll after $change: $(cat "$out")"
+  if [ "$change" = reused ]; then
+    [ ! -e "$dir/replacement.meta" ] || fail "the ordinary capture did not replace the task record"
+    [ ! -e "$state/.gone-probed-$(watch_window_key test:fm-lane)" ] || fail "the old target was probed after task ID reuse"
+  else
+    [ -s "$dir/probe-answered" ] || fail "the liveness probe did not return its missing endpoint response"
+  fi
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "a $change task queued an exit alert for its old endpoint: $(cat "$out")"
+}
+
+test_stale_task_binding_blocks_exit_reports() {
+  local change
+  for change in removed retargeted rebound relaunched reused pending-teardown; do
+    assert_stale_task_blocks_exit_report "$change"
+  done
+  pass "the watcher requires a current task binding before probing and publishing an exit"
+}
+
+test_wedge_exit_rejects_replaced_generation() {
+  local dir state key hash marker pid poll_rc=0
+  dir=$(liveness_fixture wedge-replacement agy 900)
+  state="$dir/state"
+  key=$(watch_window_key test:fm-lane)
+  hash=$(hash_text 'idle prompt')
+  marker="$state/.dead-reported-$key"
+  printf '{}\n' > "$state/home-summary.json"
+  printf '%s\n' "$hash" > "$state/.hash-$key"
+  printf '%s\n' "$hash" > "$state/.stale-$key"
+  printf '3\n' > "$state/.count-$key"
+  printf '%s\n' "$(( $(date +%s) - 100 ))" > "$state/.stale-since-$key"
+  printf 'dead sg-retired\n' > "$marker"
+  mv "$dir/fakebin/tmux" "$dir/fakebin/tmux-base"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ -f "$FM_TEST_PROBE_DIR/probe-answered" ] && [ "$1" = capture-pane ]; then
+  printf 'replacement render %s\n' "$$"
+  exit 0
+fi
+if [ "$*" = 'display-message -p -t test:fm-lane #{pane_current_command}' ] && [ ! -f "$FM_TEST_PROBE_DIR/probe-answered" ]; then
+  printf '1\n' > "$FM_TEST_PROBE_DIR/probe-entered"
+  for ((i = 0; i < 150; i++)); do
+    if [ -f "$FM_TEST_PROBE_DIR/probe-release" ]; then
+      : > "$FM_TEST_PROBE_DIR/probe-answered"
+      printf 'bash\n'
+      exit 0
+    fi
+    sleep 0.1
+  done
+  exit 1
+fi
+exec "${0%/*}/tmux-base" "$@"
+SH
+  chmod +x "$dir/fakebin/tmux"
+  FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config" FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_FAKE_TMUX_WINDOW=test:fm-lane FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" FM_FAKE_TMUX_CURRENT_COMMAND=bash \
+    FM_FAKE_CREW_STATE='state: working · source: run-step · ci running' FM_TEST_PROBE_DIR="$dir" FM_STALE_ESCALATE_SECS=10 \
+    watch_bg "$state" "$dir/fakebin" "$dir/watch.out"
+  pid=$!
+  wait_numeric_file "$dir/probe-entered" 150 || { reap "$pid"; fail "the watcher did not reach the ordinary wedge probe"; }
+  assert_absent "$state/.gone-probed-$key" "the blocked probe must belong to ordinary patrol"
+  fm_write_meta "$state/lane.meta" window=test:fm-lane kind=ship harness=agy backend=tmux "worktree=$dir/wt" spawn_gen=sg-2
+  : > "$dir/probe-release"
+  wait_poll_cycle "$state" "$pid" || poll_rc=$?
+  reap "$pid"
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "ordinary patrol queued an exit for a replaced launch"
+  [ "$poll_rc" -eq 0 ] || fail "the watcher did not keep polling after replacing the launch"
+  assert_present "$dir/probe-answered" "the ordinary probe must return its stale observation"
+  assert_equals 'dead sg-retired' "$(cat "$marker" 2>/dev/null)" "the stale observation must not update the exit marker"
+  ack_stopped_cycle "$state" >/dev/null || fail "could not acknowledge the stopped watcher"
+
+  mv "$dir/fakebin/tmux-base" "$dir/fakebin/tmux"
+  endpoint_missing "$dir"
+  liveness_round "$dir" exit FM_HOME="$dir" || fail "the replacement's own exit was lost"
+  assert_grep 'agent missing' "$dir/watch.out" "the replacement's disappearance must be reported"
+  assert_equals 1 "$(lane_wakes "$dir")" "the replacement must queue exactly one exit"
+  assert_equals 'missing sg-2' "$(cat "$marker" 2>/dev/null)" "the replacement must record its own launch"
+  endpoint_reset
+  pass "ordinary patrol discards a replaced launch's exit and reports the successor's own exit"
+}
+
+# A declared wait explains a quiet pane, not a gone agent: a worker that wrote
+# `paused:` before a long foreground job and then died under it (its window
+# closed, or its agent gone from a still-listed window) is reported once.
+test_declared_wait_does_not_hide_a_gone_agent() {
+  local dir shape
+  for shape in missing husk; do
+    dir=$(liveness_fixture "paused-$shape" agy 900)
+    printf 'paused [at=1]: long foreground TTS run\n' > "$dir/state/lane.status"
+    printf '%s' "$(seen_sig "$dir/state/lane.status")" > "$dir/state/.seen-lane_status"
+    case "$shape" in
+      missing) endpoint_missing "$dir" ;;
+      husk) endpoint_husk ;;
+    esac
+    liveness_round "$dir" exit || fail "a paused worker whose agent is gone ($shape) stayed silent: $(cat "$dir/watch.out")"
+    grep -E 'agent (dead|missing)' "$dir/watch.out" >/dev/null \
+      || fail "the paused worker's wake ($shape) did not name the gone agent: $(cat "$dir/watch.out")"
+    [ "$(lane_wakes "$dir")" -eq 1 ] || fail "the paused worker ($shape) queued $(lane_wakes "$dir") wakes, not one"
+    ack_stopped_cycle "$dir/state" >/dev/null || fail "could not acknowledge the paused worker's wake ($shape)"
+    recheck_lane_exit_after_cooldown "$dir" || fail "the paused worker ($shape) re-alarmed: $(cat "$dir/watch.out")"
+    [ "$(lane_wakes "$dir")" -eq 0 ] || fail "the paused worker ($shape) queued a repeat wake"
+    endpoint_reset
+  done
+  pass "a declared wait does not hide an agent proven gone under it"
+}
+
 # CI's stock macOS Bash lane sets FM_TEST_STOCK_BASH=1 to run just the bash-3.2
 # churn-deferral regression. The rest of this file is not a 3.2 snapshot suite.
 # Adding another stock-bash case means adding it to this list, not to ci.yml.
@@ -4208,5 +5115,24 @@ fm_test_run \
   test_parked_gate_wake_without_a_status_log_still_wakes \
   test_parked_gate_wake_skips_an_existing_symlinked_status \
   test_parked_human_gate_with_a_decision_record_does_not_wake \
-  test_parked_gate_wake_skips_running_crewmate_owed_and_scout
-
+  test_parked_gate_wake_skips_running_crewmate_owed_and_scout \
+  test_vanished_endpoint_without_status_reports_once \
+  test_detached_tmux_prefix_records_resolved_session \
+  test_legacy_task_skips_direct_exit_probe \
+  test_hc_skips_direct_exit_probe \
+  test_hc_ordinary_wedge_preserves_exit_records \
+  test_unsupported_backend_skips_exit_probes \
+  test_t3code_skips_direct_exit_checks \
+  test_vanished_tmux_session_reports_beside_refreshing_neighbor \
+  test_rex_skips_direct_exit_probes \
+  test_rex_ordinary_wedge_preserves_exit_records \
+  test_herdr_handoff_does_not_report_missing_endpoint \
+  test_herdr_park_rechecks_without_a_socket_in_status \
+  test_dead_agent_under_launch_seed_reports_once \
+  test_dead_agent_with_an_unchanged_display_is_rechecked \
+  test_control_park_exempts_direct_reports_until_cleared \
+  test_pending_teardown_exempts_direct_reports_until_cleared \
+  test_exempt_direct_reports_are_never_reported \
+  test_stale_task_binding_blocks_exit_reports \
+  test_wedge_exit_rejects_replaced_generation \
+  test_declared_wait_does_not_hide_a_gone_agent

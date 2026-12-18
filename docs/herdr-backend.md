@@ -841,12 +841,13 @@ The owner opts out by writing marker files into the session directory, the direc
 | Marker | Written by the owner | Firstmate behavior |
 | --- | --- | --- |
 | `firstmate-server-owner` | Once, for as long as it owns the server; the first line names the owner | Uses a running server; never starts a stopped one, and waits a bounded time for it to report running, then fails naming the owner |
-| `firstmate-server-replacing` | Only for the duration of a restart or handoff | Never starts or uses a server, even one that reports running; waits a bounded time for the marker to clear and the server to report running, then fails naming the marker |
+| `firstmate-server-replacing` | Only for the duration of a restart or handoff | On paths that wait for server readiness, blocks server start and use even when it reports running, and fails naming the marker if the wait expires |
 
 The wait is up to 60 checks half a second apart, 30 seconds in all.
 A replacement marker that clears with no owner marker hands the session back to the default, so Firstmate starts the server if it is still down.
-A replacement marker left behind fails every operation naming its path, so the owner must remove it when the replacement ends.
-Every operation checks the session directory for a replacement marker once, even when the server reports running, so a replacement marker holds callers off the old server as well as the new one.
+If the marker remains past the wait, operations that wait for the server fail and name the marker's path.
+The owner must remove the marker when the replacement ends.
+The server-start path checks the session directory for a replacement marker even when the server reports running, so a replacement marker holds that path off the old server as well as the new one.
 That check reuses the `status` read Firstmate already makes, which reports the socket even while the server is stopped ([verification](verification/runtime-backends.md#session-directory)); a Herdr whose `status` omits the socket cannot carry the markers and keeps the default behavior.
 
 ### Husks after a server restart
@@ -912,6 +913,12 @@ The process-level proof only decides whether that registration is backed by a ru
 The session-start sweep and the watcher's dedicated secondmate liveness tick use this probe.
 Idle secondmates remain exempt from stale-pane escalation.
 [Secondmate endpoint recovery](architecture.md) owns the shared supervision mechanism.
+The watcher's direct worker probe uses process evidence that only a shell remains before it classifies an unregistered pane as `dead`.
+When its first status response identifies the socket path, the probe returns `unreadable` if it finds the [replacement marker](#externally-managed-servers) before reading pane liveness or before reporting a pane-based `dead` or `missing` verdict.
+The stopped-server fallback also checks the marker using the socket path from its own status response before returning `missing`.
+An exit stays unconfirmed if the relevant status response omits the socket path needed to check for replacement.
+Ordinary stopped-worker rechecks continue to use the existing backend probe.
+The [Herdr backend regressions](../tests/fm-backend-herdr.test.sh) cover the shell proof and the stopped-server fallback when the first status read fails.
 
 ## Agent status authority and relaunch
 

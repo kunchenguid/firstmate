@@ -2198,6 +2198,17 @@ test_handle_wake_routes_self_and_escalate() {
   pass "handle_wake routes routine->self and captain->escalate"
 }
 
+test_direct_liveness_report_escalates_without_status() {
+  local dir state reason
+  dir=$(make_supercase liveness-report)
+  state="$dir/state"
+  reason='stale: test:fm-lane (its pane could not be read, agent missing - the recorded endpoint is gone)'
+  FM_STATE_OVERRIDE="$state" handle_wake "$reason" "$state"
+  grep -Fq -- "${reason#stale: }" "$state/.subsuper-escalations" \
+    || fail "the away daemon lost a liveness report from a worker without a status file"
+  pass "a direct liveness report does not depend on recapturing the worker or reading its status"
+}
+
 # Decision-owned queued rows are marked needs-decision:<files> by the watcher.
 # The away-mode daemon must classify that payload the same way it classifies an
 # ordinary signal: escalate once as the decision, suppress an unchanged repeat
@@ -3992,6 +4003,7 @@ test_escalate_batches_into_one_digest
 test_escalate_batch_age_uses_first_append
 test_heartbeat_scan_dedup
 test_handle_wake_routes_self_and_escalate
+test_direct_liveness_report_escalates_without_status
 test_needs_decision_queued_row_escalates_once_as_the_decision
 test_captain_held_decision_owned_row_is_self_handled
 test_inject_skip_forces_self

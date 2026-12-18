@@ -88,15 +88,17 @@ fm_backend_tmux_own_session() {
 }
 
 # fm_backend_tmux_container_ensure: reuse the current tmux session when
-# firstmate itself runs inside tmux, else ensure a dedicated detached
-# "firstmate" session exists. Mirrors fm-spawn.sh's container-ensure block;
-# prints the resolved session name.
+# firstmate itself runs inside tmux. Outside tmux, preserve the usual session
+# lookup for "firstmate" and return the resolved name for the recorded target.
 fm_backend_tmux_container_ensure() {
   if [ -n "${TMUX:-}" ]; then
     fm_backend_tmux_own_session
   else
-    tmux has-session -t firstmate 2>/dev/null || tmux new-session -d -s firstmate
-    printf 'firstmate'
+    local session
+    tmux has-session -t firstmate 2>/dev/null || tmux new-session -d -s firstmate || return 1
+    session=$(tmux display-message -p -t firstmate: '#S') || return 1
+    [ -n "$session" ] || return 1
+    printf '%s' "$session"
   fi
 }
 

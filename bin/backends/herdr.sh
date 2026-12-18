@@ -1708,6 +1708,12 @@ fm_backend_herdr_projection_order_best_effort() {  # <session> <created-workspac
 FM_BACKEND_HERDR_SERVER_OWNER_MARKER=firstmate-server-owner
 FM_BACKEND_HERDR_SERVER_REPLACING_MARKER=firstmate-server-replacing
 
+fm_backend_herdr_replacing_marker_from_status() {  # <status-json>
+  local socket
+  socket=$(printf '%s' "$1" | jq -r '.server.socket // empty' 2>/dev/null) || return 0
+  [ -z "$socket" ] || printf '%s/%s' "$(dirname "$socket")" "$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
+}
+
 # fm_backend_herdr_server_owner_name: the owner named by <owner-marker>'s first
 # line, or a generic name when it names none.
 fm_backend_herdr_server_owner_name() {  # <owner-marker>
@@ -1761,16 +1767,14 @@ fm_backend_herdr_session_leader() {  # <command...>
 # and fails naming the replacement or the owner otherwise. A replacement marker that
 # clears with no owner marker hands back to the Firstmate-owned start below.
 fm_backend_herdr_server_ensure() {  # <session>
-  local session=$1 status running socket out i dir owner_marker replacing_marker owner polls=60
+  local session=$1 status running i owner_marker replacing_marker owner polls=60
   status=$(fm_backend_herdr_cli "$session" status --json 2>/dev/null)
   running=$(printf '%s' "$status" | jq -r '.server.running // false' 2>/dev/null)
-  socket=$(printf '%s' "$status" | jq -r '.server.socket // empty' 2>/dev/null)
-  if [ -z "$socket" ]; then
+  replacing_marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
+  if [ -z "$replacing_marker" ]; then
     [ "$running" = "true" ] && return 0
   else
-    dir=$(dirname "$socket")
-    owner_marker="$dir/$FM_BACKEND_HERDR_SERVER_OWNER_MARKER"
-    replacing_marker="$dir/$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
+    owner_marker="${replacing_marker%/*}/$FM_BACKEND_HERDR_SERVER_OWNER_MARKER"
     [ "$running" = "true" ] && [ ! -e "$replacing_marker" ] && return 0
     i=0
     while [ -e "$owner_marker" ] || [ -e "$replacing_marker" ]; do
@@ -2540,13 +2544,17 @@ fm_backend_herdr_tab_is_husk() {  # <session> <pane_id>
 # code an operational call happens to return, because the field is version
 # stable across the supported range while the code is not (verified on 0.8.2
 # protocol 20 and 0.9.0 protocol 22 - docs/verification/runtime-backends.md).
-fm_backend_herdr_server_running_state() {  # <session>
-  local session=$1 status
+fm_backend_herdr_server_running_state() {  # <session> [watch]
+  local session=$1 status marker
   command -v jq >/dev/null 2>&1 || { printf 'unknown'; return 0; }
   status=$(fm_backend_herdr_cli "$session" status --json 2>/dev/null) || {
     printf 'unknown'
     return 0
   }
+  if [ "${2-}" = watch ]; then
+    marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
+    [ -n "$marker" ] && [ ! -e "$marker" ] || { printf 'unknown'; return 0; }
+  fi
   printf '%s' "$status" | jq -r '
     if .server.running == true then "running"
     elif .server.running == false then "stopped"
@@ -2590,6 +2598,37 @@ fm_backend_herdr_agent_state() {  # <target>
       esac
       ;;
   esac
+}
+
+fm_backend_herdr_watch_agent_state() {  # <target>
+  local status marker verdict
+  fm_backend_herdr_parse_target "$1" || { printf 'unreadable'; return 0; }
+  status=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" status --json 2>/dev/null) || status=''
+  marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
+  [ -z "$marker" ] || [ ! -e "$marker" ] || { printf 'unreadable'; return 0; }
+  case "$(fm_backend_herdr_pane_agent_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" in
+    dead) verdict=missing ;;
+    stale-agent) verdict=dead ;;
+    no-agent)
+      [ "$(fm_backend_herdr_pane_process_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" = shell ] \
+        || { printf 'unreadable'; return 0; }
+      verdict=dead
+      ;;
+    live) printf 'alive'; return 0 ;;
+    *)
+      case "$(fm_backend_herdr_server_running_state "$FM_BACKEND_HERDR_SESSION" watch)" in
+        stopped) printf 'missing' ;;
+        *) printf 'unreadable' ;;
+      esac
+      return 0
+      ;;
+  esac
+  if [ -z "$marker" ]; then
+    status=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" status --json 2>/dev/null) || status=''
+    marker=$(fm_backend_herdr_replacing_marker_from_status "$status")
+  fi
+  [ -n "$marker" ] && [ ! -e "$marker" ] || verdict=unreadable
+  printf '%s' "$verdict"
 }
 
 # fm_backend_herdr_endpoint_absence_recheck: re-read <target> with its own

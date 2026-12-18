@@ -101,11 +101,8 @@
 #                                   supported as supervisor backends; the daemon
 #                                   refuses loudly at startup rather than trying
 #                                   tmux primitives against an unsupported endpoint.
-#          FM_INJECT_SKIP           |-prefixes force-self-handle bypassing
-#                                   classification (default "heartbeat"); empty
-#                                   disables. Use sparingly: it overrides the
-#                                   captain-relevant escalation for matching
-#                                   kinds.
+#          FM_INJECT_SKIP           wake-reason prefix filter; see
+#                                   docs/configuration.md "Environment variables".
 #          FM_STALE_ESCALATE_SECS   idle seconds before a stale pane escalates
 #                                   as a possible wedge (default 240)
 #          FM_PAUSE_RESURFACE_SECS  seconds a declared wait stays declared,
@@ -1881,6 +1878,10 @@ handle_wake() {  # <reason> <state>
               esac
               decision=$(FM_STATUS_SPAN_ENDPOINT_FILE="$capture" classify_signal "$arg" "$state") ;;
     stale:*" (unread firstmate instruction: stuck-busy "*|stale:*" (steering-inbox busy bookkeeping unwritable: "*)
+              decision="escalate|${reason#stale: }" ;;
+    # Keep a direct liveness verdict even when the pane cannot be recaptured
+    # or the task has no status file to classify.
+    stale:*" (its pane "*", agent dead - "*|stale:*" (its pane "*", agent missing - "*)
               decision="escalate|${reason#stale: }" ;;
     stale:*)  kind=stale; arg="${reason#stale: }"; stale_detail="${arg#"$arg"}"
               case "$arg" in *" ("*) stale_detail="${arg#*" ("}"; arg="${arg%% \(*}" ;; esac

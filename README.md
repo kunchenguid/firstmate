@@ -66,7 +66,7 @@ You talk to the first mate, and it does the juggling.
 - **A crew you can watch** - every crewmate works in its own tmux window or Herdr tab, and you can step in at any time.
 - **No collisions** - each task gets its own [treehouse](https://github.com/kunchenguid/treehouse) worktree, so parallel work on one repo stays apart.
 - **Answers as well as code** - ask for an investigation, a plan or an audit and get a written report.
-- **Waiting costs no tokens** - a script watches the crew and wakes the first mate only when something needs it.
+- **Waiting costs no tokens** - a script watches the crew and wakes the first mate only when something needs it, including [worker exits on supported backends](docs/architecture.md#event-driven-supervision).
 - **Survives a restart** - all state is on disk, and the next session picks it up.
 
 ## What it may touch
