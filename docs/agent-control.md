@@ -212,6 +212,12 @@ The worktree and the task's records are unaffected either way.
   This check lives only in the launch owner, so on the `relaunch` verb it fires after the old agent has stopped and the transaction ends as a failed launch.
   It also requires the shell to be in the recorded worktree: every backend but Orca (which owns its own task worktree with no current-path probe) gets one explicit `cd` to the recorded path (Herdr, whose shell may not be ready for it, gets one resend if the path has not moved after about 10 seconds), then a pre-launch path read that refuses before any harness starts unless it confirms the endpoint is sitting in the recorded copy.
 
+## Moving a local second mate
+
+Use [`fm-secondmate-move.sh`](../bin/fm-secondmate-move.sh) to change a local second mate's backend while preserving its home and backlog.
+Moving a live second mate requires an `exit` that the current backend can prove.
+The command's help owns the readiness checks, endpoint close proof, and record recovery if the target launch fails.
+
 ## Capability matrix
 
 Backend capability comes from each adapter's real surface, not from a policy choice.
@@ -226,6 +232,10 @@ Backend capability comes from each adapter's real surface, not from a policy cho
 | paseo | yes | yes | yes | yes | no | no |
 | rex | yes | yes | yes | yes | yes | yes |
 | t3code | yes | yes | yes | no | yes | no |
+| hc | yes | yes | yes | yes | no | no |
+
+The control plane refuses `exit` and `relaunch` on hc because its process classifier cannot prove an agent stopped for those verbs.
+The separate [hc second-mate recovery path](hc-backend.md#second-mates) can replace an agent-free terminal after proving it closed.
 
 Per-harness interrupt keys, repeat counts, composer clears, exit commands, and supported task kinds live in `bin/fm-control-lib.sh` and are exercised for every verified harness by `tests/fm-control.test.sh`, with adapters outside its lane pinning their control mechanics in their own harness suites.
 The empirical basis for each adapter's value is the `harness-adapters` skill's verification record for that adapter.

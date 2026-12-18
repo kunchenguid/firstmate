@@ -33,7 +33,9 @@
 # task's own metadata and registry route, so a
 # remote mate is relaunched on its recorded remote host through bin/fm-on.sh -
 # never as a local replacement - behind fm-spawn's own readiness gate and
-# per-task spawn lock.
+# per-task spawn lock. A deliberate move of a local mate onto another backend
+# (bin/fm-secondmate-move.sh) runs this same relaunch with the target backend
+# named explicitly, so the one respawn owner also performs the move.
 #
 # Modes:
 #   full - session-start sweep: remote routes run the full readiness repair
@@ -232,7 +234,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || target="$window"
-  agent_state=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) || agent_state=unreadable
+  agent_state=$(fm_backend_agent_state "$backend" "$target" "fm-$id" 2>/dev/null) || agent_state=unreadable
   case "$harness" in
     claude|codex|opencode|pi|pi-signed|grok|kimi|omp) ;;
     *)
@@ -256,8 +258,12 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       else
         # A T3 thread reads missing once archived, which T3 may still be
         # finishing; its idempotent kill re-proves the close before a
-        # replacement thread is launched.
-        [ "$backend" != t3code ] || FM_SM_LIVE_KILL=1
+        # replacement thread is launched. An hc terminal reads missing once
+        # its program has finished too, while the finished record still
+        # carries the mate's labels and its Herdr.app tab; the adapter's
+        # idempotent close removes that husk, and is a silent success on a
+        # terminal already gone, before the replacement terminal is created.
+        case "$backend" in t3code|hc) FM_SM_LIVE_KILL=1 ;; esac
         FM_SM_LIVE_CAUSE="recorded endpoint confidently missing"
       fi
       FM_SM_LIVE_WHERE="backend=$backend"
@@ -278,17 +284,23 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   return 0
 }
 
-# fm_secondmate_liveness_relaunch <meta> <id> [timeout-secs]
+# fm_secondmate_liveness_relaunch <meta> <id> [timeout-secs] [backend]
 #
 # Acts on a `relaunchable` probe verdict for <id>: takes the per-home relaunch
 # lock, records the attempt, kills a confirmed-dead local endpoint if required
 # (FM_SM_LIVE_KILL), runs the guarded spawn, then records its outcome.
-# On t3code a close that cannot be proven stops there: the thread and its
-# metadata stay as recorded, the verdict becomes skipped, and nothing is
-# spawned, because a second thread beside a live one is the duplicate
-# supervisor recovery must never create. Other backends keep their existing
-# best-effort kill. FM_SM_LIVE_RESUME instead sends the endpoint's backend
-# resume turn and spawns nothing.
+# An explicit [backend] is a deliberate move (bin/fm-secondmate-move.sh): the
+# respawn is passed `--backend <backend>` in place of the recorded backend.
+# The move refuses a remote mate before calling here, because a remote mate's
+# backend belongs to its host. A move never resumes in place: a T3 resume
+# becomes a kill that must prove the thread archived, and the T3 environment
+# the old launch wrote into the home is removed before the respawn on the
+# target. Without it a local mate is respawned on its recorded backend.
+# On hc, t3code, and explicit moves, recovery must prove the old endpoint
+# closed before replacing it. A failed close preserves the record and skips
+# the spawn. Other recovery paths keep their existing best-effort close.
+# FM_SM_LIVE_RESUME instead sends the endpoint's backend resume turn and
+# spawns nothing.
 # The header owns the lock-wait bounds. A positive timeout separately
 # wraps the spawn in fm_run_timed so a watcher poll stays bounded; 124/137 mean
 # the bound fired. Returns the spawn exit status; combined spawn output is in
@@ -297,9 +309,12 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
 # killed or spawned and no attempt is recorded: the verdict becomes
 # FM_SM_LIVE_STATUS=skipped with FM_SM_LIVE_REASON set and this returns 1.
 # Caller holds the liveness lock and owns reporting.
-fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
-  local meta=$1 id=$2 timeout=${3:-} relaunch_lock wait_seconds rc=0
+fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs] [backend]
+  local meta=$1 id=$2 timeout=${3:-} move_backend=${4:-} relaunch_lock wait_seconds rc=0
   FM_SM_LIVE_OUT='' FM_SM_LIVE_RC=0
+  if [ -n "$move_backend" ] && [ "$FM_SM_LIVE_RESUME" = 1 ]; then
+    FM_SM_LIVE_RESUME=0 FM_SM_LIVE_KILL=1
+  fi
   if ! fm_secondmate_liveness_recent_attempts "$id" 0 >/dev/null; then
     FM_SM_LIVE_STATUS=skipped
     FM_SM_LIVE_REASON="relaunch ledger $STATE/.secondmate-relaunch-$id is unreadable; endpoint left $FM_SM_LIVE_STATE"
@@ -323,29 +338,47 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
     return 1
   fi
   if [ "$FM_SM_LIVE_KILL" = 1 ]; then
-    local backend target window
+    local backend target close_rc=0
     backend=$(fm_backend_of_meta "$meta")
     target=$(fm_backend_target_of_meta "$meta")
-    if [ -z "$target" ]; then
-      window=$(fm_meta_get "$meta" window)
-      target=$window
-    fi
-    if [ "$backend" != t3code ]; then
-      if [ -n "$target" ]; then
-        if [ "$backend" = rex ]; then
+    [ -n "$target" ] || target=$(fm_meta_get "$meta" window)
+    if [ -n "$target" ]; then
+      case "$backend" in
+        hc)
+          fm_backend_kill hc "$target" "" "fm-$id" 2>/dev/null || close_rc=$?
+          ;;
+        rex)
           local home
           home=$(fm_meta_get "$meta" home)
           [ -n "$home" ] || home=$(fm_meta_get "$meta" worktree)
-          ( unset FM_ROOT_OVERRIDE; FM_HOME="$home" FM_ROOT="$home" STATE="$home/state" fm_backend_kill "$backend" "$target" ) 2>/dev/null || true
-        else
-          fm_backend_kill "$backend" "$target" 2>/dev/null || true
-        fi
-      fi
-    elif [ -n "$target" ] && ! fm_backend_kill "$backend" "$target" 2>/dev/null; then
+          ( unset FM_ROOT_OVERRIDE; FM_HOME="$home" FM_ROOT="$home" STATE="$home/state" fm_backend_kill rex "$target" ) 2>/dev/null || close_rc=$?
+          ;;
+        *)
+          fm_backend_kill "$backend" "$target" 2>/dev/null || close_rc=$?
+          ;;
+      esac
+    fi
+    if [ "$close_rc" -ne 0 ] && { [ "$backend" = hc ] || [ "$backend" = t3code ] || [ -n "$move_backend" ]; }; then
       fm_secondmate_liveness_ledger_add "$id" failed || true
       FM_SM_LIVE_STATUS=skipped
       fm_lock_release "$relaunch_lock" || true
       FM_SM_LIVE_REASON="could not prove the old $backend endpoint $target closed; it and its record are left in place, not replaced"
+      FM_SM_LIVE_RC=1
+      return 1
+    fi
+  fi
+  # A move off t3code removes what the T3 launch wrote into the mate's home
+  # once its thread is closed: the replacement would otherwise inherit
+  # FM_SUPERVISOR_BACKEND=t3code and the archived thread as its target.
+  if [ -n "$move_backend" ] && [ "$(fm_backend_of_meta "$meta")" = t3code ]; then
+    local mate_home
+    mate_home=$(fm_meta_get "$meta" home)
+    [ -n "$mate_home" ] || mate_home=$(fm_meta_get "$meta" worktree)
+    if ! { fm_backend_source t3code && fm_backend_t3code_home_env_cleanup "$mate_home"; } 2>/dev/null; then
+      fm_secondmate_liveness_ledger_add "$id" failed || true
+      FM_SM_LIVE_STATUS=skipped
+      fm_lock_release "$relaunch_lock" || true
+      FM_SM_LIVE_REASON="could not remove the T3 environment from $mate_home after its thread closed; nothing was launched on $move_backend"
       FM_SM_LIVE_RC=1
       return 1
     fi
@@ -364,15 +397,22 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
     return "$rc"
   fi
   # The respawn stays on the backend the mate is recorded on: a changed
-  # config/backend applies to new spawns, and moving a live mate to another
-  # backend is the explicit `fm-control.sh <id> relaunch --backend` path.
+  # config/backend applies to new spawns, and recovery keeps a local mate on
+  # its recorded backend. bin/fm-secondmate-move.sh is the explicit way to move
+  # a mate, and its named backend overrides the recorded one here.
   # A remote mate's backend is its host's, so it is never pinned from here.
   local -a respawn_args=("$id" --secondmate)
-  [ -n "$(fm_meta_get "$meta" remote_host)" ] || respawn_args+=(--backend "$(fm_backend_of_meta "$meta")")
+  [ -n "$(fm_meta_get "$meta" remote_host)" ] || respawn_args+=(--backend "${move_backend:-$(fm_backend_of_meta "$meta")}")
+  local -a respawn_env=(FM_SPAWN_NO_GUARD=1)
+  if [ -z "$move_backend" ] && [ -z "$(fm_meta_get "$meta" remote_host)" ] && [ "$(fm_backend_of_meta "$meta")" = hc ]; then
+    local hc_target=${target:-$(fm_backend_target_of_meta "$meta")}
+    [ -n "$hc_target" ] || hc_target=$(fm_meta_get "$meta" window)
+    respawn_env+=("HC_SESSION=${hc_target%%:*}")
+  fi
   if [ -n "$timeout" ]; then
-    FM_SM_LIVE_OUT=$(FM_SPAWN_NO_GUARD=1 fm_run_timed "$timeout" "$FM_ROOT/bin/fm-spawn.sh" "${respawn_args[@]}" 2>&1) || rc=$?
+    FM_SM_LIVE_OUT=$(fm_run_timed "$timeout" env "${respawn_env[@]}" "$FM_ROOT/bin/fm-spawn.sh" "${respawn_args[@]}" 2>&1) || rc=$?
   else
-    FM_SM_LIVE_OUT=$(FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "${respawn_args[@]}" 2>&1) || rc=$?
+    FM_SM_LIVE_OUT=$(env "${respawn_env[@]}" "$FM_ROOT/bin/fm-spawn.sh" "${respawn_args[@]}" 2>&1) || rc=$?
   fi
   FM_SM_LIVE_RC=$rc
   if [ "$rc" -eq 0 ]; then

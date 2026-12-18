@@ -227,10 +227,27 @@ fm_backend_hc_scoped_label() {  # <window-label>
 }
 
 # fm_backend_hc_get: `hc get --json` of the parsed target. Status 3 is hc's
-# structured not_found; any other failure is an unreadable core.
+# structured not_found; any other failure is an unreadable core. hc starts a
+# fresh, empty core when the socket it resolves is not live, and that core
+# answers not_found for every address, so the target's core socket
+# (fm_backend_detect_hc_core_sock for its recorded session) must accept a
+# connection first: a dead or absent socket is an unreadable core, never a
+# missing terminal that recovery would respawn beside a live agent.
 fm_backend_hc_get() {  # <target>
   fm_backend_hc_parse_target "$1" || return 1
+  fm_backend_unix_sock_live "$(HC_SESSION=$FM_BACKEND_HC_SESSION fm_backend_detect_hc_core_sock)" || return 1
   fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" get --json "$FM_BACKEND_HC_ADDRESS" 2>/dev/null
+}
+
+# fm_backend_hc_json_owned: whether an `hc get` response carries this home's
+# labels for [expected-label] (`*` accepts any task label); no label accepts.
+fm_backend_hc_json_owned() {  # <json> [expected-label]
+  local expected=${2:-} fields task home
+  [ -n "$expected" ] || return 0
+  fields=$(printf '%s' "$1" | jq -r '[.labels["firstmate.task"] // "", .labels["firstmate.home"] // ""] | @tsv' 2>/dev/null) || return 1
+  IFS=$'\t' read -r task home <<< "$fields"
+  [ "$home" = "$(fm_backend_hometag)" ] || return 1
+  if [ "$expected" = '*' ]; then [ -n "$task" ]; else [ "$task" = "$expected" ]; fi
 }
 
 # fm_backend_hc_endpoint_state: classify <target> against a fresh `hc get`.
@@ -474,9 +491,10 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
 
 # fm_backend_hc_busy_state: hc's native agent status. `working` is busy; the
 # settled words are idle; a terminal with no reported status is unknown.
-fm_backend_hc_busy_state() {  # <target>
+fm_backend_hc_busy_state() {  # <target> [expected-label]
   local json
   json=$(fm_backend_hc_get "$1") || { printf 'unknown'; return 0; }
+  fm_backend_hc_json_owned "$json" "${2:-}" || { printf 'unknown'; return 0; }
   case "$(printf '%s' "$json" | jq -r '.status.state // empty' 2>/dev/null)" in
     working) printf 'busy' ;;
     idle|done) printf 'idle' ;;
@@ -511,13 +529,14 @@ fm_backend_hc_kill() {  # <target> [unused] [expected-label]
 # bin/fm-backend.sh's fm_backend_agent_state). A structured not_found or a
 # finished terminal is `missing`. A kept terminal can have a fresh shell at
 # the same address, so classify a live terminal from its foreground process.
-fm_backend_hc_agent_state() {  # <target>
+fm_backend_hc_agent_state() {  # <target> [expected-label]
   local json rc fields state name argv0 args pid class
   fm_backend_hc_parse_target "${1:-}" || { printf 'unreadable'; return 0; }
   json=$(fm_backend_hc_get "$1")
   rc=$?
   if [ "$rc" -eq 3 ]; then printf 'missing'; return 0; fi
   [ "$rc" -eq 0 ] || { printf 'unreadable'; return 0; }
+  fm_backend_hc_json_owned "$json" "${2:-}" || { printf 'unverified'; return 0; }
   fields=$(printf '%s' "$json" | jq -r '[.state // "", .foreground.name // "", .foreground.argv[0] // "",
     ((.foreground.argv // []) | join(" ")), (.foreground.pid // "" | tostring)] | @tsv' 2>/dev/null) || {
     printf 'unreadable'

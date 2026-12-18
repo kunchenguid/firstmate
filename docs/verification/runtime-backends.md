@@ -4015,8 +4015,111 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 
 `bin/fm-supervisor-target-lib.sh` now resolves `$HC_TERMINAL_ID`+`$HC_TERMINAL_SOCKET` to `<session>:<address>`/`hc`; `bin/fm-supervise-daemon.sh` still supports only `tmux herdr rex t3code` and refuses the resolved backend loudly.
 
+### Second mates
+
+Measured on 2026-11-02 with `hc 0.1.16` on macOS, inside a `bin/fm-hc-lab.sh` session only, while the operator's own `default` core stayed live and untouched.
+
+| Probe | Result |
+| --- | --- |
+| `hc ls` and `hc ls --label <k=v>` after `hc kill` of a labeled terminal | Listed live terminals only; the finished terminal appeared under `hc ls --all` and kept every label on `hc get` (`state: finished`, `reason: killed`) until `hc rm`, after which `hc get` exited 3. |
+| `hc run --name <name>` (0.1.16) | Accepted; `hc get` reported the name. The adapter does not pass one on this version floor. |
+| `fm_backend_agent_state hc <session>:<address>` from an environment whose `XDG_RUNTIME_DIR` and `XDG_STATE_HOME` resolve no running core for that session (0.1.19, 2026-11-10) | Before the live-socket check, `hc get` started an empty core at the resolved socket and the mate's dead terminal read `missing`; with the check it reads `unreadable` and no core starts, while the recording environment still reads `dead`. `tests/fm-backend-hc.test.sh` pins the check against the fake core. |
+
+Refresh the second-mate proof with:
+
+```sh
+bin/fm-test-run.sh tests/fm-backend-hc-secondmate-smoke.test.sh
+```
+
+The guard runs a real `bin/fm-spawn.sh <id> <home> --secondmate --backend hc` with a token-free stand-in named for a verified adapter, reads the terminal's labels through the lab core, then drives `bin/fm-secondmate-liveness-lib.sh` through a dead agent, a finished terminal, and an alive mate, whose recovery respawns keep the mate on its recorded backend `hc` (PR #8082).
+Observed guard output:
+
+```text
+ok - hc secondmate smoke: a real --secondmate launch lands in the mate's own space with this home's identity and an alive agent
+ok - hc secondmate smoke: a dead mate is closed, removed, and respawned in the same space at a new address
+ok - hc secondmate smoke: a finished terminal is removed as a husk before the mate is respawned
+ok - hc secondmate smoke: an alive mate is left exactly as it is
+FM_TEST_COMPLETE
+```
+
+The same four lines were observed again on 2026-11-10 with `hc 0.1.19`.
+On 2026-12-12 with `hc 0.1.23` on Linux arm64, `bash tests/fm-backend-hc-secondmate-smoke.test.sh` also verified a one-way steer through `fm-send.sh` and normal retirement through `fm-teardown.sh`.
+The lab teardown passed its fleet-state check.
+
+```text
+ok - hc secondmate smoke: steer persisted and rang the running terminal
+ok - hc secondmate smoke: retirement removed the home, record, and terminal
+```
+
+The mate's terminal carried `herdr.space=fm-2ndmate-<id>-<hash of the mate home>`, `herdr.tab=<launching hometag>-fm-<id>`, and the launching home's `firstmate.*` labels; each respawn bound a fresh address with the same labels, and the dead and finished terminals answered not found afterwards.
+During the macOS second-mate measurement, the fleet-state check refused teardown because the live `default` core rewrote its own `terminals.json`.
+That file also changed between two passive reads with no lab activity.
+A host whose real core is idle, such as the `tests-hc` CI lane, keeps the tripwire intact.
+
+#### Remote second mates
+
+Measured on 2026-11-17 with `hc 0.1.21` on macOS 26.2 arm64, inside a `bin/fm-hc-lab.sh` session only, while the operator's own `default` core stayed live and untouched.
+This run drove `bin/fm-remote-secondmate-control.sh`, the command a parent reaches over SSH, with `FM_REMOTE_HC_SESSION` naming the lab session in place of the remote host's `default` core.
+
+```sh
+bin/fm-test-run.sh tests/fm-remote-secondmate-hc-smoke.test.sh
+```
+
+Observed guard output:
+
+```text
+ok - remote hc smoke: the control plane launches the mate in the remote hc session with an alive agent
+ok - remote hc smoke: a steer is recorded and its doorbell reaches the mate
+ok - remote hc smoke: a finished terminal is removed as a husk and the mate relaunched
+ok - remote hc smoke: retirement closes the mate's terminal and removes its home
+FM_TEST_COMPLETE
+```
+
+The mate's terminal carried `herdr.space=fm-2ndmate-<id>-<hash of the mate home>` and the code root's `firstmate.home` label, and the steer's doorbell reached it without reading the terminal as foreign.
+The lab teardown's fleet-state tripwire held on this run.
+This macOS run covered host-local control.
+The Linux run below covers SSH logout and reconnect against an isolated core.
+How Herdr.app displays the mate and its workers, and the standard `default` core under the account's user service, remain outside this evidence.
+
+#### SSH logout and reconnect
+
+On 2026-12-12, a Linux arm64 host running `hc 0.1.23` kept a second mate reachable across SSH logout.
+The disposable account had systemd user lingering enabled and a project-free second-mate home.
+The account's bash login launcher exported `FM_REMOTE_HC_SESSION` and `FM_HC_SOCKET`, which select an isolated `bin/fm-hc-lab.sh` core.
+The tracked `bin/fm-remote-entrypoint.sh` and `bin/fm-remote-job-worker.sh` reset their environments but start login shells, so they picked up those exports from the launcher; no product script was modified.
+The doctor's hc-server check reported that isolated core's session and socket staying up after logout.
+The doctor, worker, launch, process and receipt below therefore all used that same isolated core.
+The doctor confirmed logout persistence and the remote job worker's probe before launch.
+The parent ran these commands over separate SSH connections, with the state and send commands issued after logout:
+
+```sh
+bash bin/fm-on.sh sshmate fm-remote-doctor.sh --backend hc --fix --automatic
+bash bin/fm-spawn.sh sshmate --secondmate --backend hc
+bash bin/fm-on.sh sshmate fm-remote-secondmate-control.sh state sshmate
+bash bin/fm-send.sh sshmate --fire-and-forget 2026121220251201 'post-logout SSH verification 2026121220251201'
+```
+
+Between launch and reconnect, a systemd user timer observed no active SSH login or SSH session process.
+The worker's old login scope was closing.
+The observer recorded the foreground stand-in's PID and Linux process start time from `/proc/2248992/stat`:
+
+```text
+active_sshd_logins=0
+stand_in_pid=2248992 start_ticks=397723832
+```
+
+After reconnect, the state command returned `alive`.
+The lab helper's `get t1 --json` showed the same foreground PID and task label, and the process start time was unchanged.
+The remote inbox contained the delivery ID and message.
+The stand-in printed this receipt in `read --lines 20 t1` after reading the notification:
+
+```text
+Received notification pid=2248992
+```
+
 ### Not verified
 
 - A spawn with a real harness rather than the stand-in.
+- How the mate's space and tab display in a live Herdr.app window.
 - `send --wait`'s `started`/`working` proof against a real status-reporting harness; the lab run covered a non-reporting shell, whose verdict falls to the composer screen.
 - Native `status.state` reported by a real harness launched through `bin/fm-spawn.sh`.
