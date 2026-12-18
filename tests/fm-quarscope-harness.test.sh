@@ -53,7 +53,10 @@ fi
 kill "$structured_pid" 2>/dev/null
 wait "$structured_pid" 2>/dev/null || true
 # The exported marker identifies tool subprocesses and outranks a retained Claude marker.
-out=$(QUARSCOPE_HARNESS=1 CLAUDECODE=1 "$HARNESS")
+fakebin=$(fm_fakebin "$TMP_ROOT/marker-ordering")
+fm_fake_blind_ancestry "$fakebin"
+base_path=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
+out=$(PATH="$fakebin:$base_path" QUARSCOPE_HARNESS=1 CLAUDECODE=1 "$HARNESS")
 [ "$out" = quarscope ] || fail "QuarScope marker lost to retained CLAUDECODE: $out"
 pass "identity: native ancestry and marker beat leaked markers; anchored liveness"
 
