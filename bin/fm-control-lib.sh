@@ -66,7 +66,7 @@ fm_control_verb_allowed() {  # <verb>
 # section 4's verified-adapter list; an unverified adapter is refused rather
 # than guessed at, exactly as a spawn on it would be.
 fm_control_harnesses() {
-  printf '%s\n' claude codex opencode pi pi-signed grok kimi cursor gemini muse rovo omp agy devin commandcode polytoken cortex kiro hermes abacusai
+  printf '%s\n' claude codex opencode pi pi-signed grok kimi cursor gemini muse rovo omp agy devin commandcode polytoken cortex kiro hermes abacusai quarscope
 }
 
 fm_control_harness_supported() {  # <harness>
@@ -98,6 +98,7 @@ fm_control_harness_family() {  # <recorded-harness>
     cortex) printf 'cortex' ;;
     hermes) printf 'hermes' ;;
     abacusai) printf 'abacusai' ;;
+    quarscope) printf 'quarscope' ;;
     kiro) printf 'kiro' ;;
     claude*) printf 'claude' ;;
     codex*) printf 'codex' ;;
@@ -113,17 +114,44 @@ fm_control_harness_family() {  # <recorded-harness>
 }
 
 # Which task kinds an adapter is verified to run. muse, gemini, rovo, devin,
-# commandcode, polytoken, cortex, kiro, and abacusai are crewmate/scout adapters only: none has a primary
-# supervision protocol, and bin/fm-spawn.sh refuses a --secondmate launch on any of them. The control
-# plane asks this BEFORE it stops anything, so an incompatible relaunch target is
-# refused while the current agent is still running rather than after it has
-# been stopped.
+# commandcode, polytoken, cortex, kiro, abacusai, and quarscope are
+# crewmate/scout adapters only: none has a primary supervision protocol.
+# hermes and quarscope are refused for primary and secondmate; the rest are
+# refused as secondmates by bin/fm-spawn.sh. The control plane asks this BEFORE
+# it stops anything, so an incompatible relaunch target is refused while the
+# current agent is still running rather than after it has been stopped.
 fm_control_harness_supports_kind() {  # <harness> <kind>
   local harness=${1-} kind=${2-}
   fm_control_harness_supported "$harness" || return 1
   case "$harness" in
-    hermes) case "$kind" in ship|scout) ;; *) return 1 ;; esac ;;
+    hermes|quarscope) case "$kind" in ship|scout) ;; *) return 1 ;; esac ;;
     muse|gemini|rovo|devin|commandcode|polytoken|cortex|kiro|abacusai) [ "$kind" != secondmate ] || return 1 ;;
+  esac
+  return 0
+}
+
+# Pre-stop launch preconditions shared by the launch owner (bin/fm-spawn.sh)
+# and fm-control's relaunch preflight. Prints the resolved executable for an
+# adapter that has one, or nothing.
+fm_control_harness_launch_preflight() {  # <harness> <backend> <config-dir>
+  local harness=${1-} backend=${2-} config=${3-} bin
+  case "$harness" in
+    quarscope)
+      [ "$backend" = tmux ] || {
+        echo "error: quarscope is verified on the tmux backend only; backend=$backend is unsupported" >&2
+        return 1
+      }
+      if [ -e "$config/launch-env-allowlist" ] || [ -L "$config/launch-env-allowlist" ]; then
+        echo "error: quarscope cannot launch under config/launch-env-allowlist: its lifecycle and backend environment have not been verified under env -i. Remove that file or select another harness." >&2
+        return 1
+      fi
+      bin=$(command -v quarscope-harness 2>/dev/null || command -v quarscope 2>/dev/null || true)
+      [ -n "$bin" ] || {
+        echo "error: quarscope-harness executable not found on PATH" >&2
+        return 1
+      }
+      printf '%s\n' "$bin"
+      ;;
   esac
   return 0
 }
@@ -140,7 +168,7 @@ fm_control_harness_supports_kind() {  # <harness> <kind>
 fm_control_interrupt_transport() {  # <harness>
   case "${1-}" in
     polytoken) printf 'rest' ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|devin|commandcode|hermes|abacusai) printf 'key' ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|devin|commandcode|hermes|abacusai|quarscope) printf 'key' ;;
     *) return 1 ;;
   esac
 }
@@ -164,9 +192,11 @@ fm_control_interrupt_transport() {  # <harness>
 # Escape on an idle, empty composer does nothing visible, while a second
 # opens the `Rewind to an earlier point` picker (verified live, abacusai
 # 2.10.23), so it gets one press and fm-control reads the screen afterwards.
+# QuarScope's TUI cancels its active turn on one Escape and ignores a lone
+# Escape while idle, so it also gets one press with no screen-settle debt.
 fm_control_interrupt_key() {  # <harness>
   case "${1-}" in
-    claude|codex|opencode|pi|pi-signed|omp|kimi|cursor|gemini|muse|rovo|agy|devin|commandcode|cortex|kiro|hermes|abacusai) printf 'Escape' ;;
+    claude|codex|opencode|pi|pi-signed|omp|kimi|cursor|gemini|muse|rovo|agy|devin|commandcode|cortex|kiro|hermes|abacusai|quarscope) printf 'Escape' ;;
     grok) printf 'C-c' ;;
     *) return 1 ;;
   esac
@@ -179,7 +209,7 @@ fm_control_interrupt_key() {  # <harness>
 fm_control_interrupt_repeat() {  # <harness>
   case "${1-}" in
     opencode|devin|hermes) printf '2' ;;
-    claude|codex|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|commandcode|cortex|kiro|abacusai) printf '1' ;;
+    claude|codex|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|commandcode|cortex|kiro|abacusai|quarscope) printf '1' ;;
     *) return 1 ;;
   esac
 }
@@ -198,7 +228,7 @@ fm_control_interrupt_repeat() {  # <harness>
 fm_control_interrupt_arm_signal() {  # <harness>
   case "${1-}" in
     devin) printf '%s' 'esc again to interrupt' ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|commandcode|cortex|kiro|hermes|abacusai) ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|commandcode|cortex|kiro|hermes|abacusai|quarscope) ;;
     *) return 1 ;;
   esac
 }
@@ -213,7 +243,7 @@ fm_control_interrupt_arm_signal() {  # <harness>
 fm_control_interrupt_press_gap() {  # <harness>
   case "${1-}" in
     devin|commandcode|abacusai) printf '0.5' ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|cortex|kiro|hermes) printf '0.2' ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|cortex|kiro|hermes|quarscope) printf '0.2' ;;
     *) return 1 ;;
   esac
 }
@@ -242,7 +272,7 @@ fm_control_interrupt_hazard_signal() {  # <harness>
     # a hazard surface on its path; the /quit exit opens only the slash palette,
     # where Enter accepts the preselected /quit row (verified live).
     polytoken) ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|cortex|kiro|hermes) ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|rovo|agy|cortex|kiro|hermes|quarscope) ;;
     *) return 1 ;;
   esac
 }
@@ -266,7 +296,7 @@ fm_control_interrupt_hazard_signal() {  # <harness>
 fm_control_interrupt_clear_key() {  # <harness>
   case "${1-}" in
     muse) printf 'C-u' ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|rovo|agy|devin|commandcode|cortex|kiro|hermes|abacusai) ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|rovo|agy|devin|commandcode|cortex|kiro|hermes|abacusai|quarscope) ;;
     *) return 1 ;;
   esac
 }
@@ -300,7 +330,7 @@ fm_control_interrupt_ack_source() {  # <harness>
     # abacusai fires no hook on an interrupt either; fm-control settles its
     # busy record from the version-pinned screen read in bin/fm-abacusai-lib.sh
     # rather than from a cancellation acknowledgement.
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|rovo|agy|devin|commandcode|cortex|kiro|hermes|abacusai) printf 'none' ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|rovo|agy|devin|commandcode|cortex|kiro|hermes|abacusai|quarscope) printf 'none' ;;
     *) return 1 ;;
   esac
 }
@@ -320,7 +350,7 @@ fm_control_exit_command() {  # <harness> [opencode-major]
         *) printf 'C-c' ;;
       esac
       ;;
-    claude|grok|kimi|cursor|muse|rovo|abacusai) printf '/exit' ;;
+    claude|grok|kimi|cursor|muse|rovo|abacusai|quarscope) printf '/exit' ;;
     codex|pi|pi-signed|omp|gemini|agy|devin|commandcode|polytoken|cortex|kiro|hermes) printf '/quit' ;;
     *) return 1 ;;
   esac

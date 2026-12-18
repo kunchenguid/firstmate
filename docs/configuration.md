@@ -1859,6 +1859,12 @@ Hermes Agent is verified for crewmate and scout TUI launches on tmux only; prima
 Its native profile selects the model and reasoning, and the profile's own gateway may run only if it is idle at dispatch.
 The [Hermes adapter reference](../.agents/skills/harness-adapters/references/harness/hermes.md) owns operating limits, [`fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the per-spawn profile flag, and [Hermes verification](verification/hermes.md) owns live evidence.
 
+quarscope (QuarScope Harness) is verified for crewmate and scout TUI launches on tmux only; primary and secondmate use and other backends are refused.
+Its interactive TUI runs `--tui --allow-shell --no-auto-skills` with the per-task channel directories granted through repeatable `--add-dir`, a firstmate-owned `QUARSCOPE_DATA_DIR` under `state/`, and the brief pointer as the positional prompt.
+A `QUARSCOPE_LIFECYCLE_HOOK` command translates QuarScope's `turn_start` and `turn_end` events into the generation-bound busy record and the watcher's turn-ended notification, and `--model` passes the selected model id through to the active OpenAI-compatible backend.
+QuarScope has no effort setting, so `--effort` is recorded and omitted; a home with `config/launch-env-allowlist` is refused until scrubbed-environment launch is verified.
+[The adapter reference](../.agents/skills/harness-adapters/references/harness/quarscope.md) owns operating facts and [QuarScope verification](verification/quarscope.md) owns live evidence.
+
 Polytoken is verified for crewmate and scout launches only; [its adapter reference](../.agents/skills/harness-adapters/references/harness/polytoken.md) owns the operating contract and [verification record](verification/polytoken.md) owns the live evidence.
 It has no primary or secondmate supervision protocol.
 The launch generates a private per-task config directory that mirrors the operator's provider/model configuration and enforces unattended permissions without modifying global configuration.
@@ -2531,7 +2537,7 @@ Typed resolution additively recognizes `gemini` because AGENTS.md section 4 veri
 | Harness | Provider declaration on the opted-in resolver path |
 | --- | --- |
 | `claude`, `codex`, `grok`, `kimi`, `cursor`, `agy`, `muse` | The resolver has an authoritative single-provider mapping. |
-| Every other verified harness | Must declare `provider` explicitly; this includes multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and unmapped `gemini`, `rovo`, `devin`, `commandcode`, `cortex`, `kiro`, and `abacusai`; omission is an actionable configuration error before any request. |
+| Every other verified harness | Must declare `provider` explicitly; this includes multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and unmapped `gemini`, `rovo`, `devin`, `commandcode`, `cortex`, `kiro`, `abacusai`, and `quarscope`; omission is an actionable configuration error before any request. |
 
 This single-provider table is separate from the frozen legacy mapping used by `fm-quota-choose.sh`, so additions cannot alter no-key routing.
 

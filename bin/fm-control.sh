@@ -1238,6 +1238,9 @@ resolve_relaunch_profile() {
     [ -n "$hermes_home" ] || die 'recorded Hermes profile home is missing; refusing an unbound replacement'
     fm_hermes_gateway_check "$hermes_home" "$hermes_profile" || return 1
   fi
+  if [ "$TARGET_HARNESS" = quarscope ]; then
+    fm_control_harness_launch_preflight quarscope "$BACKEND" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" >/dev/null || return 1
+  fi
   # The launch owner applies this home's worker account pin too, but only after
   # the old agent has been stopped, so a pin that no longer resolves or is
   # signed out must refuse here, while nothing has changed yet.

@@ -268,7 +268,7 @@
 #   profile consultation. A --secondmate spawn is exempt and resolves the SECONDMATE
 #   harness (config/secondmate-harness -> config/crew-harness -> own), so the
 #   secondmate-vs-crewmate split is DURABLE across every respawn (recovery,
-#   /updatefirstmate, restart). A bare adapter name (claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|cortex|kiro|abacusai)
+#   /updatefirstmate, restart). A bare adapter name (claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|cortex|kiro|abacusai|quarscope)
 #   overrides it for this spawn (either kind). A non-flag string containing
 #   whitespace is treated as a RAW launch command - the escape hatch for verifying
 #   new adapters. For pi and pi-signed, fm-spawn resolves the selected executable
@@ -329,6 +329,19 @@
 #   verified safe there: it has set its saved login aside before as unreadable
 #   (a precaution, docs/verification/abacusai.md). The CLI's version is recorded
 #   as abacusai_version= for the version-pinned interrupt screen read.
+#   QuarScope Harness (`quarscope`) is worker-only and tmux-only: its TUI runs
+#   in a tmux pane and its TUI composer row uses the Claude agent glyph, while
+#   other backends have not been live-verified. The resolved `quarscope-harness`
+#   (or `quarscope`) binary launches `--tui --allow-shell`, grants the task
+#   channel directories through its repeatable `--add-dir` flag, receives the
+#   brief pointer as its positional prompt, and uses a firstmate-owned
+#   QUARSCOPE_DATA_DIR under state/ so the worktree stays clean. A
+#   QUARSCOPE_LIFECYCLE_HOOK command (bin/fm-quarscope-hook.sh) turns QuarScope's
+#   interactive turn_start/turn_end events into the generation-bound busy
+#   record and touches state/<id>.turn-ended on normal completion. `--model` is
+#   passed through; QuarScope has no effort flag, so --effort is recorded and
+#   omitted. The launch clears inherited foreign harness markers and exports
+#   QUARSCOPE_HARNESS=1.
 #   For omp (Oh My Pi), fm-spawn resolves the `omp` executable from PATH once and
 #   refuses when it is absent. Every omp launch clears the foreign harness
 #   markers (omp publishes none of its own), sets the Firstmate-owned
@@ -632,6 +645,14 @@
 #     __ABACUSBIN__ resolved Abacus AI CLI executable
 #     __ABACUSSETTINGS__ private per-task abacusai settings file with lifecycle hooks
 #     __ABACUSADDDIRS__ the task-channel --add-dir grants (claude_add_dirs_flag)
+#     __QUARSCOPEBIN__ resolved quarscope-harness (or quarscope) executable
+#     __QUARSCOPEHOOK__ absolute path to bin/fm-quarscope-hook.sh
+#     __QUARSCOPESTATE__ absolute state dir the lifecycle hook writes busy state in
+#     __QUARSCOPEID__ task id the lifecycle hook writes busy state for
+#     __QUARSCOPEGEN__ busy generation token the lifecycle hook writes under
+#     __QUARSCOPEDATA__ firstmate-owned per-task QUARSCOPE_DATA_DIR
+#     __QUARSCOPEADDDIRS__ the task-channel --add-dir grants (claude_add_dirs_flag)
+#     __QUARSCOPEPROMPT__ shell-quoted brief pointer positional prompt
 #     __AGYBIN__    resolved, agy-verified executable for an agy launch
 #     __OPENCODEBIN__ quoted concrete opencode executable path resolved from PATH -
 #                  the same binary the version-gate probe reads, so the recorded
@@ -653,7 +674,7 @@
 # a mate's completed turns stay in its own home. Codex stays unknown until a semantic
 # source exists. Grok keeps its rendered-tail fallback and is not given a parent
 # turn-end hook. Cursor's transcript binding is written for a secondmate the same way
-# as for a crewmate. Muse, gemini, devin, cortex, abacusai, and rovo are refused as secondmates.
+# as for a crewmate. Muse, gemini, devin, cortex, abacusai, quarscope, and rovo are refused as secondmates.
 # A raw launch command for a claude, pi, pi-signed, or omp secondmate is not armed
 # and retires any arm an earlier launch of that mate left, so its verdict is unknown:
 # the raw command carries no --settings or -e flag to load the wiring.
@@ -680,7 +701,7 @@
 # plus a gitignored .fm-grok-turnend worktree pointer and a state token.
 # muse installs no hook at all - its plugin engine is off in the default build - so
 # it writes state/<id>.muse-session to bind the pane to muse's own session event
-# log; muse, gemini, devin, commandcode, cortex, kiro, and abacusai are crewmate/scout only and are refused for --secondmate.
+# log; muse, gemini, devin, commandcode, cortex, kiro, abacusai, and quarscope are crewmate/scout only and are refused for --secondmate.
 # rovo installs no hook either - its eventHooks fire at tool granularity only,
 # never turn-end - so it carries no busy-source wiring at all and no turn-end
 # hook. A positional brief is dead-on-arrival (rovo loads, never works, and drops
@@ -2748,7 +2769,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
 elif [ "$KIND" = secondmate ]; then
   case "${POS[1]:-}" in
-  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai)
+  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai | quarscope)
     ARG3=${POS[1]:-}
     ;;
   *' '*)
@@ -3239,6 +3260,10 @@ launch_template() {
   # verified. The in-pane boundary script owns the Claude-marker clearing and
   # the ABACUS_* pins; the other foreign markers are cleared here.
   abacusai) printf '%s' 'env -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI __ABACUSEXEC__ __ABACUSBIN__ --permission-mode unsupervised __ABACUSADDDIRS__--settings __ABACUSSETTINGS__ __MODELFLAG____EFFORTFLAG____BRIEFDOORBELL__' ;;
+  # QuarScope Harness TUI worker: lifecycle hook env for semantic busy state,
+  # isolated per-task data dir, task-channel --add-dir grants, shell mode for
+  # worker status/inbox commands, and the brief pointer as initial prompt.
+  quarscope) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI QUARSCOPE_HARNESS=1 QUARSCOPE_LIFECYCLE_HOOK=__QUARSCOPEHOOK__ FM_QUARSCOPE_STATE=__QUARSCOPESTATE__ FM_QUARSCOPE_ID=__QUARSCOPEID__ FM_QUARSCOPE_GEN=__QUARSCOPEGEN__ QUARSCOPE_DATA_DIR=__QUARSCOPEDATA__ __QUARSCOPEBIN__ --tui __MODELFLAG____EFFORTFLAG__--allow-shell --no-auto-skills __QUARSCOPEADDDIRS__ __QUARSCOPEPROMPT__' ;;
   # Hermes's native interactive query starts a visible TUI, never one-shot.
   hermes) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI FM_HERMES_HARNESS=hermes HERMES_HOME=__HERMESHOME__ HERMES_MANAGED_DIR=__HERMESHOOKS__ __HERMESBIN__ __HERMESPROFILE__chat --tui --yolo --accept-hooks -q "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
@@ -3376,7 +3401,7 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
   fi
 fi
 
-# muse, gemini, devin, commandcode, polytoken, cortex, kiro, and abacusai are verified as CREWMATE/SCOUT adapters only. A secondmate is
+# muse, gemini, devin, commandcode, polytoken, cortex, kiro, abacusai, and quarscope are verified as CREWMATE/SCOUT adapters only. A secondmate is
 # a firstmate instance, so it needs a primary supervision protocol.
 # gemini has none: docs/supervision-protocols/ carries no gemini wake protocol
 # and this task verified only crewmate-side launch, busy state, interrupt, and
@@ -3397,7 +3422,9 @@ fi
 # kiro has none either: this task verified only crewmate-side launch, busy state,
 # interrupt, exit, and resume on the V2 engine, and docs/supervision-protocols/
 # carries no kiro wake protocol (kiro-cli 2.21.4).
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = abacusai ]; }; then
+# quarscope has none either: only its interactive TUI worker lifecycle is
+# verified, and docs/supervision-protocols/ carries no quarscope wake protocol.
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = abacusai ] || [ "$HARNESS" = quarscope ]; }; then
   echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no primary supervision protocol. Select a harness verified for secondmates." >&2
   exit 1
 fi
@@ -3446,6 +3473,14 @@ fi
 if [ "$HARNESS" = hermes ] && [ "$BACKEND" != tmux ]; then
   echo "error: hermes is verified on the tmux backend only; backend=$BACKEND is unsupported" >&2
   exit 1
+fi
+# QuarScope Harness TUI lifecycle, composer glyph, and process identity are
+# verified on tmux only; other backends are refused until live-verified. Its
+# model endpoint and per-task lifecycle environment have also not been verified
+# under a scrubbed env -i launch, so a home opting into the allowlist fails
+# closed. The shared preflight also resolves the executable for the launch.
+if [ "$HARNESS" = quarscope ]; then
+  QUARSCOPE_BIN=$(fm_control_harness_launch_preflight quarscope "$BACKEND" "$CONFIG") || exit 1
 fi
 if [ "$HERMES_PROFILE_SET" -eq 1 ] && [ "$HARNESS" != hermes ]; then
   echo "error: --hermes-profile requires --harness hermes" >&2
@@ -3509,6 +3544,10 @@ abacusai)
   if [ "$ABACUSAI_VERSION" != "$FM_ABACUSAI_SCREEN_VERSION" ]; then
     echo "warning: abacusai ${ABACUSAI_VERSION:-of unknown version} is not the verified $FM_ABACUSAI_SCREEN_VERSION; an interrupt of this worker leaves its busy state unknown instead of reading the screen" >&2
   fi
+  ;;
+quarscope)
+  [ -z "$EFFORT" ] || [ "$EFFORT" = default ] \
+    || echo "notice: quarscope has no effort setting; effort=$EFFORT is recorded but not passed" >&2
   ;;
 pi | pi-signed)
   PI_BIN=$(resolve_pi_executable "$HARNESS") || {
@@ -3947,7 +3986,7 @@ model_flag_for_harness() {
     [ "$oc_major" = 1 ] || return 0
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
-  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro | abacusai)
+  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro | abacusai | quarscope)
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
   # polytoken encodes reasoning effort inside the model reference, so the
@@ -6291,6 +6330,44 @@ abacusai_spawn_fail() {  # <detail>
   fi
 }
 
+# QuarScope's launch gate: the TUI receives the brief pointer as its positional
+# prompt, and its first lifecycle turn_start hook must advance the busy record
+# past the fm-spawn seed to source quarscope-hook. A failed gate closes the
+# launched worker; a close that did not land keeps the task record so the still
+# reachable worker can be inspected and stopped through the control plane.
+QUARSCOPE_GATE_DETAIL=
+
+quarscope_turn_started() {
+  local record
+  record=$(fm_busy_record_read "$STATE_REAL" "$ID" 2>/dev/null) || return 1
+  case " $record " in *" quarscope-hook "*) return 0 ;; esac
+  return 1
+}
+
+quarscope_wait_for_launch() {
+  local i=0 max=${FM_QUARSCOPE_READY_POLLS:-120} interval=${FM_QUARSCOPE_POLL_INTERVAL:-0.5}
+  while [ "$i" -lt "$max" ]; do
+    quarscope_turn_started && return 0
+    i=$((i + 1))
+    [ "$i" -ge "$max" ] || sleep "$interval"
+  done
+  QUARSCOPE_GATE_DETAIL="quarscope did not start the brief turn in window $T (no quarscope-hook lifecycle event reached the busy record)"
+  return 1
+}
+
+quarscope_spawn_fail() {  # <detail>
+  local detail=$1
+  printf '%s\n' "$(status_stamp_line "failed: $detail")" >>"$STATE/$ID.status"
+  echo "error: $detail" >&2
+  rovo_endpoint_cleanup
+  if [ "$SPAWN_ENDPOINT_CLOSED" != 1 ]; then
+    SPAWN_FRESH_COMMIT_PENDING=0
+    echo "warning: could not close endpoint $T after the failed quarscope launch of $ID; its task record is kept and the worker stays reachable - stop it with fm-control.sh $ID exit, inspect it, then tear it down" >&2
+  elif [ "$RELAUNCH" -ne 1 ]; then
+    rm -rf "$STATE_REAL/$ID.quarscope-data" 2>/dev/null || true
+  fi
+}
+
 # Rewrite <meta> into <out> without the <owned keys>, placing <line>... ahead
 # of the first pr= line so the PR region stays the record's tail that
 # fm_pr_metadata_identity_parse requires. Preserved PR metadata must remain
@@ -6813,7 +6890,7 @@ BUSY_GEN=
     }
     [ "$RELAUNCH" -ne 1 ] || RELAUNCH_REPLACEMENT_BUSY_GEN=$BUSY_GEN
     ;;
-  gemini | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai)
+  gemini | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai | quarscope)
     if [ "$RAW_LAUNCH" -eq 0 ]; then
       BUSY_GEN=$("$FM_ROOT/bin/fm-busy-event.sh" arm "$STATE_REAL" "$ID") || {
         echo "error: failed to arm the busy-state contract for $ID" >&2
@@ -6920,6 +6997,14 @@ BUSY_GEN=
     if [ "$RAW_LAUNCH" -eq 0 ]; then
       fm_abacusai_write_settings "$SCRIPT_DIR" "$STATE_REAL" "$ID" "$BUSY_GEN" || {
         echo "error: failed to write the abacusai hook settings for $ID" >&2
+        exit 1
+      }
+    fi
+    ;;
+  quarscope)
+    if [ "$RAW_LAUNCH" -eq 0 ]; then
+      mkdir -p "$STATE_REAL/$ID.quarscope-data" || {
+        echo "error: failed to create the per-task QuarScope data directory for $ID" >&2
         exit 1
       }
     fi
@@ -7979,6 +8064,15 @@ abacusai)
   LAUNCH=${LAUNCH//__ABACUSBIN__/"$(shell_quote "$ABACUSAI_BIN")"}
   LAUNCH=${LAUNCH//__ABACUSSETTINGS__/"$(shell_quote "$(fm_abacusai_settings_path "$STATE_REAL" "$ID")")"}
   ;;
+quarscope)
+  LAUNCH=${LAUNCH//__QUARSCOPEBIN__/"$(shell_quote "$QUARSCOPE_BIN")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEHOOK__/"$(shell_quote "$SCRIPT_DIR/fm-quarscope-hook.sh")"}
+  LAUNCH=${LAUNCH//__QUARSCOPESTATE__/"$(shell_quote "$STATE_REAL")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEID__/"$(shell_quote "$ID")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEGEN__/"$(shell_quote "$BUSY_GEN")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEDATA__/"$(shell_quote "$STATE_REAL/$ID.quarscope-data")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEPROMPT__/"$(shell_quote "Read the brief at $BRIEF_REAL and follow it exactly.")"}
+  ;;
 agy) LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"} ;;
 opencode)
   # The resolved absolute path probed for the version gate above, so the pane
@@ -8042,8 +8136,20 @@ case "$LAUNCH" in
   LAUNCH=${LAUNCH//__ABACUSADDDIRS__/$ABACUS_ADD_DIRS}
   ;;
 esac
+# QuarScope Harness takes the same task-channel grants through its repeatable
+# --add-dir flag, so the worker can read the brief, inbox, and shared skills
+# with its file tools in addition to --allow-shell.
+case "$LAUNCH" in
+*__QUARSCOPEADDDIRS__*)
+  QUARSCOPE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+    echo "error: could not resolve the task-channel directories for $ID's quarscope --add-dir grant" >&2
+    exit 1
+  }
+  LAUNCH=${LAUNCH//__QUARSCOPEADDDIRS__/$QUARSCOPE_ADD_DIRS}
+  ;;
+esac
 case "$HARNESS" in
-claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes | abacusai)
+claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes | abacusai | quarscope)
   LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $LAUNCH"
   ;;
 esac
@@ -8599,6 +8705,14 @@ fi
 if [ "$HARNESS" = abacusai ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   if ! abacusai_wait_for_launch; then
     abacusai_spawn_fail "$ABACUSAI_GATE_DETAIL"
+    exit 1
+  fi
+fi
+# QuarScope's launch gate is likewise scoped to the canonical template; a raw
+# launch carries none of the lifecycle-hook wiring.
+if [ "$HARNESS" = quarscope ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  if ! quarscope_wait_for_launch; then
+    quarscope_spawn_fail "$QUARSCOPE_GATE_DETAIL"
     exit 1
   fi
 fi
