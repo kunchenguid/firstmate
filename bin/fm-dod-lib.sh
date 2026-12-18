@@ -1113,8 +1113,7 @@ fm_dod_remote_is_self_reference() {  # <repo> <remote>
   [ -n "$path" ] || return 1
   case "$path" in
     '~'*)
-      path=$(git -C "$repo" config --path --get-all "remote.$remote.url" 2>/dev/null) || return 1
-      path=${path%%$'\n'*}
+      path=$(git -C "$repo" -c probe.url="$path" config --path --get probe.url 2>/dev/null) || return 1
       [ -n "$path" ] || return 1 ;;
   esac
   case "$path" in

@@ -925,6 +925,7 @@ test_local_only_merged_to_local_main_allows() {
 SELF_ORIGIN_FORMS=(
   path file file_localhost file_encoded file_encoded_separator
   file_encoded_leading_slash file_ignored_authority path_with_colon home
+  alias_home
 )
 
 # Args: case_dir <form>; echoes the origin URL for that form.
@@ -945,15 +946,27 @@ self_origin_url() {
       mkdir -p "$case_dir/home"
       ln -sfn "$case_dir/project" "$case_dir/home/project"
       printf '%s\n' '~/project' ;;
+    alias_home)
+      mkdir -p "$case_dir/home"
+      ln -sfn "$case_dir/project" "$case_dir/home/project"
+      git -C "$case_dir/project" config 'url.~/project.insteadOf' 'myproj:'
+      printf '%s\n' 'myproj:' ;;
     *) fail "self_origin_url: unknown form $form" ;;
   esac
+}
+
+self_origin_uses_home() {  # <form>
+  case "$1" in
+    home|alias_home) return 0 ;;
+  esac
+  return 1
 }
 
 add_self_origin_pushed_branch() {
   local case_dir=$1 form=${2:-path} url
   url=$(self_origin_url "$case_dir" "$form")
   git -C "$case_dir/project" remote set-url origin "$url"
-  if [ "$form" = home ]; then
+  if self_origin_uses_home "$form"; then
     HOME="$case_dir/home" git -C "$case_dir/wt" push -q origin fm/task-x1
     HOME="$case_dir/home" git -C "$case_dir/project" fetch -q origin
   else
@@ -964,11 +977,11 @@ add_self_origin_pushed_branch() {
     || fail "self-origin fixture ($form): the task branch is not on the tracking ref"
 }
 
-# The home form spells its origin ~/project, so teardown must resolve it against
-# the case's own home rather than the runner's.
+# Home-relative forms spell their origin with ~/project, so teardown must
+# resolve it against the case's own home rather than the runner's.
 run_self_origin_teardown() {  # <case_dir> <form>
   local case_dir=$1 form=$2
-  if [ "$form" = home ]; then
+  if self_origin_uses_home "$form"; then
     HOME="$case_dir/home" run_teardown "$case_dir"
   else
     run_teardown "$case_dir"
