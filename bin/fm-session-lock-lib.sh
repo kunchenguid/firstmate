@@ -73,7 +73,8 @@ fm_omp_daemon_worker() {  # <args>
 FM_HARNESS_NAMES=(claude codex opencode grok kimi pi-signed pi omp agy abacusai)
 
 # Print the exact harness name carried by executable path $1 - its own basename
-# or any directory component - or return 1.
+# or any directory component - or return 1. One named install tree that carries
+# no such component is recognized structurally instead; see below.
 #
 # This exists because Claude Code's native installer names the per-session
 # executable by its version (~/.local/share/claude/versions/2.1.220), so the
@@ -89,7 +90,38 @@ fm_harness_path_name() {  # <path>
       */"$name"/*) printf '%s' "$name"; return 0 ;;
     esac
   done
-  return 1
+  # The Claude desktop app (Code tab, including its SSH remote sessions) runs a
+  # version-named executable under ~/.claude/remote/ccd-cli/: a bare version
+  # such as 2.1.275, or a version plus a build hash such as 2.1.346-eefd72e12a7e.
+  # No component of that path is a harness name (".claude" deliberately is not
+  # one, see above), so a primary started from the app could never locate
+  # itself and every session start refused the fleet lock as read-only. Match
+  # only that install tree: the parent must end in /.claude/remote/ccd-cli, the
+  # version must be digits and dots with a digit at each end, and an optional
+  # suffix must be one "-" followed by lowercase hex. A bare "ccd-cli" component
+  # elsewhere, extra path after the version, or any other basename is not a
+  # harness.
+  local base version build
+  base=${path##*/}
+  case "${path%/*}" in
+    */.claude/remote/ccd-cli) ;;
+    *) return 1 ;;
+  esac
+  version=${base%%-*}
+  build=${base#"$version"}
+  case "$version" in
+    *[!0-9.]*) return 1 ;;
+    [0-9]|[0-9]*[0-9]) ;;
+    *) return 1 ;;
+  esac
+  case "$build" in
+    '') ;;
+    -*[!0-9a-f]*|-) return 1 ;;
+    -*) ;;
+    *) return 1 ;;
+  esac
+  printf '%s' claude
+  return 0
 }
 
 # Portable single-pid process introspection.
