@@ -494,7 +494,7 @@ pass "the workspace-trust dialog fails the launch, is never answered, and closes
 
 if out=$(fm_test_run_spawn "$home" "$case_dir/wt-ab-ok" "$fakebin" ab-sm "$case_dir/project-ab-ok" --secondmate --harness abacusai 2>&1)
 then fail 'abacusai secondmate launch accepted'; fi
-assert_contains "$out" 'crewmate/scout adapter only' 'wrong secondmate refusal'
+assert_contains "$out" 'captain-launched primary seat (bin/fm-abacusai-primary.sh), not as a secondmate' 'wrong secondmate refusal'
 for backend in zellij cmux; do
   fm_test_spawn_brief "$home" "ab-$backend"
   if out=$(FM_FAKE_LAUNCH_LOG="$case_dir/ab-$backend.launch" fm_test_run_spawn "$home" "$case_dir/wt-ab-ok" "$fakebin" "ab-$backend" "$case_dir/project-ab-ok" \
