@@ -88,10 +88,12 @@ fm_supervision_status() {
     || [ "$FM_SUP_SOURCES" -gt 0 ] \
     || [ "$FM_SUP_CHECKS" -gt 0 ]; then
     FM_SUP_NEEDED=true
-  elif FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" \
-      bash "$(dirname "${BASH_SOURCE[0]}")/fm-commitment-review.sh" needed >/dev/null 2>&1; then
-    FM_SUP_COMMITMENT_NEEDED=true
-    FM_SUP_NEEDED=true
+  else
+    if FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" \
+        bash "$(dirname "${BASH_SOURCE[0]}")/fm-commitment-review.sh" needed >/dev/null 2>&1; then
+      FM_SUP_COMMITMENT_NEEDED=true
+    fi
+    [ "$FM_SUP_COMMITMENT_NEEDED" = false ] || FM_SUP_NEEDED=true
   fi
 
   beat="$state/.last-watcher-beat"

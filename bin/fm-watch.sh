@@ -3621,7 +3621,6 @@ commitment_audit_stamp() {  # <epoch>
   if [ -L "$stamp" ] || { [ -e "$stamp" ] && [ ! -f "$stamp" ]; }; then
     mv -f -- "$stamp" "$stamp.invalid.$$" 2>/dev/null || return 0
   fi
-  [ ! -e "$stamp" ] || return 0
   tmp=$(umask 077; mktemp "$STATE/.commitment-audit.XXXXXX") || return 0
   if set_mtime_epoch "$1" "$tmp" 2>/dev/null; then
     mv -f -- "$tmp" "$stamp" 2>/dev/null || rm -f -- "$tmp"
