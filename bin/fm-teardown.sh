@@ -373,7 +373,13 @@
 #     grace period to any survivor whose process identity still matches. Both
 #     roots are unique per task and never
 #     shared, so this can never reach another task's or the primary's
-#     processes. Idempotent: nothing left to find is a silent no-op.
+#     processes. A terminal server (a tmux process, or one holding a socket in
+#     the user's tmux socket directory), or a process that cannot be
+#     classified, is spared even when its working directory is there,
+#     because a tmux server keeps the directory of the client that first
+#     started it and hosts every lane's panes. Without lsof nothing can be
+#     identified, so the reap is skipped with a warning and signals nothing.
+#     Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
 #     being reachable by Fix 2, because its working directory is wherever it
@@ -2774,66 +2780,96 @@ $dir_pids"
   TASK_PIDS=$(printf '%s\n' "$pids" | grep -E '^[0-9]+$' | sort -un || true)
 }
 
-reap_task_backend_process_group() {  # <label>
-  local label=$1 leader leader_start pgid current_pgid own_pgid
-  if [ "$BACKEND" != tmux ]; then
-    echo "warning: lsof is unavailable; cannot resolve a process-group fallback for $BACKEND task $ID" >&2
-    return 0
-  fi
-  leader=$(tmux display-message -p -t "$T" '#{pane_pid}' 2>/dev/null) || leader=""
-  case "$leader" in ''|*[!0-9]*)
-    echo "warning: lsof is unavailable; cannot resolve the tmux pane process group for $ID" >&2
-    return 0
-    ;;
-  esac
-  leader_start=$(task_process_identity "$leader") || {
-    echo "warning: lsof is unavailable; cannot identify the tmux pane process group for $ID" >&2
-    return 0
+# task_terminal_server <pid>: 0 when the process is a tmux server or client,
+# or holds a Unix socket in this user's tmux socket directory
+# (${TMUX_TMPDIR:-/tmp}/tmux-<uid>); 1 when it is neither; 2 when either
+# lookup fails, which the reap treats like a terminal server and never
+# signals. A tmux server keeps
+# the working directory of the client that first started it, so one started
+# from inside a task copy would otherwise be reaped with that copy, taking
+# every lane's pane with it.
+task_terminal_server() {  # <pid>
+  local comm dir dir_p line out err rc=0
+  comm=$(ps -o comm= -p "$1" 2>/dev/null) || {
+    kill -0 "$1" 2>/dev/null || return 1
+    return 2
   }
-  pgid=$(ps -o pgid= -p "$leader" 2>/dev/null) || pgid=""
-  pgid=$(printf '%s' "$pgid" | tr -d '[:space:]')
-  case "$pgid" in ''|*[!0-9]*|0|1)
-    echo "warning: lsof is unavailable; cannot resolve the tmux pane process group for $ID" >&2
-    return 0
-    ;;
-  esac
-  own_pgid=$(ps -o pgid= -p "$$" 2>/dev/null) || own_pgid=""
-  own_pgid=$(printf '%s' "$own_pgid" | tr -d '[:space:]')
-  if [ "$pgid" = "$own_pgid" ]; then
-    echo "warning: lsof is unavailable; refusing to signal teardown's own process group for $ID" >&2
-    return 0
+  comm=${comm##*/}
+  case "$comm" in tmux|tmux:*) return 0 ;; esac
+  dir=${TMUX_TMPDIR:-/tmp}
+  dir="${dir%/}/tmux-$(id -u)"
+  dir_p=$(cd "$dir" 2>/dev/null && pwd -P) || dir_p=$dir
+  # One query lists every descriptor of the process. Every live process has a
+  # cwd, so only a clean exit 0 that includes the cwd record is a complete
+  # answer; anything else leaves the process unclassified.
+  err=$(mktemp "${TMPDIR:-/tmp}/fm-teardown-lsof.XXXXXX") || return 2
+  out=$(LC_ALL=C lsof -w -p "$1" -Ffn 2> "$err") || rc=$?
+  if [ "$rc" -ne 0 ] || [ -s "$err" ]; then
+    rm -f "$err"
+    return 2
   fi
-  task_process_identity_matches "$leader" "$leader_start" || return 0
-  current_pgid=$(ps -o pgid= -p "$leader" 2>/dev/null) || current_pgid=""
-  current_pgid=$(printf '%s' "$current_pgid" | tr -d '[:space:]')
-  [ "$current_pgid" = "$pgid" ] || return 0
-  echo "teardown: reaping leaked $label process group for $ID: $pgid" >&2
-  kill -TERM -- "-$pgid" 2>/dev/null || true
-  sleep 1
-  if task_process_identity_matches "$leader" "$leader_start" \
-     && [ "$(ps -o pgid= -p "$leader" 2>/dev/null | tr -d '[:space:]')" = "$pgid" ] \
-     && kill -0 -- "-$pgid" 2>/dev/null; then
-    echo "teardown: force-killing leaked $label process group for $ID: $pgid" >&2
-    kill -KILL -- "-$pgid" 2>/dev/null || true
-  fi
+  rm -f "$err"
+  case "$out" in *"
+fcwd
+n"/*) ;; *) return 2 ;; esac
+  while IFS= read -r line; do
+    case "$line" in "n$dir"/*|"n$dir_p"/*) return 0 ;; esac
+  done <<EOF
+$out
+EOF
+  return 1
+}
+
+TASK_SPARED_PIDS=
+# task_reap_pids_under_roots <dir>...: task_pids_under_roots with every
+# terminal server, and every process task_terminal_server cannot classify,
+# removed from TASK_PIDS, reporting each spared pid once.
+task_reap_pids_under_roots() {
+  local pid kept="" verdict
+  task_pids_under_roots "$@" || return 1
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    verdict=0
+    task_terminal_server "$pid" || verdict=$?
+    case "$verdict" in
+      1) kept="$kept
+$pid"; continue ;;
+    esac
+    case " $TASK_SPARED_PIDS " in
+      *" $pid "*) ;;
+      *)
+        TASK_SPARED_PIDS="$TASK_SPARED_PIDS $pid"
+        if [ "$verdict" -eq 0 ]; then
+          echo "teardown: sparing terminal server process $pid whose working directory is under the task's copy for $ID" >&2
+        else
+          echo "teardown: not signalling process $pid under the task's copy for $ID: cannot confirm it is not a terminal server" >&2
+        fi
+        ;;
+    esac
+  done <<EOF
+$TASK_PIDS
+EOF
+  TASK_PIDS=$(printf '%s\n' "$kept" | grep -E '^[0-9]+$' || true)
 }
 
 # Reap every process rooted (by cwd) under this task's own worktree or tasktmp
 # - both unique per task and never shared - before either is removed. TERM
 # first, then KILL after a short grace period for anything still alive; a
 # process that exits on its own between the two passes is simply absent from
-# the recheck. A missing lsof uses the backend process-group fallback; an lsof
+# the recheck. A terminal server (task_terminal_server), or a process it
+# cannot classify, is never signalled and does not block removal. Without lsof
+# no process can be identified, so the reap is skipped with a warning; an lsof
 # scan error refuses before destructive teardown.
 reap_task_worktree_processes() {  # <label> <dir>...
   local label=$1 pids pid identity current_pids i pass=1 max_passes=3
   local -a tracked_pids tracked_identities remaining_pids remaining_identities
   shift
   if ! command -v lsof >/dev/null 2>&1; then
-    reap_task_backend_process_group "$label"
+    echo "warning: lsof is unavailable; skipping the leaked $label process reap for $ID because no process can be identified" >&2
     return 0
   fi
   while [ "$pass" -le "$max_passes" ]; do
-    if ! task_pids_under_roots "$@"; then
+    if ! task_reap_pids_under_roots "$@"; then
       echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
     fi
@@ -2844,7 +2880,7 @@ reap_task_worktree_processes() {  # <label> <dir>...
     while IFS= read -r pid; do
       [ -n "$pid" ] || continue
       if ! identity=$(task_process_identity "$pid"); then
-        if ! task_pids_under_roots "$@"; then
+        if ! task_reap_pids_under_roots "$@"; then
           echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
           return 1
         fi
@@ -2863,7 +2899,7 @@ EOF
       pass=$((pass + 1))
       continue
     fi
-    if ! task_pids_under_roots "$@"; then
+    if ! task_reap_pids_under_roots "$@"; then
       echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
     fi
@@ -2878,7 +2914,7 @@ EOF
       fi
     done
     sleep 1
-    if ! task_pids_under_roots "$@"; then
+    if ! task_reap_pids_under_roots "$@"; then
       echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
     fi
@@ -2896,7 +2932,7 @@ EOF
     done
     if [ "${#remaining_pids[@]}" -gt 0 ]; then
       echo "teardown: force-killing leaked $label process(es) for $ID: ${remaining_pids[*]}" >&2
-      if ! task_pids_under_roots "$@"; then
+      if ! task_reap_pids_under_roots "$@"; then
         echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
         return 1
       fi
@@ -2912,7 +2948,7 @@ EOF
     fi
     pass=$((pass + 1))
   done
-  if ! task_pids_under_roots "$@"; then
+  if ! task_reap_pids_under_roots "$@"; then
     echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
     return 1
   fi

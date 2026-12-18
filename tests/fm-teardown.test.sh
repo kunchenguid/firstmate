@@ -5858,6 +5858,72 @@ test_leaked_worktree_process_is_reaped() {
   pass "a leaked descendant process rooted under the task's worktree is reaped by teardown, not left surviving"
 }
 
+test_tmux_server_under_worktree_is_spared() {
+  local case_dir rc real_tmux sockroot sock spid
+  real_tmux=$(command -v tmux) || { pass "tmux-server-spared: skip, tmux is not installed"; return 0; }
+  case_dir=$(make_case tmux-server-spared)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  # A short root keeps the socket path under the Unix socket length limit.
+  sockroot=$(mktemp -d /tmp/fmtd.XXXXXX) || fail "tmux-server-spared: cannot create a socket directory"
+  printf '%s\n' "$sockroot" >> "$FM_TEST_CLEANUP_REGISTRY"
+  sock="$sockroot/s"
+
+  # A tmux server inherits the working directory of the client that started
+  # it, so a server first started from inside a task copy keeps that copy as
+  # its cwd for life while every other lane's panes hang off it. Its own pane
+  # runs from / so only the server itself sits under the worktree.
+  ( cd "$case_dir/wt" && env -u TMUX -u TMUX_PANE "$real_tmux" -f /dev/null -S "$sock" new-session -d -c / sleep 300 )
+  spid=$(env -u TMUX -u TMUX_PANE "$real_tmux" -S "$sock" display-message -p '#{pid}' 2>/dev/null)
+  case "$spid" in ''|*[!0-9]*) fail "tmux-server-spared: setup server did not start" ;; esac
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  if ! kill -0 "$spid" 2>/dev/null; then
+    fail "tmux-server-spared: teardown killed the tmux server whose cwd was the task worktree"
+  fi
+  env -u TMUX -u TMUX_PANE "$real_tmux" -S "$sock" kill-server >/dev/null 2>&1 || true
+  rm -rf "$sockroot"
+  expect_code 0 "$rc" "tmux-server-spared: teardown should still succeed"
+  assert_grep "sparing terminal server process $spid" "$case_dir/stderr" \
+    "tmux-server-spared: teardown did not report sparing the tmux server"
+  pass "a tmux server whose cwd is the task worktree is spared by teardown's working-directory reap"
+}
+
+test_tmux_socket_holder_under_worktree_is_spared() {
+  local case_dir rc pid tmuxtmp sockdir
+  command -v python3 >/dev/null 2>&1 || { pass "tmux-socket-holder-spared: skip, python3 is not installed"; return 0; }
+  case_dir=$(make_case tmux-socket-holder-spared)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  tmuxtmp=$(mktemp -d /tmp/fmtd.XXXXXX) || fail "tmux-socket-holder-spared: cannot create a socket directory"
+  printf '%s\n' "$tmuxtmp" >> "$FM_TEST_CLEANUP_REGISTRY"
+  sockdir="$tmuxtmp/tmux-$(id -u)"
+  mkdir -p "$sockdir"
+
+  # Not named tmux, but listening in this user's tmux socket directory: the
+  # reap must treat it as a terminal server too.
+  ( cd "$case_dir/wt" && exec python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(300)' "$sockdir/default" ) &
+  pid=$!
+  disown
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$sockdir/default" ] && break; sleep 0.2; done
+  [ -S "$sockdir/default" ] || fail "tmux-socket-holder-spared: setup socket holder did not start"
+
+  rc=0
+  TMUX_TMPDIR="$tmuxtmp" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "tmux-socket-holder-spared: teardown killed a process holding a socket in the tmux socket directory"
+  fi
+  kill -KILL "$pid" 2>/dev/null || true
+  rm -rf "$tmuxtmp"
+  expect_code 0 "$rc" "tmux-socket-holder-spared: teardown should still succeed"
+  assert_grep "sparing terminal server process $pid" "$case_dir/stderr" \
+    "tmux-socket-holder-spared: teardown did not report sparing the socket holder"
+  pass "a process holding a socket in the tmux socket directory is spared by teardown's working-directory reap"
+}
+
 test_leaked_tasktmp_process_is_reaped() {
   local case_dir rc pid
   case_dir=$(make_case leaked-tasktmp-reap)
@@ -5885,20 +5951,22 @@ test_leaked_tasktmp_process_is_reaped() {
   pass "a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too"
 }
 
-test_lsof_absent_reaps_tmux_process_group() {
+test_lsof_absent_skips_reap_without_signalling() {
   local case_dir rc pid path_without_lsof
-  case_dir=$(make_case lsof-absent-process-group-reap)
+  case_dir=$(make_case lsof-absent-no-signal)
   write_meta "$case_dir" no-mistakes ship
   land_shippable_commit "$case_dir"
   path_without_lsof=$(make_path_without_lsof "$case_dir")
   PATH="$path_without_lsof" command -v lsof >/dev/null 2>&1 \
-    && fail "lsof-absent-process-group-reap: fixture path unexpectedly exposes lsof"
+    && fail "lsof-absent-no-signal: fixture path unexpectedly exposes lsof"
 
+  # A process group led from the worktree, reported as the pane's process: the
+  # earlier fallback signalled exactly this group.
   perl -e 'setpgrp(0, 0); chdir shift or die; exec "sleep", "300"' "$case_dir/wt" &
   pid=$!
   disown
   sleep 0.3
-  kill -0 "$pid" 2>/dev/null || fail "lsof-absent-process-group-reap: setup sleeper did not start"
+  kill -0 "$pid" 2>/dev/null || fail "lsof-absent-no-signal: setup sleeper did not start"
   cat > "$case_dir/fakebin/tmux" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = display-message ] && [ "\${*: -1}" = '#{pane_pid}' ]; then
@@ -5912,14 +5980,14 @@ EOF
   FM_TEARDOWN_TEST_PATH="$path_without_lsof" \
     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
-  expect_code 0 "$rc" "lsof-absent-process-group-reap: teardown should succeed"
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -KILL "$pid" 2>/dev/null || true
-    fail "lsof-absent-process-group-reap: tmux process group survived teardown"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "lsof-absent-no-signal: teardown signalled a process it could not identify"
   fi
-  assert_grep "reaping leaked worktree process group" "$case_dir/stderr" \
-    "lsof-absent-process-group-reap: teardown did not use the process-group fallback"
-  pass "missing lsof falls back to reaping the tmux pane process group"
+  kill -KILL "$pid" 2>/dev/null || true
+  expect_code 0 "$rc" "lsof-absent-no-signal: teardown should succeed"
+  assert_grep "lsof is unavailable; skipping the leaked worktree process reap for task-x1" "$case_dir/stderr" \
+    "lsof-absent-no-signal: teardown did not warn that it skipped the reap"
+  pass "missing lsof skips the leaked-process reap and signals nothing"
 }
 
 test_lsof_error_refuses_before_removal() {
@@ -7192,8 +7260,10 @@ test_not_found_status_after_abort_confirms_completion
 test_another_branchs_parked_run_is_never_touched
 test_own_autonomous_run_is_left_alone
 test_leaked_worktree_process_is_reaped
+test_tmux_server_under_worktree_is_spared
+test_tmux_socket_holder_under_worktree_is_spared
 test_leaked_tasktmp_process_is_reaped
-test_lsof_absent_reaps_tmux_process_group
+test_lsof_absent_skips_reap_without_signalling
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed
 test_exec_changed_process_is_still_reaped
