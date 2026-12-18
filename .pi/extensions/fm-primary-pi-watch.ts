@@ -53,6 +53,7 @@ import {
   branchOfferForWake,
   createBranchDispatchOffer,
   FM_BRANCH_DISPATCH_EVENT,
+  scopeForUnreadWake,
 } from "./lib/fm-branch-dispatch.ts";
 import {
   type CalmPresentationState,
@@ -827,14 +828,15 @@ export default function (pi: ExtensionAPI) {
       }
     }
     if (!repairFailed) {
-      const { scope, branchDelivery } = offerWakeToBranch(message);
+      const { scope: offeredScope, branchDelivery } = offerWakeToBranch(message);
+      let scope = offeredScope;
       if (branchDelivery) {
         try {
           await branchDelivery;
           return true;
         } catch {
           // A failed branch may have changed the queue. Never suppress its fallback.
-          return await sendWake(owner, message, pending);
+          scope = scopeForUnreadWake(state, false, afkPostureRecordPresent(state));
         }
       }
       // Signal and stale closes point into the durable queue. A recovery
@@ -843,11 +845,11 @@ export default function (pi: ExtensionAPI) {
       const reminder = isQueueReminder(message);
       if (reminder || message === "check: rearm-resurface") {
         const cohort = replacementCohorts.get(pending);
-        if (scope.status === "empty" && (reminder || cohort?.mainBatch)) return true;
+        if (!branchDelivery && scope.status === "empty" && (reminder || cohort?.mainBatch)) return true;
         if (scope.unreadSeqs?.length) {
           const batch = scope.unreadSeqs.join(",");
-          if (cohort?.mainBatch === batch) return true;
-          if (reminder) {
+          if (!branchDelivery && cohort?.mainBatch === batch) return true;
+          if (!branchDelivery && reminder) {
             for (const wake of owner.unconsumedWakes.values()) {
               if (wake.batch === batch) return true;
             }

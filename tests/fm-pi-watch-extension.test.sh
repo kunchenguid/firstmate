@@ -3918,6 +3918,7 @@ const prompts = [];
 let idle;
 let blockSend;
 let branchRows;
+let rejectWithRows;
 const accepted = [];
 let arm;
 const mod = await import(pathToFileURL(process.env.FM_ROOT_OVERRIDE + "/.pi/extensions/fm-primary-pi-watch.ts").href);
@@ -3936,7 +3937,13 @@ mod.default({
   events: {
     on() {},
     emit(event, offer) {
-      if (branchRows && event === "fm-branch-supervision:dispatch" && offer.eligible) {
+      if (event !== "fm-branch-supervision:dispatch" || !offer.eligible) return;
+      if (rejectWithRows !== undefined) {
+        accepted.push(offer.message);
+        offer.accept(Promise.reject(new Error("branch unavailable")));
+        writeFileSync(queue, rejectWithRows);
+        rejectWithRows = undefined;
+      } else if (branchRows) {
         accepted.push(offer.message);
         offer.accept();
         writeFileSync(queue, branchRows);
@@ -4022,6 +4029,27 @@ try {
     assert.equal(readFileSync(queue, "utf8"), branchRows);
   }
   branchRows = undefined;
+  const routine = "1\t20\tsignal\troutine.status\tsignal: routine.status\n";
+  const refreshed = routine + "2\t21\tcheck\tnew\tcheck: new\n";
+  for (idle of ["consume", "ack"]) {
+    writeFileSync(queue, routine);
+    rejectWithRows = refreshed;
+    const result = await replay(...old, recovery);
+    assert.deepEqual(accepted.splice(0), [old[0]]);
+    assert.equal(result.length, 1);
+    assert.ok(result[0].includes(old[0]));
+    assert.equal(readFileSync(queue, "utf8"), idle === "ack" ? "" : refreshed);
+    assert.ok(!existsSync(handoff));
+  }
+  idle = undefined;
+  writeFileSync(queue, routine);
+  rejectWithRows = "";
+  const mandatory = await replay(old[0], recovery);
+  assert.deepEqual(accepted.splice(0), [old[0]]);
+  assert.equal(mandatory.length, 2);
+  assert.ok(mandatory[0].includes(old[0]));
+  assert.ok(mandatory[1].includes(recovery));
+  mandatory.forEach(consume);
   writeFileSync(queue, row);
   const [cleanup] = await replay(old[0]);
   writeFileSync(handoff, "{broken");
