@@ -725,6 +725,20 @@ test_return_during_an_engine_turn_hands_its_outcomes_to_main() {
   pass "host: a captain return during an engine turn hands that turn's outcomes to main"
 }
 
+test_return_handoff_renders_outcome_control_characters_as_spaces() {
+  local home line
+  home=$(make_home away-return-control away)
+  echo return-control > "$home/stub-mode"
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "return-control: the host never started a watcher cycle"
+  append_status "$home" 'mid-task'
+  wait_until_deadline 60 host_exited "$home" || fail "return-control: the host did not hand the late outcome to main: $(cat "$home/state/.supervision-host.log")"
+  line=$(grep '^supervision-host: outcome 1 for demo \[routine\]: ' "$home/host.out")
+  [ "$line" = "supervision-host: outcome 1 for demo [routine]: done  [2J x y z" ] \
+    || fail "the handoff must render each control character in the summary as a space: $(printf '%s' "$line" | od -c | head -5)"
+  pass "host: a return handoff renders outcome control characters as spaces"
+}
+
 
 # Silent outcomes stay stored, but neither captain-return path names or relays
 # them when the host decides whether to hand the wake to main.
@@ -938,6 +952,7 @@ fm_test_run \
   test_away_wake_is_handled_on_the_engine_and_never_reaches_main \
   test_away_turn_without_a_report_hands_the_wake_to_main \
   test_return_during_an_engine_turn_hands_its_outcomes_to_main \
+  test_return_handoff_renders_outcome_control_characters_as_spaces \
   test_silent_outcomes_are_not_relayed_when_the_captain_returns \
   test_large_turn_relays_an_early_visible_outcome \
   test_outcome_lookup_failure_is_not_treated_as_silence \
