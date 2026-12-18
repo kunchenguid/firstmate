@@ -7,6 +7,8 @@
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
 #                                         (--note <text> | --note-file <path>)
+#        --discard-composer (exit and relaunch) deletes text proven pending
+#                           in the agent's composer before the exit command
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
 # DATA plane: conversational text for the agent to read, always routing-marked
@@ -28,6 +30,12 @@
 #              state is never rewritten as proof of the action. Devin
 #              cancellation invalidates it to unknown because its native hooks
 #              emit no cancellation close; this is not a success claim.
+#              abacusai emits no hook on an interrupt either, so after its
+#              Escape the control plane reads the screen through the
+#              version-pinned check in bin/fm-abacusai-lib.sh and closes the
+#              record idle (source abacusai-screen) only when that reading
+#              proves no turn is running on the recorded verified version;
+#              otherwise it invalidates the record to unknown, as for Devin.
 #              An adapter whose repeated interrupt key does something else on
 #              an idle agent (Devin's revert picker) sends its later presses
 #              only after the first press rendered a running turn, and
@@ -145,6 +153,11 @@
 #     proof `exit` describes, and refuses unless that proof settles it).
 #   - A composer that visibly holds pending text refuses before an exit command
 #     is typed, so existing text is preserved instead of being concatenated.
+#     --discard-composer is the explicit way past that refusal, for text that is
+#     not work (a session that died mid-typing, a leftover doorbell): it deletes
+#     only text the composer read proves `pending`, with the adapter's verified
+#     clear key (fm_control_composer_discard_key), names the discarded text on
+#     stderr, and still requires the composer to read `empty` before typing.
 #
 # Environment knobs (all bounded waits, seconds):
 #   FM_CONTROL_POLL              poll interval for postcondition waits (0.5)
@@ -207,6 +220,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
+# shellcheck source=bin/fm-abacusai-lib.sh
+. "$SCRIPT_DIR/fm-abacusai-lib.sh"
 
 POLL=${FM_CONTROL_POLL:-0.5}
 SETTLE_WAIT=${FM_CONTROL_SETTLE_WAIT:-5}
@@ -276,6 +291,7 @@ EFFORT_SET=0
 ACCOUNT_SET=0
 NOTE=
 NOTE_SET=0
+DISCARD_COMPOSER=0
 control_want_value=
 for control_arg in "$@"; do
   if [ -n "$control_want_value" ]; then
@@ -308,6 +324,7 @@ for control_arg in "$@"; do
     --account=*) NEW_ACCOUNT=${control_arg#--account=}; ACCOUNT_SET=1 ;;
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
+    --discard-composer) DISCARD_COMPOSER=1 ;;
     --note-file) control_want_value=note_file ;;
     --note-file=*)
       [ -f "${control_arg#--note-file=}" ] || die "--note-file '${control_arg#--note-file=}' is not a readable file"
@@ -327,6 +344,8 @@ if [ "$VERB" != relaunch ]; then
     || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
 fi
 [ "$ACCOUNT_SET" = 0 ] || [ -n "$NEW_ACCOUNT" ] || die "--account requires a non-empty value"
+[ "$DISCARD_COMPOSER" = 0 ] || [ "$VERB" != interrupt ] \
+  || die "--discard-composer applies to 'exit' and 'relaunch' only"
 [ "$HARNESS_SET" = 0 ] || [ -n "$NEW_HARNESS" ] || die "--harness requires a non-empty value"
 [ "$MODEL_SET" = 0 ] || [ -n "$NEW_MODEL" ] || die "--model requires a non-empty value"
 [ "$EFFORT_SET" = 0 ] || [ -n "$NEW_EFFORT" ] || die "--effort requires a non-empty value"
@@ -402,7 +421,7 @@ HARNESS=$(fm_control_harness_family "$RECORDED_HARNESS") \
   || die "task $ID records harness '${RECORDED_HARNESS:-none}', which has no verified control mechanics; fm-control refuses to guess an interrupt key or exit command"
 fm_control_harness_supported "$HARNESS" \
   || die "task $ID records harness '${RECORDED_HARNESS:-none}', which has no verified control mechanics; fm-control refuses to guess an interrupt key or exit command"
-# The recorded harness scopes the kiro-only composer rules for every composer
+# The recorded harness scopes the harness-only composer rules for every composer
 # read this control action makes (fm_composer_kiro_scope in bin/fm-composer-lib.sh).
 # shellcheck disable=SC2034
 FM_COMPOSER_HARNESS=$HARNESS
@@ -571,6 +590,71 @@ interrupt_cancel_claim() {
   printf 'unconfirmed'
 }
 
+# settle_abacusai_interrupt <gen> <seq> <prior-state>: after an abacusai
+# interrupt, which fires no hook, settle the busy record from the screen. Only
+# on the recorded verified version (abacusai_version= in the task record) is
+# the reading trusted: the viewport is polled for up to SETTLE_WAIT until
+# fm_abacusai_interrupt_screen_verdict reads idle, which closes the record
+# idle. Any other outcome, or an unverified version, invalidates the record to
+# unknown, except that a record already idle before the Escape (<prior-state>,
+# closed by the agent's own Stop) is kept unless the screen shows a running
+# turn or a prompt. The write carries --if-seq <seq>, so a hook that advanced
+# the record after the Escape, even between this read and the write, keeps
+# its newer event. When that newer event is busy and the screen had read idle,
+# the close is retried once: the fresh seq is read first, the screen is read
+# again against it, and idle is written with --if-seq <fresh seq> only when
+# that second read is still idle, so a turn that started (a queued prompt's
+# UserPromptSubmit, or a PostToolUse from work that kept running) keeps its
+# busy record, and so does any event that lands after the fresh seq. A newer
+# non-busy event always wins. Prints the outcome: idle, working,
+# prompt, unknown, unverified-version, or superseded, with ` record=kept` when
+# nothing was written for an already-idle record.
+settle_abacusai_interrupt() {  # <gen> <seq> <prior-state>
+  local gen=$1 seq=$2 prior=${3:-} version verdict=unknown elapsed=0 screen state=unknown rc=0 rec
+  local -a if_seq=()
+  # shellcheck source=bin/fm-composer-lib.sh
+  declare -F fm_busy_lines_match >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-composer-lib.sh"
+  version=$(fm_meta_get "$META" abacusai_version)
+  if [ "$version" != "$FM_ABACUSAI_SCREEN_VERSION" ]; then
+    verdict=unverified-version
+  else
+    while :; do
+      screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) || screen=
+      verdict=$(fm_abacusai_interrupt_screen_verdict "$screen")
+      [ "$verdict" != idle ] || break
+      awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
+      sleep "$POLL"
+      elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+    done
+  fi
+  [ "$verdict" != idle ] || state=idle
+  if [ "$prior" = idle ] && [ "$verdict" != working ] && [ "$verdict" != prompt ]; then
+    printf '%s record=kept' "$verdict"
+    return 0
+  fi
+  case "$seq" in ''|*[!0-9]*) ;; *) if_seq=(--if-seq "$seq") ;; esac
+  "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" "$state" \
+    --gen "$gen" --source abacusai-screen --event interrupt ${if_seq[@]+"${if_seq[@]}"} >/dev/null 2>&1 || rc=$?
+  if [ "$rc" = 3 ] && [ "$state" = idle ]; then
+    rec=$(fm_busy_record_read "$STATE" "$ID" 2>/dev/null) || rec=
+    case "$rec" in
+      'busy '*)
+        screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) || screen=
+        if [ "$(fm_abacusai_interrupt_screen_verdict "$screen")" = idle ]; then
+          rc=0
+          "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" idle \
+            --gen "$gen" --source abacusai-screen --event interrupt --if-seq "${rec##* }" >/dev/null 2>&1 || rc=$?
+        fi
+        ;;
+    esac
+  fi
+  if [ "$rc" = 3 ]; then
+    printf 'superseded'
+    return 0
+  fi
+  printf '%s' "$verdict"
+}
+
 # deliver_interrupt: deliver and observe the strongest adapter-owned
 # cancellation claim available after delivery. `not-running` means an armed
 # adapter's first press rendered no running turn, so nothing was cancelled; a
@@ -582,7 +666,7 @@ interrupt_cancel_claim() {
 # claim, and the busy close written here because a cancelled turn emits no
 # stop hook (verified live).
 deliver_interrupt() {
-  local cancel devin_gen='' port cred token
+  local cancel devin_gen='' abacusai_gen='' abacusai_seq='' abacusai_prior='' rec port cred token
   if [ "$(fm_control_interrupt_transport "$HARNESS")" = rest ]; then
     port=$(fm_meta_get "$META" polytoken_port)
     cred=$(fm_meta_get "$META" polytoken_credential)
@@ -607,6 +691,13 @@ deliver_interrupt() {
   if [ "$HARNESS" = devin ]; then
     devin_gen=$(fm_busy_current_gen "$STATE" "$ID" 2>/dev/null || true)
   fi
+  # abacusai fires no hook for an interrupt (settle_abacusai_interrupt).
+  if [ "$HARNESS" = abacusai ]; then
+    abacusai_gen=$(fm_busy_current_gen "$STATE" "$ID" 2>/dev/null || true)
+    rec=$(fm_busy_record_read "$STATE" "$ID" 2>/dev/null) || rec=
+    abacusai_seq=${rec##* }
+    abacusai_prior=${rec%% *}
+  fi
   # T3 Code has no keys: its native interrupt confirms the run's end itself.
   if [ "$BACKEND" = t3code ]; then
     cancel=$(fm_backend_t3code_native_interrupt "$T") \
@@ -624,6 +715,9 @@ deliver_interrupt() {
       "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" unknown \
         --gen "$devin_gen" --source fm-interrupt --event interrupt >/dev/null 2>&1 || true
     fi
+    if [ "$HARNESS" = abacusai ] && [ -n "$abacusai_gen" ]; then
+      cancel="$cancel screen=$(settle_abacusai_interrupt "$abacusai_gen" "$abacusai_seq" "$abacusai_prior")"
+    fi
   fi
   [ "$INTERRUPT_HAZARD" = none ] || cancel="$cancel revert-picker=$INTERRUPT_HAZARD"
   printf '%s' "$cancel"
@@ -640,7 +734,7 @@ verify_interrupt_running() {
     after=$(agent_state)
     [ "$after" = alive ] \
       || die "task $ID's agent is '$after' after its interrupt key; an interrupt must leave the agent running"
-    proof=agent-alive
+    proof='agent-alive'
   fi
   printf '%s' "$proof"
 }
@@ -712,6 +806,64 @@ retire_busy_incarnation() {
       clear_retired_meta_busy_gen "$gen" || true
     fi
   fi
+}
+
+# A stop this verb made is a park: state/<id>.control-parked tells the watcher
+# (bin/fm-watch.sh control_parked_stale_bound) that the stopped endpoint is
+# deliberate rather than stale, so its idle display is not re-alarmed. Only the
+# exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
+# teardown removes it with the task's other records.
+record_control_park() {  # <outcome>
+  local park="$STATE/$ID.control-parked" tmp
+  tmp=$(mktemp "$STATE/.$ID.control-parked.XXXXXX") || return 1
+  if printf 'parked_at=%s outcome=%s\n' "$(date +%s)" "$1" > "$tmp" && mv -f "$tmp" "$park"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# --discard-composer: delete text the composer read proved pending, one clear
+# key per press until the composer reads empty. The text is captured and named
+# on stderr before any key is sent, so the discard is on record; text that
+# cannot be named is refused untouched. After each press the composer is
+# polled for up to SETTLE_WAIT to redraw: `empty` succeeds, `pending` earns the
+# next press once the settle runs out, and any other read refuses at once. A
+# harness or backend with no verified clear, and a composer that stays
+# non-empty, refuse with the agent left running.
+DISCARD_PRESSES=${FM_CONTROL_DISCARD_PRESSES:-20}
+discard_pending_composer() {
+  local key cap held i=0 state elapsed
+  key=$(fm_control_composer_discard_key "$HARNESS") \
+    || die "task $ID's composer holds pending text, but no composer clear is verified for $HARNESS; refusing to discard it blind. Clear it by hand, then retry '$VERB'"
+  fm_control_backend_supports_key "$BACKEND" "$key" \
+    || die "task $ID's composer holds pending text, but the $BACKEND backend cannot deliver $key to clear it; clear it by hand, then retry '$VERB'"
+  held=
+  if fm_backend_source "$BACKEND" \
+    && cap=$(fm_backend_capture "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" "$LABEL" 2>/dev/null); then
+    held=$(fm_composer_extract_selected_content styled=0 "$cap" 2>/dev/null) || held=
+  fi
+  [ -n "$held" ] \
+    || die "task $ID's composer holds pending text that could not be captured to name it; refusing to discard text off the record. Clear it by hand, then retry '$VERB'"
+  echo "fm-control: discarding $ID's pending composer text: $held" >&2
+  while [ "$i" -lt "$DISCARD_PRESSES" ]; do
+    fm_backend_send_key "$BACKEND" "$T" "$key" "$LABEL" \
+      || die "the composer clear key could not be sent to task $ID on $BACKEND"
+    i=$((i + 1))
+    elapsed=0
+    while :; do
+      state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+      case "$state" in
+        empty) return 0 ;;
+        pending) ;;
+        *) die "task $ID's composer reads '$state' after $i press(es) of $key, so the clear cannot be proven; refusing to press again or type the exit command" ;;
+      esac
+      awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
+      sleep "$POLL"
+      elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+    done
+  done
+  die "task $ID's composer still reads '$state' after $i presses of $key; refusing to type the exit command onto what remains"
 }
 
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
@@ -800,7 +952,9 @@ do_exit() {
   case "$composer_state" in
     empty) ;;
     pending)
-      die "task $ID's composer visibly holds pending text; refusing to type the $cmd exit command because it would concatenate onto that text. Clear or submit the pending text, then retry '$VERB'"
+      [ "$DISCARD_COMPOSER" = 1 ] \
+        || die "task $ID's composer visibly holds pending text; refusing to type the $cmd exit command because it would concatenate onto that text. Clear or submit the pending text, or pass --discard-composer to delete it, then retry '$VERB'"
+      discard_pending_composer
       ;;
     *)
       die "task $ID's composer state is '$composer_state', not proven empty; refusing to type the $cmd exit command because it could concatenate onto existing text. Clear the composer, then retry '$VERB'"
@@ -1330,6 +1484,8 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit)
+    record_control_park "$result" \
+      || echo "fm-control: warning: $ID stopped, but its park record could not be written; the watcher may still alarm on its idle endpoint" >&2
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"
     ;;
   relaunch)

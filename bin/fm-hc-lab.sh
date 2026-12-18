@@ -38,6 +38,36 @@
 # contact, which would itself disturb the state being verified). Teardown
 # stops the lab server and sweeps session processes, then requires a complete,
 # byte-identical snapshot before removing the session directory and sockets.
+# A real session counts as live only when /proc/locks shows an exclusive
+# flock on its core.lock held by a process that still has that core.lock open
+# and whose executable is the herdr-core binary this helper resolves (by
+# realpath, since a process can rename itself but not its executable).
+# Provision records each such "<pid> <session-dir>" in fleet-live.txt, and
+# both snapshots skip only that session's terminals.tmp, the rename source of
+# the terminals.json a live core rewrites on its own. Teardown requires every
+# recorded holder to still hold its lock, and then accepts a change only to a
+# recorded session's terminals.json whose new content names nothing of the
+# lab's: not its session directory, its socket path, or a scope (the id unique
+# to one terminal; its tN address repeats in every session) or holder id from
+# the lab's own terminals.json, matched in the jq-decoded strings and keys
+# (content jq cannot parse trips). Teardown reads those ids into lab-ids.txt
+# before it stops the lab core, whose exit drains that file. A lab terminal
+# removed with `hc rm` before teardown has already left it, so its scope is
+# not checked.
+# Lab-named directories never count as live, and where the lock holder cannot
+# be proven (no /proc/locks, no resolvable binary, a foreign user's core)
+# nothing does.
+# Two ordinary setups still go unrecognized, so a live core's own
+# terminals.json rewrite trips teardown there, though no lab write is ever
+# hidden: FM_HC_BIN naming a different build than the running core (or a core
+# whose binary an upgrade replaced, so its exe reads "(deleted)"), and a
+# filesystem such as btrfs or overlayfs, where the device /proc/locks prints
+# differs from the device stat reports.
+# A recognized live core also writes other files in its own folder that stay
+# compared, so they still trip teardown: screens/<terminal>.snap when one of
+# its terminals ends, holder.log on its first terminal, and possibly execs/
+# and docs.json. Such a trip fails teardown and keeps the lab, and it hides no
+# lab write (issue 8815 stays open for that design choice).
 # Failed reads or changed real-core metadata refuse verification and retain
 # the lab directory for inspection, never reducing the failure to a warning.
 set -u
@@ -101,6 +131,14 @@ fm_hclab_roots_path() { # <session>
   printf '%s/fleet-roots.txt' "$(fm_hclab_session_dir "$1")"
 }
 
+fm_hclab_live_path() { # <session>
+  printf '%s/fleet-live.txt' "$(fm_hclab_session_dir "$1")"
+}
+
+fm_hclab_lab_ids_path() { # <session>
+  printf '%s/lab-ids.txt' "$(fm_hclab_session_dir "$1")"
+}
+
 # fm_hclab_bin: resolve the same binary the adapter would - FM_HC_BIN wins,
 # then `herdr-core`, then the `hc` alias.
 fm_hclab_bin() {
@@ -160,30 +198,96 @@ else
   fm_hclab_file_meta() { stat -c '%n %i %Y %s' "$1" 2>/dev/null; }
 fi
 
-fm_hclab_fleet_state() ( # <root>...
+fm_hclab_fleet_state() ( # <root> [<skipped-path>...]
   set -o pipefail
-  local root files f
-  for root in "$@"; do
-    [ -d "$root" ] || continue
-    files=$(find "$root" \( -type f -o -type s \) -print | LC_ALL=C sort) || return 1
-    [ -n "$files" ] || continue
-    printf '%s\n' "$files" | while IFS= read -r f; do
-      fm_hclab_file_meta "$f" || return 1
-    done || return 1
+  local root=$1 files f path prune=()
+  shift
+  [ -d "$root" ] || return 0
+  # Pruned, not filtered afterwards: a live core's transient terminals.tmp
+  # vanishing mid-walk would otherwise fail the metadata read itself.
+  for path in "$@"; do
+    prune+=(-path "$(printf '%s' "$path" | sed 's/[][\\*?]/\\&/g')" -prune -o)
+  done
+  files=$(find "$root" ${prune[@]+"${prune[@]}"} \( -type f -o -type s \) -print | LC_ALL=C sort) || return 1
+  [ -n "$files" ] || return 0
+  printf '%s\n' "$files" | while IFS= read -r f; do
+    fm_hclab_file_meta "$f" || return 1
+  done
+)
+
+fm_hclab_fleet_state_recorded() ( # <roots-file> <live-file>
+  set -o pipefail
+  local skip=() line
+  while IFS= read -r line; do
+    skip+=("${line#* }/terminals.tmp")
+  done < "$2" || return 1
+  cat "$1" | while IFS= read -r root; do
+    fm_hclab_fleet_state "$root" ${skip[@]+"${skip[@]}"} || return 1
   done | LC_ALL=C sort
 )
 
-fm_hclab_fleet_state_recorded() ( # <roots-file>
+# fm_hclab_live_sessions: "<pid> <session-dir>" for each real session whose
+# core.lock is proven live, sorted. /proc/locks names the flock holder
+# without taking the lock, which a probe would steal from a starting core.
+fm_hclab_live_sessions() ( # <roots-file>
+  local root lock id dev ino key pid fd core
+  [ -r /proc/locks ] || return 0
+  core=$(fm_hclab_bin 2>/dev/null) && core=$(realpath "$core" 2>/dev/null) || return 0
+  while IFS= read -r root; do
+    for lock in "$root"/*/core.lock; do
+      [ -f "$lock" ] || continue
+      case "${lock%/core.lock}" in "$root"/fm-hclab-*) continue ;; esac
+      id=$(stat -c '%d %i' "$lock" 2>/dev/null) || continue
+      dev=${id% *} ino=${id#* }
+      # /proc/locks prints the device as glibc major():minor() in hex.
+      key=$(printf '%02x:%02x:%s' \
+        $(( ((dev >> 8) & 0xfff) | ((dev >> 32) & ~0xfff) )) \
+        $(( (dev & 0xff) | ((dev >> 12) & ~0xff) )) "$ino")
+      awk -v k="$key" '$2 == "FLOCK" && $4 == "WRITE" && $6 == k { print $5 }' /proc/locks |
+      while IFS= read -r pid; do
+        [ "$(realpath "/proc/$pid/exe" 2>/dev/null)" = "$core" ] || continue
+        for fd in "/proc/$pid/fd/"*; do
+          [ "$(stat -L -c '%d %i' "$fd" 2>/dev/null)" = "$id" ] || continue
+          printf '%s %s\n' "$pid" "${lock%/core.lock}"
+          break
+        done
+      done
+    done
+  done < "$1" | LC_ALL=C sort
+)
+
+# fm_hclab_core_rewrites: succeed only when every path that differs between
+# the snapshots is a recorded live session's terminals.json that names nothing
+# of the lab's. Run only after the holders are re-proven.
+fm_hclab_core_rewrites() ( # <session> <before> <after> <live-file>
   set -o pipefail
-  cat "$1" | while IFS= read -r root; do
-    fm_hclab_fleet_state "$root" || return 1
-  done | LC_ALL=C sort
+  local name=$1 before=$2 after=$3 live_file=$4 dir id paths path
+  local marks=()
+  dir=$(fm_hclab_session_dir "$name")
+  marks=(-e "$dir" -e "$(fm_hclab_socket "$name")")
+  while IFS= read -r id; do
+    [ -z "$id" ] || marks+=(-e "$id")
+  done < "$(fm_hclab_lab_ids_path "$name")" || return 1
+  # Metadata lines end in inode, mtime and size; the rest is the path.
+  paths=$({ LC_ALL=C comm -23 <(printf '%s\n' "$before") <(printf '%s\n' "$after")
+    LC_ALL=C comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"); } |
+    sed 's/ [^ ]* [^ ]* [^ ]*$//' | LC_ALL=C sort -u) || return 1
+  [ -n "$paths" ] || return 1
+  while IFS= read -r path; do
+    cut -d' ' -f2- "$live_file" | grep -qxF -- "${path%/terminals.json}" || return 1
+    # Decoded, so a JSON escape cannot hide a mark. 1 is "no lab mark"; a
+    # missing, empty or invalid file fails jq and trips like a match.
+    jq -rn '(input, inputs) | (.. | strings), (paths | .[] | strings)' -- "$path" |
+      grep -qaF "${marks[@]}"
+    [ "${PIPESTATUS[*]}" = "0 1" ] || return 1
+  done <<< "$paths"
 )
 
 fm_hclab_check_tripwire() { # <session>
-  local name=$1 tripwire roots_file before after
+  local name=$1 tripwire roots_file live_file before after gone
   tripwire=$(fm_hclab_tripwire_path "$name")
   roots_file=$(fm_hclab_roots_path "$name")
+  live_file=$(fm_hclab_live_path "$name")
   [ -f "$tripwire" ] || {
     fm_hclab_error "missing fleet-state tripwire for '$name'; refusing unverified teardown"
     return 1
@@ -192,11 +296,26 @@ fm_hclab_check_tripwire() { # <session>
     fm_hclab_error "missing fleet-state roots record for '$name'; refusing unverified teardown"
     return 1
   }
-  if ! before=$(cat "$tripwire") || ! after=$(fm_hclab_fleet_state_recorded "$roots_file"); then
+  [ -f "$live_file" ] || {
+    fm_hclab_error "missing live-session record for '$name'; refusing unverified teardown"
+    return 1
+  }
+  if ! before=$(cat "$tripwire") || ! after=$(fm_hclab_fleet_state_recorded "$roots_file" "$live_file"); then
     fm_hclab_error "could not read complete fleet-state snapshot; refusing unverified teardown"
     return 1
   fi
-  [ "$before" = "$after" ] || {
+  # A skipped session is only proven untouched by the lab while the process
+  # that held it before the lab existed still holds it.
+  gone=$(LC_ALL=C comm -23 "$live_file" <(fm_hclab_live_sessions "$roots_file")) || {
+    fm_hclab_error "could not re-check live sessions; refusing unverified teardown"
+    return 1
+  }
+  [ -z "$gone" ] || {
+    fm_hclab_error "FLEET-STATE TRIPWIRE FAILED: a live real session stopped or changed holder during lab work"
+    printf '%s\n' "$gone" >&2
+    return 1
+  }
+  [ "$before" = "$after" ] || fm_hclab_core_rewrites "$name" "$before" "$after" "$live_file" || {
     fm_hclab_error "FLEET-STATE TRIPWIRE FAILED: real herdr-core state changed during lab work"
     fm_hclab_error "before: $(printf '%s' "$before" | wc -l | tr -d ' ') files; after: $(printf '%s' "$after" | wc -l | tr -d ' ') files"
     diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || true
@@ -220,7 +339,12 @@ fm_hclab_provision() { # <session>
     fm_hclab_error "could not record the fleet-state roots"
     return 1
   }
-  fm_hclab_fleet_state_recorded "$(fm_hclab_roots_path "$name")" > "$(fm_hclab_tripwire_path "$name")" || {
+  fm_hclab_live_sessions "$(fm_hclab_roots_path "$name")" > "$(fm_hclab_live_path "$name")" || {
+    rm -rf "$dir"
+    fm_hclab_error "could not record the live real sessions"
+    return 1
+  }
+  fm_hclab_fleet_state_recorded "$(fm_hclab_roots_path "$name")" "$(fm_hclab_live_path "$name")" > "$(fm_hclab_tripwire_path "$name")" || {
     rm -rf "$dir"
     fm_hclab_error "could not record the fleet-state tripwire"
     return 1
@@ -325,11 +449,20 @@ fm_hclab_session_pids() { # <session>
 }
 
 fm_hclab_teardown() { # <session>
-  local name=$1 dir pids sig i
+  local name=$1 dir own pids sig i
   fm_hclab_validate_name "$name" || return 1
   dir=$(fm_hclab_session_dir "$name")
   [ -f "$(fm_hclab_tripwire_path "$name")" ] || {
     fm_hclab_error "missing fleet-state tripwire for '$name'; refusing destructive calls"
+    return 1
+  }
+  # Appended, so a retried teardown keeps the ids its first run read before
+  # the lab core drained them.
+  own="$dir/env/xdg-state/herdr-core/$name/terminals.json"
+  if [ -e "$own" ]; then
+    jq -r '.holder, (.terminals[]? | .scope, .holder) | strings' "$own"
+  fi >> "$(fm_hclab_lab_ids_path "$name")" || {
+    fm_hclab_error "could not read the lab's terminal ids for '$name'; refusing unverified teardown"
     return 1
   }
   fm_hclab_cli "$name" server stop --json >/dev/null 2>&1 || true

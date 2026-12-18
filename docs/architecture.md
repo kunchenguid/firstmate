@@ -6,12 +6,52 @@ The [README](../README.md) carries the high-level diagram and a short synopsis.
 This document expands every part of it.
 firstmate's supervisor contract and routing index for conditional procedures is [`AGENTS.md`](../AGENTS.md); this is the human-facing companion.
 
+## Firstmate as an agent distro
+
+firstmate is not a model, not a harness, not a skill, not an MCP server, and not a CLI.
+firstmate is an agent distro for running a crew of agents.
+An agent distro is a portable directory of instructions, skills, tooling, policies, and state conventions that turns a general-purpose agent into a specialized one.
+There is no app to install: the cloned repo is the distro - `AGENTS.md`, bundled firstmate skills, and helper scripts that any terminal coding agent can follow.
+Launching a supported harness inside it for your primary session instantiates your first mate - and makes you the captain.
+
+The first mate is read-only over your projects except for the narrow guarded and captain-approved operations authorized by [hard rule 1](../AGENTS.md#1-identity-and-prime-directives), including fleet sync's guarded safe branch pruning; crewmates make every other project change behind the configured merge authority.
+
+## Task lifecycle at a glance
+
+```
+            you (the captain)
+                  │  chat: requests, decisions, "merge it"
+                  ▼
+ ┌─────────────────────────────────────┐
+ │ firstmate            (this repo)    │
+ │ reads projects/ + firstmate routes  │
+ │ writes guarded backlog/briefs/state │
+ └──┬──────────────┬───────────────┬───┘
+    │ backend sends / status files │
+    ▼              ▼               ▼
+ ┌────────┐   ┌────────┐      ┌────────┐
+ │fm-task1│   │fm-task2│  ... │fm-taskN│   one visible task endpoint each
+ │crewmate│   │crewmate│      │crewmate│   one autonomous agent each
+ └───┬────┘   └───┬────┘      └───┬────┘
+     ▼            ▼               ▼
+  treehouse worktree, Orca worktree, or isolated secondmate home
+     │
+     ├─ ship: project mode ► PR/local merge ► teardown
+     │
+     └─ scout: report at data/<id>/report.md ► decision inventory ► relay findings ► teardown
+```
+
+You chat with the first mate.
+It routes each request to a crewmate in its own session endpoint and git worktree, supervises the fleet with a zero-token event-driven watcher, and brings you finished PRs, approved local merges, or investigation reports.
+Optional secondmates extend this to persistent local or whole-home remote second mates, dispatch profiles let you steer which harness handles which task, and opt-in Relay lets the same fleet answer public mentions.
+`codex-app` is not a runtime backend yet; [docs/codex-app-backend.md](codex-app-backend.md) owns the Codex App boundary.
+
 ## Event-driven supervision
 
 The declared-wait vocabulary, including the legacy "external wait" label, is owned by [`bin/fm-classify-lib.sh`](../bin/fm-classify-lib.sh); worker declaration instructions and the ship worker's scratch-location and clean-worktree contract are owned by [`bin/fm-brief.sh`](../bin/fm-brief.sh).
 
 A zero-token bash watcher (`bin/fm-watch.sh`) sleeps on the fleet, classifies detected wakes in bash, and wakes the first mate only when something is actionable.
-Actionable wakes include captain-relevant status signals, no-verb signals without positive evidence that their crew is still executing, authenticated check output such as PR merge polling or a Relay mention (a check cut off at `FM_CHECK_TIMEOUT` reports `timed out after <seconds>s` after anything it printed first), stale panes whose crew is not provably working whether their status log looks terminal or non-terminal, provably-working stale panes that persist past `FM_STALE_ESCALATE_SECS` with no wait their own worker declared, no backlog captain hold on their task, no writes to their own task worktree, and - in a home that armed `config/wedge-defer-worker-wait`, `config/wedge-defer-parked-gate` or `config/wedge-defer-validating` - no still-open `blocked:` or `needs-decision:` line of their own worker's newest, or no validation gate of their own awaiting an unanswered supervisor decision, or no attributed validation run that is running or fixing, declared external waits (an unchanged one is quiet in a home that armed [`config/paused-recheck-silent`](configuration.md#silent-paused-rechecks-configpaused-recheck-silent)) and attended captain-held transfers that remain declared past `FM_PAUSE_RESURFACE_SECS`, busy-state-unknown panes whose endpoint remains proven alive and whose own status log or task worktree was written within `FM_STALE_ESCALATE_SECS`, after their first alarm and bounded recheck (without that progress evidence each new hash still surfaces immediately), and heartbeat backstop hits.
+Actionable wakes include captain-relevant status signals, no-verb signals without positive evidence that their crew is still executing, authenticated check output such as PR merge polling or a Relay mention (a check cut off at `FM_CHECK_TIMEOUT` reports `timed out after <seconds>s` after anything it printed first), stale panes whose crew is not provably working whether their status log looks terminal or non-terminal (except that, in a home with `config/finished-parked-stale-bound`, a finished-and-parked lane - one whose own last record is a `done:` verdict, or a `failed:` one from its status log, that the current-state read confirms, whose busy-state verdict is an exact idle, whose status log holds no open decision or blocker, and whose pane shows no background-work dialog - alarms once per record and per turn it runs afterwards, then logs each later redraw as parked; a lane that fails any of those signals keeps alarming and the triage log names the signal that refused it), provably-working stale panes that persist past `FM_STALE_ESCALATE_SECS` with no wait their own worker declared, no backlog captain hold on their task, no writes to their own task worktree, and - in a home that armed `config/wedge-defer-worker-wait`, `config/wedge-defer-parked-gate` or `config/wedge-defer-validating` - no still-open `blocked:` or `needs-decision:` line of their own worker's newest, or no validation gate of their own awaiting an unanswered supervisor decision, or no attributed validation run that is running or fixing, declared external waits (an unchanged one is quiet in a home that armed [`config/paused-recheck-silent`](configuration.md#silent-paused-rechecks-configpaused-recheck-silent)) and attended captain-held transfers that remain declared past `FM_PAUSE_RESURFACE_SECS`, busy-state-unknown panes whose endpoint remains proven alive and whose own status log or task worktree was written within `FM_STALE_ESCALATE_SECS`, after their first alarm and bounded recheck (without that progress evidence each new hash still surfaces immediately), heartbeat backstop hits, and, in a home with `config/progress-sweep`, orphaned backlog items - idle with no typed reason, as `bin/fm-progress-sweep.sh` decides - which each heartbeat queues as `check: progress-orphan <id> <reason>` and never absorbs.
 For an ordinary crew task, a wait is read from both of its records: the status line a worker declared, and the backlog hold `bin/fm-captain-hold.sh` recorded once firstmate handed the work to the captain.
 So a delivered ordinary crew task whose last line stays a `done` PR-ready line bounds repeated alarms from new pane hashes to the `FM_PAUSE_RESURFACE_SECS` cadence for the length of the captain's decision.
 The first hash still alarms, each new hash inside that window is absorbed, and a new hash after the window re-surfaces the hold; a terminal pane hash that never changes stays inert after its first alarm exactly as it did before this bound.
@@ -58,6 +98,7 @@ A secondmate's recorded worktree is never probed for write activity, because it 
 An endpoint that holds no agent at all is not a wedge suspect: a wedge is something stuck that might recover, while an agent that is gone never moves again, so its capture never churns, the idle timer never resets, and the escalation ladder had no ceiling at all by default - two finished lanes on one live fleet reached 226 and 203 consecutive escalations, roughly one every `FM_STALE_ESCALATE_SECS`, which is what drowns the alarms that matter.
 In the same branch that was about to escalate, `bin/fm-backend.sh`'s recovery-grade `fm_backend_agent_state` is read once, and only its `dead` and `missing` verdicts - an endpoint still present with no agent running in it, and an endpoint authoritatively absent - report that record once and then stop re-escalating it while it stays that way.
 Every other verdict, including `alive`, `ambiguous`, `unreadable`, `unverified`, and a read that failed outright, leaves dead-record suppression inactive; the rest of the wedge ladder still decides whether to escalate.
+In a home with `config/control-park-stale-bound`, an endpoint that `bin/fm-control.sh exit` stopped on purpose is the exception: its park record replaces that report, and any stale sighting of it, with a recheck once per `FM_PAUSE_RESURFACE_SECS` until a relaunch or teardown drops the record ([`agent-control.md`](agent-control.md)).
 The report decides nothing about the record's fate, because such a lane routinely still holds unlanded work that teardown is right to refuse; retiring, relaunching, or cleaning it up stays with the supervisor.
 The once-marker records the agent incarnation it was reported for - the task's per-incarnation busy gen (`state/<id>.busy-gen`, minted by `bin/fm-busy-event.sh arm`, which changes exactly when the agent is replaced) - together with the verdict, so it re-arms when that endpoint reads live again and when the agent is replaced: a successor dying in the same window is reported again even when no threshold probe reads it alive in between and its dead display hashes identically to the one already reported.
 When no busy incarnation token is readable for the task (it was never armed, or its sidecar is unreadable), the marker falls back to keying on the pane hash: that keeps the once-per-display absorb for a record-less task rather than re-reporting on every threshold, at the residual cost that such a successor dying into a byte-identical dead display stays absorbed.
@@ -119,11 +160,14 @@ For an ordinary crew that has stopped, the normal-mode watcher first surfaces on
 Live or inconclusive liveness remains fail-open at that initial surface, so a worker genuinely waiting on a decision is never silenced.
 Its later sights are still held to that same bounded cadence rather than re-alarming on every pane-hash change, because the throttle is keyed to the declaration and not to the pane an idle parked worker keeps ticking.
 The pause path still never reads a secondmate's endpoint liveness - dead-or-missing recovery belongs to the dedicated liveness tick above - and a mate is admitted to that same cadence only to serve a status-declared wait's bounded re-surface, so a forgotten `paused:` declaration, or an attended `captain-held` declaration, cannot rot invisibly.
+The default-off [`config/pause-cadence`](configuration.md#pause-cadence-configpause-cadence) flag replaces the ordinary crew's liveness gate and first-sight handling with declaration-based cadence.
 In a home that armed the default-off `config/pause-ceiling` flag, a pause past its ceiling instead opens one keyed decision and leaves that cadence; [`configuration.md`](configuration.md#pause-ceiling-configpause-ceiling) owns that contract.
 Its initial normal-mode status signal still surfaces through the no-verb path, while a daemon-backed away posture self-handles that routine signal and owns later external-wait rechecks.
 Fresh stale panes use the same current-state read before trusting the status log, so an active run or a proven busy worker outranks an old captain-relevant status-log line left behind before validation.
 No-change heartbeats are also benign.
 Separately from heartbeat backoff and wedge handling, the watcher poll runs `bin/fm-inactive-reconcile.sh` on its own bounded cadence, while locked session start sends the same bounded local scan through `bin/fm-startup-network.sh`'s deferred worker so current-state reads never block the digest.
+The normal watcher loop runs the scan on each cycle by default.
+With [fast watcher wake](configuration.md#fast-watcher-wake-configwatch-fast-wake) enabled, a main home's doorbell-interrupted cycle can skip the scan if the last successful scan was less than `FM_POLL` seconds ago.
 In each home the scan considers only that home's long-inactive direct ordinary crewmates, excludes captain-held work, and accepts only `done` or `failed` from `bin/fm-crew-state.sh`.
 It withholds that verdict while the task's endpoint carries a live busy agent or a newer incarnation than the last status line (the script header owns the exact rule).
 Because a terminal outcome is a captain-facing claim, two rules bound what may be built from that read, and which one applies depends on where the reader sourced the state. A state sourced from the pipeline's own RUN STEP is authoritative: the crew's last self-declared word never vetoes it, so a run that failed after the crew wrote `done:` still reaches the captain instead of reaching nobody. A state sourced from the STATUS LOG is built only when that same self-declared word does not contradict it, because there the two records are genuinely comparable and a disagreement is left to ordinary supervision. Either way its pull-request identity comes from the same record as the state rather than from a separately recorded task PR, and a scout, which delivers no pull request, carries none on either path.
@@ -174,7 +218,7 @@ For whole-fleet review, `bin/fm-fleet-snapshot.sh --json` emits schema `fm-fleet
 Each home atomically publishes that bounded home summary with freshness epoch metadata at `state/home-summary.json` after a locked session start, a watcher-observed status change, task spawn, task teardown, and on a recurring live-watcher cadence; `bin/fm-home-summary-refresh.sh` owns the publication mechanics.
 The fleet snapshot and Bearings paths use the concurrent remote-ledger collection, cache, unreadable-home disclosure, and remote-liveness boundary owned by `bin/fm-fleet-snapshot.sh`'s header.
 `bin/fm-fleet-view.sh` renders that snapshot as Markdown for humans, while `bin/fm-bearings-snapshot.sh` provides the bounded bearings projection, so both views consume one structured contract instead of reparsing raw fleet files.
-The script header owns the exact JSON schema.
+The [snapshot script header](../bin/fm-fleet-snapshot.sh) owns the JSON contract and the home summary's inventory checks.
 
 On a Pi primary, supervision is default-on: the watcher extension can hand eligible task-local rows from an ordinary actionable wake, plus selected fleet-wide heartbeat reviews, to a persistent in-process supervision conversation while main-only rows remain on the captain-facing path.
 The branch handles those rows, stores the outcome durably, and merges it back into main.
@@ -437,7 +481,7 @@ Firstmate passes the binding unchanged to `bin/fm-brief.sh --forge` and never in
 `bin/fm-forge-detect.sh` only proposes a binding at project-add intake; nothing re-derives one from a clone at use time.
 `bin/fm-project-mode.sh` remains the one registry parser for the mechanical consumers that have no task in hand: fleet sync's `local-only` skip and home seeding's refusal and no-mistakes initialization.
 The registry's optional `branch=<prefix>` annotation overrides a project's ship-branch prefix (default `fm/`) the same way: firstmate resolves it via `bin/fm-project-mode.sh --branch-prefix` at intake and passes it explicitly to `bin/fm-brief.sh --branch-prefix`, which never reads the registry itself; each script's own header owns its side of that contract.
-A task's base branch is a per-task choice with no registry entry: `bin/fm-brief.sh --base-branch` records it in the brief, a fresh spawn passed the same `--base-branch` resets the task's copy to `origin/<base>` and records `base_branch=` in task meta, and the worker's pull request targets that branch; review, cleanup, and promotion read the recorded value instead of the default branch.
+A task's base branch is a per-task choice with no registry entry: `bin/fm-brief.sh --base-branch` records it in the brief, a fresh spawn passed the same `--base-branch` resets the task's copy to `origin/<base>` and records `base_branch=` in task meta, and the worker's pull request targets that branch or, on a local-only ship, `bin/fm-merge-local.sh` fast-forwards that branch in the project's local copy; review, cleanup, landing, and promotion read the recorded value instead of the default branch or the clone's `origin/HEAD` record.
 A task's linked issue is likewise a per-task choice that firstmate states and never infers: `bin/fm-brief.sh --closes` records it as a `closes=<n>` token on the Delivery contract line, `bin/fm-spawn.sh --closes` must agree and records `closes=` in task meta for relaunch, and `bin/fm-promote.sh --closes` takes it for a promoted scout.
 Only a no-mistakes ship takes it: the generated brief then tells the worker to pass `--closes <n>` on every `no-mistakes axi run` that starts a run, and under `pr=manual`, where the `pr` step is skipped and the pipeline refuses `--closes`, to write only a plain `Closes #<n>` line into the PR body.
 With no `--closes`, every generated brief and command is unchanged.
@@ -550,6 +594,8 @@ The locked session-start deferred network stage, PR-based teardown, and merged-P
 Wake-time refreshes can target a single clone by project name, so the primary home also catches up when a secondmate reports a merge from its own home.
 Clean default-branch clones fast-forward to `origin/<default>`, and a clean detached HEAD that holds no unique commits is re-attached to the default branch before the same fast-forward path runs.
 Dirty clones, non-default branches, detached HEADs with unique commits, diverged defaults, and default branches checked out in another worktree are reported as `STUCK:` with their behind count and left untouched.
+A dirty default branch whose changes look like an interrupted fast-forward to a fetched origin commit is reported as such, with a prompt to check `git status` and `git diff` before the printed reset, and is likewise left untouched.
+The fast-forward itself runs outside the bootstrap timeout's process group, so a timeout lets a started fast-forward finish instead of cutting off its checkout.
 Fetches blocked by an orphaned `.git/packed-refs.lock` use bounded retries and remove the lock only when the shared staleness proof can prove it abandoned; [configuration.md](configuration.md#toolchain) owns the recovery details and tuning knobs.
 Local-only projects, clones without an origin remote, and fetch failures remain benign skips.
 The refresh also prunes local branches whose remote is gone and that no worktree still needs.

@@ -322,7 +322,8 @@ fm_backend_orca_send_key() {  # <terminal-id> <key>
       fm_backend_orca_run_json orca terminal send --terminal "$terminal" --interrupt --json
       ;;
     Enter|enter)
-      fm_backend_orca_run_json orca terminal send --terminal "$terminal" --text "" --enter --json
+      # Orca rejects an empty --text value before contacting the terminal.
+      fm_backend_orca_run_json orca terminal send --terminal "$terminal" --enter --json
       ;;
     *)
       echo "error: unsupported Orca key '$key'" >&2
