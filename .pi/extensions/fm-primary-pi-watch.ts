@@ -53,7 +53,6 @@ import {
   branchOfferForWake,
   createBranchDispatchOffer,
   FM_BRANCH_DISPATCH_EVENT,
-  scopeForUnreadWake,
 } from "./lib/fm-branch-dispatch.ts";
 import {
   type CalmPresentationState,
@@ -701,6 +700,8 @@ export default function (pi: ExtensionAPI) {
     !calmPresentation.stockExportRendering &&
     !calmTranscriptClassIsVisible(itemClass);
 
+  const replacementCohorts = new WeakMap<PendingActionableClose, { mainBatch?: string }>();
+
   async function sendWake(
     owner: SessionGeneration,
     message: string,
@@ -840,13 +841,21 @@ export default function (pi: ExtensionAPI) {
       // announcement may carry its own obligation even with no rows, and
       // arbitrary checks, heartbeats and appended diagnostics stand alone.
       const reminder = isQueueReminder(message);
-      if (reminder && scope.status === "empty") return true;
-      if ((reminder || message === "check: rearm-resurface") && scope.unreadSeqs?.length) {
-        const batch = scope.unreadSeqs.join(",");
-        for (const wake of owner.unconsumedWakes.values()) {
-          if (wake.batch === batch) return true;
+      if (reminder || message === "check: rearm-resurface") {
+        const cohort = replacementCohorts.get(pending);
+        if (scope.status === "empty" && (reminder || cohort?.mainBatch)) return true;
+        if (scope.unreadSeqs?.length) {
+          const batch = scope.unreadSeqs.join(",");
+          if (cohort?.mainBatch === batch) return true;
+          if (reminder) {
+            for (const wake of owner.unconsumedWakes.values()) {
+              if (wake.batch === batch) return true;
+            }
+          }
+          const sent = await sendWake(owner, message, pending, batch);
+          if (sent && cohort) cohort.mainBatch = batch;
+          return sent;
         }
-        return await sendWake(owner, message, pending, batch);
       }
     }
     return await sendWake(owner, message, pending);
@@ -1360,23 +1369,14 @@ export default function (pi: ExtensionAPI) {
     let loadFailure = "";
     try {
       pending = loadReplacementHandoff();
-      const reminders = pending.filter((item) =>
-        (isQueueReminder(item.message) || item.message === "check: rearm-resurface") &&
-        !owner.pendingActionables.some((active) => active.token === item.token) &&
-        !replacementCoordinator.deliveries.has(item.token),
-      );
-      if (reminders.length > 1 && scopeForUnreadWake(state, false, afkPostureRecordPresent(state)).unreadSeqs?.length) {
-        const redundant = new Set(reminders.slice(1));
-        const reconciled = pending.filter((item) => !redundant.has(item));
-        writeReplacementHandoff(reconciled);
-        pending = reconciled;
-      }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       loadFailure = `watcher: FAILED - Pi extension could not load a replacement-session actionable wake\n${detail}`;
     }
     const inProcessPending = replacementCoordinator.pending.splice(0);
+    const cohort = {};
     for (const actionable of [...pending, ...inProcessPending]) {
+      if (!actionable.delivered) replacementCohorts.set(actionable, cohort);
       enqueuePendingActionable(owner, actionable);
     }
     if (owner.pendingActionables.length > 0) {

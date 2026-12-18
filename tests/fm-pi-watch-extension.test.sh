@@ -3903,7 +3903,7 @@ test_pi_replacement_queue_reminders() {
   cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
-while [ -f "$0" ]; do sleep 0.1; done
+while [ -f "$0" ] && [ ! -f "$FM_HOME/stop" ]; do sleep 0.1; done
 SH
   chmod +x "$repo/bin/fm-watch-arm.sh"
   out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" node --input-type=module 2>&1 <<'EOF'
@@ -3916,6 +3916,9 @@ const handoff = state + "/extensions/pi-primary-watch/session-replacement-action
 const handlers = new Map();
 const prompts = [];
 let idle;
+let blockSend;
+let branchRows;
+const accepted = [];
 let arm;
 const mod = await import(pathToFileURL(process.env.FM_ROOT_OVERRIDE + "/.pi/extensions/fm-primary-pi-watch.ts").href);
 mod.default({
@@ -3923,29 +3926,41 @@ mod.default({
   registerCommand() {},
   registerTool(tool) { if (tool.name === "fm_watch_arm_pi") arm = tool; },
   sendUserMessage(message) {
+    if (blockSend) return blockSend();
     prompts.push(message);
     if (idle && !message.includes("check: fence-")) {
       handlers.get("before_agent_start")({ prompt: message });
       if (idle === "ack") writeFileSync(queue, "");
     }
   },
-  events: { on() {}, emit() {} },
+  events: {
+    on() {},
+    emit(event, offer) {
+      if (branchRows && event === "fm-branch-supervision:dispatch" && offer.eligible) {
+        accepted.push(offer.message);
+        offer.accept();
+        writeFileSync(queue, branchRows);
+      }
+    },
+  },
 });
 writeFileSync(state + "/.lock", process.pid + "\n");
 let token = 0;
 function consume(prompt) {
   handlers.get("message_start")({ message: { role: "user", content: prompt } });
 }
-async function replay(...messages) {
-  // An independent check fences serialized delivery without a negative sleep.
+function append(...messages) {
   const pending = existsSync(handoff) ? JSON.parse(readFileSync(handoff)).pending : [];
-  const start = prompts.length;
-  const fence = "check: fence-" + token;
-  for (const message of [...messages, fence]) {
+  for (const message of messages) {
     pending.push({ version: 1, token: "1-2-" + ++token, message, predecessorArmPid: "" });
   }
   writeFileSync(handoff, JSON.stringify({ version: 2, pending }));
-  if (!start) await handlers.get("session_start")({ reason: "new" }, {});
+}
+async function replay(...messages) {
+  const start = prompts.length;
+  const fence = "check: fence-" + token;
+  append(...messages, fence);
+  if (!start || replacing) await handlers.get("session_start")({ reason: "new" }, {});
   else await arm.execute("reload", {}, undefined, undefined, {});
   for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
     if (prompts.at(-1)?.includes(fence)) {
@@ -3956,6 +3971,7 @@ async function replay(...messages) {
   }
   throw new Error("missing fence: " + prompts.join(" | "));
 }
+let replacing = false;
 const old = Array.from({ length: 9 }, (_, i) => "stale: window-" + i);
 const recovery = "check: rearm-resurface";
 const row = "1\t10\tcheck\tstartup-network\tcheck: startup-network\n";
@@ -3994,6 +4010,48 @@ try {
   const alarms = await replay(recovery, "signal: old.status\n\nwatcher: FAILED - repair", "heartbeat");
   assert.equal(alarms.length, 3);
   alarms.forEach(consume);
+  writeFileSync(state + "/routine.meta", "project=/projects/routine\nwindow=fm-routine\n");
+  branchRows = "2\t21\tsignal\tdecision.status\tneeds-decision: decision.status\n";
+  for (const main of ["signal: decision.status", recovery]) {
+    writeFileSync(queue, "1\t20\tsignal\troutine.status\tsignal: routine.status\n" + branchRows);
+    const result = await replay("signal: routine.status", main);
+    assert.deepEqual(accepted.splice(0), ["signal: routine.status"]);
+    assert.equal(result.length, 1);
+    assert.ok(result[0].includes(main));
+    consume(result[0]);
+    assert.equal(readFileSync(queue, "utf8"), branchRows);
+  }
+  branchRows = undefined;
+  writeFileSync(queue, row);
+  const [cleanup] = await replay(old[0]);
+  writeFileSync(handoff, "{broken");
+  consume(cleanup);
+  assert.match(prompts.at(-1), /could not clear/);
+  await handlers.get("session_shutdown")({ reason: "new" }, {});
+  replacing = true;
+  assert.equal(JSON.parse(readFileSync(handoff)).pending[0].delivered, true);
+  const live = await replay("signal: live.status");
+  assert.equal(live.length, 1);
+  assert.match(live[0], /signal: live.status/);
+  consume(live[0]);
+  for (idle of ["consume", "ack"]) {
+    writeFileSync(queue, row);
+    const started = Promise.withResolvers();
+    const sending = Promise.withResolvers();
+    blockSend = () => { started.resolve(); return sending.promise; };
+    append(...old, recovery);
+    await arm.execute("reload", {}, undefined, undefined, {});
+    await started.promise;
+    await handlers.get("session_shutdown")({ reason: "new" }, {});
+    blockSend = undefined;
+    const resumed = replay();
+    sending.reject(new Error("old session closed"));
+    assert.equal((await resumed).length, 1);
+    assert.equal(readFileSync(queue, "utf8"), idle === "ack" ? "" : row);
+    assert.ok(!existsSync(handoff));
+    if (idle === "consume") assert.equal((await replay(recovery)).length, 1);
+  }
+  idle = undefined;
   for (const data of ["1\t12\tstale\tunknown\tstale: unknown\n", "malformed\n", null]) {
     if (data === null) unlinkSync(queue);
     else writeFileSync(queue, data);
@@ -4002,6 +4060,7 @@ try {
     consume(fallback[0]);
   }
 } finally {
+  writeFileSync(process.env.FM_HOME + "/stop", "");
   await handlers.get("session_shutdown")({ reason: "quit" }, {});
 }
 EOF
