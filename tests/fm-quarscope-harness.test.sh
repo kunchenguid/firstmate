@@ -33,6 +33,25 @@ out=$("$TMP_ROOT/names/quarscope-helper" -c '"$1" ancestry "$$"; :' _ "$HARNESS"
 fm_quarscope_process_matches node /usr/bin/node "node /x/quarscope-harness/src/index.js --tui" || fail 'node entry not matched'
 fm_quarscope_process_matches "" "" "node /x/bin/quarscope-harness --tui" || fail 'npm bin shim not matched'
 fm_quarscope_process_matches node /usr/bin/node "node /x/other/src/index.js --quarscope" && fail 'unrelated node claimed the adapter'
+fm_quarscope_process_matches "" "" "node /x/other.js /tmp/quarscope-harness/src/index.js" && fail 'later node argument claimed the adapter'
+spaced_entry="$TMP_ROOT/spaced dir/quarscope-harness/src/index.js"
+spaced_shim="$TMP_ROOT/spaced bin/bin/quarscope-harness"
+mkdir -p "$(dirname "$spaced_entry")" "$(dirname "$spaced_shim")"
+: > "$spaced_entry"
+: > "$spaced_shim"
+fm_quarscope_process_matches "" "" "node $spaced_entry --tui" || fail 'spaced node entry not matched'
+fm_quarscope_process_matches "" "" "node $spaced_shim --tui" || fail 'spaced npm bin shim not matched'
+ln -s /bin/bash "$TMP_ROOT/names/node"
+printf 'sleep 30\n' > "$TMP_ROOT/other.js"
+"$TMP_ROOT/names/node" "$TMP_ROOT/other.js" &
+structured_pid=$!
+for _ in $(seq 1 100); do [ -r "/proc/$structured_pid/cmdline" ] && break; sleep 0.01; done
+if [ -r "/proc/$structured_pid/cmdline" ]; then
+  fm_quarscope_process_matches "" "" "node /x/other.js /tmp/quarscope-harness/src/index.js" "$structured_pid" \
+    && fail 'flattened suffix overturned structured argv result'
+fi
+kill "$structured_pid" 2>/dev/null
+wait "$structured_pid" 2>/dev/null || true
 # The exported marker identifies tool subprocesses and outranks a retained Claude marker.
 out=$(QUARSCOPE_HARNESS=1 CLAUDECODE=1 "$HARNESS")
 [ "$out" = quarscope ] || fail "QuarScope marker lost to retained CLAUDECODE: $out"
@@ -49,6 +68,11 @@ pass "identity: native ancestry and marker beat leaked markers; anchored livenes
 fm_control_harness_supports_kind quarscope ship || fail 'ship refused'
 fm_control_harness_supports_kind quarscope scout || fail 'scout refused'
 ! fm_control_harness_supports_kind quarscope secondmate || fail 'secondmate accepted'
+! fm_control_harness_supports_kind quarscope primary || fail 'primary accepted'
+if out=$("$ROOT/bin/fm-supervision-instructions.sh" --harness quarscope 2>&1); then
+  fail 'primary supervision accepted'
+fi
+assert_contains "$out" 'quarscope is a crewmate/scout adapter only; primary supervision is unsupported' "wrong primary supervision refusal: $out"
 case " $(fm_busy_sources_for_harness quarscope) " in *' quarscope-hook '*) ;; *) fail 'quarscope-hook is not trusted' ;; esac
 pass "worker-only resolution and lifecycle capabilities"
 
@@ -137,7 +161,8 @@ assert_contains "$launch" "QUARSCOPE_HARNESS=1 QUARSCOPE_LIFECYCLE_HOOK='$ROOT/b
 assert_contains "$launch" "QUARSCOPE_DATA_DIR='$home/state/$id.quarscope-data'" 'isolated data dir missing'
 assert_contains "$launch" "--allow-shell --no-auto-skills --add-dir '$home/state/operational-inbox' --add-dir '$home/state/$id.inbox' --add-dir '$home/data/$id'" 'task-channel grants missing'
 assert_contains "$launch" "--add-dir '$(cd "$ROOT" && pwd -P)/.agents/skills'" 'skills grant missing'
-case "$launch" in *"Read the brief at $home/data/$id/launch-brief.md and follow it exactly."*) ;; *) fail "brief pointer prompt missing: $launch" ;; esac
+brief_real=$(cd "$home/data/$id" && pwd -P)/launch-brief.md
+case "$launch" in *"Read the brief at $brief_real and follow it exactly."*) ;; *) fail "brief pointer prompt missing: $launch" ;; esac
 case "$launch" in *--effort*) fail "effort leaked into the launch: $launch" ;; esac
 assert_contains "$out" 'notice: quarscope has no effort setting; effort=high is recorded but not passed' 'missing effort omission notice'
 assert_grep 'model=mock-model' "$home/state/$id.meta" 'model not recorded'
@@ -146,6 +171,21 @@ assert_grep 'effort=high' "$home/state/$id.meta" 'effort not recorded'
 [ "$(fm_busy_classify tmux fake:w quarscope "$id" "$home/state")" = 'idle quarscope-hook' ] || fail 'launch hook did not settle idle'
 [ -f "$home/state/$id.turn-ended" ] || fail 'completed launch did not touch turn-ended'
 grep -q 'QUARSCOPE_LIFECYCLE_HOOK' "$home/state/$id.args" && fail 'hook environment leaked as argv'
+home_link="$TMP_ROOT/home-link"
+ln -s "$home" "$home_link"
+id_link=qs-link
+fm_git_worktree "$TMP_ROOT/project-link" "$TMP_ROOT/wt-link" "$id_link"
+fm_test_spawn_brief "$home" "$id_link"
+if ! out=$(FM_FAKE_QS_ARGS="$home/state/$id_link.args" FM_FAKE_LAUNCH_LOG="$home/state/$id_link.launch" \
+  FM_QUARSCOPE_READY_POLLS=6 FM_QUARSCOPE_POLL_INTERVAL=0 \
+  fm_test_run_spawn "$home_link" "$TMP_ROOT/wt-link" "$fakebin" "$id_link" "$TMP_ROOT/project-link" --scout --harness quarscope 2>&1); then
+  fail "symlinked-home spawn failed: $out"
+fi
+launch_link=$(fm_test_launch_unframe "$(cat "$home/state/$id_link.launch")")
+brief_link_real=$(cd "$home/data/$id_link" && pwd -P)/launch-brief.md
+case "$launch_link" in *"Read the brief at $brief_link_real and follow it exactly."*) ;; *) fail "symlinked brief pointer is not physical: $launch_link" ;; esac
+data_link_real=$(cd "$home/data" && pwd -P)
+case "$launch_link" in *"--add-dir '$data_link_real/$id_link'"*) ;; *) fail "symlinked data grant is not physical: $launch_link" ;; esac
 pass "canonical launch: isolated data root, task grants, shell/auto-skill flags, brief pointer, hook busy state"
 
 # A launch whose hook never reports a turn fails the gate and rolls back cleanly.
@@ -188,6 +228,92 @@ mv "$TMP_ROOT/fake/quarscope-harness.saved" "$fakebin/quarscope-harness"
 assert_contains "$out" 'quarscope-harness executable not found on PATH' "wrong missing-binary refusal: $out"
 assert_absent "$TMP_ROOT/qs-nobin.launch" 'quarscope launched without its executable'
 pass "secondmate, non-tmux backend, env -i allowlist, and missing executable are refused before launch"
+
+# --- control-plane relaunch preflight -------------------------------------------
+preflight_dir="$TMP_ROOT/preflight"
+preflight_home="$preflight_dir/home"
+preflight_fake="$preflight_dir/fake"
+mkdir -p "$preflight_fake"
+fm_test_spawn_home "$preflight_home"
+fm_test_spawn_brief "$preflight_home" qs-relaunch
+fm_git_worktree "$preflight_dir/project" "$preflight_dir/wt" qs-relaunch
+cat > "$preflight_fake/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_PREFLIGHT_TMUX_LOG:-/dev/null}"
+exit 1
+SH
+chmod +x "$preflight_fake/tmux"
+write_preflight_meta() {  # <backend>
+  local backend=$1 window=fmses:fm-qs-relaunch
+  [ "$backend" = tmux ] || window=hs:p1
+  {
+    echo "window=$window"
+    echo "endpoint_task_id=qs-relaunch"
+    echo "worktree=$preflight_dir/wt"
+    echo "project=$preflight_dir/project"
+    echo "harness=claude"
+    echo "kind=scout"
+    echo "mode=no-mistakes"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    if [ "$backend" = herdr ]; then
+      echo "backend=herdr"
+      echo "herdr_session=hs"
+      echo "herdr_workspace_id=w1"
+      echo "herdr_tab_id=t1"
+      echo "herdr_pane_id=p1"
+    fi
+  } > "$preflight_home/state/qs-relaunch.meta"
+}
+run_preflight_control() {
+  env PATH="${FM_PREFLIGHT_PATH:-$preflight_fake:$PATH}" FM_HOME="$preflight_home" \
+    FM_CONFIG_OVERRIDE="$preflight_home/config" \
+    FM_CONTROL_POLL=0.01 FM_CONTROL_SETTLE_WAIT=0.05 \
+    FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
+    FM_PREFLIGHT_TMUX_LOG="$preflight_dir/tmux.log" \
+    "$ROOT/bin/fm-control.sh" "$@" 2>&1
+}
+assert_preflight_refused() {  # <description> <expected> <meta-before> <brief-before>
+  local description=$1 expected=$2 meta_before=$3 brief_before=$4 out
+  if out=$(run_preflight_control qs-relaunch relaunch --harness quarscope --note x); then
+    fail "$description was accepted"
+  fi
+  assert_contains "$out" "$expected" "$description wrong refusal: $out"
+  [ "$(cat "$preflight_home/state/qs-relaunch.meta")" = "$meta_before" ] \
+    || fail "$description changed the task record"
+  [ "$(cat "$preflight_home/data/qs-relaunch/brief.md")" = "$brief_before" ] \
+    || fail "$description changed the old worker instructions"
+  [ ! -e "$preflight_home/state/qs-relaunch.control-relaunch" ] \
+    || fail "$description opened a relaunch transaction"
+  assert_absent "$preflight_dir/tmux.log" "$description touched the endpoint"
+}
+write_preflight_meta herdr
+preflight_meta=$(cat "$preflight_home/state/qs-relaunch.meta")
+preflight_brief=$(cat "$preflight_home/data/qs-relaunch/brief.md")
+assert_preflight_refused 'quarscope relaunch on herdr' \
+  'quarscope is verified on the tmux backend only; backend=herdr' "$preflight_meta" "$preflight_brief"
+write_preflight_meta tmux
+printf 'HOME\nPATH\n' > "$preflight_home/config/launch-env-allowlist"
+preflight_meta=$(cat "$preflight_home/state/qs-relaunch.meta")
+preflight_brief=$(cat "$preflight_home/data/qs-relaunch/brief.md")
+assert_preflight_refused 'quarscope relaunch under config/launch-env-allowlist' \
+  'quarscope cannot launch under config/launch-env-allowlist' "$preflight_meta" "$preflight_brief"
+rm -f "$preflight_home/config/launch-env-allowlist"
+preflight_path=
+IFS=: read -r -a preflight_path_dirs <<< "$PATH"
+for d in "${preflight_path_dirs[@]}"; do
+  if [ -e "$d/quarscope-harness" ] || [ -e "$d/quarscope" ]; then
+    continue
+  fi
+  preflight_path="$preflight_path${preflight_path:+:}$d"
+done
+preflight_path="$preflight_fake${preflight_path:+:$preflight_path}"
+preflight_meta=$(cat "$preflight_home/state/qs-relaunch.meta")
+preflight_brief=$(cat "$preflight_home/data/qs-relaunch/brief.md")
+FM_PREFLIGHT_PATH="$preflight_path" assert_preflight_refused 'quarscope relaunch without an executable' \
+  'quarscope-harness executable not found on PATH' "$preflight_meta" "$preflight_brief"
+pass "control relaunch preflight: backend, env -i allowlist, and missing executable refuse before stopping the old worker"
 
 # Teardown removes the per-task data directory with the task.
 if ! out=$(HOME="$home/user-home" FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \

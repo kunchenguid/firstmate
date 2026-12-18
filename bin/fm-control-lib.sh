@@ -115,17 +115,43 @@ fm_control_harness_family() {  # <recorded-harness>
 
 # Which task kinds an adapter is verified to run. muse, gemini, rovo, devin,
 # commandcode, polytoken, cortex, kiro, abacusai, and quarscope are
-# crewmate/scout adapters only: none has a primary supervision protocol, and
-# bin/fm-spawn.sh refuses a --secondmate launch on any of them. The control
-# plane asks this BEFORE it stops anything, so an incompatible relaunch target is
-# refused while the current agent is still running rather than after it has been
-# stopped.
+# crewmate/scout adapters only: none has a primary supervision protocol.
+# hermes and quarscope are refused for primary and secondmate; the rest are
+# refused as secondmates by bin/fm-spawn.sh. The control plane asks this BEFORE
+# it stops anything, so an incompatible relaunch target is refused while the
+# current agent is still running rather than after it has been stopped.
 fm_control_harness_supports_kind() {  # <harness> <kind>
   local harness=${1-} kind=${2-}
   fm_control_harness_supported "$harness" || return 1
   case "$harness" in
-    hermes) case "$kind" in ship|scout) ;; *) return 1 ;; esac ;;
-    muse|gemini|rovo|devin|commandcode|polytoken|cortex|kiro|abacusai|quarscope) [ "$kind" != secondmate ] || return 1 ;;
+    hermes|quarscope) case "$kind" in ship|scout) ;; *) return 1 ;; esac ;;
+    muse|gemini|rovo|devin|commandcode|polytoken|cortex|kiro|abacusai) [ "$kind" != secondmate ] || return 1 ;;
+  esac
+  return 0
+}
+
+# Pre-stop launch preconditions shared by the launch owner (bin/fm-spawn.sh)
+# and fm-control's relaunch preflight. Prints the resolved executable for an
+# adapter that has one, or nothing.
+fm_control_harness_launch_preflight() {  # <harness> <backend> <config-dir>
+  local harness=${1-} backend=${2-} config=${3-} bin
+  case "$harness" in
+    quarscope)
+      [ "$backend" = tmux ] || {
+        echo "error: quarscope is verified on the tmux backend only; backend=$backend is unsupported" >&2
+        return 1
+      }
+      if [ -e "$config/launch-env-allowlist" ] || [ -L "$config/launch-env-allowlist" ]; then
+        echo "error: quarscope cannot launch under config/launch-env-allowlist: its lifecycle and backend environment have not been verified under env -i. Remove that file or select another harness." >&2
+        return 1
+      fi
+      bin=$(command -v quarscope-harness 2>/dev/null || command -v quarscope 2>/dev/null || true)
+      [ -n "$bin" ] || {
+        echo "error: quarscope-harness executable not found on PATH" >&2
+        return 1
+      }
+      printf '%s\n' "$bin"
+      ;;
   esac
   return 0
 }

@@ -70,6 +70,7 @@ ok - lifecycle hook: turn_start opens; complete and cancelled close; stale gener
 ok - canonical launch: isolated data root, task grants, shell/auto-skill flags, brief pointer, hook busy state
 ok - launch gate requires the lifecycle turn_start event and rolls back on failure
 ok - secondmate, non-tmux backend, env -i allowlist, and missing executable are refused before launch
+ok - control relaunch preflight: backend, env -i allowlist, and missing executable refuse before stopping the old worker
 ok - teardown removes the firstmate-owned QuarScope data root
 ```
 

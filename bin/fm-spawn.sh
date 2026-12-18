@@ -3475,17 +3475,12 @@ if [ "$HARNESS" = hermes ] && [ "$BACKEND" != tmux ]; then
   exit 1
 fi
 # QuarScope Harness TUI lifecycle, composer glyph, and process identity are
-# verified on tmux only; other backends are refused until live-verified.
-if [ "$HARNESS" = quarscope ] && [ "$BACKEND" != tmux ]; then
-  echo "error: quarscope is verified on the tmux backend only; backend=$BACKEND is unsupported" >&2
-  exit 1
-fi
-# QuarScope's model endpoint and per-task lifecycle environment have not been
-# verified under a scrubbed env -i launch, so a home opting into the allowlist
-# fails closed rather than launching against a stripped backend configuration.
-if [ "$HARNESS" = quarscope ] && [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
-  echo "error: quarscope cannot launch under config/launch-env-allowlist: its lifecycle and backend environment have not been verified under env -i. Remove that file or select another harness." >&2
-  exit 1
+# verified on tmux only; other backends are refused until live-verified. Its
+# model endpoint and per-task lifecycle environment have also not been verified
+# under a scrubbed env -i launch, so a home opting into the allowlist fails
+# closed. The shared preflight also resolves the executable for the launch.
+if [ "$HARNESS" = quarscope ]; then
+  QUARSCOPE_BIN=$(fm_control_harness_launch_preflight quarscope "$BACKEND" "$CONFIG") || exit 1
 fi
 if [ "$HERMES_PROFILE_SET" -eq 1 ] && [ "$HARNESS" != hermes ]; then
   echo "error: --hermes-profile requires --harness hermes" >&2
@@ -3551,11 +3546,6 @@ abacusai)
   fi
   ;;
 quarscope)
-  QUARSCOPE_BIN=$(command -v quarscope-harness 2>/dev/null || command -v quarscope 2>/dev/null || true)
-  [ -n "$QUARSCOPE_BIN" ] || {
-    echo "error: quarscope-harness executable not found on PATH" >&2
-    exit 1
-  }
   [ -z "$EFFORT" ] || [ "$EFFORT" = default ] \
     || echo "notice: quarscope has no effort setting; effort=$EFFORT is recorded but not passed" >&2
   ;;
@@ -8081,7 +8071,7 @@ quarscope)
   LAUNCH=${LAUNCH//__QUARSCOPEID__/"$(shell_quote "$ID")"}
   LAUNCH=${LAUNCH//__QUARSCOPEGEN__/"$(shell_quote "$BUSY_GEN")"}
   LAUNCH=${LAUNCH//__QUARSCOPEDATA__/"$(shell_quote "$STATE_REAL/$ID.quarscope-data")"}
-  LAUNCH=${LAUNCH//__QUARSCOPEPROMPT__/"$(shell_quote "Read the brief at $BRIEF and follow it exactly.")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEPROMPT__/"$(shell_quote "Read the brief at $BRIEF_REAL and follow it exactly.")"}
   ;;
 agy) LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"} ;;
 opencode)
