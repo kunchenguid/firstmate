@@ -26,7 +26,9 @@
 // a streaming main consumes at the user message_start carrying the exact wake
 // text. A no-prompt custom trigger cannot consume it, even with equal content.
 // Either user boundary finishes the pending record, and a still-unconsumed
-// record rides the replacement handoff.
+// record rides the replacement handoff. Queue reminders share one unconsumed
+// main follow-up per exact unread batch. Consumption releases that coverage,
+// not the rows: interrupted handling can resurface the same batch.
 //
 // Postures (stated once here; docs/pi-supervision-branch.md "Postures"):
 // the away-posture record state/.afk-contract is read as a file at every
@@ -97,6 +99,7 @@ type WatchToolRenderContext = {
 
 type UnconsumedWake = {
   content: string;
+  batch?: string;
   pending: PendingActionableClose;
 };
 
@@ -697,13 +700,14 @@ export default function (pi: ExtensionAPI) {
     owner: SessionGeneration,
     message: string,
     pending?: PendingActionableClose,
+    batch?: string,
   ): Promise<boolean> {
     if (!generationIsLive(owner)) return false;
     const content = encodeFirstmateOperationalInput(
       "watcher",
       `FIRSTMATE WATCHER WAKE: ${message}\n\nRun bin/fm-wake-drain.sh first and handle the queued wake. Watcher continuity is extension-owned.`,
     );
-    if (pending) owner.unconsumedWakes.set(pending.token, { content, pending });
+    if (pending) owner.unconsumedWakes.set(pending.token, { content, pending, batch });
     try {
       await pi.sendUserMessage(content, { deliverAs: "followUp" });
     } catch (error) {
@@ -780,13 +784,13 @@ export default function (pi: ExtensionAPI) {
     return confirmHandlingDelivery(recovery);
   }
 
-  function offerWakeToBranch(message: string): Promise<void> | null {
+  function offerWakeToBranch(message: string) {
     // lib/fm-branch-dispatch.ts owns the offer rule for one close, shared with
     // the supervision host off Pi (bin/fm-branch-dispatch.mjs offer).
     const { scope, heartbeat, eligible, awayOnly } = branchOfferForWake(state, message, afkPostureRecordPresent(state));
     const offer = createBranchDispatchOffer(message, scope.projects, heartbeat, eligible, awayOnly);
     pi.events?.emit?.(FM_BRANCH_DISPATCH_EVENT, offer);
-    return offer.accepted ? offer.settlement : null;
+    return { scope, branchDelivery: offer.accepted ? offer.settlement : null };
   }
 
   async function deliverActionableWake(
@@ -817,12 +821,27 @@ export default function (pi: ExtensionAPI) {
       }
     }
     if (!repairFailed) {
-      const branchDelivery = offerWakeToBranch(message);
+      const { scope, branchDelivery } = offerWakeToBranch(message);
       if (branchDelivery) {
         try {
           await branchDelivery;
           return true;
-        } catch {}
+        } catch {
+          // A failed branch may have changed the queue. Never suppress its fallback.
+          return await sendWake(owner, message, pending);
+        }
+      }
+      // Signal and stale closes point into the durable queue. A recovery
+      // announcement may carry its own obligation even with no rows, and
+      // arbitrary checks, heartbeats and appended diagnostics stand alone.
+      const reminder = /^(?:signal|stale): [^\r\n]+$/.test(message);
+      if (reminder && scope.status === "empty") return true;
+      if ((reminder || message === "check: rearm-resurface") && scope.unreadSeqs?.length) {
+        const batch = scope.unreadSeqs.join(",");
+        for (const wake of owner.unconsumedWakes.values()) {
+          if (wake.batch === batch) return true;
+        }
+        return await sendWake(owner, message, pending, batch);
       }
     }
     return await sendWake(owner, message, pending);

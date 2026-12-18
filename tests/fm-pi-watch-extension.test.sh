@@ -3894,6 +3894,105 @@ EOF
   pass "Pi session transitions auto-arm through a generation owner across /new /resume /fork/reload, stale callbacks, and quit"
 }
 
+test_pi_replacement_queue_reminders() {
+  local repo home out status
+  repo="$TMP_ROOT/pi-replay-root"
+  home="$TMP_ROOT/pi-replay-home"
+  mkdir -p "$home/state/extensions/pi-primary-watch" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+while [ -f "$0" ]; do sleep 0.1; done
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" node --input-type=module 2>&1 <<'EOF'
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const state = process.env.FM_HOME + "/state";
+const queue = state + "/.wake-queue";
+const handoff = state + "/extensions/pi-primary-watch/session-replacement-actionable.json";
+const handlers = new Map();
+const prompts = [];
+let arm;
+const mod = await import(pathToFileURL(process.env.FM_ROOT_OVERRIDE + "/.pi/extensions/fm-primary-pi-watch.ts").href);
+mod.default({
+  on(event, handler) { handlers.set(event, handler); },
+  registerCommand() {},
+  registerTool(tool) { if (tool.name === "fm_watch_arm_pi") arm = tool; },
+  sendUserMessage(message) { prompts.push(message); },
+  events: { on() {}, emit() {} },
+});
+writeFileSync(state + "/.lock", process.pid + "\n");
+let token = 0;
+function consume(prompt) {
+  handlers.get("message_start")({ message: { role: "user", content: prompt } });
+}
+async function replay(...messages) {
+  // An independent check fences serialized delivery without a negative sleep.
+  const pending = existsSync(handoff) ? JSON.parse(readFileSync(handoff)).pending : [];
+  const start = prompts.length;
+  const fence = "check: fence-" + token;
+  for (const message of [...messages, fence]) {
+    pending.push({ version: 1, token: "1-2-" + ++token, message, predecessorArmPid: "" });
+  }
+  writeFileSync(handoff, JSON.stringify({ version: 2, pending }));
+  if (!start) await handlers.get("session_start")({ reason: "new" }, {});
+  else await arm.execute("reload", {}, undefined, undefined, {});
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
+    if (prompts.at(-1)?.includes(fence)) {
+      consume(prompts.at(-1));
+      return prompts.slice(start, -1);
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error("missing fence: " + prompts.join(" | "));
+}
+const old = Array.from({ length: 9 }, (_, i) => "stale: window-" + i);
+const recovery = "check: rearm-resurface";
+const row = "1\t10\tcheck\tstartup-network\tcheck: startup-network\n";
+try {
+  writeFileSync(queue, "");
+  assert.deepEqual(await replay(...old, "signal: old.status"), []);
+  assert.ok(!existsSync(handoff));
+  writeFileSync(queue, row);
+  const batch = await replay(...old, recovery);
+  assert.equal(batch.length, 1);
+  assert.equal(JSON.parse(readFileSync(handoff)).pending.length, 1);
+  assert.equal(readFileSync(queue, "utf8"), row);
+  consume(batch[0]);
+  assert.ok(!existsSync(handoff));
+  // Interrupted before acknowledgement: the same work must resurface.
+  const retry = await replay(recovery);
+  assert.equal(retry.length, 1);
+  writeFileSync(queue, row + "2\t11\tcheck\tnew\tcheck: new\n");
+  const next = await replay(old[0]);
+  assert.equal(next.length, 1);
+  writeFileSync(queue, "");
+  [...retry, ...next].forEach(consume);
+  assert.deepEqual(await replay(...old), []);
+  const alarms = await replay(recovery, "signal: old.status\n\nwatcher: FAILED - repair", "heartbeat");
+  assert.equal(alarms.length, 3);
+  alarms.forEach(consume);
+  for (const data of ["1\t12\tstale\tunknown\tstale: unknown\n", "malformed\n", null]) {
+    if (data === null) unlinkSync(queue);
+    else writeFileSync(queue, data);
+    const fallback = await replay("stale: unknown");
+    assert.equal(fallback.length, 1);
+    consume(fallback[0]);
+  }
+} finally {
+  await handlers.get("session_shutdown")({ reason: "quit" }, {});
+}
+EOF
+  )
+  status=$?
+  expect_code 0 "$status" "Pi replacement must reconcile durable queue reminders: $out"
+  [ -z "$out" ] || fail "Pi replacement queue test printed output: $out"
+  pass "Pi replacement coalesces outstanding queue reminders without acknowledging work"
+}
+
 test_pi_session_replacement_carries_inflight_actionable_close() {
   local repo home plugin log marker_root trigger stop out status
   repo="$TMP_ROOT/pi-session-replacement-handoff-root"
@@ -6596,6 +6695,7 @@ test_pi_arm_distinguishes_session_lock_ownership
 test_pi_arm_reads_a_windows_tagged_session_lock
 test_pi_extension_keeps_marker_of_live_ancestor_session
 test_pi_session_transition_generation_owner
+test_pi_replacement_queue_reminders
 test_pi_session_replacement_carries_inflight_actionable_close
 test_pi_streaming_followup_is_replayed_after_replacement
 test_pi_streaming_time_delivery_keeps_the_successor_chain
