@@ -28,6 +28,10 @@
           },
           {
             "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-kill-pretool-check.sh --claude"
+          },
+          {
+            "type": "command",
             "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-pstack-verify-hook.sh --claude",
             "timeout": 10
           }

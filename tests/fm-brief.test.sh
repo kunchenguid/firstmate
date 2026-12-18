@@ -2161,6 +2161,8 @@ test_crewmate_scaffolds_forbid_shared_git_config_and_database_changes() {
       "$mode ship brief did not forbid mutating shared databases"
     assert_grep "state.sqlite" "$brief" \
       "$mode ship brief did not name the shared no-mistakes state database"
+    assert_grep "Never run \`pkill\` or" "$brief" \
+      "$mode ship brief did not forbid pattern kills"
   done
 
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-shared-scout alpha --scout >/dev/null 2>&1 \
@@ -2176,6 +2178,8 @@ test_crewmate_scaffolds_forbid_shared_git_config_and_database_changes() {
     "scout brief did not name .git/config"
   assert_grep "Shared databases" "$brief" \
     "scout brief did not forbid mutating shared databases"
+  assert_grep "Never run \`pkill\` or" "$brief" \
+    "scout brief did not forbid pattern kills"
 
   ship_rule=$(awk '/^7\. Never administer/,/^$/' "$home/data/brief-shared-no-mistakes/brief.md")
   scout_rule=$(awk '/^7\. Never administer/,/^$/' "$brief")

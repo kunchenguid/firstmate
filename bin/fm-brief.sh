@@ -786,7 +786,7 @@ TASK_SECTION=${TASK_SECTION%$'\n'}
 # The secondmate charter deliberately omits this rule because a secondmate
 # legitimately allocates and returns slots for crewmates in its own home.
 IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
-7. Never administer infrastructure that every lane shares. Four things are shared:
+7. Never administer infrastructure that every lane shares. Five things are shared:
    - The `no-mistakes` daemon - one instance serving every lane/home, so stopping, restarting, or
      updating it kills other lanes' in-flight pipeline runs; only firstmate manages the daemon.
      Before you append `blocked:` about the pipeline, run `no-mistakes daemon status` and
@@ -819,6 +819,10 @@ IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
      database shared across lanes, homes, or services. Never run DDL or direct writes, drop or
      recreate tables, run migrations, or delete or replace database files on a shared database; use
      an isolated temporary database for tests and reproductions.
+   - Every process you did not start. Never run `pkill` or `killall` with a pattern: `pkill -f`
+     matches every command line on the machine, and BSD `pkill` reads an option placed after the
+     pattern as one more pattern, so `pkill -f x -U 501` also kills every captain and lane whose
+     arguments contain `501`. Stop only a process you started, by the exact pid you recorded.
    If you genuinely need a second checkout, another slot, a shared git config or database change,
    or the daemon touched, append `blocked [at=<epoch>]: {what you need}` and stop; firstmate arranges it.
 EOF
