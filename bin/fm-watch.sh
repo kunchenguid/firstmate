@@ -2041,10 +2041,15 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
 # whether there is still an endpoint to inspect.
 # Returns 0 when it has handled the window, 1 to escalate on the unchanged path.
 wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-hash> <task>
-  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state backend direct_gen id key shared_marker=0
+  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 agent_state backend direct_gen id key report_task=
   backend=$(window_backend "$win")
-  agent_state=$(fm_backend_agent_state "$backend" "$win" 2>/dev/null) || agent_state=unreadable
   direct_gen=$(direct_report_generation "$win" "$task" "$backend") || direct_gen=
+  agent_state=$(fm_backend_agent_state "$backend" "$win" 2>/dev/null) || agent_state=unreadable
+  if [ -n "$direct_gen" ]; then
+    direct_report_current "$win" "$task" "$backend" "$direct_gen" || return 0
+  elif direct_report_generation "$win" "$task" "$backend" >/dev/null; then
+    return 0
+  fi
   case "$agent_state" in
     dead|missing) ;;
     *)
@@ -2075,19 +2080,19 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   fi
   if [ -n "$direct_gen" ]; then
     id=$direct_gen
-    shared_marker=1
+    report_task=$task
   else
     id=$(fm_busy_current_gen "$STATE" "$task") || id=$hash
   fi
-  dead_endpoint_report "$win" "$agent_state" "idle ${age}s" "$id" "$label (idle ${age}s)" '' "$backend" "$shared_marker"
+  dead_endpoint_report "$win" "$agent_state" "idle ${age}s" "$id" "$label (idle ${age}s)" "$report_task" "$backend" || return 0
 }
 
 # The report-once half of wedge_dead_record, shared with the direct-report
 # liveness probe.
 # <agent-state> must already be the recovery-grade `dead` or `missing`.
 # Returns 0 when it absorbs a repeat (the first wake exits instead).
-dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> <direct-task-or-empty> <backend> <shared-marker>
-  local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=$6 backend=$7 shared_marker=$8 key marker detail reported reason rc=0
+dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <triage-label> <direct-task-or-empty> <backend>
+  local win=$1 agent_state=$2 seen=$3 id=$4 label=$5 task=$6 backend=$7 key marker detail reported reason rc=0
   key=$(window_key "$win")
   marker="$STATE/.dead-reported-$key"
   case "$agent_state" in
@@ -2097,7 +2102,7 @@ dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <tri
   reported=$(cat "$marker" 2>/dev/null || true)
   case "$reported" in
     "dead $id"|"missing $id")
-      if [ "$shared_marker" = 1 ] || [ "$reported" = "$agent_state $id" ]; then
+      if [ -n "$task" ] || [ "$reported" = "$agent_state $id" ]; then
         triage_log "absorbed $label (agent $agent_state, already reported once): $win"
         return 0
       fi
@@ -2115,8 +2120,10 @@ dead_endpoint_report() {  # <window> <agent-state> <how-seen> <incarnation> <tri
   else
     fm_wake_append stale "$win" "$reason" || exit 1
   fi
-  printf '%s %s' "$agent_state" "$id" > "$marker"
-  clear_write_tracking "$key"
+  if [ -z "$task" ] || direct_report_current "$win" "$task" "$backend" "$id"; then
+    printf '%s %s' "$agent_state" "$id" > "$marker"
+    clear_write_tracking "$key"
+  fi
   wake "$reason"
 }
 
@@ -2326,7 +2333,7 @@ direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-mark
   watcher_waited direct_report_agent_state "$backend" "$win" "$task" || return 1
   agent_state=$WATCHER_CAPTURE
   case "$agent_state" in
-    dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" "$backend" 1 ;;
+    dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" "$backend" ;;
     *) return 1 ;;
   esac
 }

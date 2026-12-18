@@ -4214,6 +4214,65 @@ test_vanished_endpoint_without_status_reports_once() {
   pass "a vanished endpoint with no status file wakes firstmate once and stays quiet after"
 }
 
+test_detached_tmux_prefix_records_resolved_session() {
+  local dir state session window
+  local -a fixture_env
+  dir=$(liveness_fixture detached-prefix agy 300)
+  state="$dir/state"
+  printf 'firstmate-neighbor\n' > "$dir/session"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+command=$1 target= name= previous=
+for arg in "$@"; do
+  [ "$previous" != -t ] || target=$arg
+  [ "$previous" != -n ] || name=$arg
+  previous=$arg
+done
+live=$(cat "$FM_TEST_TMUX_WORLD/session")
+case "$command" in
+  set-window-option) exit 0 ;;
+esac
+session=${target%%:*}
+case "$session" in
+  =*) [ "${session#=}" = "$live" ] || { printf 'can\x27t find session: %s\n' "$session" >&2; exit 1; } ;;
+  *) case "$live" in "$session"*) ;; *) exit 1 ;; esac ;;
+esac
+case "$command" in
+  has-session) exit 0 ;;
+  display-message) [ "$previous" = '#S' ] && printf '%s\n' "$live" ;;
+  list-windows) [ ! -e "$FM_TEST_TMUX_WORLD/window" ] || cat "$FM_TEST_TMUX_WORLD/window" ;;
+  new-window)
+    printf '%s\n' "$name" > "$FM_TEST_TMUX_WORLD/window"
+    printf '%s\n' "$live" > "$FM_TEST_TMUX_WORLD/placement"
+    printf '@1\n'
+    ;;
+  capture-pane) printf 'live render %s\n' "$$" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/tmux"
+  session=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_TEST_TMUX_WORLD="$dir" TMUX= bash -c '
+    . "$1/bin/fm-backend.sh"
+    fm_backend_source tmux || exit 1
+    session=$(fm_backend_tmux_container_ensure) || exit 1
+    fm_backend_tmux_create_task "$session" fm-lane "$2" >/dev/null || exit 1
+    printf "%s" "$session"
+  ' _ "$ROOT" "$dir/wt") || fail "the detached fixture could not select and create its worker window"
+  window="$session:fm-lane"
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=tmux "worktree=$dir/wt" spawn_gen=sg-1
+  assert_equals firstmate-neighbor "$(cat "$dir/placement")" "the worker must remain in the prefix-selected session"
+  assert_grep 'window=firstmate-neighbor:fm-lane' "$state/lane.meta" "the recorded endpoint must use the actual session name"
+  fixture_env=(FM_HOME="$dir" FM_TEST_TMUX_WORLD="$dir")
+  liveness_round "$dir" absorb "${fixture_env[@]}" || fail "the prefix-selected live worker was reported missing"
+  assert_absent "$state/.wake-queue" "the live worker must not queue an exit"
+
+  printf 'firstmate-neighbor-next\n' > "$dir/session"
+  liveness_round "$dir" exit "${fixture_env[@]}" || fail "the missing recorded session was hidden by its neighbor"
+  assert_grep 'agent missing' "$dir/watch.out" "the exact recorded session's disappearance must be reported"
+  assert_equals 1 "$(wedge_stale_wakes "$state" "$window")" "the vanished session must queue one exit"
+  pass "detached tmux spawn records the selected session and reports its subsequent disappearance"
+}
+
 test_legacy_task_skips_direct_exit_probe() {
   local dir state key marker marker_time
   dir=$(liveness_fixture legacy-vanished agy 300)
@@ -4798,6 +4857,68 @@ test_stale_task_binding_blocks_exit_reports() {
   pass "the watcher requires a current task binding before probing and publishing an exit"
 }
 
+test_wedge_exit_rejects_replaced_generation() {
+  local dir state key hash marker pid poll_rc=0
+  dir=$(liveness_fixture wedge-replacement agy 900)
+  state="$dir/state"
+  key=$(watch_window_key test:fm-lane)
+  hash=$(hash_text 'idle prompt')
+  marker="$state/.dead-reported-$key"
+  printf '{}\n' > "$state/home-summary.json"
+  printf '%s\n' "$hash" > "$state/.hash-$key"
+  printf '%s\n' "$hash" > "$state/.stale-$key"
+  printf '3\n' > "$state/.count-$key"
+  printf '%s\n' "$(( $(date +%s) - 100 ))" > "$state/.stale-since-$key"
+  printf 'dead sg-retired\n' > "$marker"
+  mv "$dir/fakebin/tmux" "$dir/fakebin/tmux-base"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ -f "$FM_TEST_PROBE_DIR/probe-answered" ] && [ "$1" = capture-pane ]; then
+  printf 'replacement render %s\n' "$$"
+  exit 0
+fi
+if [ "$*" = 'display-message -p -t test:fm-lane #{pane_current_command}' ] && [ ! -f "$FM_TEST_PROBE_DIR/probe-answered" ]; then
+  printf '1\n' > "$FM_TEST_PROBE_DIR/probe-entered"
+  for ((i = 0; i < 150; i++)); do
+    if [ -f "$FM_TEST_PROBE_DIR/probe-release" ]; then
+      : > "$FM_TEST_PROBE_DIR/probe-answered"
+      printf 'bash\n'
+      exit 0
+    fi
+    sleep 0.1
+  done
+  exit 1
+fi
+exec "${0%/*}/tmux-base" "$@"
+SH
+  chmod +x "$dir/fakebin/tmux"
+  FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config" FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_FAKE_TMUX_WINDOW=test:fm-lane FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" FM_FAKE_TMUX_CURRENT_COMMAND=bash \
+    FM_FAKE_CREW_STATE='state: working · source: run-step · ci running' FM_TEST_PROBE_DIR="$dir" FM_STALE_ESCALATE_SECS=10 \
+    watch_bg "$state" "$dir/fakebin" "$dir/watch.out"
+  pid=$!
+  wait_numeric_file "$dir/probe-entered" 150 || { reap "$pid"; fail "the watcher did not reach the ordinary wedge probe"; }
+  assert_absent "$state/.gone-probed-$key" "the blocked probe must belong to ordinary patrol"
+  fm_write_meta "$state/lane.meta" window=test:fm-lane kind=ship harness=agy backend=tmux "worktree=$dir/wt" spawn_gen=sg-2
+  : > "$dir/probe-release"
+  wait_poll_cycle "$state" "$pid" || poll_rc=$?
+  reap "$pid"
+  [ "$(lane_wakes "$dir")" -eq 0 ] || fail "ordinary patrol queued an exit for a replaced launch"
+  [ "$poll_rc" -eq 0 ] || fail "the watcher did not keep polling after replacing the launch"
+  assert_present "$dir/probe-answered" "the ordinary probe must return its stale observation"
+  assert_equals 'dead sg-retired' "$(cat "$marker" 2>/dev/null)" "the stale observation must not update the exit marker"
+  ack_stopped_cycle "$state" >/dev/null || fail "could not acknowledge the stopped watcher"
+
+  mv "$dir/fakebin/tmux-base" "$dir/fakebin/tmux"
+  endpoint_missing "$dir"
+  liveness_round "$dir" exit FM_HOME="$dir" || fail "the replacement's own exit was lost"
+  assert_grep 'agent missing' "$dir/watch.out" "the replacement's disappearance must be reported"
+  assert_equals 1 "$(lane_wakes "$dir")" "the replacement must queue exactly one exit"
+  assert_equals 'missing sg-2' "$(cat "$marker" 2>/dev/null)" "the replacement must record its own launch"
+  endpoint_reset
+  pass "ordinary patrol discards a replaced launch's exit and reports the successor's own exit"
+}
+
 # A declared wait explains a quiet pane, not a gone agent: a worker that wrote
 # `paused:` before a long foreground job and then died under it (its window
 # closed, or its agent gone from a still-listed window) is reported once.
@@ -4942,6 +5063,7 @@ fm_test_run \
   test_parked_human_gate_with_a_decision_record_does_not_wake \
   test_parked_gate_wake_skips_running_crewmate_owed_and_scout \
   test_vanished_endpoint_without_status_reports_once \
+  test_detached_tmux_prefix_records_resolved_session \
   test_legacy_task_skips_direct_exit_probe \
   test_hc_skips_direct_exit_probe \
   test_hc_ordinary_wedge_preserves_exit_records \
@@ -4957,4 +5079,5 @@ fm_test_run \
   test_pending_teardown_exempts_direct_reports_until_cleared \
   test_exempt_direct_reports_are_never_reported \
   test_stale_task_binding_blocks_exit_reports \
+  test_wedge_exit_rejects_replaced_generation \
   test_declared_wait_does_not_hide_a_gone_agent

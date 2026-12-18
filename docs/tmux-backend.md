@@ -54,6 +54,8 @@ The process-name vocabulary behind those verdicts is owned by `bin/fm-agent-proc
 See the [control-plane postconditions](agent-control.md#verbs) for the additional checks required before stopping or replacing a worker.
 The watcher's independent capture check uses exact session matching, so it can trigger direct exit reporting even when the ordinary capture succeeded through a session-name prefix.
 The direct exit probe uses exact session matching for its liveness verdict.
+Detached spawns record the resolved session name even when tmux selected the session by prefix.
+Older task records that store only a prefix can still trigger a direct missing-endpoint report when that exact name is absent.
 Ordinary patrol uses tmux's usual target matching, including for a parked worker's long-cadence recheck.
 A direct exit alert can be followed by a separate ordinary stale alert when tmux resolves the recorded session name to a neighboring session by prefix.
 
