@@ -2420,7 +2420,8 @@ Absent means no change: nothing is copied, matching every home that predates thi
 
 Create the file with one environment variable **name** per line, in the same format as `launch-env-allowlist` (never a value, assignment, wildcard, or shell command; blank lines and `#` comments allowed).
 Values come only from the environment `bin/fm-spawn.sh` was started with, captured before the script assigns anything, so a spawn-internal shell variable of the same name (`ID`, `MODEL`) is never forwarded.
-Names Firstmate sets, pins, or removes for the worker itself are refused before any pane is created: every `FM_*` name, `GOTMPDIR`, `TRACEPARENT`, `COMPACT_ADVISER_DISABLE`, `LAVISH_AXI_HOST`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `DISABLE_AUTOUPDATER`, `GIT_CONFIG_NOSYSTEM`, `ABACUS_AUTO_UPDATE`, `ABACUS_ORCHESTRATOR_MODE`, and the internal `SPAWN_CALLER_ENV`.
+Exactly these names are refused before any pane is created: every `FM_*` name, `GOTMPDIR`, `TRACEPARENT`, `COMPACT_ADVISER_DISABLE`, `LAVISH_AXI_HOST`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `DISABLE_AUTOUPDATER`, `GIT_CONFIG_NOSYSTEM`, `ABACUS_AUTO_UPDATE`, `ABACUS_ORCHESTRATOR_MODE`, and the internal `SPAWN_CALLER_ENV`.
+Other harness-specific names that a launch template or harness wrapper sets or unsets itself (for example for abacusai, opencode, gemini, kiro, hermes, or omp) are not refused and lose to the template, so a forwarded value for them is dropped.
 A selected worker account still sheds, after a forwarded export, the credential names its runner could spend instead of that account's login: `ANTHROPIC_API_KEY` and similar for a Claude [worker account pin](#worker-account-pin-configclaude-account-configpi-account) or [declared account](#several-claude-accounts-configclaude-accounts), and `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN` for a [declared Codex account](#several-codex-accounts-configcodex-accounts).
 
 Values are never typed into the pane.

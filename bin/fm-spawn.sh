@@ -536,12 +536,15 @@
 #   name is added to its retained set so the export survives the
 #   exec-boundary filter; with an Orca launch-env-tmux-session source, a
 #   forwarded name takes the caller's value instead of the session's.
-#   Names this script sets for the worker itself (every FM_*, GOTMPDIR,
-#   TRACEPARENT, COMPACT_ADVISER_DISABLE, LAVISH_AXI_HOST, CLAUDE_CONFIG_DIR,
-#   CODEX_HOME, PI_CODING_AGENT_DIR, DISABLE_AUTOUPDATER, GIT_CONFIG_NOSYSTEM,
-#   ABACUS_AUTO_UPDATE, ABACUS_ORCHESTRATOR_MODE) and
-#   SPAWN_CALLER_ENV are refused. backend=t3code has no pane and no launch
-#   file, so it refuses whenever the file names anything.
+#   Exactly these names are refused: every FM_*, GOTMPDIR, TRACEPARENT,
+#   COMPACT_ADVISER_DISABLE, LAVISH_AXI_HOST, CLAUDE_CONFIG_DIR, CODEX_HOME,
+#   PI_CODING_AGENT_DIR, DISABLE_AUTOUPDATER, GIT_CONFIG_NOSYSTEM,
+#   ABACUS_AUTO_UPDATE, ABACUS_ORCHESTRATOR_MODE, and SPAWN_CALLER_ENV.
+#   Other harness-specific names that a launch template or harness wrapper
+#   sets or unsets itself (for example for abacusai, opencode, gemini, kiro,
+#   hermes, or omp) are not refused and lose to the template, so a forwarded
+#   value for them is dropped. backend=t3code has no pane and no launch file,
+#   so it refuses whenever the file names anything.
 # Codex permission mode: docs/configuration.md owns config/codex-permission-mode.
 #
 # Claude permission mode (config/claude-permission-mode):
@@ -934,10 +937,13 @@ if [ "$LAUNCH_ENV_FORWARD_ENABLED" = 1 ]; then
     echo "error: config/launch-env-forward must contain one environment name per line, blank lines, or # comments" >&2
     exit 1
   fi
-  # Names this script sets, pins or removes itself in the pane or the launch
-  # (every FM_* plus the list below) would silently lose to, or override, that
-  # value, and SPAWN_CALLER_ENV holds the caller snapshot the values are read
-  # from; refuse them before any pane exists instead of documenting precedence.
+  # Refuse exactly the names listed below before any pane exists: forwarding
+  # one would silently lose to, or override, the value firstmate sets, and
+  # SPAWN_CALLER_ENV holds the caller snapshot the values are read from. Other
+  # harness-specific names that a launch template or harness wrapper sets or
+  # unsets itself (for example for abacusai, opencode, gemini, kiro, hermes, or
+  # omp) are not refused and lose to the template, so a forwarded value for
+  # them is dropped.
   for env_copy_name in $LAUNCH_ENV_COPY_NAMES; do
     case "$env_copy_name" in
     FM_* | SPAWN_CALLER_ENV | GOTMPDIR | TRACEPARENT | COMPACT_ADVISER_DISABLE | \
