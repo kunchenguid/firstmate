@@ -219,7 +219,10 @@ assert_absent "$TMP_ROOT/qs-envi.launch" 'quarscope launched under env -i'
 rm -f "$home/config/launch-env-allowlist"
 no_qh_path=
 IFS=: read -r -a path_dirs <<< "$PATH"
-for d in "${path_dirs[@]}"; do [ -e "$d/quarscope-harness" ] || no_qh_path="$no_qh_path${no_qh_path:+:}$d"; done
+for d in "${path_dirs[@]}"; do
+  [ -e "$d/quarscope-harness" ] || [ -e "$d/quarscope" ] && continue
+  no_qh_path="$no_qh_path${no_qh_path:+:}$d"
+done
 mv "$fakebin/quarscope-harness" "$TMP_ROOT/fake/quarscope-harness.saved"
 if out=$(PATH="$no_qh_path" FM_FAKE_LAUNCH_LOG="$TMP_ROOT/qs-nobin.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" qs-nobin "$proj" --scout --harness quarscope 2>&1); then
   fail 'quarscope launch with no executable accepted'
