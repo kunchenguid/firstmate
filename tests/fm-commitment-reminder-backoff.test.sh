@@ -28,7 +28,7 @@ trap 'rm -rf -- "$fixture"' EXIT
 mkdir -p "$fixture/bin" "$fixture/homes"
 export TASKS_AXI_BACKEND=markdown
 export FM_COMMITMENT_DISCORD_SENDER="$fixture/fake-discord.mjs"
-export FM_COMMITMENT_NODE_BIN="$fixture/fake-node" FM_TEST_NODE_BIN="$fixture/fake-node"
+export FM_COMMITMENT_NODE_BIN="$fixture/fake-node"
 discord_log="$fixture/discord.log"
 real_axi=$(command -v tasks-axi) || fail 'tasks-axi unavailable'
 base=$(( $(/usr/bin/date +%s) - 20 ))

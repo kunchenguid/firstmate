@@ -516,7 +516,7 @@ discord_send_blocker() {  # <key> <message>
   local key=$1 message=$2 sender node
   sender=${FM_COMMITMENT_DISCORD_SENDER:-}
   [ -n "$sender" ] || return 1
-  node=${FM_COMMITMENT_NODE_BIN:-${FM_TEST_NODE_BIN:-$(command -v node 2>/dev/null || true)}}
+  node=${FM_COMMITMENT_NODE_BIN:-$(command -v node 2>/dev/null || true)}
   if [ -x "$sender" ] && [ "${sender%.mjs}" = "$sender" ]; then
     printf '%s\n' "$message" | "$sender" send --kind blocker --key "$key"
   else
