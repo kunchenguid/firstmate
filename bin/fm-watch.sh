@@ -5466,13 +5466,13 @@ EOF
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
       continue
     fi
-    watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || {
-      direct_report_gone_check "$w" "$task" "$(window_backend "$w")" "its pane could not be read" \
+    capture_backend=$(window_backend "$w")
+    watcher_capture "$capture_backend" "$w" 40 "$(window_label "$w")" || {
+      direct_report_gone_check "$w" "$task" "$capture_backend" "its pane could not be read" \
         "$STATE/.gone-probed-$key" capture-failed || true
       continue
     }
     tail40=$WATCHER_CAPTURE
-    capture_backend=$(window_backend "$w")
     direct_report_tmux_capture_check "$capture_backend" "$w" "$task" "$key"
     # The matcher is already defined in this shell. It reads the capture this
     # poll already takes, and a miss drops a name the away daemon saved.
