@@ -234,7 +234,15 @@ Confirmed busy activity, a missing thread, or an idle verdict after the unknown 
 Declared external-wait rechecks also survive native uncertainty; the worker's declaration still controls their cadence.
 `stale_window_is_busy` and `housekeeping` in `bin/fm-supervise-daemon.sh` own stale tracking; `fm_afk_clear_stale_artifacts` in `bin/fm-afk-start.sh` and the launcher in `bin/fm-afk-launch.sh` own queue discard and startup rollback.
 `tests/fm-backend-t3code.test.sh` covers retention, deduplication, and re-arming across native restart.
-Only `bin/fm-afk-launch.sh start-native` launches the daemon here, as the captain's own tracked background job; `start` refuses because T3 hosts no terminal to create.
+T3 has no managed terminal for the launcher to create, so the daemon runs through a harness-tracked native job or, for a Codex primary, in the foreground of a separate operator terminal on the same host.
+Have the Codex primary write the posture record and prepare the external launch during its active turn so Firstmate can discover its thread.
+If discovery cannot resolve a unique active thread, supply the explicit supervisor backend and thread id during preparation.
+Run the printed command in the operator terminal and keep it open.
+Startup uses the recorded thread and harness even after the primary goes idle, ignoring supervisor overrides from the operator terminal.
+Keep the ordinary supervision protocol running until the daemon is live, since preparation can set the away flag before startup.
+The same external entry applies to `/quiet` when it requires a daemon.
+The normal return flow or `/quiet off` stops the foreground daemon.
+See `bin/fm-afk-launch.sh --help` for the launcher commands.
 A secondmate spawned on this backend carries its supervisor identity in its environment, so its own daemon needs no discovery.
 
 ## Switching back to Herdr
@@ -272,7 +280,7 @@ If a task's thread no longer reads back, release the task by hand:
 - A tracked `.codex/config.toml` that already defines `[shell_environment_policy]` is refused by file and table name before a slot is leased.
 - While a tracked Codex overlay is installed, do not edit that file or clear its `skip-worktree` flag; configuration changes require cleanup first.
 - Shell typing and Ctrl-U are unsupported; runtime Escape and Ctrl-C still interrupt the turn.
-- A Codex supervisor has no away mode on this backend because it has no tracked background tool for `start-native`, and T3 has no terminal for `start` to create.
+- See [Away-mode supervisor support](#away-mode-supervisor-support) for Codex launch requirements.
 - T3 checkpoints each turn as hidden refs under `refs/t3/orchestration-v2/checkpoints/` in the project clone; they are never pushed and do not affect the landed-work test.
 
 ## Regression entry points

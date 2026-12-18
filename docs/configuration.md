@@ -66,6 +66,7 @@ Lifecycle access to a backlog, task record, or pending-close record must resolve
 
 Bootstrap applies the same relative `FM_HOME` resolution only when embedding that home in the generated Relay poll shim.
 `fm-contributions.sh arm` resolves a relative `FM_CONFIG_OVERRIDE` against the caller's working directory and embeds the resulting absolute config directory in its generated check, so later watcher polls keep the same review-bot policy.
+The [T3 external launcher](t3code-backend.md#away-mode-supervisor-support) makes a relative `FM_CONFIG_OVERRIDE` absolute during preparation so the printed command carries the same configuration into the operator terminal.
 Other transient consumers retain their existing shell-relative behavior.
 
 ### Backend labels and containers
@@ -782,6 +783,7 @@ The `/afk` sub-supervisor injects escalation digests into firstmate's own endpoi
 It supports `tmux`, `herdr`, and `rex` supervisor panes and `t3code` supervisor threads.
 
 Set `FM_SUPERVISOR_BACKEND=tmux|herdr|rex|t3code` and `FM_SUPERVISOR_TARGET=<target>` to override both axes explicitly.
+For external T3 launches, apply these overrides during [preparation](t3code-backend.md#away-mode-supervisor-support).
 For tmux, accepted targets are `%pane-id`, `@window-id`, `session:@window-id`, a bare session, `session:window-name`, `session:index`, `session:index.pane-index`, and the supported `=session:=window` exact-marker forms; the `fm_backend_target_exists` header in `bin/fm-backend.sh` owns this grammar.
 For herdr, the target is `"<session>:<pane-id>"`; for Rex it is `<session-uuid>:<block-uuid>`, with both kind prefixes removed; and for t3code it is the thread id.
 Without overrides, backend detection uses `$TMUX_PANE` first, then `HERDR_ENV=1` with `HERDR_PANE_ID`, then `TERM_PROGRAM=rex` with `REX_BLOCK`, then `HC_TERMINAL_ID` with `HC_TERMINAL_SOCKET` (resolving `hc`), then a cwd match over T3's live threads only when T3 Code is explicitly selected, then falls back to `tmux`.
