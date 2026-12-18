@@ -43,9 +43,9 @@
 # through the daemon as it does without the host. A quiet `enter` records its
 # mode, so all daemon launch paths use quiet mode without
 # FM_AFK_MODE; a running quiet daemon is refreshed by a later `/quiet` and runs
-# until `/quiet off`. Any failed quiet daemon preparation or launch while no
-# daemon runs ends quiet mode as `stop` does, so no quiet record remains after
-# that failure to park a present captain's main.
+# until `/quiet off`. If quiet startup fails before a daemon is live and the
+# launcher still owns the lifecycle lock, it invokes the normal stop path so a
+# quiet record does not outlive the daemon and park a present captain's main.
 # On backend=t3code there is no terminal for `start` to create. A harness with
 # a tracked native background job can use `start-native`; a Codex primary
 # runs `prepare-external` during its turn and the operator runs `run-external`
@@ -63,11 +63,8 @@
 # workspace with --no-focus, or a detached tmux session) that never touches the
 # captain's active tab, and NEVER uses shell `&` (which herdr/codex can reap).
 #
-# Correct supervisor targeting: the daemon finds the captain endpoint to inject
-# into from its OWN inherited env (discover_supervisor_target). Running it in a
-# separate terminal would make it discover its OWN pane, so this captures the
-# captain endpoint FIRST (from the pane this script runs in) and passes it as
-# FM_SUPERVISOR_TARGET/FM_SUPERVISOR_BACKEND explicitly.
+# A launch in a separate terminal must pass the supervisor endpoint explicitly
+# so the daemon cannot discover the terminal it runs in as its injection target.
 #
 # Usage:
 #   fm-afk-launch.sh enter [--words-file <path> | --words <text>]
@@ -996,9 +993,8 @@ fm_afk_launch_stop() {
       return 1
     fi
   fi
-  # (2) Close the daemon's own terminal by exact id. A native/none record or
-  # an absent record means no terminal existed for this entry (Pi never
-  # launches one).
+  # (2) Close the daemon's managed terminal by exact id. Native jobs and
+  # external entries have no managed terminal to close.
   if [ "$read_result" -eq 0 ]; then
     if [ "$FM_AFK_REC_BACKEND" != none ]; then
       closed_daemon_terminal=1
