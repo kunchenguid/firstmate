@@ -788,10 +788,12 @@ Set `FM_SUPERVISOR_BACKEND=tmux|herdr|rex|t3code` and `FM_SUPERVISOR_TARGET=<tar
 For tmux, accepted targets are `%pane-id`, `@window-id`, `session:@window-id`, a bare session, `session:window-name`, `session:index`, `session:index.pane-index`, and the supported `=session:=window` exact-marker forms; the `fm_backend_target_exists` header in `bin/fm-backend.sh` owns this grammar.
 For herdr, the target is `"<session>:<pane-id>"`; for Rex it is `<session-uuid>:<block-uuid>`, with both kind prefixes removed; and for t3code it is the thread id.
 Without overrides, backend detection uses `$TMUX_PANE` first, then `HERDR_ENV=1` with `HERDR_PANE_ID`, then `TERM_PROGRAM=rex` with `REX_BLOCK`, then `HC_TERMINAL_ID` with `HC_TERMINAL_SOCKET` (resolving `hc`), then a cwd match over T3's live threads only when T3 Code is explicitly selected, then falls back to `tmux`.
-T3 discovery requires explicit `FM_BACKEND=t3code` or `config/backend=t3code` and the `config/t3code-token` credential from the [T3 sign-in](t3code-backend.md#sign-in) under the effective config directory before making a T3 call.
-
 That keeps a nested tmux or Herdr pane on its own transport, matching the runtime backend's innermost-first rule.
-Target detection uses `FM_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_SESSION:-default}:${HERDR_PANE_ID}"` under herdr, then the [resolved Rex target](rex-backend.md#away-mode), then `"${HC_SESSION:-default}:${HC_TERMINAL_ID}"` when both hc terminal markers are present, then the thread id from that T3 cwd match, then the legacy `firstmate:0` tmux fallback with a warning.
+Automatic T3 detection requires `FM_BACKEND=t3code` or `config/backend=t3code` and the credential from [T3 sign-in](t3code-backend.md#sign-in).
+
+Setting `FM_SUPERVISOR_BACKEND=t3code` selects T3 independently of the task backend.
+Whenever T3 is selected, the daemon uses [T3 supervisor binding](t3code-backend.md#away-mode-supervisor-support) instead of the general target resolver.
+The general target resolver checks `FM_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_SESSION:-default}:${HERDR_PANE_ID}"` under herdr, then the [resolved Rex target](rex-backend.md#away-mode), then `"${HC_SESSION:-default}:${HC_TERMINAL_ID}"` when both hc terminal markers are present, then the thread id from that T3 cwd match, then the legacy `firstmate:0` tmux fallback with a warning.
 
 Selecting or discovering any other supervisor backend, including `hc`, `zellij`, `orca`, `cmux`, or `tern`, refuses at daemon startup instead of trying tmux injection primitives against a non-tmux pane.
 
@@ -1860,6 +1862,7 @@ Its busy-state wiring is a tracked mod loaded per process with `--mod`, so no us
 
 Hermes Agent is verified for crewmate and scout TUI launches on tmux only; primary and secondmate use and other backends are refused.
 Its native profile selects the model and reasoning, and the profile's own gateway may run only if it is idle at dispatch.
+Because Hermes rejects an explicit model, it cannot launch while [fleet seat pools](#fleet-seat-pools-configfleet-seats) are configured.
 The [Hermes adapter reference](../.agents/skills/harness-adapters/references/harness/hermes.md) owns operating limits, [`fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the per-spawn profile flag, and [Hermes verification](verification/hermes.md) owns live evidence.
 
 Polytoken is verified for crewmate and scout launches only; [its adapter reference](../.agents/skills/harness-adapters/references/harness/polytoken.md) owns the operating contract and [verification record](verification/polytoken.md) owns the live evidence.
@@ -2554,7 +2557,8 @@ This single-provider table is separate from the frozen legacy mapping used by `f
 
 - `ultra` is native-only: the model-aware validation contract and launch mapping are owned by `bin/fm-harness.sh validate-native-effort` and `bin/fm-spawn.sh` respectively.
 - Codex `max` is valid when the profile selects `gpt-5.6-luna`, whose installed catalog entry supports that reasoning level.
-- On pane backends, an omitted model or effort means the selected harness uses its own default for that axis; [T3 selection](t3code-backend.md#provider-instances-and-models) owns server-backed defaults.
+- On pane backends, the harness supplies defaults for omitted axes when [fleet seat admission](#fleet-seat-pools-configfleet-seats) permits the launch.
+  [T3 selection](t3code-backend.md#provider-instances-and-models) owns server-backed defaults.
 - OpenCode receives the effort as its default `build` agent's `variant`, keyed to the resolved model, inside the `OPENCODE_CONFIG_CONTENT` JSON its launch already writes (the per-model reasoning-effort field of the config schema, verified on opencode 1.18.32); with no model resolved, the effort is recorded in task metadata but omitted from the launch.
 - Every profile array is an implicit quota-aware choice resolved through `quota-array-dispatch`.
 - If no dispatch rule fits, firstmate resolves `default` through the same object-or-array path before falling back to `config/crew-harness`.
@@ -2813,10 +2817,9 @@ The live rule-match evidence is recorded in [`verification/dispatch-resolve.md`]
 ## Fleet seat pools (config/fleet-seats)
 
 `config/fleet-seats` is an optional local, gitignored JSON file in the primary home that caps how many agents may be active at once on a shared model endpoint across the whole fleet, rather than per home.
-Without it, launches are not capped.
-[`bin/fm-fleet-seats.sh`](../bin/fm-fleet-seats.sh) owns the accounting mechanics and exit codes; this section owns the operator contract.
-
-Fleet seat timing uses fixed bounds: lock waits are limited to 30 seconds, remote seat requests wait up to 90 seconds for an answer, and the primary watcher starts remote seat-serving passes at least 30 seconds apart. Each remote call is limited to 20 seconds; a remote that fails to answer is skipped for 120 seconds before another attempt.
+The file must be a readable regular file, and symlinks are refused.
+An absent declaration or an empty `pools` array imposes no capacity limit.
+[`bin/fm-fleet-seats.sh`](../bin/fm-fleet-seats.sh) owns the accounting mechanics, wait limits, retry delays, and exit codes.
 
 ```json
 {
@@ -2831,7 +2834,7 @@ Fleet seat timing uses fixed bounds: lock waits are limited to 30 seconds, remot
 | --- | --- |
 | `pools[].name` | Required, unique, letters, digits, `.`, `_`, or `-`; `.` and `..` are invalid names. |
 | `pools[].capacity` | Required whole number of seats, `0` or more. |
-| `pools[].models` | Required non-empty list of exact `--model` strings; one model belongs to at most one pool. |
+| `pools[].models` | Required non-empty list of exact, non-empty model strings with no duplicates within or across pools. |
 | `primary_model` | Optional exact model the primary supervisor runs on; declare it when the primary itself uses a pooled model. |
 
 List every provider spelling that reaches the same endpoint in one pool, because a pool matches the exact model string a launch passes.
@@ -2858,8 +2861,9 @@ The pool names, capacities, and models are the operator's own choice; nothing is
 - Remote retirement releases a dispatched generation only with host destruction evidence matching its generation, home, backend, and target.
 - The startup wait accepts fractional `FM_CONTROL_LAUNCH_WAIT` and `FM_CONTROL_POLL` values, matching the control plane.
 - The primary supervisor holds a seat while its session is live, when `primary_model` names a pooled model; no primary busy record exists, so a live primary is indeterminate and counts.
-- While any pool is configured, every launch needs an explicit, verified `--model`.
-  A harness default on any adapter or a raw launch command is refused because its actual model cannot be counted reliably.
+- While any pool is configured, every launch and relaunch needs a concrete model, even if the model belongs to no pool.
+  A [secondmate pin](#choose-the-secondmate-harness) can supply the model when the launch uses that pin.
+  Raw commands and unresolved models (omitted, `default`, or `-`) are refused because the actual model cannot be counted reliably.
   Without pools, seat accounting does not impose this model requirement.
 
 **Which homes share a pool**
@@ -2871,7 +2875,7 @@ The pool names, capacities, and models are the operator's own choice; nothing is
 - The count includes every pooled agent recorded in the primary and in local secondmates reached through each home's `data/secondmates.md`, including nested homes and agents launched before the pool was declared.
 - A live legacy ship, scout, or secondmate record with a default, empty, or missing model occupies a seat in every declared pool until its model is resolved or the record is retired.
   A record with a resolved unpooled model occupies none.
-- A remote secondmate shares the same capacity through the existing primary-to-remote transport: while a declaration exists or needs clearing, the primary's watcher delivers the current pool declaration to each remote about every 30 seconds outside the fleet lock, with certificate publication fenced by the pending epoch, and a pooled remote launch files a seat request in that host's remote root home and waits for that answer.
+- A pooled launch in a remote home files a seat request in that host's root home and waits for the primary watcher to answer.
 - Each remote home and its local descendants share one host ledger, delivery path, and certificate, including pooled descendants that predate the declaration.
 - Unpooled remote approvals are recorded as holders before certificate publication, so a later policy change counts them immediately.
 - A supervisor already running on a remote host when its pools are declared is counted exactly once: that host reports it in the serve certificate, and a primary route record naming the same registered route and model as one certificate holder is not charged as a second seat, even when that record predates generation recording. A record matching no holder stays counted on its own. A generation the certificate proves is never refused as one the seat ledger failed to issue: a record naming a host generation a relaunch persisted into it is admitted instead of refused for ledger history, and only a named generation that no certificate proves falls under that refusal.
@@ -2892,26 +2896,30 @@ The pool names, capacities, and models are the operator's own choice; nothing is
 - Once a nonempty policy is delivered, remote launches wait for the next primary serve to confirm the current declaration, including models the last policy called unpooled; a request from an old declaration or old pool is refused.
   Before first delivery, an inherited declaration can identify a pooled launch that must refuse until delivery.
   With no declaration, or a delivered empty declaration, launches are uncapped, with existing holders still tracked as described above.
-- A remote request the primary does not answer within 90 seconds is withdrawn and refused, and removing this file clears every remote on the next delivery.
+- A timed-out remote request is withdrawn and refused unless a final check under the lock finds that the grant arrived.
 
 **Refusals**
 
 - `fm-spawn.sh` reserves the seat before creating a fresh task's endpoint, worktree, or task record.
-- A full pool refuses with the current holders listed.
+- A full pool reports usage and capacity when it refuses a new seat.
+  The fleet root also lists the current holders for local requests.
 - An unreachable, unconfirmed, unreadable, locked, or malformed authority also refuses, including a missing registered local home, missing remote snapshot, or unparseable secondmate registry record, because an uncounted seat is never treated as free.
 - A running agent, including a primary that starts while the pool is full, is never refused or preempted; new pooled launches refuse until the count is back under capacity.
 - No refusal re-routes the task by itself: firstmate chooses another eligible profile from the matched rule's `use` array, dispatching at that profile's own model and effort, or holds the task.
 - A reservation whose launching process died is resolved by the watcher's periodic seat maintenance only with evidence that it never dispatched, its confirmed agent later died, or its exact endpoint is proven destroyed; until then the orphan stays counted, however long that evidence remains unavailable.
-- Bounded maintenance rotates its starting holder every 30 seconds so uncertain or busy launches do not permanently prevent later holders from being reconciled.
+- Each bounded maintenance pass rotates its starting holder so uncertain or busy launches do not permanently prevent later holders from being reconciled.
 - A ship or scout's seat is retained until cleanup while its task record still names that generation; a supervisor's record may remain during generation-specific recovery.
 - A failed endpoint close keeps tracked generations counted and preserves their recovery routes, even with `--force`; the [teardown header](../bin/fm-teardown.sh) owns cleanup ownership checks and forced child cleanup gates.
 
 **Delivery**
 
-The primary delivers its current declaration to every registered remote secondmate, including nested routes and an empty declaration after a pool is removed.
+The primary watcher starts delivery passes at least 30 seconds apart for every registered remote secondmate, including nested routes.
+It sends the current declaration outside the fleet lock and accepts a certificate only for the pending delivery epoch.
+Removing the declaration sends an empty policy on the next delivery.
 Delivery and host-outcome reconciliation use the home whose registry owns the remote route, while accounting retains the shared root ledger and lock.
 An inherited copy identifies pools that must refuse before first delivery; it never grants a seat or acts as reservation authority.
-With no declaration and no existing holder ledger, reservation does not require `jq` or remote confirmation; previously recorded holders still require `jq` for generation tracking.
+Seat accounting requires `jq` whenever a declaration or holder ledger exists, including after opting out with existing holders.
+With neither, reservation requires no `jq` or remote confirmation.
 
 ## Toolchain
 

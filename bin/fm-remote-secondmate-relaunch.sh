@@ -22,15 +22,15 @@
 # secondmate-provisioning documents, and applies the host's token-scoped
 # disposition through the same decoder every remote seat path uses
 # (bin/fm-fleet-seats.sh reconcile-remote). Only a confirmed start republishes
-# this home's harness, model, effort, and seat generation, read back from the
-# endpoint's own route report; a refused relaunch leaves this parent's record
-# untouched and releases only its own candidate, and an unknown outcome keeps
-# the candidate counted for reconciliation. Nothing is ever cancelled by task
-# id alone.
+# the host-reported harness, model, effort, and launch generation alongside
+# the parent's seat generation when tracked. A prelaunch refusal releases
+# only its own candidate. An unknown outcome keeps the candidate counted for
+# reconciliation. Nothing is ever cancelled by task id alone.
 #
-# --expect-generation refuses (exit 6, nothing touched) when this record now
-# names another launch generation, so a restart whose persistence belonged to an
-# earlier incarnation never stops a newer one.
+# Resolving the predecessor can refresh the parent's recorded host generation
+# and target even if relaunch refuses. A mismatch with --expect-generation
+# exits 6 before reservation or stop, so an earlier incarnation's persistence
+# answer cannot authorize stopping its successor.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

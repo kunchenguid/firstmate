@@ -63,6 +63,10 @@
 #                                 A nonterminal incarnation other than the named
 #                                 --previous-generation refuses: retry reconciles
 #                                 the existing candidate instead of replacing it.
+#                                 During opt-out, omitting --previous-generation
+#                                 inherits the last incarnation if terminal.
+#                                 An explicit "-" preserves a fresh start after
+#                                 teardown even when the holder has history.
 #   prepared -> dispatching       dispatch, by the reserving owner (or its
 #                                 descendant) before any launch delivery; only
 #                                 the first dispatch is permitted.
@@ -208,8 +212,10 @@
 # Private carrier files (--route-file, --response-file) must be regular,
 # non-symlink files owned by the caller with no group or other access.
 # A route object is {placement, backend, target, home, host, remote_root,
-# spawn_gen, operation, [socket_path]} with placement local|remote and remote-only
-# fields null locally. Local tmux dispatch captures the current server's absolute
+# spawn_gen, operation, [server_identity], [socket_path]} with placement
+# local|remote and remote-only fields null locally. Local Rex and T3 launches
+# include server_identity because the target alone cannot distinguish servers.
+# Local tmux dispatch captures the current server's absolute
 # socket_path itself; confirmation and stop/destruction evidence use that socket.
 # Without it, the route reads unreadable and stays
 # counted rather than observing a same-named endpoint on another server.

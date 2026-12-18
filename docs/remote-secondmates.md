@@ -24,8 +24,7 @@ Firstmate does not support placing an individual worker remotely or failing a re
 The remote second-mate agent itself runs on one of two session-provider backends, selected per launch.
 [Launch selection and placement](#launch-or-recover) define the backend contract.
 Provisioning checks any available supported backend; launch checks the selected one.
-By default a Herdr route uses the shared `fm-remote` session; for isolated validation the host controller also accepts an explicit owned lab session, and its [`header`](../bin/fm-remote-secondmate-control.sh) owns the input and allowed names.
-A route recorded under an `fm-lab-*` session resolves its predecessor and relaunches on that same recorded session instead of the default; such an endpoint answers only on the session it was recorded under, so the [relaunch contract](#relaunch-a-live-remote-second-mate) carries it into both host calls.
+For isolated validation, the [host controller](../bin/fm-remote-secondmate-control.sh) also accepts an explicitly named, owned Herdr lab session.
 Every path that provisions or launches one refuses a host that is not ready for it.
 
 - The code root's Herdr remote session is reserved for remote fleet work and must not be used for personal work; [launch placement](#launch-or-recover) identifies that session.
@@ -89,9 +88,9 @@ On macOS the worker is `dev.firstmate.remote-job`, an Aqua-scoped LaunchAgent at
 After that bootstrap, every non-doctor `fm-on.sh` target runs through that worker in the remote account's GUI session.
 It never runs in the SSH process or a Herdr pane.
 Linux uses the same queue and worker protocol without the Aqua-session requirement.
-Linux ownership records use the clock-stable `/proc` starttime when it is available, because `ps` start times can drift on hosts such as WSL2 and would otherwise make a healthy worker look dead.
-A pre-update worker whose lock still records bare `ps` lstart still verifies against that legacy rendering, so ensure does not treat the live owner as dead and pile another supervisor beside it; when the configured code root's identity is stale, the ordinary code-identity path stops that one worker and replaces it once.
-[`bin/fm-remote-job-lib.sh`](../bin/fm-remote-job-lib.sh) owns the start identity format and the legacy comparison.
+New worker ownership records bind the process start to the current boot so a reused PID and start time after a reboot cannot identify the previous owner.
+Linux uses the clock-stable `/proc` start time when available because `ps` start times can drift on hosts such as WSL2.
+[`bin/fm-remote-job-lib.sh`](../bin/fm-remote-job-lib.sh) also recognizes legacy start records so an update can replace a verified worker once without starting a second supervisor alongside it.
 The [`fm-remote-job-worker.sh` header](../bin/fm-remote-job-worker.sh) owns dispatch cadence and the quiet-scan latency for work arriving after its post-activity burst.
 Active-command and result waits use a separate sampling interval; the [`fm-remote-job-lib.sh` header](../bin/fm-remote-job-lib.sh) owns its defaults, overrides, and completion, cancellation, and timeout latency contract.
 
@@ -445,7 +444,7 @@ The primary then takes these steps:
 1. It resolves the verified secondmate harness and optional model and effort.
 2. It runs the same readiness gate the seed runs, gated on the selected backend.
 3. It transfers the inherited-material allowlist.
-4. It asks the remote host to launch on that backend.
+4. It checks [fleet seat admission](configuration.md#fleet-seat-pools-configfleet-seats) for the resolved model before asking the host to launch on that backend.
 
 A new route defaults to Herdr; pass `--backend rex` to select Rex.
 Without an explicit backend, a later launch or liveness recovery preserves the parent's recorded `remote_backend`; legacy records without that field use Herdr.
@@ -680,7 +679,8 @@ Move a live remote second mate onto a newly pinned harness, model, or effort wit
 The [fleet seat contract](configuration.md#fleet-seat-pools-configfleet-seats) owns the parent-accounting prerequisite, including nested remote routes.
 [`bin/fm-secondmate-restart.sh`](../bin/fm-secondmate-restart.sh)'s header owns persistence-gated restart and the re-read fallback when the original incarnation cannot safely be replaced.
 A remote mate provisioned before `remote_spawn_gen` was recorded stays nudge-only during updates until one manual relaunch through `bin/fm-remote-secondmate-relaunch.sh` writes that generation into the primary's record.
-A relaunch replaces the generation the host's own record names, so a replacement that reached the host but was cancelled before it confirmed a startup still becomes the predecessor, while a launch that never reached the host leaves the older generation in place.
+For a Herdr lab route, the wrapper carries the recorded session into both the host route lookup and the relaunch.
+[`bin/fm-remote-generation-lib.sh`](../bin/fm-remote-generation-lib.sh) resolves the predecessor for the registered host and home, including cancelled launches and launches after a recorded teardown release.
 The wrapper's header and [`bin/fm-remote-secondmate-control.sh`](../bin/fm-remote-secondmate-control.sh)'s header own the operation token and host outcome mechanics.
 
 ### Firstmate code convergence

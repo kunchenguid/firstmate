@@ -2140,15 +2140,9 @@ fm_super_main() {
     log "warn: could not record this daemon's process identity; the turn-end guard cannot recognize away-mode supervision"
   fi
 
-  # --- auto-discover the supervisor BACKEND (tmux, herdr, or t3code) first --
-  # Priority: FM_SUPERVISOR_BACKEND override > $TMUX_PANE (tmux) > $HERDR_ENV=1
-  # (herdr) > TERM_PROGRAM=rex (rex) > a live T3 thread in this home (t3code) >
-  # tmux fallback. Resolved before the target below, since target discovery
-  # composes a herdr "<session>:<pane-id>" string using the same
-  # $HERDR_PANE_ID/$HERDR_SESSION markers this checks. Exporting the result
-  # into FM_SUPERVISOR_BACKEND makes inject_msg/pane_is_busy/pane_input_pending
-  # (which read that env var) dispatch through the right backend without an
-  # extra global thread-through.
+  # Resolve the backend before the target. Once T3 is selected, the daemon
+  # needs a server binding even for an explicitly pinned thread.
+  # bin/fm-supervisor-target-lib.sh owns discovery precedence.
   local discovered_backend backend_source
   discovered_backend=$(discover_supervisor_backend) || true
   backend_source="FM_SUPERVISOR_BACKEND"
@@ -2182,14 +2176,7 @@ fm_super_main() {
     exit 1
   fi
 
-  # --- auto-discover the supervisor target (the endpoint running firstmate) ---
-  # Priority: FM_SUPERVISOR_TARGET override > $TMUX_PANE (tmux; inherited from
-  # the pane that launched the daemon, normally firstmate's own) >
-  # $HERDR_PANE_ID (herdr, composed into "<session>:<pane-id>") >
-  # $REX_BLOCK (rex, with its server-resolved session, composed into "<session-uuid>:<block-uuid>") >
-  # the live T3 thread in this home (t3code) > firstmate:0 fallback. Exporting
-  # the result into FM_SUPERVISOR_TARGET makes inject_msg (which reads that env
-  # var) use the discovered endpoint without an extra global.
+  # Bind T3 in this shell so later probes and sends retain the server identity.
   local discovered target_source resolved=1
   if [ "$BACKEND" = t3code ]; then
     fm_supervisor_bind_t3code_target || {
