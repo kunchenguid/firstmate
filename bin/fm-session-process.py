@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import struct
@@ -62,6 +63,55 @@ def process_class(argv):
     if len(argv) >= 2 and argv[1] == b"app-server" and b"--managed-daemon" in argv[2:]:
         return "daemon"
     return "session"
+
+
+HARNESS_NAMES = (b"codex", b"claude")
+LAUNCHED_SCRIPT_SUFFIXES = (b"", b".js", b".mjs", b".cjs")
+
+
+def executable_path(pid):
+    """The kernel's record of the program the process runs, which argv[0]
+    cannot override."""
+    if sys.platform != "darwin":
+        return os.readlink(f"/proc/{pid}/exe").encode()
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    buf = ctypes.create_string_buffer(4096)
+    if libproc.proc_pidpath(int(pid), buf, len(buf)) <= 0:
+        raise OSError(ctypes.get_errno())
+    return buf.value
+
+
+def names_harness(path, suffixes=(b"",)):
+    """True when path's own name is a harness name (with one of suffixes), or
+    path is a version-named install such as ~/.local/share/claude/versions/2.1.220,
+    whose name is only a dotted version number. A harness name elsewhere in the path, as in
+    /home/user/codex/build.js, is not a harness."""
+    parts = path.split(b"/")
+    if (len(parts) >= 3 and parts[-2] == b"versions" and parts[-3] in HARNESS_NAMES
+            and re.fullmatch(rb"[0-9]+(\.[0-9]+)+", parts[-1])):
+        return True
+    name = parts[-1]
+    return any(name.endswith(suffix) and name[:len(name) - len(suffix)] in HARNESS_NAMES
+               for suffix in suffixes)
+
+
+def harness_session(executable, argv):
+    """True for a Codex or Claude session process: the harness executable
+    itself, or a node or bun executable running a harness script, and never a
+    Codex daemon or host. A scan accepts only such a process, because any child
+    that inherited CODEX_THREAD_ID (a shell, a server it started) can outlive
+    the session. The executable comes from the kernel, so a shell started with
+    argv[0] set to a harness name is still a shell."""
+    if not argv:
+        return False
+    if not names_harness(executable):
+        name = os.path.basename(executable)
+        if not (name.startswith(b"node") or name == b"bun") or len(argv) < 2:
+            return False
+        if not names_harness(argv[1], LAUNCHED_SCRIPT_SUFFIXES):
+            return False
+        argv = argv[1:]
+    return process_class(argv) == "session"
 
 
 def bound(pid, identity):
@@ -214,7 +264,7 @@ def main():
             if len(fields) != 3 or not fields[0].isdigit():
                 continue
             try:
-                if bound(fields[0], os.fsencode(value)):
+                if harness_session(executable_path(fields[0]), process_fields(fields[0])[0]) and bound(fields[0], os.fsencode(value)):
                     print(fields[0])
                     return 0
             except (OSError, ValueError, IndexError):

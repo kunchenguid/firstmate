@@ -861,6 +861,64 @@ test_codex_thread_binding() {
   pass "session-lock: real argv and separate environment fields bind only their own thread"
 }
 
+# The process scan is fake-only here: the reader is loaded as a module with a
+# fake process table and fake argv and environment per pid, so no process is
+# started or signalled. A shell or server that inherited the thread id from a
+# dead session must never prove it live; a Codex or Claude session process
+# carrying the id still does.
+test_codex_scan_accepts_only_a_harness_session() {
+  local out
+  out=$(python3 - "$ROOT/bin/fm-session-process.py" <<'PY'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("reader", sys.argv[1])
+reader = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reader)
+env = [b"CODEX_THREAD_ID=TA", b"CODEX_SESSION_ID=TA"]
+node, codex = b"/usr/local/bin/node", b"/opt/codex/bin/codex"
+procs = {
+    "101": (b"/opt/herdr/herdr", [b"herdr", b"server", b"--session", b"default"], env),
+    "102": (b"/bin/zsh", [b"-zsh"], env),
+    "103": (b"/bin/bash", [b"/bin/bash", b"/x/bin/fm-watch.sh"], env),
+    "104": (codex, [codex, b"app-server", b"daemon"], env),
+    "105": (node, [node, b"/opt/bin/codex", b"app-server", b"daemon"], env),
+    "106": (codex, [codex, b"-c", b"x=1"], env),
+    "107": (node, [node, b"/opt/bin/claude"], env),
+    "108": (codex, [codex, b"resume", b"TA"], []),
+    "109": (b"/bin/zsh", [b"codex"], env),
+    "110": (b"/bin/zsh", [b"codex", b"resume", b"TA"], []),
+    "111": (b"/u/.local/share/claude/versions/2.1.220", [b"2.1.220"], env),
+    "112": (node, [node, b"/opt/pkg/dist/codex.js"], env),
+    "113": (node, [node, b"/x/bin/fm-claude-stop-autoarm.sh"], env),
+    "114": (node, [node, b"/home/u/codex/build.js"], env),
+    "115": (b"/opt/codex/tools/helper", [b"/opt/codex/tools/helper"], env),
+    "116": (b"/u/.local/share/claude/versions/2.1.220/helper", [b"helper"], env),
+    "117": (b"/home/u/claude/versions/helper", [b"helper"], env),
+    "118": (b"/opt/homebrew/bin/bun", [b"bun", b"/opt/bin/codex"], env),
+}
+def scan(pids):
+    reader.subprocess.check_output = lambda *a, **k: "".join(f"{p} 1 x\n" for p in pids)
+    reader.executable_path = lambda pid: procs[str(pid)][0]
+    reader.process_fields = lambda pid: procs[str(pid)][1:]
+    sys.argv = ["reader", "scan", "TA"]
+    return reader.main()
+for case in (["101", "102", "103", "104", "105"], ["101", "106"], ["102", "107"], ["101", "108"],
+             ["109", "110", "113"], ["102", "111"], ["102", "112"], ["114", "115", "116", "117"], ["102", "118"]):
+    print(",".join(case), scan(case))
+PY
+)
+  assert_contains "$out" "101,102,103,104,105 1" "an inherited thread id in a shell, server, watcher or daemon proves nothing: $out"
+  assert_contains "$out" "101,106 0" "a Codex session carrying the id is still found: $out"
+  assert_contains "$out" "102,107 0" "a launcher-run Claude session carrying the id is found: $out"
+  assert_contains "$out" "101,108 0" "a Codex resume of the thread is found: $out"
+  assert_contains "$out" "109,110,113 1" "a shell named codex in argv[0], or a launcher running a non-harness script, proves nothing: $out"
+  assert_contains "$out" "102,111 0" "a version-named Claude executable is found by its install path: $out"
+  assert_contains "$out" "102,112 0" "a launcher running codex.js is found: $out"
+  assert_contains "$out" "114,115,116,117 1" "a harness name in a directory, not the program's own name or a version, proves nothing: $out"
+  assert_contains "$out" "102,118 0" "a bun launcher running codex carrying the id is found: $out"
+  pass "session-lock: the thread scan accepts only a harness session process"
+}
+
 # --- Cygwin / Git-for-Windows layer ------------------------------------------
 #
 # Both of this platform's departures are reproduced here rather than assumed, so
@@ -2671,6 +2729,7 @@ test_codex_direct_tui_launch
 test_codex_two_sessions_one_daemon_never_cross_own
 test_codex_thread_id_trust_gate
 test_codex_thread_binding
+test_codex_scan_accepts_only_a_harness_session
 test_reused_anchor_instance_does_not_inherit_ownership
 test_codex_restart_reanchors_same_thread
 test_codex_retained_thread_requires_endpoint_stop_proof
