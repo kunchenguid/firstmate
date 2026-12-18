@@ -47,6 +47,13 @@ fixture_pids() { # <supervisors|all>
 
 supervisor_count() { fixture_pids supervisors | wc -l | tr -d '[:space:]'; }
 
+# A supervisor exits shortly after its serving loop does, so poll for the count.
+wait_supervisors() { # <count>
+  local i=0
+  while [ "$(supervisor_count)" != "$1" ] && [ "$i" -lt 50 ]; do i=$((i + 1)); sleep 0.1; done
+  [ "$(supervisor_count)" = "$1" ]
+}
+
 cleanup() {
   local pid
   for pid in $(fixture_pids all); do kill -KILL "$pid" 2>/dev/null || true; done
@@ -196,7 +203,7 @@ test_pre_update_worker_lock_verifies_then_code_identity_replaces() {
     fail "replacement did not record a /proc token"
     ;;
   esac
-  [ "$(supervisor_count)" = 1 ] || fail "upgrade left $(supervisor_count) supervisors"
+  wait_supervisors 1 || fail "upgrade left $(supervisor_count) supervisors"
   ensure_worker
   ensure_worker
   [ "$(cat "$LOCK/pid")" = "$new" ] || fail "repeated ensure replaced the upgraded worker"
@@ -229,7 +236,7 @@ test_drifted_pre_update_worker_lock_is_replaced_once() {
   new=$(cat "$LOCK/pid")
   [ "$new" != "$old" ] || fail "code-identity path did not replace the drifted pre-update worker"
   wait_gone "$old" || fail "the drifted pre-update worker kept serving beside its replacement"
-  [ "$(supervisor_count)" = 1 ] || fail "upgrade left $(supervisor_count) supervisors"
+  wait_supervisors 1 || fail "upgrade left $(supervisor_count) supervisors"
   i=0
   while [ "$i" -lt 3 ]; do
     i=$((i + 1))
@@ -249,7 +256,7 @@ test_serving_loop_that_lost_its_lock_stops() {
   old=$(cat "$LOCK/pid")
   printf '%s\n' "$$" > "$LOCK/pid"
   wait_gone "$old" || fail "a serving loop kept running after its lock named another owner"
-  [ "$(supervisor_count)" = 0 ] || fail "the supervisor restarted a loop that lost its lock"
+  wait_supervisors 0 || fail "the supervisor restarted a loop that lost its lock ($(supervisor_count) supervisors left)"
   [ "$(cat "$LOCK/pid")" = "$$" ] || fail "the stopping loop rewrote the new owner's lock"
   pass "a serving loop that lost its lock stops and leaves the new owner's lock alone"
 }
