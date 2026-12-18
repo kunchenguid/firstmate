@@ -104,9 +104,9 @@ On the wedge path, the watcher uses the shared backend liveness probe, normally 
 Before ordinary stale triage, the watcher also probes recorded ships and scouts when ordinary capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.
 The [independent tmux capture check](tmux-backend.md#agent-liveness-probe) can also trigger that probe after a successful ordinary capture.
 The watcher can therefore report an exit before the worker writes its first status line.
-The direct liveness probe has a one-minute throttle, keyed to the launch and the last observation (the pane hash or a capture failure).
+The direct liveness probe throttles repeated observations of the same launch and pane hash or capture failure for one minute.
 It requires a current task record matching the observed backend and endpoint, with a valid launch key (`spawn_gen`).
-Direct exit checks skip secondmates, tasks with an active spawn or control lock, workers parked for review or by [`fm-control.sh exit`](agent-control.md#verbs), and tasks with a pending teardown marker in local state.
+Direct exit checks skip secondmates, tasks with a live or freshly acquiring spawn or control lock, workers with a confirmed review park or an [`fm-control.sh exit`](agent-control.md#verbs) park record, and tasks with a pending teardown marker in local state.
 Before queuing any direct report, the watcher rechecks the task record's backend, endpoint, and launch key, along with those exemptions, under the wake-queue lock.
 See the Herdr backend's [handoff check](herdr-backend.md#agent-liveness-probe).
 See the daemon's [classification policy](../.agents/skills/afk/SKILL.md#classification-policy) for routing exit reports in away and quiet mode.
@@ -114,12 +114,13 @@ The watcher only reports the exit and leaves the task and worktree in place for 
 The [optional park recheck](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound) governs ordinary stale sightings for intentionally stopped workers.
 
 The wedge and direct checks share a report marker for each eligible endpoint, keyed to the recorded launch (`spawn_gen`).
-For other tasks, the wedge check keys the marker to the busy generation when available and the pane hash otherwise.
+For other tasks, including records without a valid launch key, the wedge check keys the marker to the busy generation when available and the pane hash otherwise.
 The watcher writes the marker after appending the wake, so a failed append can be retried.
 For eligible endpoints, the watcher absorbs both `dead` and `missing` verdicts with the same key while the marker stands, including a later disappearance of the pane.
 After absorbing a repeat direct exit report, it still applies ordinary stale triage and declared-wait rechecks to readable panes.
 For other tasks, the watcher absorbs only a repeat of the same verdict and clears the marker after an inconclusive read.
-A replacement launch gets its own key.
+A fresh recorded launch gets its own `spawn_gen` key.
+With the pane-hash fallback, a successor that dies into an identical display can still be absorbed if no intervening wedge probe clears the marker.
 The watcher clears the marker when the wedge check reports `alive`.
 See [T3 Code liveness behavior](t3code-backend.md#restart-and-liveness-behavior) for its existing stale patrol.
 The regression cases cover [direct probes, backend coverage, and deliberate parks](../tests/fm-watch-triage.test.sh), [tmux pause triage after a reported exit](../tests/fm-watch-triage-pause.test.sh), and [daemon routing](../tests/fm-daemon.test.sh).
@@ -306,12 +307,12 @@ The watcher's `.seen-*` and `.hb-surfaced-<task>` markers and the daemon's `.sub
 A keyed `needs-decision` or `blocked` transition accepted by the whole-file decision fold is retired only when that fold retires it - an explicit close for its exact key, or a terminal declaration by the ship or scout that owns the log - while a reserved-key transition the fold rejects surfaces as a reconciliation signal without becoming an open decision.
 The fold remains the sole owner of open/closed semantics, including same-key reopening and reserved-key handling, shared with the durable OPEN DECISIONS surface.
 The always-on watcher also uses that library's absorb classification on no-verb signals and first-sighting stale panes before status-log terminality is trusted, while the daemon maintains distinct wedge and declared-wait recheck cadences.
-The daemon's stale-routing precedence, declared-wait aging, and steering-inbox exception are owned by [Classification policy](../.agents/skills/afk/SKILL.md#classification-policy).
+The daemon's stale-routing precedence, including direct exit reports, declared-wait aging, and the steering-inbox exception, is owned by [Classification policy](../.agents/skills/afk/SKILL.md#classification-policy).
 In away mode, seen-status dedupe does not clear possible-wedge aging for nonterminal progress, so housekeeping still re-escalates an unchanged idle pane at the configured bound.
 For T3 native uncertainty, [`t3code-backend.md`](t3code-backend.md#away-mode) owns stale-alert retention and re-arming.
 Away-mode housekeeping has no worktree-write or validating-run deferral of its own, so while `state/.afk` exists a quiet crew that is writing its own worktree or waiting on its own running validation still escalates as a possible wedge at that bound.
 The daemon batches the escalations selected by that policy into a single-line digest using the canonical `away-supervisor` kind from `bin/fm-operational-input.sh`; a Claude Code primary receives that owner's record-backed doorbell instead of the stripped invisible marker, so firstmate can distinguish the escalation from ordinary captain messages.
-Captain-held transfers remain silent until return while the away record exists.
+Captain-held wait rechecks remain silent until return while the away record exists.
 Its supervisor injection path resolves `FM_SUPERVISOR_BACKEND` and `FM_SUPERVISOR_TARGET` independently from the task-spawn backend; [supervisor backend configuration](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) owns supported transports and detection, and [`t3code-backend.md`](t3code-backend.md#away-mode) owns the T3 Code thread transport.
 Pane existence, busy checks, composer checks, capture, and verified submit route through `bin/fm-backend.sh`: tmux keeps the same submit core used by the tmux send backend, while herdr, for a Claude pane, types only into an empty composer and withholds Enter until that composer shows the typed payload, and then uses native agent-state submit confirmation on idle baselines, a composer empty fallback when native stays idle, and a pre-Enter rendered-footer transition when that baseline is unavailable.
 The retries-exhausted queued-Enter decision is owned by `fm_composer_queued_enter_verdict` in `bin/fm-composer-lib.sh`; the adapters provide only their backend-specific busy signals.
