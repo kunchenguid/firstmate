@@ -8,7 +8,6 @@
 #        fm-commitment-review.sh validate-owner <generation>
 #        fm-commitment-review.sh show-target <task-id>
 #        fm-commitment-review.sh cancel <task-id> <session> <generation> <binding-request-ref>
-#        fm-commitment-review.sh intake-revoke < <exact-v1-tuple>
 #        fm-commitment-review.sh report-failure <scan-status>
 #        fm-commitment-review.sh record-ack <task-id> <fingerprint>
 #        fm-commitment-review.sh audit
@@ -1752,7 +1751,6 @@ case "${1:-}" in
   validate-owner) [ "$#" -eq 2 ] || exit 2; validate_owner "$2" ;;
   accept-intake) { [ "$#" -eq 2 ] || [ "$#" -eq 3 ]; } || exit 2; accept_intake "$2" "${3:-}" ;;
   show-target) [ "$#" -eq 2 ] || exit 2; show_target "$2" ;;
-  intake-revoke) [ "$#" -eq 1 ] || exit 2; IFS= read -r expected || exit 2; revoke "$expected" ;;
   cancel) [ "$#" -eq 5 ] || exit 2; cancel "$2" "$3" "$4" "$5" ;;
   scan)
     [ "$#" -eq 1 ] || exit 2
