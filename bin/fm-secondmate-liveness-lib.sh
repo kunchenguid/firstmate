@@ -234,7 +234,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || target="$window"
-  agent_state=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) || agent_state=unreadable
+  agent_state=$(fm_backend_agent_state "$backend" "$target" "fm-$id" 2>/dev/null) || agent_state=unreadable
   case "$harness" in
     claude|codex|opencode|pi|pi-signed|grok|kimi|omp) ;;
     *)
@@ -403,10 +403,16 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs] [backend]
   # A remote mate's backend is its host's, so it is never pinned from here.
   local -a respawn_args=("$id" --secondmate)
   [ -n "$(fm_meta_get "$meta" remote_host)" ] || respawn_args+=(--backend "${move_backend:-$(fm_backend_of_meta "$meta")}")
+  local -a respawn_env=(FM_SPAWN_NO_GUARD=1)
+  if [ -z "$move_backend" ] && [ -z "$(fm_meta_get "$meta" remote_host)" ] && [ "$(fm_backend_of_meta "$meta")" = hc ]; then
+    local hc_target=${target:-$(fm_backend_target_of_meta "$meta")}
+    [ -n "$hc_target" ] || hc_target=$(fm_meta_get "$meta" window)
+    respawn_env+=("HC_SESSION=${hc_target%%:*}")
+  fi
   if [ -n "$timeout" ]; then
-    FM_SM_LIVE_OUT=$(FM_SPAWN_NO_GUARD=1 fm_run_timed "$timeout" "$FM_ROOT/bin/fm-spawn.sh" "${respawn_args[@]}" 2>&1) || rc=$?
+    FM_SM_LIVE_OUT=$(fm_run_timed "$timeout" env "${respawn_env[@]}" "$FM_ROOT/bin/fm-spawn.sh" "${respawn_args[@]}" 2>&1) || rc=$?
   else
-    FM_SM_LIVE_OUT=$(FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "${respawn_args[@]}" 2>&1) || rc=$?
+    FM_SM_LIVE_OUT=$(env "${respawn_env[@]}" "$FM_ROOT/bin/fm-spawn.sh" "${respawn_args[@]}" 2>&1) || rc=$?
   fi
   FM_SM_LIVE_RC=$rc
   if [ "$rc" -eq 0 ]; then

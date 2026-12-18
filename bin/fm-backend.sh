@@ -1675,15 +1675,15 @@ fm_backend_worktree_path() {  # <backend> <worktree-id>
 # tern reads Tern's native agent list through `tern ctl` when a desktop window
 # answers (an agent waiting on input reads `blocked`) and reports unknown when
 # none does; every consumer here tests only for the exact word `busy`.
-fm_backend_busy_state() {  # <backend> <target>
+fm_backend_busy_state() {  # <backend> <target> [expected-label; hc only]
   local backend=$1
   shift
   fm_backend_source "$backend" || { printf 'unknown'; return 0; }
   case "$backend" in
-    herdr) fm_backend_herdr_busy_state "$@" ;;
-    rex) fm_backend_rex_busy_state "$@" ;;
-    t3code) fm_backend_t3code_busy_state "$@" ;;
-    tern) fm_backend_tern_busy_state "$@" ;;
+    herdr) fm_backend_herdr_busy_state "$1" ;;
+    rex) fm_backend_rex_busy_state "$1" ;;
+    t3code) fm_backend_t3code_busy_state "$1" ;;
+    tern) fm_backend_tern_busy_state "$1" ;;
     hc) fm_backend_hc_busy_state "$@" ;;
     *) printf 'unknown' ;;
   esac
@@ -1826,8 +1826,8 @@ fm_backend_target_exists() {  # <backend> <target> [expected-label]
 # no control-plane verb treats a Tern verdict as proof that an agent stopped.
 # hc classifies the one foreground process `hc get` reports through the same
 # classifier and is likewise absent from fm_control_backend_state_verified.
-fm_backend_agent_state() {  # <backend> <target>
-  local backend=$1 target=$2
+fm_backend_agent_state() {  # <backend> <target> [expected-label; hc only]
+  local backend=$1 target=$2 label=${3:-}
   fm_backend_source "$backend" || { printf 'unverified'; return 0; }
   case "$backend" in
     tmux) fm_backend_tmux_agent_state "$target" ;;
@@ -1835,7 +1835,7 @@ fm_backend_agent_state() {  # <backend> <target>
     rex) fm_backend_rex_agent_state "$target" ;;
     t3code) fm_backend_t3code_agent_state "$target" ;;
     tern) fm_backend_tern_agent_state "$target" ;;
-    hc) fm_backend_hc_agent_state "$target" ;;
+    hc) fm_backend_hc_agent_state "$target" "$label" ;;
     *) printf 'unverified' ;;
   esac
 }

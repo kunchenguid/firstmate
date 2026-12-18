@@ -225,12 +225,8 @@ remote_agent_state() { # <backend> <target> <meta> <id>
       printf 'unreadable\n'
       return 0
     fi
-    case "$(fm_backend_hc_endpoint_state "$target" "fm-$id")" in
-      ready) ;;
-      absent|finished) printf 'missing\n'; return 0 ;;
-      foreign) printf 'unverified\n'; return 0 ;;
-      *) printf 'unreadable\n'; return 0 ;;
-    esac
+    fm_backend_agent_state hc "$target" "fm-$id" 2>/dev/null || printf 'unreadable\n'
+    return 0
   fi
   if [ "$backend" != rex ]; then
     fm_backend_agent_state "$backend" "$target" 2>/dev/null || printf 'unreadable\n'
