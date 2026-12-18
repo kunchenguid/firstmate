@@ -2,17 +2,20 @@
 # Opt-in credentialed Claude live regression for the task-scoped /tmp read grant
 # written into a Claude worker's worktree .claude/settings.local.json by
 # bin/fm-spawn.sh (claude_worker_tmp_permissions_json owns the exact rules).
-# Proves against the real installed Claude Code in --permission-mode auto, using
-# a .claude/settings.local.json produced by a real bin/fm-spawn.sh invocation:
+# Proves against the real installed Claude Code in --permission-mode default
+# (the grant is mode-independent, and since 2.1.346 auto mode no longer asks for
+# outside reads, so only default mode can show the grant is what allows them),
+# using a .claude/settings.local.json produced by a real bin/fm-spawn.sh
+# invocation:
 #   1. reading a file inside /tmp/fm-<id>/ (TASK_TMP) succeeds with no outside-read
 #      question and no "Adding a new directory" trust dialog;
 #   2. creating /tmp/fm-<id>/verify/print-history-media.png after launch and
 #      reading it with the Read tool succeeds with no outside-read question;
 #   3. reading a file under /tmp/fm-<id>-2/ (the TASK_TMP of another task whose
-#      id has this task's id as a delimited prefix) still parks on "Read outside
-#      the working directories";
+#      id has this task's id as a delimited prefix) still asks for
+#      outside-read permission;
 #   4. reading a file under /tmp/<id>-2-verify/ (that other task's scratch dir)
-#      still parks on "Read outside the working directories".
+#      still asks for outside-read permission.
 # Uses a disposable private CLAUDE_CONFIG_DIR copied from the operator's auth
 # files so ~/.claude.json and shared project transcripts are never mutated, and
 # kills the private tmux server rather than answering any outside-read question.
@@ -137,7 +140,7 @@ run_probe() {
     env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_ENTRYPOINT \
     CLAUDE_CONFIG_DIR="$CFG_DIR" CLAUDE_SECURESTORAGE_CONFIG_DIR="$SECURE_STORE" \
     CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 \
-    claude --permission-mode auto --model haiku --session-id "$sid" --settings "$CLI_SETTINGS" "$prompt" \
+    claude --permission-mode default --allowedTools Bash --model haiku --session-id "$sid" --settings "$CLI_SETTINGS" "$prompt" \
     || fail "$label: could not start lab Claude session ($CLAUDE_VERSION)"
   CLAUDE_PID=$(tmux -L "$SOCK" display-message -p -t 0 '#{pane_pid}' 2>/dev/null || true)
   deadline=$((SECONDS + 90))
@@ -150,7 +153,9 @@ run_probe() {
       result=trust_dialog
       break
     fi
-    if grep -q "Read outside the working directories" <<<"$pane"; then
+    # Default mode asks "Read file ... Do you want to proceed?" and offers
+    # "allow reading from <dir> during this session" for an outside read.
+    if grep -q "Read outside the working directories\|allow reading from" <<<"$pane"; then
       result=question
       break
     fi

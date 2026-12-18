@@ -597,6 +597,7 @@ The grant is only that one directory, and the brief tells workers to nest scratc
 | user `settings.json` `permissions.allow` and CLI `--settings` `permissions.additionalDirectories` alongside `.claude/settings.local.json` `permissions` | merged; all three read targets succeeded |
 
 The opt-in live guard exercises a real `bin/fm-spawn.sh`-generated `.claude/settings.local.json` against the installed `claude` binary: it reads `/tmp/fm-<id>/verify.txt` and a PNG the worker creates after launch under `/tmp/fm-<id>/verify/`, and expects the outside-read question for `/tmp/fm-<id>-2/` and `/tmp/<id>-2-verify/`.
+It launches Claude with `--permission-mode default` because the grant does not depend on the mode and Claude Code 2.1.346 no longer asks for outside reads under `--permission-mode auto`; Bash is allowed so the worker can create the PNG.
 It fails naming the version.
 
 ```sh
