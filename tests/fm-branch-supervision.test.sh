@@ -664,6 +664,28 @@ test_outcome_present_reads_without_advancing() {
 # days, with a clock that moved backwards reading as just recorded. It is
 # computed at read time and never written into the store, and routine rows
 # carry no age.
+test_outcome_append_encodes_backslashes_and_control_characters() {
+  local home store summary wake got
+  home="$TMP_ROOT/store-escape-home"
+  mkdir -p "$home/state"
+  store="$home/state/branch-outcomes.jsonl"
+  summary=$(printf 'path C:\\Users\\me "q"\ttab\nline\rcr\001\037 end\\')
+  wake=$(printf 'signal: C:\\tmp\\x\033[0m\\')
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append \
+    --task task-esc --verdict captain --summary "$summary" --wake "$wake" >/dev/null \
+    || fail "append with backslashes and control characters failed"
+  jq -e . "$store" >/dev/null || fail "outcome store is not valid JSON after an escaped append: $(cat "$store")"
+  got=$(jq -j '.summary' "$store"; printf x)
+  [ "${got%x}" = "$summary" ] || fail "summary did not round-trip byte for byte: $(jq -c .summary "$store")"
+  got=$(jq -j '.wake' "$store"; printf x)
+  [ "${got%x}" = "$wake" ] || fail "wake did not round-trip byte for byte: $(jq -c .wake "$store")"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" list >/dev/null || fail "list refused the escaped store"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" unprocessed >/dev/null || fail "unprocessed refused the escaped store"
+  [ "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task task-esc --verdict routine --summary after)" = 2 ] \
+    || fail "a later append refused the escaped store"
+  pass "outcome store: append encodes backslashes, quotes, and control characters as valid JSON"
+}
+
 test_outcome_rows_carry_their_recorded_age() {
   local home store now snapshot out
   home="$TMP_ROOT/store-age-home"
@@ -1717,6 +1739,7 @@ test_outcome_lookup_returns_exact_sequences_and_refuses_missing_rows
 test_outcome_non_jsonl_layout_fails_closed
 test_outcome_processed_marker_is_sequence_bound
 test_outcome_present_reads_without_advancing
+test_outcome_append_encodes_backslashes_and_control_characters
 test_outcome_rows_carry_their_recorded_age
 test_lease_exclusivity_release_stale_and_sweep
 test_mutating_scripts_refuse_the_other_actors_lease

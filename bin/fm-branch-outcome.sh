@@ -189,22 +189,6 @@ bounded_uint() {
   [ "$value" -le "$MAX_SAFE_SEQ" ]
 }
 
-json_escape() { # <text> -> escaped JSON string content on stdout
-  printf '%s' "$1" | awk '
-    BEGIN { ORS = "" }
-    {
-      if (NR > 1) print "\\n"
-      line = $0
-      gsub(/\\/, "\\\\", line)
-      gsub(/"/, "\\\"", line)
-      gsub(/\t/, "\\t", line)
-      gsub(/\r/, "\\r", line)
-      # Any remaining C0 control character would break the JSON line record.
-      gsub(/[\001-\010\013\014\016-\037]/, "", line)
-      print line
-    }'
-}
-
 read_cursor() {
   local value
   [ -e "$CURSOR" ] || { printf '0\n'; return 0; }
@@ -567,11 +551,20 @@ case "$CMD" in
     fi
     SEQ=$(( LAST_SEQ + 1 ))
     capture_status_position "$TASK"
+    # Build the whole row with jq so every field is valid JSON on every awk,
+    # and before the ready marker drops so an encoding failure leaves no state.
+    if ! ROW=$(jq -cn --argjson seq "$SEQ" --argjson epoch "$(date +%s)" \
+        --arg task "$TASK" --arg wake "$WAKE" --arg verdict "$VERDICT" \
+        --arg summary "$SUMMARY" --argjson silent "$SILENT" \
+        --argjson statusEndpoint "$CAPTURED_STATUS_ENDPOINT" \
+        --arg statusIdent "$CAPTURED_STATUS_IDENT" \
+        '{seq: $seq, epoch: $epoch, task: $task, wake: $wake, verdict: $verdict, summary: $summary, silent: $silent, statusEndpoint: $statusEndpoint, statusIdent: $statusIdent}'); then
+      fm_lock_release "$LOCK"
+      echo "error: refusing append because the outcome row could not be encoded" >&2
+      exit 1
+    fi
     rm -f -- "$OUTCOME_INDEX_READY" || { fm_lock_release "$LOCK"; exit 1; }
-    printf '{"seq":%s,"epoch":%s,"task":"%s","wake":"%s","verdict":"%s","summary":"%s","silent":%s,"statusEndpoint":%s,"statusIdent":"%s"}\n' \
-      "$SEQ" "$(date +%s)" "$(json_escape "$TASK")" "$(json_escape "$WAKE")" \
-      "$VERDICT" "$(json_escape "$SUMMARY")" "$SILENT" "$CAPTURED_STATUS_ENDPOINT" \
-      "$(json_escape "$CAPTURED_STATUS_IDENT")" >> "$STORE"
+    printf '%s\n' "$ROW" >> "$STORE"
     write_outcome_tail || echo "warning: outcome $SEQ was stored but its display tail copy could not be refreshed" >&2
     # A task with neither a live meta nor a status log is retired: the branch
     # reports the teardown it just performed, and writing the index here would
