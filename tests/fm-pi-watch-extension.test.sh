@@ -3997,6 +3997,17 @@ try {
   assert.equal(readFileSync(queue, "utf8"), "");
   assert.ok(!existsSync(handoff));
   assert.equal((await replay(recovery)).length, 1);
+  for (const first of ["check: PR degraded after ready", "heartbeat"]) {
+    for (idle of [undefined, "ack"]) {
+      writeFileSync(queue, row);
+      const result = await replay(first, ...old, "signal: old.status", recovery);
+      assert.equal(result.length, 1);
+      assert.ok(result[0].includes(first));
+      assert.equal(readFileSync(queue, "utf8"), idle ? "" : row);
+      if (!idle) consume(result[0]);
+      assert.ok(!existsSync(handoff));
+    }
+  }
   idle = undefined;
   writeFileSync(queue, row);
   const batch = await replay(...old, recovery);

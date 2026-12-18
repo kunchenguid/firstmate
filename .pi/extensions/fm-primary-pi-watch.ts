@@ -822,45 +822,42 @@ export default function (pi: ExtensionAPI) {
       // retires nothing.
       if (!confirmed.ok && !confirmed.superseded) {
         await retireFailedRecovery(owner, recovery);
-        return await sendWake(owner, `${message}\n\n${confirmed.detail}`, pending);
+        message += `\n\n${confirmed.detail}`;
+        repairFailed = true;
       }
     }
-    if (!repairFailed) {
-      const { scope: offeredScope, branchDelivery } = offerWakeToBranch(message);
-      let scope = offeredScope;
-      if (branchDelivery) {
-        try {
-          await branchDelivery;
-          return true;
-        } catch {
-          // A failed branch may have changed the queue. Never suppress its fallback.
-          scope = scopeForUnreadWake(state, false, afkPostureRecordPresent(state));
-        }
+    const offer = repairFailed ? undefined : offerWakeToBranch(message);
+    let scope = offer?.scope;
+    if (offer?.branchDelivery) {
+      try {
+        await offer.branchDelivery;
+        return true;
+      } catch {
+        // A failed branch may have changed the queue. Never suppress its fallback.
+        scope = undefined;
       }
-      // Signal and stale closes point into the durable queue. A recovery
-      // announcement may carry its own obligation even with no rows, and
-      // arbitrary checks, heartbeats and appended diagnostics stand alone.
-      const reminder = isQueueReminder(message);
-      if (reminder || message === "check: rearm-resurface") {
-        const cohort = replacementCohorts.get(pending);
-        if (!branchDelivery && scope.status === "empty" && (reminder || cohort?.mainBatch)) return true;
-        const { unreadSeqs } = scope;
-        if (unreadSeqs?.length) {
-          const covers = (batch?: ReadonlySet<string>) => batch && unreadSeqs.every((seq) => batch.has(seq));
-          if (!branchDelivery && covers(cohort?.mainBatch)) return true;
-          if (!branchDelivery && reminder) {
-            for (const wake of owner.unconsumedWakes.values()) {
-              if (covers(wake.batch)) return true;
-            }
+    }
+    const reminder = isQueueReminder(message);
+    const suppressible = scope && (reminder || message === "check: rearm-resurface");
+    scope ??= scopeForUnreadWake(state, false, afkPostureRecordPresent(state));
+    const cohort = replacementCohorts.get(pending);
+    const { unreadSeqs } = scope;
+    if (suppressible) {
+      if (scope.status === "empty" && (reminder || cohort?.mainBatch)) return true;
+      if (unreadSeqs?.length) {
+        const covers = (batch?: ReadonlySet<string>) => batch && unreadSeqs.every((seq) => batch.has(seq));
+        if (covers(cohort?.mainBatch)) return true;
+        if (reminder) {
+          for (const wake of owner.unconsumedWakes.values()) {
+            if (covers(wake.batch)) return true;
           }
-          const batch = new Set(unreadSeqs);
-          const sent = await sendWake(owner, message, pending, batch);
-          if (sent && cohort) cohort.mainBatch = batch;
-          return sent;
         }
       }
     }
-    return await sendWake(owner, message, pending);
+    const batch = unreadSeqs?.length ? new Set(unreadSeqs) : undefined;
+    const sent = await sendWake(owner, message, pending, batch);
+    if (sent && cohort && batch) cohort.mainBatch = batch;
+    return sent;
   }
 
   function surfaceFailure(owner: SessionGeneration, message: string): void {
