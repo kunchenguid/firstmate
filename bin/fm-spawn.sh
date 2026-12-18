@@ -583,6 +583,12 @@
 #                  state/<task-id>.claude-settings.json for a secondmate
 #     __PIBIN__    quoted concrete Pi-family executable path resolved from PATH
 #     __PITUIMODE__ optional --tui-mode regular when that executable advertises it
+#     __CODEXBIN__ quoted concrete Codex executable path resolved from PATH for
+#                  a Codex secondmate (bare `codex` when none resolves here)
+#     __CODEXNODAEMON__ optional ` --no-daemon` on a Codex secondmate when that
+#                  same __CODEXBIN__ executable advertises it, so its hooks run
+#                  in its own process rather than the shared app-server daemon
+#                  (supplies its own leading space, empty otherwise)
 #     __PIAPPROVE__ optional --approve on a seeded Pi/pi-signed secondmate when
 #                  that executable advertises the flag (empty otherwise; session
 #                  trust for the launch cwd only, never a trust.json rewrite)
@@ -2817,6 +2823,17 @@ pi_supports_approve() {
   printf '%s\n' "$help" | grep -Eq -- '(^|[[:space:]])--approve([^[:alnum:]_-]|$)'
 }
 
+# Same help-probe shape for Codex's per-session process flag. A secondmate is a
+# primary whose hooks must run in a process of its own: under the shared
+# app-server daemon it can never take its home's session lock
+# (fm_codex_shared_app_server in bin/fm-session-lock-lib.sh). A release that
+# does not advertise the flag hosts its session itself, so the flag is omitted.
+codex_supports_no_daemon() {
+  local executable=$1 help
+  help=$("$executable" --help 2>&1) || return 1
+  printf '%s\n' "$help" | grep -Eq -- '(^|[[:space:]])--no-daemon([^[:alnum:]_-]|$)'
+}
+
 # omp pre-launch model validation. `omp models --json` (omp 18.1.11) prints
 # {"models":[{"provider","id","selector":"<provider>/<id>",...}]} for built-in and
 # auto-discovered providers only; it never lists a provider an extension
@@ -3051,9 +3068,11 @@ launch_template() {
   # session-start digest, and cd/arm seatbelts are exactly those project hooks
   # (docs/turnend-guard.md, docs/sessionstart-nudge.md, docs/cd-guard.md), so the
   # secondmate launch deliberately keeps hooks on but shares this approval posture.
+  # It also runs in its own process (__CODEXNODAEMON__), so those hooks can take
+  # the secondmate's home lock.
   codex)
     if [ "$kind" = secondmate ]; then
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' '__CODEXBIN__ __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG____CODEXNODAEMON__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
@@ -7908,6 +7927,23 @@ case "$LAUNCH" in
   ;;
 esac
 LAUNCH=${LAUNCH//__CODEXAPPROVALFLAG__/$CODEX_APPROVAL_FLAG}
+# The --no-daemon probe and the secondmate launch name one resolved executable,
+# so the pane cannot run a different codex than the one probed. With no codex
+# on this PATH nothing is probed: the launch keeps the bare word and no flag.
+CODEX_BIN=
+CODEX_NO_DAEMON=
+case "$LAUNCH" in
+*__CODEXBIN__*)
+  if CODEX_BIN=$(resolve_pi_executable codex); then
+    codex_supports_no_daemon "$CODEX_BIN" && CODEX_NO_DAEMON=' --no-daemon'
+    LAUNCH=${LAUNCH//__CODEXBIN__/"$(shell_quote "$CODEX_BIN")"}
+  else
+    CODEX_BIN=
+    LAUNCH=${LAUNCH//__CODEXBIN__/codex}
+  fi
+  ;;
+esac
+LAUNCH=${LAUNCH//__CODEXNODAEMON__/$CODEX_NO_DAEMON}
 if [ "$KEEP_AI_TRAILERS" = 1 ]; then
   LAUNCH=${LAUNCH//__CLAUDEATTRIBUTION__/}
 else
@@ -8179,6 +8215,7 @@ if [ "$RAW_LAUNCH" = 0 ]; then
   case "$HARNESS" in
     pi | pi-signed) OSC7501_AGENT_BIN=${PI_BIN:-} ;;
     muse) OSC7501_AGENT_BIN=${MUSE_BIN:-} ;;
+    codex) OSC7501_AGENT_BIN=${CODEX_BIN:-$HARNESS} ;;
     *) OSC7501_AGENT_BIN=$HARNESS ;;
   esac
 else

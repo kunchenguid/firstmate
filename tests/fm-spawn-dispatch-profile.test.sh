@@ -2514,16 +2514,17 @@ test_launch_environment_inherited_by_secondmate() {
   printf 'FM_TEST_ALLOWED\n' > "$HOME_DIR/config/launch-env-allowlist"
   sm="$CASE_DIR/secondmate-home"
   make_seeded_secondmate_home "$sm" "$id"
-  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
-  status=$?
-  expect_code 0 "$status" "secondmate with an allowlist should spawn: $out"
-  cmp -s "$HOME_DIR/config/launch-env-allowlist" "$sm/config/launch-env-allowlist" \
-    || fail "secondmate did not inherit the launch environment contract"
+  # The secondmate launch names the codex spawn resolves, so the fake is in place first.
   cat > "$FAKEBIN_DIR/codex" <<'SH'
 #!/bin/sh
 printf '%s\n' "${FM_TEST_AMBIENT_SENTINEL-unset}" "$FM_TEST_ALLOWED" "$FM_HOME" "${FM_STATE_OVERRIDE-unset}"
 SH
   chmod +x "$FAKEBIN_DIR/codex"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
+  status=$?
+  expect_code 0 "$status" "secondmate with an allowlist should spawn: $out"
+  cmp -s "$HOME_DIR/config/launch-env-allowlist" "$sm/config/launch-env-allowlist" \
+    || fail "secondmate did not inherit the launch environment contract"
   result=$(env -i HOME="$HOME_DIR/user-home" PATH="$FAKEBIN_DIR:$PATH" \
     FM_TEST_AMBIENT_SENTINEL=synthetic-unrelated FM_TEST_ALLOWED=synthetic-provider \
     /bin/sh -c "$(cat "$LAUNCH_LOG")") || fail "secondmate's emitted command failed"
@@ -2918,6 +2919,9 @@ test_codex_permission_modes() {
         sm="$CASE_DIR/secondmate-home"
         make_seeded_secondmate_home "$sm" "$id"
         args=("$id" "$sm" --secondmate)
+        # A secondmate launch names the codex spawn resolves on PATH.
+        printf '#!/bin/sh\n' > "$FAKEBIN_DIR/codex"
+        chmod +x "$FAKEBIN_DIR/codex"
         ;;
       esac
       out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
@@ -2926,6 +2930,7 @@ test_codex_permission_modes() {
       expect_code 0 "$status" "Codex $kind spawn under $mode should succeed: $out"
       launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
       flags="codex --model 'gpt-5' -c 'model_reasoning_effort=\"high\"' "
+      [ "$kind" != secondmate ] || flags="'$FAKEBIN_DIR/codex' --model 'gpt-5' -c 'model_reasoning_effort=\"high\"' "
       if [ "$mode" = restricted ]; then
         flags+='--sandbox workspace-write --ask-for-approval on-request '
         assert_not_contains "$launch" '--dangerously-bypass-approvals-and-sandbox' "restricted must not bypass approvals"

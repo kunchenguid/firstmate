@@ -14,7 +14,7 @@
 set -u
 
 # shellcheck source=tests/lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh" || exit 1
 
 TMP_ROOT=$(fm_test_tmproot fm-session-lock-ancestry)
 fm_git_identity fmtest fmtest@example.invalid
@@ -1928,6 +1928,239 @@ SH
   pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
 }
 
+check_codex_argv_class() {  # <expected> <argv0> <args...>
+  local expected=$1 exe=$2 got flat IFS=' '
+  shift 2
+  got=$(_fm_codex_argv_class "$exe" "$@") || fail "unreadable Codex argv: $exe $*"
+  [ "$got" = "$expected" ] || fail "Codex argv class $got, expected $expected: $exe $*"
+  flat="$exe $*"
+  if [ "$expected" = shared ]; then
+    ! fm_harness_process_matches "$exe" "$flat" "$exe" "$got" || fail "shared server accepted as a session"
+    ! fm_harness_process_matches codex "$flat" "$exe" "$got" || fail "Linux shared server accepted as a session"
+  else
+    fm_harness_process_matches "$exe" "$flat" "$exe" "$got" || fail "live Codex session rejected"
+    fm_harness_process_matches codex "$flat" "$exe" "$got" || fail "Linux live Codex session rejected"
+  fi
+}
+
+test_codex_shared_server_is_not_a_session() {
+  local exe
+  # shellcheck source=bin/fm-session-lock-lib.sh
+  . "$LIB"
+  for exe in codex /opt/bin/codex '/opt/install with spaces/codex' Codex; do
+    check_codex_argv_class shared "$exe" app-server --listen unix:// --managed-daemon
+    check_codex_argv_class shared "$exe" app-server --managed-daemon
+    check_codex_argv_class shared "$exe" app-server --listen=ws://127.0.0.1:4500
+    check_codex_argv_class shared "$exe" app-server -c developer_instructions=prefix --listen unix:// --managed-daemon
+    check_codex_argv_class shared "$exe" -c model=x app-server --listen unix://
+    check_codex_argv_class shared "$exe" app-server --config=model=x --listen unix://
+    check_codex_argv_class shared "$exe" app-server -cmodel=x --listen unix://
+    check_codex_argv_class stdio "$exe" app-server
+    check_codex_argv_class stdio "$exe" app-server --stdio
+    check_codex_argv_class stdio "$exe" app-server --listen stdio://
+    check_codex_argv_class stdio "$exe" app-server --listen=stdio://
+    check_codex_argv_class stdio "$exe" app-server --stdio -c 'developer_instructions="mention --managed-daemon in help"'
+    check_codex_argv_class stdio "$exe" app-server -c 'developer_instructions=prefix --listen unix:// --managed-daemon'
+    check_codex_argv_class normal "$exe" --no-daemon -m model 'app-server --managed-daemon is prompt text'
+    check_codex_argv_class normal "$exe" exec explain app-server --managed-daemon
+    check_codex_argv_class normal "$exe" --no-daemon $'charter line\nmentions app-server\tand --managed-daemon'
+    check_codex_argv_class normal "$exe" -i shot.png 'prompt mentions app-server'
+    check_codex_argv_class normal "$exe" --yolo --no-daemon 'fix the app-server lock'
+    check_codex_argv_class normal "$exe" -- app-server --listen unix:// --managed-daemon
+    check_codex_argv_class normal "$exe" --image shot.png other.png app-server
+    check_codex_argv_class shared "$exe" -i shot.png --strict-config app-server --listen unix://
+    check_codex_argv_class shared "$exe" --image=shot.png app-server --managed-daemon
+    check_codex_argv_class shared "$exe" -ishot.png app-server --listen unix://
+  done
+  ! _fm_codex_argv_class codex -i >/dev/null || fail "missing image value was classified"
+  ! _fm_codex_argv_class codex app-server --listen >/dev/null || fail "missing listener value was classified"
+  ! _fm_codex_argv_class codex app-server --future-option --managed-daemon >/dev/null || fail "unknown arity was classified"
+  ! _fm_codex_argv_class codex -c >/dev/null || fail "missing config value was classified"
+  fm_harness_process_matches claude 'claude app-server --managed-daemon' '' shared \
+    || fail "Codex metadata affected another harness"
+  pass "session-lock: real argv boundaries distinguish shared/config/stdio and preserve prompt text"
+}
+
+test_codex_argv_snapshot_isolated_and_fail_closed() {
+  local dir fakebin got pid expr
+  dir="$TMP_ROOT/codex-argv"
+  fakebin=$(fm_fakebin "$dir/fake")
+  python3 - "$dir" <<'PYFIX'
+import pathlib
+import sys
+root = pathlib.Path(sys.argv[1])
+stdio = ['codex', 'app-server', '-c', 'developer_instructions=prefix --listen unix:// --managed-daemon']
+shared = ['codex', 'app-server', '-c', 'developer_instructions=prefix', '--listen', 'unix://', '--managed-daemon']
+for pid, argv in [(701, stdio), (702, shared), (703, shared + ['--future-option']),
+                  (704, shared), (705, shared), (706, ['claude', '--resume']),
+                  (708, shared), (709, ['codex', '--no-daemon', 'charter\nmentions\tapp-server']),
+                  (710, ['codex', '-i', 'shot.png', 'prompt\nmentions app-server']),
+                  (800, ['codex', '-c', 'true'])]:
+    path = root / str(pid)
+    path.mkdir(parents=True)
+    (path / 'args').write_text(' '.join(argv).replace('\n', '\\012').replace('\t', '\\011'))
+    (path / 'comm').write_text(argv[0])
+    data = b'\0'.join(arg.encode() for arg in argv) + b'\0'
+    if pid == 704:
+        data = data.replace(b'codex', b'other', 1)
+    if pid == 705:
+        data = data[:-1]
+    if pid != 708:
+        (path / 'cmdline').write_bytes(data)
+PYFIX
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) field=$2; shift 2 ;; -p) pid=$2; shift 2 ;; *) shift ;; esac
+done
+[ -f "$FM_PROC_ROOT_OVERRIDE/$pid/args" ] || pid=708
+case "$field" in
+  comm=) cat "$FM_PROC_ROOT_OVERRIDE/$pid/comm" ;;
+  args=) cat "$FM_PROC_ROOT_OVERRIDE/$pid/args" ;;
+  ppid=) printf '800\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+  expr='fm_proc_info 702 || exit 1; printf "%s:" "$FM_PROC_CODEX_CLASS";
+        fm_proc_info 701 || exit 2; printf "%s:" "$FM_PROC_CODEX_CLASS";
+        fm_proc_info 706 || exit 3; printf "%s" "$FM_PROC_CODEX_CLASS"'
+  got=$(FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" "$expr") || fail "Codex snapshot reads failed"
+  [ "$got" = 'shared:stdio:' ] || fail "Codex class was cached or leaked between PIDs: $got"
+  FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 701' \
+    || fail "stdio config owner became reclaimable"
+  ! FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" 'fm_session_lock_pid_blocks_reclaim 702' \
+    || fail "configured shared daemon still blocks recovery"
+  for pid in 703 704 705 708; do
+    FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" "uname() { printf 'Linux\\n'; }; fm_session_lock_pid_blocks_reclaim $pid" \
+      || fail "unverified argv owner $pid was reclaimable"
+  done
+  for pid in 709 710; do
+    got=$(FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" "fm_proc_info $pid && printf '%s' \"\$FM_PROC_CODEX_CLASS\"") \
+      || fail "Codex session $pid with control bytes or an image in argv was unreadable"
+    [ "$got" = normal ] || fail "Codex session $pid classified $got, expected normal"
+    FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" "fm_session_lock_pid_blocks_reclaim $pid" \
+      || fail "live Codex session $pid with ps-escaped argv became reclaimable"
+  done
+  for pid in 701 703; do
+    got=$(FM_PROC_ROOT_OVERRIDE="$dir" FM_TEST_KILL_RC=1 lib_eval "$fakebin" \
+      "fm_session_lock_pid_verdict $pid; printf '%s' \"\$FM_SESSION_LOCK_PID_VERDICT\"")
+    [ "$got" = unknown ] || fail "kill-denied present Codex owner $pid verdict $got, expected unknown"
+    ! FM_PROC_ROOT_OVERRIDE="$dir" FM_TEST_KILL_RC=1 lib_eval "$fakebin" \
+      "fm_session_lock_pid_blocks_reclaim $pid" || fail "kill-denied Codex owner $pid blocked reclaim"
+  done
+  ! FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" \
+    'uname() { printf "Linux\n"; }; fm_harness_ancestry_pid' \
+    || fail "unreadable argv allowed ancestry to cross into another Codex"
+  for expr in \
+    'python3() { return 127; }' \
+    "python3() { printf '4\\0codex\\0app-server\\0'; }" \
+    "python3() { printf '2\\0other\\0app-server\\0FM_ARGV_COMPLETE\\0'; }"; do
+    FM_PROC_ROOT_OVERRIDE="$dir" lib_eval "$fakebin" \
+      "uname() { printf 'Darwin\\n'; }; $expr; fm_session_lock_pid_blocks_reclaim 708" \
+      || fail "unavailable/truncated/mismatched Darwin argv made the owner reclaimable"
+  done
+  pass "session-lock: equal ps text uses per-PID argv; incomplete or unavailable argv preserves owner and stops ancestry"
+}
+
+test_e2e_codex_stdio_server_takes_lock() {
+  local home="$TMP_ROOT/codex stdio fixture" rc=0
+  mkdir -p "$home/state"
+  ln -s "$BASH" "$home/codex"
+  cat > "$home/app-server" <<'SH'
+bash "$FM_LOCK" > "$FM_HOME/state/server.out" 2>&1
+rc=$?
+printf '%s\n' "$$" > "$FM_HOME/state/server.pid"
+# shellcheck source=/dev/null
+. "$FM_LIB"
+fm_session_lock_pid_blocks_reclaim "$$" || rc=3
+exit "$rc"
+SH
+  (
+    cd "$home" || exit 1
+    unset CLAUDE_PID CLAUDE_CODE_SESSION_ID FM_STATE_OVERRIDE FM_ROOT_OVERRIDE
+    # A real config argument boundary: option text inside the -c value must not
+    # make this per-client server look like the shared daemon.
+    FM_HOME="$home" FM_LOCK="$ROOT/bin/fm-lock.sh" FM_LIB="$LIB" "$home/codex" app-server --stdio \
+      -c 'developer_instructions="mention --managed-daemon in help"'
+  ) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a per-client Codex stdio app-server could not take or keep the lock (rc=$rc): $(cat "$home/state/server.out")"
+  [ "$(cat "$home/state/.lock")" = "$(cat "$home/state/server.pid")" ] \
+    || fail "the stdio app-server lock does not name that server: $(cat "$home/state/.lock")"
+  pass "session-lock e2e: a per-client Codex stdio app-server with daemon text in -c anchors and keeps its own session lock"
+}
+
+test_e2e_codex_daemon_reclaim_preserves_live_session() {
+  python3 - "$ROOT" "$TMP_ROOT" "$BASH" <<'PY' || fail "Codex daemon/session lock regression"
+import os
+import signal
+import subprocess
+import sys
+import time
+
+root, tmp, bash = sys.argv[1:]
+home = os.path.join(tmp, "codex server fixture")
+os.makedirs(home + "/state")
+os.symlink(bash, home + "/codex")
+with open(home + "/app-server", "w") as f:
+    f.write('''bash "$FM_LOCK" > "$FM_HOME/state/server.out" 2>&1
+printf '%s\\n' "$?" > "$FM_HOME/state/server.rc"
+while [ ! -e "$FM_HOME/stop" ]; do sleep 0.1; done
+''')
+with open(home + "/session.sh", "w") as f:
+    f.write('''"$FM_HOME/codex" app-server --listen unix:// --managed-daemon &
+server=$!
+printf '%s\\n' "$server" > "$FM_HOME/state/server.pid"
+for _ in $(seq 1 300); do
+  [ -f "$FM_HOME/state/server.rc" ] && break
+  sleep 0.1
+done
+[ -f "$FM_HOME/state/server.rc" ] || exit 20
+[ ! -e "$FM_HOME/state/.lock" ] || exit 21
+printf '%s\\n' "$server" > "$FM_HOME/state/.lock"
+bash "$FM_LOCK" > "$FM_HOME/state/session.out" 2>&1
+printf '%s\\n' "$?" > "$FM_HOME/state/session.rc"
+while [ ! -e "$FM_HOME/stop" ]; do sleep 0.1; done
+''')
+env = os.environ.copy()
+for key in ("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "FM_STATE_OVERRIDE", "FM_ROOT_OVERRIDE"):
+    env.pop(key, None)
+env.update(FM_HOME=home, FM_LOCK=root + "/bin/fm-lock.sh")
+p = subprocess.Popen([home + "/codex", home + "/session.sh", "prompt\nmentions\tapp-server"],
+                     cwd=home, env=env, start_new_session=True)
+def read(name):
+    with open(home + "/state/" + name) as f:
+        return f.read().strip()
+try:
+    deadline = time.monotonic() + 40
+    while not os.path.exists(home + "/state/session.rc"):
+        if p.poll() is not None or time.monotonic() >= deadline:
+            raise SystemExit("fixture failed before recovery: rc=%s, server=%s" %
+                             (p.poll(), read("server.out")))
+        time.sleep(0.1)
+    assert read("server.rc") == "1", read("server.out")
+    assert "shared app-server daemon" in read("server.out"), read("server.out")
+    assert "codex --no-daemon" in read("server.out"), read("server.out")
+    assert read("session.rc") == "0", read("session.out")
+    assert read(".lock") == str(p.pid), read(".lock")
+    os.kill(int(read("server.pid")), 0)  # Recovery must not depend on server death.
+    contender = subprocess.run([home + "/codex", "-c", 'bash "$FM_LOCK"; rc=$?; exit "$rc"'],
+                               cwd=home, env=env, capture_output=True, text=True, timeout=20)
+    assert contender.returncode == 1, contender.stdout + contender.stderr
+    assert "another live firstmate session" in contender.stderr, contender.stderr
+    assert read(".lock") == str(p.pid), "contender replaced the live session"
+finally:
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait(timeout=5)
+PY
+  pass "session-lock e2e: daemon cannot acquire or bridge ancestry and says why; recovery preserves live session exclusion"
+}
+
+test_codex_shared_server_is_not_a_session
+test_codex_argv_snapshot_isolated_and_fail_closed
+test_e2e_codex_daemon_reclaim_preserves_live_session
+test_e2e_codex_stdio_server_takes_lock
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
 test_capitalized_claude_launch_is_identified
