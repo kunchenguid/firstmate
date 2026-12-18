@@ -104,6 +104,53 @@ wait_until() {
 status_has() { q status 2>/dev/null | grep -Eq -- "$1"; }
 file_exists() { [ -e "$1" ]; }
 
+# backdate_served <ticket> <age-seconds>: set that private-spool ticket's
+# served epoch so the queue observes this age without waiting for it.
+backdate_served() {
+  local number=$1 age=$2 f now served tmp
+  f="$FM_TEST_QUEUE_DIR/tickets/$(printf '%010d' "$number")"
+  [ -f "$f" ] || fail "no ticket $number to backdate"
+  now=$(date +%s)
+  served=$((now - age))
+  tmp="$f.backdate.$$"
+  if (
+    umask 077
+    awk -v s="$served" '
+      BEGIN { done = 0 }
+      /^served=/ { print "served=" s; done = 1; next }
+      { print }
+      END { if (!done) print "served=" s }
+    ' "$f" > "$tmp"
+  ) && mv -f "$tmp" "$f"; then
+    :
+  else
+    fail "could not backdate ticket $number"
+  fi
+}
+
+wait_child() {
+  local f
+  f="$FM_TEST_QUEUE_DIR/tickets/$(printf '%010d' "$1")"
+  wait_until "ticket $1 recorded its child" grep -Eq '^child_pid=[0-9]+$' "$f"
+}
+
+alarm_count() {
+  [ -f "$FM_TEST_QUEUE_DIR/alarms" ] || { printf '%s\n' 0; return 0; }
+  grep -c -- "$1" "$FM_TEST_QUEUE_DIR/alarms" || true
+}
+
+alarm_has() {
+  [ -f "$FM_TEST_QUEUE_DIR/alarms" ] && grep -q -- "$1" "$FM_TEST_QUEUE_DIR/alarms"
+}
+
+# True when this process left an unpublished .lock.* candidate in the spool.
+lock_candidate_left() {
+  set -- "$FM_TEST_QUEUE_DIR"/.lock.*
+  [ -e "$1" ]
+}
+
+lock_dir_absent() { [ ! -d "$FM_TEST_QUEUE_DIR/lock" ]; }
+
 # A held run: blocks until its release file appears, then logs its name.
 start_held() {  # <name> -> sets HELD_PID
   CASE_RELEASES+=("$CASE/release-$1")
@@ -126,7 +173,7 @@ test_help_and_usage() {
   expect_code 0 "$rc" "--help"
   assert_contains "$out" "fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command>" "help omitted the run usage"
   assert_contains "$out" "Exit status:" "help omitted the exit-status contract"
-  for args in "" "bogus" "run" "run --" "run sleep 1" "status extra"; do
+  for args in "" "bogus" "run" "run --" "run sleep 1" "status extra" "alarms"; do
     # shellcheck disable=SC2086 # Word splitting builds the argument vector.
     q $args >/dev/null 2>&1; rc=$?
     expect_code 2 "$rc" "usage error for '$args'"
@@ -1596,7 +1643,8 @@ test_max_wait_leaves_an_unserved_ticket() {
   assert_absent "$CASE/starved-ran" "a run that waited past --max-wait-secs still ran its command"
   grep -Fq "waited 1s (--max-wait-secs) without being served" "$CASE/starved.err" \
     || fail "a run that left at --max-wait-secs did not say so: $(cat "$CASE/starved.err")"
-  status_has ' serving=1 waiting=0 ' || fail "the starved ticket stayed in the line after leaving"
+  status_has ' serving=1 waiting=0 stale=0 ' || fail "the starved ticket stayed in the line after leaving"
+  [ ! -d "$FM_TEST_QUEUE_DIR/lock" ] || fail "an unserved ticket left the queue lock held"
   assert_equals "-|125|slots|starved" \
     "$(field "$(rows leave)" 4)|$(field "$(rows leave)" 6)|$(field "$(rows leave)" 7)|$(field "$(rows leave)" 9)" \
     "a run that left at --max-wait-secs was not recorded as a leave"
@@ -1634,18 +1682,21 @@ test_max_wait_is_rechecked_when_admitted() {
   echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
   real_date=$(command -v date)
   mkdir -p "$CASE/fakebin"
-  # The waiter's second clock read, the one inside its admission, takes 3s.
   cat > "$CASE/fakebin/date" <<'SH'
 #!/bin/sh
 n=$(( $(cat "$DATE_CASE/date-calls" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$DATE_CASE/date-calls"
-[ "$n" -ne 2 ] || sleep 3
+if [ "$n" -eq 4 ]; then
+  : > "$DATE_CASE/delayed"
+  sleep 3
+fi
 exec "$REAL_DATE" "$@"
 SH
   chmod +x "$CASE/fakebin/date"
   DATE_CASE=$CASE REAL_DATE=$real_date PATH="$CASE/fakebin:$PATH" \
     q run --label slow-admit --max-wait-secs 1 -- touch "$CASE/slow-admit-ran" 2>"$CASE/slow-admit.err"; rc=$?
   expect_code 125 "$rc" "a ticket whose wait limit passed during its admission ($(cat "$CASE/slow-admit.err"))"
+  [ -f "$CASE/delayed" ] || fail "the served-time delay was never reached"
   assert_absent "$CASE/slow-admit-ran" "a ticket whose wait limit passed during its admission still ran its command"
   grep -Fq "waited 1s (--max-wait-secs) without being served" "$CASE/slow-admit.err" \
     || fail "a ticket that left during its admission did not say so: $(cat "$CASE/slow-admit.err")"
@@ -1760,7 +1811,336 @@ test_lost_counter_leaves_a_visible_gap() {
   pass "fm-test-queue.sh: a lost counter skips one number above the highest ticket still in the spool"
 }
 
+test_status_and_cleanup_with_busy_lock() {
+  local holder out spool began
+  new_case busy-alarm
+  spool=$FM_TEST_QUEUE_DIR
+  start_held sleeper; holder=$HELD_PID
+  wait_until "sleeper started" file_exists "$CASE/started-sleeper"
+  backdate_served 1 2701
+  mkdir "$CASE/fakebin"
+  printf '#!/bin/sh\nexit 1\n' > "$CASE/fakebin/mktemp"
+  chmod +x "$CASE/fakebin/mktemp"
+  out=$(PATH="$CASE/fakebin:$PATH" q status) || fail "lock creation failure prevented status"
+  assert_contains "$out" "serving ticket=1 " "status omitted the holder when lock creation failed"
+  assert_absent "$spool/alarms" "status wrote an alarm after lock creation failed"
+  mkdir "$spool/lock" || fail "could not hold the queue lock"
+  printf '%s %s\n' "$$" "$(case_pid_start "$$")" > "$spool/lock/owner"
+  began=$(date +%s)
+  out=$(q status) || fail "a busy lock prevented status"
+  [ $(( $(date +%s) - began )) -lt 5 ] || fail "status waited on a live lock"
+  assert_contains "$out" "serving ticket=1 " "status omitted a live holder under contention"
+  assert_absent "$spool/alarms" "status wrote an alarm without the lock"
+  [ -d "$spool/lock" ] || fail "status removed a live owner's lock"
+  lock_candidate_left && fail "status left its own lock candidate"
+  release sleeper
+  wait_until "sleeper finished" file_exists "$CASE/order"
+  sleep 0.5
+  [ -f "$spool/tickets/0000000001" ] || fail "cleanup removed the ticket during the first alarm write"
+  (umask 077; echo 'fm-test-queue: alarm long-holder ticket=1 age=2701' > "$spool/alarms")
+  rm -f "$spool/lock/owner"
+  rmdir "$spool/lock"
+  wait "$holder" || fail "the lock changed the holder's exit status"
+  assert_absent "$spool/tickets/0000000001" "cleanup left the finished ticket"
+  assert_equals 0 "$(alarm_count 'long-holder')" "cleanup missed the first alarm"
+  pass "fm-test-queue.sh: busy status stays readable and cleanup waits for the first alarm"
+}
+
+test_long_holder_alarm_is_once_and_does_not_signal() {
+  local holder out count mode
+  new_case long-holder
+  export FM_TEST_QUEUE_REMOTE_DISABLE=1
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  start_held sleeper; holder=$HELD_PID
+  wait_until "sleeper served" status_has '^serving .*label=sleeper$'
+  wait_child 1
+  backdate_served 1 2600
+  out=$(q status 2>/dev/null)
+  case "$out" in
+    *'fm-test-queue: alarm '*) fail "a holder under 45 minutes alarmed" ;;
+  esac
+  assert_equals 0 "$(alarm_count 'fm-test-queue: alarm long-holder ')" "a holder under 45 minutes was recorded"
+  backdate_served 1 2701
+  out=$(q status 2>"$CASE/status-err")
+  case "$out" in
+    *'fm-test-queue: alarm '*) fail "status replayed the long-holder alarm on stdout"$'\n'"$out" ;;
+  esac
+  assert_contains "$out" "serving ticket=1 " "status omitted the holder"
+  count=$(alarm_count 'fm-test-queue: alarm long-holder ')
+  assert_equals 1 "$count" "the first status wrote more than one long-holder line"
+  ln "$FM_TEST_QUEUE_DIR/alarms" "$CASE/original" || fail "cannot track the alarm file"
+  q status >/dev/null 2>>"$CASE/status-err"
+  [ "$CASE/original" -ef "$FM_TEST_QUEUE_DIR/alarms" ] || fail "status replaced an unchanged alarm file"
+  assert_equals "$(cat "$FM_TEST_QUEUE_DIR/alarms")" "$(cat "$CASE/status-err")" "status must announce the new alarm exactly once"
+  count=$(alarm_count 'fm-test-queue: alarm long-holder ')
+  assert_equals 1 "$count" "a second status wrote another long-holder line"
+  kill -0 "$holder" 2>/dev/null || fail "the long-holder alarm signalled the sleeper"
+  status_has '^serving .*label=sleeper$' || fail "the sleeper did not stay served"
+  mode=$(stat -c %a "$FM_TEST_QUEUE_DIR/alarms" 2>/dev/null || stat -f %Lp "$FM_TEST_QUEUE_DIR/alarms")
+  assert_equals 600 "$mode" "the alarm file is not private"
+  release sleeper
+  wait "$holder"
+  count=$(alarm_count 'fm-test-queue: alarm long-holder ')
+  assert_equals 0 "$count" "a finished holder kept its long-holder alarm"
+  pass "fm-test-queue.sh: one long-holder alarm is recorded once and the sleeper stays alive"
+}
+
+test_admission_records_long_holder_without_status() {
+  local holder waiter count
+  new_case long-holder-admit
+  export FM_TEST_QUEUE_REMOTE_DISABLE=1
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  start_held sleeper; holder=$HELD_PID
+  wait_until "sleeper served" status_has '^serving .*label=sleeper$'
+  wait_child 1
+  backdate_served 1 2701
+  rm -f "$FM_TEST_QUEUE_DIR/alarms" "$CASE/stderr"
+  start_held waiter; waiter=$HELD_PID
+  wait_until "admission long-holder alarm" alarm_has 'fm-test-queue: alarm long-holder ticket=1 '
+  sleep 0.5
+  count=$(alarm_count 'fm-test-queue: alarm long-holder ')
+  assert_equals 1 "$count" "admission recorded a second long-holder line"
+  grep -q 'fm-test-queue: alarm long-holder ticket=1 ' "$CASE/stderr" || fail "the waiter did not report the new long-holder alarm"
+  kill -0 "$holder" 2>/dev/null || fail "admission's long-holder alarm signalled the sleeper"
+  status_has '^serving .*label=sleeper$' || fail "the sleeper did not stay served after admission observed it"
+  release sleeper
+  release waiter
+  wait "$holder" "$waiter"
+  pass "fm-test-queue.sh: an admission check records one long-holder alarm and leaves the holder running"
+}
+
+test_saturation_alarm_needs_every_slot_and_a_waiter() {
+  local a b c w count out
+  new_case saturated
+  export FM_TEST_QUEUE_REMOTE_DISABLE=1
+  echo slots=2 > "$FM_TEST_QUEUE_DIR/config"
+  start_held A; a=$HELD_PID
+  wait_until "A served" status_has '^serving .*label=A$'
+  wait_child 1
+  start_held B; b=$HELD_PID
+  wait_until "B served" status_has '^serving .*label=B$'
+  wait_child 2
+  backdate_served 1 1801
+  backdate_served 2 1801
+  out=$(q status 2>/dev/null)
+  case "$out" in
+    *'fm-test-queue: alarm saturated '*) fail "status recorded a saturation alarm" ;;
+  esac
+  assert_equals 0 "$(alarm_count 'fm-test-queue: alarm saturated ')" "status recorded saturation with nobody waiting"
+  # A waiting ticket owned by this shell, with no second run polling the lock.
+  # status is the only observation that can record the open saturation.
+  mkdir -p "$FM_TEST_QUEUE_DIR/tickets"
+  cat > "$FM_TEST_QUEUE_DIR/tickets/0000000003" <<EOF
+pid=$$
+start=$(case_pid_start $$)
+child_pid=
+child_start=
+pgid=
+caller_pid=
+holder_pid=
+holder_start=
+siblings=
+enqueued=$(date +%s)
+served=
+task=-
+label=synthetic
+EOF
+  out=$(q status 2>"$CASE/status-sat.err")
+  case "$out" in
+    *'fm-test-queue: alarm '*) fail "status replayed saturation on stdout"$'\n'"$out" ;;
+  esac
+  assert_contains "$out" "waiting position=1 " "status omitted the waiting ticket"
+  assert_equals 1 "$(alarm_count 'fm-test-queue: alarm saturated ')" "status did not record an open saturation"
+  assert_equals "$(cat "$FM_TEST_QUEUE_DIR/alarms")" "$(cat "$CASE/status-sat.err")" "status did not report the new saturation line on stderr"
+  q status >/dev/null 2>"$CASE/status-sat-again.err"
+  assert_equals 1 "$(alarm_count 'fm-test-queue: alarm saturated ')" "a second status recorded saturation again"
+  [ ! -s "$CASE/status-sat-again.err" ] || fail "a second status reprinted the saturation line"
+  rm -f "$FM_TEST_QUEUE_DIR/tickets/0000000003" "$FM_TEST_QUEUE_DIR/alarms"
+  start_held W; w=$HELD_PID
+  wait_until "saturation alarm" alarm_has 'fm-test-queue: alarm saturated slots=2 '
+  sleep 0.5
+  count=$(alarm_count 'fm-test-queue: alarm saturated ')
+  assert_equals 1 "$count" "saturation was recorded again while it stayed open"
+  if ! kill -0 "$a" 2>/dev/null || ! kill -0 "$b" 2>/dev/null; then
+    fail "the saturation alarm signalled a bystander"
+  fi
+  kill -TERM "$w"
+  wait "$w"
+  expect_code 143 "$?" "signalled last waiter"
+  assert_equals 0 "$(alarm_count 'fm-test-queue: alarm saturated ')" "the last waiter left saturation open"
+  q run --max-wait-secs 1 -- true 2>"$CASE/timeout"
+  expect_code 125 "$?" "replacement waiter timeout"
+  assert_equals 1 "$(grep -c '^fm-test-queue: alarm saturated slots=2 waiting=1$' "$CASE/timeout")" "the next incident must warn once"
+  assert_equals 0 "$(alarm_count 'fm-test-queue: alarm saturated ')" "the timed-out waiter left saturation open"
+  start_held replacement; w=$HELD_PID
+  wait_until "new saturation after timeout" alarm_has 'fm-test-queue: alarm saturated slots=2 '
+  release A
+  wait "$a"
+  wait_until "saturation cleared" sh -c '! grep -q "fm-test-queue: alarm saturated " "$1/alarms" 2>/dev/null || test ! -s "$1/alarms"' _ "$FM_TEST_QUEUE_DIR"
+  count=$(alarm_count 'fm-test-queue: alarm saturated ')
+  assert_equals 0 "$count" "saturation stayed after a slot freed"
+  kill -0 "$b" 2>/dev/null || fail "the bystander did not stay alive"
+  release B
+  release replacement
+  wait "$b" "$w"
+
+  new_case saturated-partial
+  export FM_TEST_QUEUE_REMOTE_DISABLE=1
+  echo slots=3 > "$FM_TEST_QUEUE_DIR/config"
+  start_held A; a=$HELD_PID
+  wait_until "partial A served" status_has '^serving .*label=A$'
+  wait_child 1
+  start_held B; b=$HELD_PID
+  wait_until "partial B served" status_has '^serving .*label=B$'
+  wait_child 2
+  start_held C; c=$HELD_PID
+  wait_until "partial C served" status_has '^serving .*label=C$'
+  wait_child 3
+  backdate_served 1 1801
+  backdate_served 2 1801
+  start_held W; w=$HELD_PID
+  wait_until "partial waiter" status_has '^waiting .*label=W$'
+  sleep 0.5
+  if [ -f "$FM_TEST_QUEUE_DIR/alarms" ] && grep -q 'fm-test-queue: alarm saturated ' "$FM_TEST_QUEUE_DIR/alarms"; then
+    fail "two of three old slots recorded saturation"
+  fi
+  out=$(q status 2>/dev/null)
+  case "$out" in
+    *'fm-test-queue: alarm saturated '*) fail "status showed saturation for a partial set" ;;
+  esac
+  if ! kill -0 "$a" 2>/dev/null || ! kill -0 "$b" 2>/dev/null || ! kill -0 "$c" 2>/dev/null; then
+    fail "a partial check signalled a holder"
+  fi
+  release A
+  release B
+  release C
+  release W
+  wait "$a" "$b" "$c" "$w"
+  pass "fm-test-queue.sh: saturation alarms once when every served slot is old and a ticket is waiting"
+}
+
+# A crashed lock owner must not hide a long-holder alarm, and one failed
+# recovery must not wait or remove a lock that could not be broken.
+test_status_recovers_one_dead_lock() {
+  local holder out gone began
+  new_case dead-lock
+  export FM_TEST_QUEUE_REMOTE_DISABLE=1
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  start_held sleeper; holder=$HELD_PID
+  wait_until "sleeper served" status_has '^serving .*label=sleeper$'
+  wait_child 1
+  backdate_served 1 2701
+  gone=$(sh -c 'echo $$')
+  mkdir "$FM_TEST_QUEUE_DIR/lock"
+  printf '%s %s\n' "$gone" "Thu Jan  1 00:00:00 1970" > "$FM_TEST_QUEUE_DIR/lock/owner"
+  began=$(date +%s)
+  out=$(q status 2>"$CASE/dead.err")
+  [ $(( $(date +%s) - began )) -lt 5 ] || fail "status waited on a dead lock"
+  case "$out" in
+    *'fm-test-queue: alarm '*) fail "status replayed the recovered alarm on stdout"$'\n'"$out" ;;
+  esac
+  assert_contains "$out" "serving ticket=1 " "status omitted the holder behind a dead lock"
+  assert_equals 1 "$(alarm_count 'fm-test-queue: alarm long-holder ')" "status did not record the long-holder alarm after the dead lock"
+  grep -q 'fm-test-queue: alarm long-holder ticket=1 ' "$CASE/dead.err" || fail "status did not report the new long-holder alarm on stderr"
+  [ ! -d "$FM_TEST_QUEUE_DIR/lock" ] || fail "status left the dead lock in place"
+  lock_candidate_left && fail "status left a candidate after recovering a dead lock"
+  q status >/dev/null 2>"$CASE/dead-again.err"
+  assert_equals 1 "$(alarm_count 'fm-test-queue: alarm long-holder ')" "a second status recorded the long-holder alarm again"
+  [ ! -s "$CASE/dead-again.err" ] || fail "a second status reprinted the long-holder alarm"
+  kill -0 "$holder" 2>/dev/null || fail "recovering the lock signalled the sleeper"
+
+  rm -f "$FM_TEST_QUEUE_DIR/alarms"
+  mkdir "$FM_TEST_QUEUE_DIR/lock"
+  printf '%s %s\n' "$gone" "Thu Jan  1 00:00:00 1970" > "$FM_TEST_QUEUE_DIR/lock/owner"
+  echo keep > "$FM_TEST_QUEUE_DIR/lock/keep"
+  began=$(date +%s)
+  out=$(q status 2>/dev/null)
+  [ $(( $(date +%s) - began )) -lt 5 ] || fail "status retried a lock it could not break"
+  assert_contains "$out" "serving ticket=1 " "status omitted the holder when the dead lock stayed"
+  assert_equals 0 "$(alarm_count 'fm-test-queue: alarm long-holder ')" "status recorded an alarm without the lock"
+  [ -f "$FM_TEST_QUEUE_DIR/lock/keep" ] || fail "status removed a lock it could not break"
+  [ ! -f "$FM_TEST_QUEUE_DIR/lock/owner" ] || fail "status left the dead owner in place"
+  lock_candidate_left && fail "status left a candidate after a failed recovery"
+  rm -f "$FM_TEST_QUEUE_DIR/lock/keep" "$FM_TEST_QUEUE_DIR/lock/owner"
+  rmdir "$FM_TEST_QUEUE_DIR/lock"
+  release sleeper
+  wait "$holder"
+  pass "fm-test-queue.sh: status recovers one dead lock and does not wait when that recovery cannot finish"
+}
+
+# A failed lock preparation must remove the candidate it created.
+test_lock_prepare_failure_leaves_no_candidate() {
+  local holder out
+  new_case lock-prepare
+  export FM_TEST_QUEUE_REMOTE_DISABLE=1
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  start_held sleeper; holder=$HELD_PID
+  wait_until "sleeper served" status_has '^serving .*label=sleeper$'
+  wait_child 1
+  backdate_served 1 2701
+  mkdir "$CASE/fakebin"
+  cat > "$CASE/fakebin/mktemp" <<'SH'
+#!/bin/sh
+# The queue calls: mktemp -d <template>
+base=$(dirname "$2")
+out="$base/.lock.dead"
+: > "$out"
+printf '%s\n' "$out"
+SH
+  chmod +x "$CASE/fakebin/mktemp"
+  out=$(PATH="$CASE/fakebin:$PATH" q status) || fail "a failed lock preparation prevented status"
+  assert_contains "$out" "serving ticket=1 " "status omitted the holder when lock preparation failed"
+  assert_equals 0 "$(alarm_count 'long-holder')" "status wrote an alarm when lock preparation failed"
+  [ ! -e "$FM_TEST_QUEUE_DIR/.lock.dead" ] || fail "a failed lock preparation left its candidate"
+  lock_candidate_left && fail "a failed lock preparation left another candidate"
+  release sleeper
+  wait "$holder"
+  pass "fm-test-queue.sh: a failed lock preparation removes its own candidate"
+}
+
+# Cleanup that cannot take a live lock must give up and remove only its candidate.
+test_cleanup_lock_failure_removes_its_candidate() {
+  local holder began rc
+  new_case lock-give-up
+  export FM_TEST_QUEUE_REMOTE_DISABLE=1
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  start_held sleeper; holder=$HELD_PID
+  wait_until "sleeper served" status_has '^serving .*label=sleeper$'
+  # Status shows the ticket served before the child records itself and
+  # releases the lock. A lock planted in that gap fails the child's acquire,
+  # and the wrapper returns 125. Cleanup is the acquire after this release.
+  wait_child 1
+  wait_until "sleeper released the admission lock" lock_dir_absent
+  mkdir "$FM_TEST_QUEUE_DIR/lock"
+  printf '%s %s\n' "$$" "$(case_pid_start "$$")" > "$FM_TEST_QUEUE_DIR/lock/owner"
+  release sleeper
+  began=$(date +%s)
+  # 600 lock attempts at 0.05s, plus one process listing each attempt.
+  while kill -0 "$holder" 2>/dev/null; do
+    [ $(( $(date +%s) - began )) -lt 180 ] || fail "cleanup did not give up a live lock after $(( $(date +%s) - began ))s"
+    sleep 0.2
+  done
+  wait "$holder"; rc=$?
+  expect_code 0 "$rc" "a finished holder whose cleanup could not take the lock"
+  [ -d "$FM_TEST_QUEUE_DIR/lock" ] || fail "cleanup removed a live owner's lock"
+  [ -f "$FM_TEST_QUEUE_DIR/lock/owner" ] || fail "cleanup removed a live owner's record"
+  lock_candidate_left && fail "cleanup left its lock candidate"
+  [ -f "$FM_TEST_QUEUE_DIR/tickets/0000000001" ] || fail "cleanup removed the ticket without the lock"
+  rm -f "$FM_TEST_QUEUE_DIR/lock/owner"
+  rmdir "$FM_TEST_QUEUE_DIR/lock"
+  q run -- true >/dev/null
+  [ ! -e "$FM_TEST_QUEUE_DIR/tickets/0000000001" ] || fail "the finished ticket stayed after the lock was free"
+  pass "fm-test-queue.sh: cleanup that cannot take a live lock removes only its own candidate"
+}
+
 test_help_and_usage
+test_status_and_cleanup_with_busy_lock
+test_status_recovers_one_dead_lock
+test_lock_prepare_failure_leaves_no_candidate
+test_cleanup_lock_failure_removes_its_candidate
+test_long_holder_alarm_is_once_and_does_not_signal
+test_admission_records_long_holder_without_status
+test_saturation_alarm_needs_every_slot_and_a_waiter
 test_remote_offload_snapshot_and_failure
 test_unreachable_remote_waits_locally_and_threshold_is_configurable
 test_unlisted_project_runs_locally_and_failed_upload_falls_back
