@@ -2,7 +2,7 @@
 
 Verified on 2026-12-18 with QuarScope Harness on Linux and tmux 3.5a through the real spawn, steering, control, and teardown scripts plus a deterministic local OpenAI-compatible test backend.
 QuarScope is verified as a spawned crewmate and scout TUI adapter on tmux only.
-Primary and secondmate supervision, other runtime backends, desktop/web surfaces, and raw launch wiring are unsupported and refused.
+Primary and secondmate supervision, other runtime backends, and desktop/web surfaces are unsupported and refused; a raw launch command receives none of the generated hook, data-isolation, or launch-gate wiring.
 [Verification evidence](../../../../../docs/verification/quarscope.md) owns the dated version, exact commands, and unverified items.
 
 ## Operating facts
