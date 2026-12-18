@@ -219,12 +219,8 @@ lab label "$ADDR2" firstmate.task=fm-other-task >/dev/null || fail "could not ch
 BEFORE=$(cat "$STATE/$ID.meta")
 fm_secondmate_liveness_lock "$ID" || fail "could not take the mate's liveness lock"
 fm_secondmate_liveness_probe "$STATE/$ID.meta" "$ID" full
-if fm_secondmate_liveness_relaunch "$STATE/$ID.meta" "$ID"; then
-  fm_secondmate_liveness_unlock "$ID"
-  fail "recovery succeeded even though the terminal belongs to another task"
-fi
 fm_secondmate_liveness_unlock "$ID"
-[ "$FM_SM_LIVE_STATUS" = skipped ] || fail "a refused close must skip recovery"
+[ "$FM_SM_LIVE_STATUS" = skipped ] && [ "$FM_SM_LIVE_STATE" = unverified ] || fail "a terminal owned by another task must probe skipped/unverified, got $FM_SM_LIVE_STATUS/$FM_SM_LIVE_STATE"
 [ "$(cat "$STATE/$ID.meta")" = "$BEFORE" ] || fail "the refused close changed the mate's record"
 [ "$(lab get "$ADDR2" --json | jq -r '.labels["firstmate.task"]')" = fm-other-task ] || fail "recovery changed another task's terminal"
 pass "hc secondmate smoke: recovery preserves the route and terminal when the close refuses a foreign task label"

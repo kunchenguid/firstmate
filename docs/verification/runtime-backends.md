@@ -4085,10 +4085,10 @@ How Herdr.app displays the mate and its workers, and the standard `default` core
 
 On 2026-12-12, a Linux arm64 host running `hc 0.1.23` kept a second mate reachable across SSH logout.
 The disposable account had systemd user lingering enabled and a project-free second-mate home.
-Its lab shell exported `FM_REMOTE_HC_SESSION` and `FM_HC_SOCKET` for an isolated `bin/fm-hc-lab.sh` core.
-The tracked `bin/fm-remote-entrypoint.sh` and `bin/fm-remote-job-worker.sh` build fresh environments that do not carry those exports, so the commands below do not reproduce that isolated-core selection by export alone.
-This run therefore does not show which core those tracked paths selected; it shows only the lingering-user persistence and the doorbell outcome below.
-A reproduction through the tracked path needs the account's own default core, or a change that passes the selection through those environments.
+The account's bash login launcher exported `FM_REMOTE_HC_SESSION` and `FM_HC_SOCKET`, which select an isolated `bin/fm-hc-lab.sh` core.
+The tracked `bin/fm-remote-entrypoint.sh` and `bin/fm-remote-job-worker.sh` reset their environments but start login shells, so they picked up those exports from the launcher; no product script was modified.
+The doctor's hc-server check reported that isolated core's session and socket staying up after logout.
+The doctor, worker, launch, process and receipt below therefore all used that same isolated core.
 The doctor confirmed logout persistence and the remote job worker's probe before launch.
 The parent ran these commands over separate SSH connections, with the state and send commands issued after logout:
 

@@ -1680,10 +1680,10 @@ fm_backend_busy_state() {  # <backend> <target> [expected-label; hc only]
   shift
   fm_backend_source "$backend" || { printf 'unknown'; return 0; }
   case "$backend" in
-    herdr) fm_backend_herdr_busy_state "$1" ;;
-    rex) fm_backend_rex_busy_state "$1" ;;
-    t3code) fm_backend_t3code_busy_state "$1" ;;
-    tern) fm_backend_tern_busy_state "$1" ;;
+    herdr) fm_backend_herdr_busy_state "$@" ;;
+    rex) fm_backend_rex_busy_state "$@" ;;
+    t3code) fm_backend_t3code_busy_state "$@" ;;
+    tern) fm_backend_tern_busy_state "$@" ;;
     hc) fm_backend_hc_busy_state "$@" ;;
     *) printf 'unknown' ;;
   esac

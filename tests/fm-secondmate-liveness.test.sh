@@ -44,6 +44,7 @@ TMP_ROOT=$(fm_test_tmproot fm-secondmate-liveness)
 HC_RUN=$(TMPDIR=/tmp fm_test_tmproot fm-hc-run)
 export XDG_RUNTIME_DIR=$HC_RUN
 fm_test_live_unix_sock "$HC_RUN/herdr-core/fmtest.sock" || { echo "error: could not park the fake core socket" >&2; exit 1; }
+fm_test_live_unix_sock "$HC_RUN/herdr-core/recsess.sock" || { echo "error: could not park the recorded-session core socket" >&2; exit 1; }
 
 # --- unit level: fm_backend_tmux_agent_state --------------------------------
 
@@ -891,10 +892,11 @@ mate_tag_of() {  # <mate-home>
 }
 
 run_hc_bootstrap() {  # <w> <path> <hc-bin> <tmux-call-log> -> stdout
-  local w=$1 path=$2 hcbin=$3 log=$4
-  env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_SOCKET -u FM_HC_SOCKET -u FM_ROOT_OVERRIDE \
+  local w=$1 path=$2 hcbin=$3 log=$4 session=(HC_SESSION=fmtest)
+  [ -z "${HC_BOOT_UNSET:-}" ] || session=()
+  env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_SOCKET -u FM_HC_SOCKET -u FM_ROOT_OVERRIDE -u HC_SESSION \
     PATH="$path:$BASE_PATH" TMUX='' FM_BACKEND=hc FM_HOME="$w/home" \
-    FM_HC_BIN="$hcbin" FM_HC_FAKE_DIR="$w/hc" HC_SESSION=fmtest \
+    FM_HC_BIN="$hcbin" FM_HC_FAKE_DIR="$w/hc" ${session[@]+"${session[@]}"} \
     FM_TEST_PANE_CMD=zsh FM_TMUX_CALL_LOG="$log" \
     "$ROOT/bin/fm-bootstrap.sh" 2>&1
 }
@@ -904,6 +906,8 @@ hc_world() {  # <name> -> sets W_DIR, W_PATH, W_HCBIN, W_LOG, W_TAG, W_MATE_TAG 
   add_hc_sm_home "$W_DIR" sm1 t1
   local fb tmuxfb hcfb
   fb=$(make_toolchain "$W_DIR"); tmuxfb=$(make_liveness_tmux "$W_DIR"); hcfb=$(make_liveness_hc "$W_DIR/hc-tools")
+  rm -f "$fb/node"
+  ln -s "$(command -v node)" "$fb/node"
   W_PATH="$hcfb:$tmuxfb:$fb"
   W_HCBIN="$hcfb/hc"
   W_LOG="$W_DIR/calls.log"; : > "$W_LOG"
@@ -936,6 +940,22 @@ test_sweep_closes_and_respawns_a_dead_hc_secondmate() {
   assert_grep 'relaunched' "$W_DIR/home/state/.secondmate-relaunch-sm1" \
     "the durable per-mate relaunch record must be written"
   pass "sweep: a dead hc secondmate terminal is closed, removed, and respawned in the mate's own space"
+}
+
+test_sweep_respawns_on_the_recorded_hc_session() {
+  local out hclog
+  hc_world sweep-hc-recorded-session
+  sed -i -e 's/^window=.*/window=recsess:t1/' -e 's/^hc_session=.*/hc_session=recsess/' "$W_DIR/home/state/sm1.meta"
+  hc_seed_terminal "$W_DIR/hc" t1 live zsh fm-sm1 "$W_TAG"
+
+  out=$(HC_BOOT_UNSET=1 run_hc_bootstrap "$W_DIR" "$W_PATH" "$W_HCBIN" "$W_LOG")
+
+  assert_not_contains "$out" "SECONDMATE_LIVENESS: secondmate sm1:" "a dead hc mate must be recovered silently: $out"
+  hclog=$(cat "$W_DIR/hc/log")
+  assert_not_contains "$hclog" HC_SESSION=default "recovery must not fall back to the ambient default session"
+  assert_grep 'window=recsess:t2' "$W_DIR/home/state/sm1.meta" "the replacement must stay on the recorded session"
+  assert_grep 'hc_session=recsess' "$W_DIR/home/state/sm1.meta" "the record must keep the recorded session"
+  pass "sweep: an hc secondmate is respawned on its recorded session when the sweep's own HC_SESSION is unset"
 }
 
 test_sweep_removes_a_finished_hc_husk_before_respawn() {
@@ -1672,6 +1692,7 @@ test_sweep_skips_mate_whose_liveness_lock_is_held
 test_relaunch_waits_for_other_mates_relaunch_lock
 test_sweep_refuses_relaunch_on_ledger_errors
 test_sweep_closes_and_respawns_a_dead_hc_secondmate
+test_sweep_respawns_on_the_recorded_hc_session
 test_sweep_removes_a_finished_hc_husk_before_respawn
 test_sweep_respawns_a_not_found_hc_secondmate
 test_sweep_leaves_an_alive_hc_secondmate_untouched

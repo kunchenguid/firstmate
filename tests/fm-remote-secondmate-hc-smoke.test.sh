@@ -153,6 +153,7 @@ pass "remote hc smoke: a steer is recorded and its doorbell reaches the mate"
 lab kill "$ADDR1" --json >/dev/null || fail "could not finish the mate's terminal"
 wait_for 20 state_is missing || fail "a finished terminal must read missing (state: $(ctl state "$ID" 2>&1))"
 lab label "$ADDR1" firstmate.task=fm-other-task >/dev/null || fail "could not seed a sibling task label"
+[ "$(ctl state "$ID" 2>/dev/null)" = unverified ] || fail "a terminal owned by another task must read unverified (state: $(ctl state "$ID" 2>&1))"
 BEFORE=$(cat "$META")
 if ctl launch "$ID" opencode - - hc; then
   fail "recovery accepted a finished terminal labeled for another task"
