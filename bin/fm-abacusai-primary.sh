@@ -17,7 +17,8 @@
 # 1. Refuses inside a task worker (FM_TASK_ID) and outside a genuine primary
 #    root (fm_primary_root_matches in bin/fm-primary-scope-lib.sh).
 # 2. Resolves the executable from FM_ABACUSAI_BIN, else `abacusai` on PATH,
-#    and refuses when neither resolves.
+#    and refuses when neither resolves. A relative path is made absolute
+#    first, because the launch runs from the checkout root.
 # 3. Writes the per-run hook settings to state/.abacusai-primary-settings.json
 #    (fm_abacusai_write_primary_settings in bin/fm-abacusai-lib.sh): the Stop
 #    turn-end guard, the PreToolUse arm and cd seatbelts, and the project-write

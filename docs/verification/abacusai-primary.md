@@ -158,7 +158,7 @@ bash tests/fm-session-start.test.sh
 bash tests/fm-abacusai-harness.test.sh
 ```
 
-The first two printed eight `ok` lines each; the session-start suite passed every case except the Codex hook-chain case, which fails the same way on `main` in this environment.
+The first two printed nine and eight `ok` lines; the session-start suite passed every case except the Codex hook-chain case, which fails the same way on `main` in this environment.
 
 ### Live guard
 
