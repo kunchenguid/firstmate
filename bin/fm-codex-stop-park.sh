@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Codex 0.163.0 model-free supervision. Native SessionStart registers the
-# session; asynchronous Stop owns one foreground arm and queues only a real
-# wake through `codex queue --thread`. This works in embedded CLI mode without
-# an app-server daemon. No terminal injection or separate event selector.
+# Codex >=0.163.0 model-free supervision. Native SessionStart registers the
+# session; asynchronous Stop owns one foreground arm and sends actionable
+# wakes and recovery or failure notices through `codex queue --thread`.
+# The native queue avoids terminal injection and a separate event selector.
 #
 # Usage: fm-codex-stop-park.sh --session-start|--guard|--capable
 #        fm-codex-stop-park.sh                 (asynchronous Stop hook)
@@ -13,22 +13,28 @@
 # asynchronous Stop hook exits at once, and --capable fails.
 # Registration also requires the native transcript's codex-tui originator;
 # headless exec sessions have no persistent interactive input surface.
-# Homes without the opt-in, unsupported versions, manual session starts,
-# workers, and foreign session owners retain the existing foreground
-# checkpoint and turn-end guard.
+# A session resumed in a replaced Codex process (for example a restarted or
+# upgraded app-server) only gets the session-start nudge, so its registration
+# names this process's own lock anchor and takes effect once the requested
+# manual digest takes the lock there.
+# Homes without the opt-in, unsupported versions, manual session starts with
+# no native registration, workers, and foreign session owners retain the
+# existing foreground checkpoint and turn-end guard.
 #
-# state/.codex-park-session binds selection to the native session and fleet
-# lock PID. state/.codex-park.lock is the shared lock library's single-flight
-# claim. state/.codex-park.json records the claim's PID identity, session,
-# outcome and timestamp; it never acknowledges or alters the wake queue.
+# state/.codex-park-session binds selection to the native session, fleet
+# lock PID and transcript path. state/.codex-park.lock is the shared lock
+# library's single-flight claim. state/.codex-park.json records the claim's PID
+# identity, session, outcome and timestamp, plus a reason for delivery failures.
+# The park never acknowledges or alters the wake queue.
 # The arm remains the owner of watcher identity, recovery generations and
 # successor following. Quiet polls never return to the model.
 #
-# Async hooks do not themselves wake Codex. A bounded native queue submission
-# does; delivery failure latches this session to foreground fallback and stays
-# visible to the next synchronous Stop guard. When supervision stops being needed
-# with a final result still queued, that result is delivered the same way before
-# the park exits. One arm failure is reported and
+# Async hooks do not themselves wake Codex. Bound submission to 20 seconds,
+# then poll for a receipt for up to 30 seconds. Failure goes to stderr and
+# syslog where available, latches foreground fallback for the current owner
+# and stays visible to the next synchronous Stop guard. When supervision stops
+# being needed with a final result still queued, use the same delivery path
+# before the park exits. One arm failure is reported and
 # retried; a second consecutive failure also latches fallback. A dead park is
 # reported when the next Stop replaces its stale claim. Signals terminate only
 # the tracked arm child; fm_exec_timed also reaps it after owner death on Perl
@@ -64,6 +70,10 @@ CLAIM="$STATE/.codex-park.lock"
 RECORD="$STATE/.codex-park.json"
 FALLBACK="$STATE/.codex-park-fallback"
 DELIVERY_TIMEOUT=20
+RECEIPT_TIMEOUT=30
+TRANSCRIPT=
+# Bound on the session start's wait for the lock acquisition claim, in seconds.
+CLAIM_WAIT=3
 SESSION=
 CHILD=
 OUT=
@@ -72,8 +82,21 @@ CODEX_COMMAND=
 
 opted_in() { [ -f "$CONFIG/codex-stop-park" ]; }
 
+# Accept only canonical major.minor.patch releases, without prerelease/build
+# suffixes. Compare against 0.163.0 without overflowing on future components.
+# Version eligibility is a compatibility floor, not per-release live evidence.
+supported_release() {  # <codex --version output>
+  local major minor
+  [[ "$1" =~ ^codex-cli\ (0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 1
+  major=${BASH_REMATCH[1]}
+  minor=${BASH_REMATCH[2]}
+  [ "$major" != 0 ] && return 0
+  [ "${#minor}" -gt 3 ] && return 0
+  [ "$minor" -ge 163 ]
+}
+
 verified_cli() {
-  local pid executable
+  local pid executable version
   command -v jq >/dev/null 2>&1 || return 1
   [ "$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null)" = codex ] || return 1
   # Version the running native ancestor, not a possibly upgraded PATH shim.
@@ -85,20 +108,31 @@ verified_cli() {
     fi
     case "$executable" in */codex) ;; *) continue ;; esac
     [ -x "$executable" ] || return 1
-    [ "$("$executable" --version 2>/dev/null)" = 'codex-cli 0.163.0' ] || return 1
+    version=$("$executable" --version 2>/dev/null) || return 1
+    supported_release "$version" || return 1
     CODEX_COMMAND=$executable
     return 0
   done < <(fm_harness_ancestry_pids)
   return 1
 }
 
+native_transcript() {
+  [ -f "$1" ] && [ -r "$1" ] && [[ "$1" != *$'\n'* ]] &&
+    head -n 1 "$1" | jq -e --arg session "$2" \
+      '.type == "session_meta" and .payload.id == $session and .payload.originator == "codex-tui"' >/dev/null 2>&1
+}
+
 registered() {
-  local registered_session registered_pid
+  local registered_session registered_pid path
   [ -f "$SESSION_FILE" ] && [ ! -L "$SESSION_FILE" ] || return 1
   registered_session=$(sed -n '1p' "$SESSION_FILE")
   registered_pid=$(sed -n '2p' "$SESSION_FILE")
   [ -n "$registered_session" ] && [ "$registered_pid" = "$(cat "$STATE/.lock" 2>/dev/null)" ] || return 1
   [ -z "$SESSION" ] || [ "$SESSION" = "$registered_session" ] || return 1
+  path=$(sed -n '3p' "$SESSION_FILE")
+  [ -z "$TRANSCRIPT" ] || [ "$TRANSCRIPT" = "$path" ] || return 1
+  native_transcript "$path" "$registered_session" || return 1
+  TRANSCRIPT=$path
   [ "$(cat "$FALLBACK" 2>/dev/null)" != "$registered_session" ]
 }
 
@@ -126,8 +160,9 @@ record() {
   local outcome=$1 temp="$RECORD.tmp.$$"
   jq -n --arg session "$SESSION" --arg identity "$IDENTITY" \
     --arg anchor "$ANCHOR" --arg outcome "$outcome" --argjson pid "$$" \
-    --argjson at "$(date +%s)" \
-    '{session:$session,identity:$identity,anchor:$anchor,pid:$pid,at:$at,outcome:$outcome}' > "$temp" \
+    --arg reason "${2:-}" --argjson at "$(date +%s)" \
+    '{session:$session,identity:$identity,anchor:$anchor,pid:$pid,at:$at,outcome:$outcome}
+     + (if $reason == "" then {} else {reason:$reason} end)' > "$temp" \
     && mv -f "$temp" "$RECORD"
 }
 
@@ -137,24 +172,64 @@ fallback() { printf '%s\n' "$SESSION" > "$FALLBACK"; }
 # finished (for example an exhausted-quota alert) still needs its model turn.
 settle_idle() {
   if [ -s "$STATE/.wake-queue" ]; then
-    record delivering || exit 1
-    if deliver 'Firstmate watcher wake: a final result is queued. Run bin/fm-wake-drain.sh first. Handle every presented wake, open decision and unread status, then run its exact WAKE_ACK_REQUIRED command. Supervision has ended; do not run a foreground checkpoint.'; then
-      record delivered
-      exit 0
-    fi
-    record delivery-failed; fallback; exit 1
+    deliver 'Firstmate watcher wake: a final result is queued. Run bin/fm-wake-drain.sh first. Handle every presented wake, open decision and unread status, then run its exact WAKE_ACK_REQUIRED command. Supervision has ended; do not run a foreground checkpoint.'
+    record delivered || exit 1
+    exit 0
   fi
   record idle
   exit 0
 }
 
+delivery_owner() {
+  [ "$(cat "$STATE/.lock" 2>/dev/null)" = "$ANCHOR" ] &&
+    [ "$(cat "$CLAIM/pid" 2>/dev/null)" = "$$" ] &&
+    fm_session_lock_owned_by_self "$STATE" && registered
+}
+
+delivery_failed() {
+  local warning="Codex park delivery failed ($1). Inspect state/.codex-park.json, drain pending wakes and use foreground checkpoints."
+  if [ "$(cat "$CLAIM/pid" 2>/dev/null)" = "$$" ]; then
+    record delivery-failed "$1"
+    if [ "$(sed -n '1p' "$SESSION_FILE")" = "$SESSION" ] &&
+      [ "$(sed -n '2p' "$SESSION_FILE")" = "$ANCHOR" ]; then
+      fallback
+    fi
+  fi
+  echo "$warning" >&2
+  if command -v logger >/dev/null 2>&1; then
+    fm_run_timed 2 logger -t firstmate "$warning" 2>/dev/null || true
+  fi
+  exit 1
+}
+
 deliver() {
-  local message=$1
-  fm_session_lock_owned_by_self "$STATE" && registered || return 1
-  fm_run_timed "$DELIVERY_TIMEOUT" "$CODEX_COMMAND" queue --thread "$SESSION" --message "$message" > "$STATE/.codex-park-delivery.tmp.$$" 2>&1
-  local rc=$?
-  rm -f "$STATE/.codex-park-delivery.tmp.$$"
-  return "$rc"
+  local message=$1 capture offset deadline
+  delivery_owner || delivery_failed owner
+  capture=$(mktemp "$STATE/.codex-park-delivery.tmp.XXXXXXXXXXXX") || delivery_failed marker
+  message="$message
+Wake ID: ${capture##*.}"
+  offset=$(wc -c < "$TRANSCRIPT") || delivery_failed transcript
+  record delivering || delivery_failed record
+  if ! fm_run_timed "$DELIVERY_TIMEOUT" "$CODEX_COMMAND" queue --thread "$SESSION" --message "$message" > "$capture" 2>&1; then
+    rm -f "$capture"
+    delivery_failed submission
+  fi
+  rm -f "$capture"
+  # The delivery tag and pre-submit offset rule out earlier inputs. Require
+  # exact user input to exclude tool echoes, then verify ownership again.
+  deadline=$((SECONDS + RECEIPT_TIMEOUT))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    delivery_owner || delivery_failed owner
+    if tail -c "+$((offset + 1))" "$TRANSCRIPT" | jq -Rn -e --arg message "$message" '
+      any(inputs | fromjson?;
+        .type == "response_item" and .payload.type == "message" and .payload.role == "user"
+        and any(.payload.content[]?; .type == "input_text" and .text == $message))' >/dev/null; then
+      delivery_owner || delivery_failed owner
+      return 0
+    fi
+    sleep 0.2
+  done
+  delivery_failed unconfirmed
 }
 
 # shellcheck disable=SC2329 # EXIT trap owns cleanup.
@@ -183,16 +258,34 @@ if [ "$MODE" = --session-start ]; then
   transcript=$(printf '%s' "$PAYLOAD" | jq -r '.transcript_path // empty' 2>/dev/null)
   if [ -n "$SESSION" ] && opted_in && [ "$(cat "$FALLBACK" 2>/dev/null)" != "$SESSION" ] \
     && fm_primary_root_matches "$FM_ROOT" && verified_cli \
-    && [ -f "$transcript" ] \
-    && head -n 1 "$transcript" | jq -e --arg session "$SESSION" \
-      '.type == "session_meta" and .payload.id == $session and .payload.originator == "codex-tui"' >/dev/null 2>&1; then
+    && native_transcript "$transcript" "$SESSION"; then
     export FM_CODEX_PARK_SESSION="$SESSION"
   fi
   printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-sessionstart-run.sh"
   rc=$?
-  if [ -n "${FM_CODEX_PARK_SESSION:-}" ] && fm_session_lock_owned_by_self "$STATE"; then
-    printf '%s\n%s\n' "$SESSION" "$(cat "$STATE/.lock")" > "$SESSION_FILE.tmp.$$" \
-      && mv -f "$SESSION_FILE.tmp.$$" "$SESSION_FILE"
+  # Bind the session to the lock its digest took or, when this open only
+  # nudged, to this harness's own lock anchor: the requested manual digest then
+  # takes the lock under that same anchor. A live foreign owner is never bound.
+  # A lock this harness owns cannot be taken by another session, so binding it
+  # needs no claim. Binding the anchor holds the lock's acquisition claim, as
+  # bin/fm-lock.sh does, so a session that takes the lock meanwhile cannot have
+  # its registration replaced by this delayed resume. The claim wait is bounded
+  # (startup network checks hold it per stage); when it runs out, nothing is
+  # published and the session keeps the foreground checkpoint.
+  if [ -n "${FM_CODEX_PARK_SESSION:-}" ]; then
+    anchor=''
+    claimed=0
+    if fm_session_lock_owned_by_self "$STATE"; then
+      anchor=$(cat "$STATE/.lock")
+    elif fm_lock_acquire_wait_max "$STATE/.lock.acquire" "$CLAIM_WAIT"; then
+      claimed=1
+      fm_session_lock_foreign_owner_live "$STATE" || anchor=$(fm_session_lock_anchor_pid) || anchor=
+    fi
+    if [ -n "$anchor" ]; then
+      printf '%s\n%s\n%s\n' "$SESSION" "$anchor" "$transcript" > "$SESSION_FILE.tmp.$$" \
+        && mv -f "$SESSION_FILE.tmp.$$" "$SESSION_FILE"
+    fi
+    [ "$claimed" -eq 0 ] || fm_lock_release "$STATE/.lock.acquire"
   fi
   exit "$rc"
 fi
@@ -206,7 +299,7 @@ if [ "$MODE" = --guard ]; then
     # hook-start to claim-publication latency.
     for _ in $(seq 50); do
       park_alive && exit 0
-      # A queued wake owns the immediate handoff to the next model turn.
+      # A confirmed wake owns the immediate handoff to the next model turn.
       if jq -e --arg session "$SESSION" --argjson now "$(date +%s)" \
         '.session == $session and .outcome == "delivered" and ($now - .at) < 5' \
         "$RECORD" >/dev/null 2>&1; then exit 0; fi
@@ -216,7 +309,7 @@ if [ "$MODE" = --guard ]; then
     echo 'Codex watcher park failed to establish a live owner. Use the bounded foreground checkpoint protocol for this session; inspect state/.codex-park.json.' >&2
     printf '%s' "$PAYLOAD" | jq -e '.stop_hook_active == true' >/dev/null 2>&1 || exit 2
   elif [ -n "$SESSION" ] && [ "$(cat "$FALLBACK" 2>/dev/null)" = "$SESSION" ] \
-    && [ ! -e "$STATE/.afk" ] && fm_supervision_needed "$STATE"; then
+    && [ ! -e "$STATE/.afk" ] && { fm_supervision_needed "$STATE" || [ -s "$STATE/.wake-queue" ]; }; then
     echo 'Codex watcher park is in foreground fallback after a failure; inspect state/.codex-park.json and resume bounded foreground checkpoints.' >&2
     printf '%s' "$PAYLOAD" | jq -e '.stop_hook_active == true' >/dev/null 2>&1 || exit 2
   fi
@@ -229,13 +322,13 @@ fi
 if ! fm_lock_try_acquire "$CLAIM"; then
   # A park delivering this session's wake holds the claim until its EXIT
   # cleanup; the woken turn's Stop can arrive before the queue call returns.
-  # Wait up to DELIVERY_TIMEOUT plus a 5s margin, in 0.1s steps, to rearm.
+  # Wait up to submission and receipt plus a 5s margin, in 0.1s steps, to rearm.
   holder=$FM_LOCK_HELD_PID
   jq -e --arg session "$SESSION" --arg pid "$holder" \
     '.session == $session and (.outcome == "delivering" or .outcome == "delivered")
       and (.pid | tostring) == $pid' \
     "$RECORD" >/dev/null 2>&1 && fm_pid_alive "$holder" || exit 0
-  for _ in $(seq $(((DELIVERY_TIMEOUT + 5) * 10))); do
+  for _ in $(seq $(((DELIVERY_TIMEOUT + RECEIPT_TIMEOUT + 5) * 10))); do
     [ -e "$CLAIM" ] || [ -L "$CLAIM" ] || break
     sleep 0.1
   done
@@ -243,6 +336,7 @@ if ! fm_lock_try_acquire "$CLAIM"; then
 fi
 OWNED=1
 trap cleanup EXIT
+registered || exit 0
 trap 'record interrupted; exit 0' HUP INT TERM
 ANCHOR=$(cat "$STATE/.lock")
 IDENTITY=$(fm_pid_identity "$$") || exit 1
@@ -255,9 +349,7 @@ record arming || exit 1
 if [ "$previous_session" = "$SESSION" ] \
   && { [ "$previous" = waiting ] || [ "$previous" = arming ] || [ "$previous" = delivering ] \
     || [ "$previous" = interrupted ]; }; then
-  if ! deliver 'Firstmate Codex park recovered a dead or interrupted owner. Drain the durable wake queue and inspect state/.codex-park.json; automatic supervision is restarting.'; then
-    record delivery-failed; fallback; exit 1
-  fi
+  deliver 'Firstmate Codex park recovered a dead or interrupted owner. Drain the durable wake queue and inspect state/.codex-park.json; automatic supervision is restarting.'
 fi
 OUT=$(mktemp "$STATE/.codex-park-output.XXXXXX") || exit 1
 attempt=0
@@ -289,18 +381,13 @@ while [ "$attempt" -lt 2 ]; do
   CHILD=
   if [ "$rc" -eq 0 ] && grep -Eq '^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)' "$OUT"; then
     wake=$(grep -E '^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)' "$OUT")
-    record delivering || exit 1
-    if deliver "Firstmate watcher wake: $wake
-Run bin/fm-wake-drain.sh first. Handle every presented wake, open decision and unread status, then run its exact WAKE_ACK_REQUIRED command. The next Stop re-arms automatically; do not run a foreground checkpoint."; then
-      record delivered
-      exit 0
-    fi
-    record delivery-failed; fallback; exit 1
+    deliver "Firstmate watcher wake: $wake
+Run bin/fm-wake-drain.sh first. Handle every presented wake, open decision and unread status, then run its exact WAKE_ACK_REQUIRED command. The next Stop re-arms automatically; do not run a foreground checkpoint."
+    record delivered || exit 1
+    exit 0
   fi
   attempt=$((attempt + 1))
-  if ! deliver "Firstmate Codex park failed (arm exit $rc, attempt $attempt/2). Drain first and inspect state/.codex-park.json. Automatic recovery retries once; a repeated failure selects the bounded foreground checkpoint protocol."; then
-    record delivery-failed; fallback; exit 1
-  fi
+  deliver "Firstmate Codex park failed (arm exit $rc, attempt $attempt/2). Drain first and inspect state/.codex-park.json. Automatic recovery retries once; a repeated failure selects the bounded foreground checkpoint protocol."
 done
 record failed
 fallback

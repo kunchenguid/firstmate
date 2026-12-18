@@ -17,12 +17,13 @@
 #   fm-remote-secondmate-control.sh retire <id> [--force] [--expect-generation <gen>]
 #
 # Append --herdr-session <owned-fm-lab-name> for isolated validation.
-# Omission retains fm-remote; empty or any other explicit name refuses.
+# Omission resolves this code root's remote Herdr session; empty or any other
+# explicit name refuses.
 #
 # Remote placement ends here, but the second-mate agent runs only on a
 # session-provider backend whose server survives every SSH disconnection that
-# supervises it: herdr in the dedicated fm-remote session (or the selected
-# owned lab session), or rex in this home's own 2ndmate-<id>-<hash> session on
+# supervises it: herdr in this code root's remote session (or the selected
+# owned lab session), or rex in this home's 2ndmate-<id>-<hash> session on
 # the host's personal rex server. Launch refuses any other selection rather
 # than reading this home's config/backend. The user's interactive sessions
 # remain for the user's work.
@@ -44,8 +45,7 @@
 # agent's endpoint record and operation receipts described below; the home's own
 # state/*.meta remains reserved for workers the secondmate supervises.
 # Retirement closes only this secondmate's panes or workspace and never
-# stops the shared remote session or removes a sibling secondmate's workspace
-# or panes.
+# stops the remote Herdr service or removes a sibling secondmate's workspace or panes.
 #
 # Relaunch is not a second lifecycle implementation: it runs the ORDINARY local
 # control plane here, because from this host the mate is a plain local
@@ -98,11 +98,11 @@
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd -P)}"
 TARGET_HOME=${FM_HOME:?FM_HOME is required}
 CONTROL_STATE="$TARGET_HOME/state/parent-route"
 CONTROL_DATA="$TARGET_HOME/data/.parent-route"
-REMOTE_HERDR_SESSION=fm-remote
+REMOTE_HERDR_SESSION=
 # Rex starts a missing server as exit-empty, which remote readiness refuses and
 # cannot repair while it answers, so nothing this control plane runs may start
 # one: bin/fm-remote-doctor.sh --fix alone starts the persistent server.
@@ -124,17 +124,19 @@ usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 validate_id() { case "$1" in ''|*[!A-Za-z0-9._-]*) die "invalid secondmate id: $1" ;; esac; }
 
 # Sourcing fm-wake-lib.sh through the libraries below creates "$FM_HOME/state",
-# so recognize an already-retired home before loading them rather than
-# fabricating an unseeded home that every later retirement then refuses.
-# The accepted arguments match the retire dispatcher's.
-if [ "${1:-}" = retire ] && [ ! -e "$TARGET_HOME" ] && [ ! -L "$TARGET_HOME" ]; then
-  case "$#:${3:-}" in
-    2:|3:|3:--force) validate_id "$2"; printf 'already-retired: %s\n' "$2"; exit 0 ;;
-    # Any other shape falls through to the retire dispatcher. An
-    # --expect-generation retry that left a pending record must reconcile that
-    # evidence instead of being answered as a plain already-retired replay.
-    *) : ;;
-  esac
+# so keep an absent target home absent while loading them. Read-only probes
+# such as route must not fabricate an unseeded home either.
+if [ ! -e "$TARGET_HOME" ] && [ ! -L "$TARGET_HOME" ]; then
+  FM_WAKE_LIB_NO_STATE_CREATE=1
+  if [ "${1:-}" = retire ]; then
+    # The accepted arguments match the retire dispatcher's. Any other shape
+    # falls through to reconcile an --expect-generation retry's pending proof
+    # instead of answering as a plain already-retired replay.
+    case "$#:${3:-}" in
+      2:|3:|3:--force) validate_id "$2"; printf 'already-retired: %s\n' "$2"; exit 0 ;;
+      *) : ;;
+    esac
+  fi
 fi
 
 # shellcheck source=bin/fm-backend.sh
@@ -143,10 +145,23 @@ fi
 . "$SCRIPT_DIR/fm-ff-lib.sh"
 # shellcheck source=bin/fm-pending-reply-lib.sh
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
+# shellcheck source=bin/fm-task-inbox-lib.sh
+. "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# shellcheck source=bin/fm-remote-herdr-identity-lib.sh
+. "$SCRIPT_DIR/fm-remote-herdr-identity-lib.sh"
+
 # shellcheck source=bin/fm-secondmate-liveness-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-liveness-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
+
+# The Herdr session this code root's remote mates live in, resolved by the same
+# owner the readiness doctor prepares the service under.
+remote_herdr_session_resolve() {
+  [ -z "$REMOTE_HERDR_SESSION" ] || return 0
+  fm_remote_herdr_identity "$FM_ROOT" || return 1
+  REMOTE_HERDR_SESSION=$FM_REMOTE_HERDR_SESSION
+}
 
 # Seat operation of the running launch/relaunch, when the parent passed one.
 SEAT_OP=
@@ -533,6 +548,10 @@ remote_endpoint_load() {
   REMOTE_ENDPOINT_TARGET=$FM_BACKEND_VALIDATED_TARGET
   case "$REMOTE_ENDPOINT_BACKEND" in
     herdr)
+      if ! remote_herdr_session_resolve; then
+        REMOTE_ENDPOINT_ERROR="no SHA-256 tool resolves to name the Herdr session for code root $FM_ROOT"
+        return 1
+      fi
       herdr_session=$(fm_backend_meta_exact_value "$REMOTE_ENDPOINT_META" herdr_session 2>/dev/null || true)
       if [ "$herdr_session" != "$REMOTE_HERDR_SESSION" ]; then
         REMOTE_ENDPOINT_ERROR="remote secondmate $id endpoint is recorded in Herdr session '${herdr_session:-missing}', expected '$REMOTE_HERDR_SESSION'; refusing access until it is explicitly migrated"
@@ -703,7 +722,8 @@ cmd_launch() {
   # detached daemon no SSH session owns. bin/fm-remote-doctor.sh is the
   # readiness owner for whichever backend the parent selected. A refusal here
   # is reported as a prelaunch failure so the caller releases the seat it held.
-  case "$selected_backend" in herdr|rex) ;; *) prelaunch_die "a remote secondmate runs only on the herdr or rex backend, not '$selected_backend'" ;; esac
+  fm_backend_capable "$selected_backend" remote-secondmate \
+    || prelaunch_die "a remote secondmate runs only on the herdr or rex backend, not '$selected_backend'"
   mkdir -p "$CONTROL_STATE" "$CONTROL_DATA" || prelaunch_die "remote endpoint directories could not be created"
   meta=$(meta_path "$id")
   if [ -f "$meta" ]; then
@@ -761,7 +781,10 @@ cmd_launch() {
     FM_CONFIG_OVERRIDE="$TARGET_HOME/config" FM_SKIP_SECONDMATE_INHERIT=1
     FM_SKIP_SECONDMATE_SYNC=1 FM_REMOTE_SEAT_OPERATION="$SEAT_OP"
     FM_SPAWN_SEAT_GENERATION="$SEAT_OP" FM_REMOTE_SEAT_FRESH="$spawn_fresh")
-  [ "$selected_backend" != herdr ] || launch_env=("HERDR_SESSION=$REMOTE_HERDR_SESSION" "${launch_env[@]}")
+  if [ "$selected_backend" = herdr ]; then
+    remote_herdr_session_resolve || prelaunch_die "no SHA-256 tool resolves to name the Herdr session for code root $FM_ROOT"
+    launch_env=("HERDR_SESSION=$REMOTE_HERDR_SESSION" "${launch_env[@]}")
+  fi
   if ! out=$(env "${launch_env[@]}" "$SCRIPT_DIR/fm-spawn.sh" "${ARGS[@]}" 2>&1); then
     [ -z "$out" ] || printf '%s\n' "$out" >&2
     [ -z "$SEAT_OP" ] || seat_decide "$id"
@@ -770,7 +793,7 @@ cmd_launch() {
   [ -z "$SEAT_OP" ] || seat_decide "$id"
   [ -f "$meta" ] || die "remote launch returned without endpoint metadata"
   # remote_endpoint_load's per-backend record checks are the post-spawn
-  # verification: herdr session fm-remote plus target, or rex's id trio and a
+  # verification: this root's Herdr session plus target, or rex's id trio and a
   # local unix:// server endpoint.
   remote_endpoint_require "$id"
   print_route "$id"
@@ -1066,6 +1089,7 @@ cmd_retire() {
   validate_id "$id"
   host_lifecycle_enter "$id"
   if [ -n "$expected" ]; then
+    remote_herdr_session_resolve || die "no SHA-256 tool resolves to name the Herdr session for code root $FM_ROOT"
     proof="$HOST_HISTORY/$id.retirement.$expected.json"
     if [ -e "$proof" ] || [ -L "$proof" ]; then
       [ -f "$proof" ] && [ ! -L "$proof" ] || die "remote retirement history is unsafe"

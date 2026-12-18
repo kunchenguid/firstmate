@@ -14,9 +14,12 @@
 #       the old gen are rejected as stale from then on.
 #
 #   apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen)
-#         --source S --event E [--turn-ended]
+#         --source S --event E [--turn-ended] [--if-seq N]
 #       Append one lifecycle event: validate the gen against the armed
 #       sidecar, advance seq under the lock, atomically replace the record.
+#       --if-seq applies the event only while the record still carries seq N
+#       for this gen, checked under the same lock, so a reading taken before
+#       a newer event never overwrites it; a moved record exits 3, unwritten.
 #       A non-busy event also clears active stream evidence and closes any
 #       request ordering record, so a settled or unknown worker never leaves
 #       an observation standing.
@@ -50,15 +53,16 @@
 #       ordering, so a persistence failure cannot leave observation active.
 #
 # Exit codes: 0 applied; 1 refused (stale gen, unarmed task, lock timeout,
-# invalid input); 2 usage. Adapter hook command lines append `|| true` so a
-# refusal never breaks the harness's own lifecycle.
+# invalid input); 2 usage; 3 not applied because --if-seq no longer matched.
+# Adapter hook command lines append `|| true` so a refusal never breaks the
+# harness's own lifecycle.
 set -u
 
 usage() {
   cat >&2 <<'EOF'
 usage:
   fm-busy-event.sh arm <state-dir> <id> [--state busy|idle|unknown] [--source S] [--event E]
-  fm-busy-event.sh apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen) --source S --event E [--turn-ended]
+  fm-busy-event.sh apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen) --source S --event E [--turn-ended] [--if-seq N]
   fm-busy-event.sh progress <state-dir> <id> --gen G
   fm-busy-event.sh stream <state-dir> <id> <open|progress|close> --gen G --request N
   fm-busy-event.sh retire <state-dir> <id> (--gen G | --current-gen)
@@ -92,6 +96,7 @@ SOURCE=
 EVENT=
 STREAM_OP=
 REQUEST=
+IF_SEQ=
 if [ "$CMD" = apply ]; then
   NEW_STATE=${1:-}
   case "$NEW_STATE" in busy|idle|unknown) shift ;; *) usage ;; esac
@@ -112,6 +117,12 @@ while [ $# -gt 0 ]; do
     --event) EVENT=${2:-}; shift 2 || usage ;;
     --turn-ended) [ "$CMD" = apply ] || usage; TURN_ENDED=1; shift ;;
     --request) REQUEST=${2:-}; shift 2 || usage ;;
+    --if-seq)
+      [ "$CMD" = apply ] || usage
+      IF_SEQ=${2:-}
+      case "$IF_SEQ" in ''|*[!0-9]*) usage ;; esac
+      shift 2
+      ;;
     *) usage ;;
   esac
 done
@@ -145,23 +156,35 @@ else
 fi
 
 # Serialize writers. The lock protects seq advancement and the sidecar/record
-# pair; a holder that died mid-write is broken after FM_BUSY_LOCK_STALE_SECS.
+# pair; a holder that died mid-write is broken once its lock is
+# FM_BUSY_LOCK_STALE_SECS old. A waiter keeps polling until that age can have
+# been reached, so a lock orphaned moments ago by a killed writer (teardown
+# kills a worker whose exit hook may be mid-write) is broken on the first try
+# instead of refused until some later retry. A lock that stays younger than the
+# stale bound for the whole wait - live writers repeatedly re-taking it, or an
+# mtime in the future - still ends in a lock-timeout refusal, about
+# FM_BUSY_LOCK_STALE_SECS + 2 seconds after the wait began.
 lock_acquire() {
-  local tries=0 now mtime age
+  local stale=${FM_BUSY_LOCK_STALE_SECS:-5} start now mtime age
+  case "$stale" in ''|*[!0-9]*) stale=5 ;; esac
+  stale=$((10#$stale))
+  start=$(date +%s)
   while ! mkdir "$LOCK" 2>/dev/null; do
-    tries=$((tries + 1))
-    if [ "$tries" -ge 40 ]; then
-      now=$(date +%s)
-      mtime=$(lock_mtime "$LOCK" || true)
-      # Anything unreadable or non-numeric reads as "just created", so an
-      # unforeseen stat surprise degrades to a lock-timeout refusal instead of
-      # aborting the writer - and its caller, fm-teardown.sh - under `set -u`.
-      case "$mtime" in ''|*[!0-9]*) mtime=$now ;; esac
-      age=$((now - mtime))
-      if [ "$age" -ge "${FM_BUSY_LOCK_STALE_SECS:-5}" ]; then
-        rmdir "$LOCK" 2>/dev/null || rm -rf "$LOCK" 2>/dev/null || true
-        mkdir "$LOCK" 2>/dev/null && break
-      fi
+    now=$(date +%s)
+    mtime=$(lock_mtime "$LOCK" || true)
+    # Anything unreadable or non-numeric reads as "just created", so an
+    # unforeseen stat surprise degrades to a lock-timeout refusal instead of
+    # aborting the writer - and its caller, fm-teardown.sh - under `set -u`.
+    case "$mtime" in ''|*[!0-9]*) mtime=$now ;; esac
+    age=$((now - mtime))
+    if [ "$age" -ge "$stale" ]; then
+      rmdir "$LOCK" 2>/dev/null || rm -rf "$LOCK" 2>/dev/null || true
+      mkdir "$LOCK" 2>/dev/null && break
+    fi
+    # Whole-second clocks: once stale + 2 seconds have passed since the wait
+    # began, any lock that already existed then has crossed the stale bound
+    # above, so only a younger, re-taken lock can still be in the way.
+    if [ $((now - start)) -gt $((stale + 1)) ]; then
       echo "error: busy-state lock timeout for $ID" >&2
       return 1
     fi
@@ -325,6 +348,11 @@ if [ -f "$REC" ]; then
       ;;
   esac
 fi
+if [ -n "$IF_SEQ" ] && [ "$OLD_SEQ" != "$IF_SEQ" ]; then
+  lock_release
+  umask "$old_umask"
+  exit 3
+fi
 write_record "$GEN" $((OLD_SEQ + 1)) || {
   lock_release
   umask "$old_umask"
@@ -338,4 +366,10 @@ umask "$old_umask"
 # Best effort: the record already settled, so a failed touch never refuses it.
 [ "$TURN_ENDED" = 0 ] || touch "$STATE/$ID.turn-ended" 2>/dev/null || true
 lock_release
+if [ "$NEW_STATE" != busy ] || [ "$TURN_ENDED" != 0 ]; then
+  _busy_cfg=${FM_CONFIG_OVERRIDE:-${FM_HOME:-${FM_ROOT_OVERRIDE:-${SCRIPT_DIR%/*}}}/config}
+  # shellcheck source=bin/fm-watch-doorbell.sh
+  . "$SCRIPT_DIR/fm-watch-doorbell.sh"
+  fm_watcher_ring_doorbell "$STATE" "$_busy_cfg" >/dev/null 2>&1 || true
+fi
 exit 0

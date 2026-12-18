@@ -2103,8 +2103,8 @@ EOF_ALLOW
     echo "policy=$DIGEST"
     echo "at=$(date +%s)"
   } > "$REQ.tmp.$$" || unavailable "cannot write $REQ"
-  mv -f "$REQ.tmp.$$" "$REQ" || unavailable "cannot write $REQ"
   unlock
+  mv -f "$REQ.tmp.$$" "$REQ" || unavailable "cannot write $REQ"
 
   deadline=$((SECONDS + REMOTE_WAIT))
   while :; do

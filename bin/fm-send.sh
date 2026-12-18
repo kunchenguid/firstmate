@@ -52,10 +52,10 @@
 # ordinary record by the worker's acknowledgement move into handled/.
 # bin/fm-task-inbox-lib.sh owns the record format, doorbell line, and retry and
 # escalation policy for ordinary and fire-and-forget records.
-# On pane backends, the composer pre-check before the ring is ADVISORY only: when
-# the composer visibly holds pending text the ring is skipped with a notice and
-# the watcher re-rings an ordinary record later; no composer verdict is
-# delivery proof on this plane, and a failed ring never fails the send.
+# fm_task_inbox_ring owns the pane's composer pre-check and doorbell recovery.
+# A skipped ring prints a notice, and the watcher re-rings an ordinary record
+# later. No composer verdict is delivery proof on this plane, and a failed
+# ring never fails the send.
 #
 # TYPED - the LOCAL text submitted directly instead of through the inbox. On a
 # pane backend, a harness-native invocation (a leading "/", or a leading "$" to
@@ -499,7 +499,7 @@ if [ "$TARGET_BACKEND" = t3code ]; then
 fi
 fm_send_detect_kiro_from_live_target
 # The recorded harness, or kiro detected from a meta-less explicit target's
-# live pane, scopes the kiro-only composer rules for every composer read this
+# live pane, scopes the harness-only composer rules for every composer read this
 # send makes (fm_composer_kiro_scope in bin/fm-composer-lib.sh).
 # shellcheck disable=SC2034
 FM_COMPOSER_HARNESS=$TARGET_HARNESS
@@ -1143,8 +1143,20 @@ else
   fi
   if [ "$INBOX_PLANE" = 1 ]; then
     INBOX_TASK_ID=$(fm_send_id_from_meta "$TARGET_META")
-    INBOX_META_LOCK=$(fm_meta_lock_path "$TARGET_META") || exit 1
+    INBOX_DELIVERY_LOCK=$(fm_task_inbox_delivery_lock_path "$STATE" "$INBOX_TASK_ID")
+    if ! fm_task_inbox_lock_acquire "$INBOX_DELIVERY_LOCK"; then
+      if [ "$PENDING_REPLY_CREATED" = 1 ] && [ -n "$PENDING_REPLY_CORR" ]; then
+        fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
+      fi
+      echo "error: steer not sent to $INBOX_TASK_ID: its inbox delivery lock could not be acquired" >&2
+      exit 1
+    fi
+    INBOX_META_LOCK=$(fm_meta_lock_path "$TARGET_META") || {
+      fm_lock_release "$INBOX_DELIVERY_LOCK"
+      exit 1
+    }
     if ! fm_task_inbox_lock_acquire "$INBOX_META_LOCK"; then
+      fm_lock_release "$INBOX_DELIVERY_LOCK"
       if [ "$PENDING_REPLY_CREATED" = 1 ] && [ -n "$PENDING_REPLY_CORR" ]; then
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
@@ -1165,6 +1177,7 @@ else
         [ "$CURRENT_INBOX_SPAWN_GEN" != "$FM_SEND_EXPECTED_SPAWN_GEN" ]; } ||
       [ -n "$(fm_meta_get "$TARGET_META" remote_host)" ]; then
       fm_lock_release "$INBOX_META_LOCK"
+      fm_lock_release "$INBOX_DELIVERY_LOCK"
       if [ "$PENDING_REPLY_CREATED" = 1 ] && [ -n "$PENDING_REPLY_CORR" ]; then
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
@@ -1180,6 +1193,7 @@ else
     fi
     if [ "${inbox_write_rc:-0}" -ne 0 ]; then
       fm_lock_release "$INBOX_META_LOCK"
+      fm_lock_release "$INBOX_DELIVERY_LOCK"
       if [ "$PENDING_REPLY_CREATED" = 1 ] && [ -n "$PENDING_REPLY_CORR" ]; then
         fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       fi
@@ -1187,6 +1201,7 @@ else
       exit 1
     fi
     fm_lock_release "$INBOX_META_LOCK"
+    fm_lock_release "$INBOX_DELIVERY_LOCK"
     # Enqueue IS durable delivery to the task's record: mark the pending
     # expectation delivered now, without resolving it - only a correlated
     # parent report acknowledges the request.

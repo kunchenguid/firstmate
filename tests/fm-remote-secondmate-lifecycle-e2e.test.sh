@@ -274,18 +274,9 @@ printf 'primary harness defaults\n' > "$PARENT/config/crew-harness"
 
 cat > "$FAKEBIN/fake-ssh" <<'SH'
 #!/usr/bin/env bash
-count=$(cat "$FM_FAKE_SSH_COUNT" 2>/dev/null || echo 0)
-printf '%s\n' "$((count + 1))" > "$FM_FAKE_SSH_COUNT"
-while [ "$#" -gt 0 ]; do
-  case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
-done
-host=$1
-entry=$2
-shift 2
-[ "$host" = remote-mac ] || exit 91
-[ "$entry" = fm-remote-entrypoint.sh ] || exit 92
-cd "$FM_FAKE_REMOTE_CWD" || exit 93
-argv_b64=$4
+# The encoded remote argv is the last argument. Decoding it before the
+# transport checks below counts even a malformed call.
+argv_b64=${!#}
 command_fields=$(perl -MMIME::Base64=decode_base64 -e '
   my $data=decode_base64($ARGV[0]);
   my @args=split(/\0/, $data);
@@ -296,6 +287,22 @@ command_fields=$(perl -MMIME::Base64=decode_base64 -e '
 IFS=$'\t' read -r command_name _command_action command_rel seat_op <<EOF
 $command_fields
 EOF
+# The remote reply source keeps reading through this transport in the
+# background on its own schedule. Its reads get their own counter, so a counted
+# window holds only the calls the command under test made.
+count_file=$FM_FAKE_SSH_COUNT
+[ "$command_name" != fm-remote-delta-read.sh ] || count_file=$FM_FAKE_SSH_COUNT.reply-source
+count=$(cat "$count_file" 2>/dev/null || echo 0)
+printf '%s\n' "$((count + 1))" > "$count_file"
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
+done
+host=$1
+entry=$2
+shift 2
+[ "$host" = remote-mac ] || exit 91
+[ "$entry" = fm-remote-entrypoint.sh ] || exit 92
+cd "$FM_FAKE_REMOTE_CWD" || exit 93
 case "${FM_FAKE_SSH_MODE:-normal}:$command_name:$_command_action" in
   launch-rex-bad-server-route:fm-remote-secondmate-control.sh:launch|launch-rex-mismatched-route:fm-remote-secondmate-control.sh:launch)
     argv_b64=$(perl -MMIME::Base64=decode_base64,encode_base64 -e '
@@ -478,6 +485,24 @@ case "${FM_FAKE_SSH_MODE:-normal}" in
 esac
 SH
 chmod +x "$FAKEBIN/fake-ssh"
+
+# The counted windows below compare $SSH_COUNT before and after a command, so
+# the fake transport must count every call that command makes and none of the
+# background reply source's reads. A wrong host makes each probe exit before
+# it reaches the remote side.
+fake_ssh_probe() { # <remote command name>
+  FM_FAKE_SSH_COUNT="$TMP_ROOT/probe.count" "$FAKEBIN/fake-ssh" -- not-the-remote \
+    fm-remote-entrypoint.sh 1 root home "$(printf '%s\0' "$1" | base64 | tr -d '\n')" \
+    >/dev/null 2>&1
+}
+fake_ssh_probe fm-remote-delta-read.sh
+fake_ssh_probe fm-remote-delta-read.sh
+fake_ssh_probe fm-remote-secondmate-control.sh
+[ "$(cat "$TMP_ROOT/probe.count")" = 1 ] \
+  || fail "the fake ssh counted reply-source reads as calls by the command under test"
+[ "$(cat "$TMP_ROOT/probe.count.reply-source")" = 2 ] \
+  || fail "the fake ssh lost count of the reply source's reads"
+pass "the fake ssh counts the reply source's reads apart from every other call"
 
 publish_healthy_watcher_identity() { # <state> <home> <watch-script>
   local state=$1 home=$2 watch=$3 identity
@@ -1561,24 +1586,29 @@ remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios 3 "$CONFIG_RESULT
 pass "remote inherited config retains and retries a failed live reread nudge"
 
 resolve_ios_pending() {
-  local pending_record pending_corr pending_result pending_seq before_results now_results pending_seen
+  local pending_record pending_corr pending_result pending_seq before_results candidate pending_seen handle_out handle_rc
   for pending_record in "$PARENT/state/pending-replies"/*; do
     [ -f "$pending_record" ] || continue
     [ "$(grep '^task_id=' "$pending_record" | cut -d= -f2-)" = ios ] || continue
     [ "$(grep '^phase=' "$pending_record" | cut -d= -f2-)" != resolved ] || continue
     pending_corr=$(basename "$pending_record")
-    before_results=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" 2>/dev/null | wc -l | tr -d ' ')
+    before_results=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" -print 2>/dev/null | LC_ALL=C sort)
     printf 'done [corr=%s]: concurrent inherited data re-read\n' "$pending_corr" \
       >> "$REMOTE_HOME/state/parent-replies.status"
     if [ "$(reply_owner)" != live ]; then
       remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" >/dev/null 2>&1 &
     fi
     pending_seen=0
+    pending_result=
     for _ in $(seq 1 800); do
-      now_results=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" 2>/dev/null | wc -l | tr -d ' ')
-      pending_result=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" -print 2>/dev/null | sort | tail -1)
-      if [ "$now_results" -gt "$before_results" ] && [ -n "$pending_result" ] \
-        && [ -f "${pending_result%.result}.handled" ]; then
+      for candidate in "$PARENT/state/procevent-inbox/$SID".*.result; do
+        [ -f "$candidate" ] || continue
+        printf '%s\n' "$before_results" | grep -Fxq -- "$candidate" && continue
+        [ -f "${candidate%.result}.handled" ] || continue
+        pending_result=$candidate
+        break
+      done
+      if [ -n "$pending_result" ]; then
         pending_seen=1
         break
       fi
@@ -1586,11 +1616,13 @@ resolve_ios_pending() {
     done
     [ "$pending_seen" -eq 1 ] \
       || fail "remote reply source did not capture a concurrent inheritance acknowledgment"
-    pending_result=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" -print | sort | tail -1)
     pending_seq=${pending_result%.result}
     pending_seq=${pending_seq##*.}
-    remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios "$pending_seq" "$pending_result" >/dev/null \
-      || fail "concurrent inheritance acknowledgment was not ingested"
+    handle_rc=0
+    handle_out=$(remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios "$pending_seq" "$pending_result" 2>&1) \
+      || handle_rc=$?
+    [ "$handle_rc" -eq 0 ] \
+      || fail "concurrent inheritance acknowledgment was not ingested (exit $handle_rc): $handle_out"
   done
 }
 resolve_ios_pending
@@ -1775,7 +1807,23 @@ FM_FAKE_SSH_MODE=unreachable FM_STATE_OVERRIDE="$WATCH_STATE_UNREACHABLE" \
   > "$TMP_ROOT/watch-unreachable.out" 2> "$TMP_ROOT/watch-unreachable.err" &
 watch_pid=$!
 set +m
-sleep 4
+i=0
+processed=0
+while [ "$i" -lt 80 ]; do
+  kill -0 "$watch_pid" 2>/dev/null \
+    || fail "the watcher exited against an unreachable remote secondmate: $(cat "$TMP_ROOT/watch-unreachable.out" "$TMP_ROOT/watch-unreachable.err")"
+  if [ "$processed" -eq 0 ] \
+    && grep -Fq 'secondmate ios liveness:' "$WATCH_STATE_UNREACHABLE/.watch-triage.log" 2>/dev/null; then
+    processed=1
+    touch "$TMP_ROOT/watch-unreachable.processed"
+  fi
+  if [ "$processed" -eq 1 ] \
+    && [ "$WATCH_STATE_UNREACHABLE/.last-watcher-beat" -nt "$TMP_ROOT/watch-unreachable.processed" ]; then
+    break
+  fi
+  sleep 0.1
+  i=$((i + 1))
+done
 kill -0 "$watch_pid" 2>/dev/null \
   || fail "the watcher exited against an unreachable remote secondmate: $(cat "$TMP_ROOT/watch-unreachable.out" "$TMP_ROOT/watch-unreachable.err")"
 stop_fixture_watcher "$watch_pid" || fail "the unreachable watcher could not be stopped"
@@ -1815,7 +1863,7 @@ export FM_HERDR_PAIR_DIR="$TMP_ROOT/client-pair"
 # pinning FHS paths. The compatible fixture still precedes it on this PATH, so
 # client selection never reaches a package-managed herdr.
 system_tools=$(dirname "$(command -v jq)")
-SHADOWED_STATE=$(FM_HOME="$REMOTE_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
+SHADOWED_STATE=$(FM_HOME="$REMOTE_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
   PATH="$TMP_ROOT/client-pair/stale:$REMOTE_ROOT/bin:$TMP_ROOT/client-pair/tools:$system_tools:/usr/bin:/bin" \
   "$REMOTE_ROOT/bin/fm-remote-secondmate-control.sh" state ios 2>"$TMP_ROOT/shadowed-state.err")
 [ "$SHADOWED_STATE" = alive ] \
@@ -1862,8 +1910,6 @@ pass "startup reports alive legacy backends without changing their routes"
 # rex server: the parent asks for the backend explicitly, and the remote home's
 # own control script launches, states, and reports the rex route.
 remote_route_meta="$REMOTE_HOME/state/parent-route/ios.meta"
-cp "$remote_route_meta" "$TMP_ROOT/remote-ios-before-rex.meta"
-cp "$PARENT/state/ios.meta" "$TMP_ROOT/parent-ios-before-rex.meta"
 
 # A remote still on the herdr-only doctor exits 2 on --backend: a herdr request
 # retries bare, a rex request does not, because that remote cannot run rex.
@@ -1978,6 +2024,12 @@ $(remote_env "$ROOT/bin/fm-fleet-seats.sh" show ios | jq -r \
   '.incarnations[] | select(.lifecycle == "reserved" or .lifecycle == "confirmed") | .generation')
 EOF_COUNTED
 [ ! -e "$remote_route_meta" ] || fail "the retired herdr endpoint kept its host record"
+# The remote home is replaced below, so the reply stream the parent cursor
+# tracks is new. Retire the old channel before re-provisioning; otherwise the
+# first delta from the new home is correctly escalated as a continuity break
+# and the channel stays stopped instead of following the replacement route.
+remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" retire ios >/dev/null \
+  || fail "the retired remote endpoint's reply channel did not retire"
 FM_SECONDMATE_CHARTER='Own iOS delivery on the build Mac.' \
 FM_SECONDMATE_SCOPE='iOS implementation and Xcode validation' \
   remote_env "$ROOT/bin/fm-remote-home-seed.sh" ios remote-mac "$REMOTE_ROOT" "$REMOTE_HOME" alpha \
@@ -2120,8 +2172,42 @@ done
   || fail "the rex agent did not survive refused retirement"
 pass "rex retirement refuses server drift and unreadable or unreachable identity without closing or deleting"
 
-mv -f "$TMP_ROOT/remote-ios-before-rex.meta" "$remote_route_meta"
-mv -f "$TMP_ROOT/parent-ios-before-rex.meta" "$PARENT/state/ios.meta"
+# The earlier herdr endpoint was retired before the rex handoff, so return to a
+# fresh live herdr endpoint before the shared-session sibling and retirement
+# cases below: settle the rex generation through its host proof, replace the
+# remote home, and launch herdr as the ordinary replacement.
+rex_retire_out=$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh retire ios 2>&1) \
+  || fail "the rex endpoint refused retirement before returning to herdr: $rex_retire_out"
+case "$rex_retire_out" in
+  *seat_retirement=*) ;;
+  *) fail "the rex endpoint retirement published no destruction proof: $rex_retire_out" ;;
+esac
+printf '%s\n' "${rex_retire_out#*seat_retirement=}" > "$TMP_ROOT/rex-to-herdr-retirement.json"
+chmod 0600 "$TMP_ROOT/rex-to-herdr-retirement.json"
+while IFS= read -r counted_gen; do
+  [ -n "$counted_gen" ] || continue
+  remote_env "$ROOT/bin/fm-fleet-seats.sh" release ios --generation "$counted_gen" \
+    --reason teardown --response-file "$TMP_ROOT/rex-to-herdr-retirement.json" >/dev/null \
+    || fail "the herdr return left counted generation $counted_gen counted"
+done <<EOF_COUNTED
+$(remote_env "$ROOT/bin/fm-fleet-seats.sh" show ios | jq -r \
+  '.incarnations[] | select(.lifecycle == "reserved" or .lifecycle == "confirmed") | .generation')
+EOF_COUNTED
+[ ! -e "$remote_route_meta" ] || fail "the retired rex endpoint kept its host record"
+remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" retire ios >/dev/null \
+  || fail "the retired rex endpoint's reply channel did not retire"
+FM_SECONDMATE_CHARTER='Own iOS delivery on the build Mac.' \
+FM_SECONDMATE_SCOPE='iOS implementation and Xcode validation' \
+  remote_env "$ROOT/bin/fm-remote-home-seed.sh" ios remote-mac "$REMOTE_ROOT" "$REMOTE_HOME" alpha \
+  >/dev/null || fail "the remote home was not re-provisioned for the herdr return"
+if ! remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --backend herdr \
+  >"$TMP_ROOT/spawn-herdr-return.out" 2>&1; then
+  fail "a remote herdr secondmate launch was refused after the rex section: $(cat "$TMP_ROOT/spawn-herdr-return.out" 2>/dev/null)"
+fi
+assert_grep 'remote_backend=herdr' "$PARENT/state/ios.meta" \
+  "the herdr return did not record its backend"
+assert_grep 'backend=herdr' "$remote_route_meta" \
+  "the herdr return did not record the remote herdr route"
 pass "a remote secondmate may run on rex with strict route validation both ways"
 
 # Host loss never creates a local replacement. Remove both the published ledger

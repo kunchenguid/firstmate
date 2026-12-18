@@ -71,7 +71,8 @@
 #
 # The worker accepts only a tracked, non-symlink executable named fm-*.sh below
 # its configured FM_ROOT/bin. Every child receives env -i with the composed
-# PATH, HOME, FM_HOME, FM_ROOT_OVERRIDE, and FM_REMOTE_JOB_ACTIVE=1. The PATH
+# PATH, HOME, FM_HOME, FM_ROOT_OVERRIDE, and FM_REMOTE_JOB_ACTIVE=1, plus USER
+# and LOGNAME when they are nonempty in the worker's environment. The PATH
 # is intentionally filesystem-discovered rather than login-shell-derived:
 # ~/.local/bin; nvm, asdf, and mise shims/install bins; Nix; Homebrew; and the
 # system tail. No shell startup files are evaluated. Each discovered set is
@@ -1234,7 +1235,10 @@ fm_remote_job_probe() { # <account-home>; require a fresh heartbeat outside an a
 fm_remote_job_wait_for_probe() { # <remote-root> <account-home>
   local root=$1 account_home=$2 i=0
   while [ "$i" -lt 200 ]; do
-    fm_remote_job_worker_owned_alive "$root" "$account_home" && fm_remote_job_worker_identity_matches "$root" "$account_home" && return 0
+    # A fresh heartbeat alone can be a dead owner's late touch; readiness also
+    # needs the live lock owner that worker.pid names.
+    fm_remote_job_worker_owned_alive "$root" "$account_home" &&
+      fm_remote_job_worker_identity_matches "$root" "$account_home" && return 0
     i=$((i + 1))
     sleep 0.1
   done

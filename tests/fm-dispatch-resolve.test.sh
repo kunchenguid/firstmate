@@ -9,6 +9,10 @@
 # No case touches the network, and the absent-key case proves the tool makes
 # no call at all.
 set -u
+# Each case supplies its own provider settings and credentials. Inherited keys
+# would override .env fixtures and invalidate absent-key and Keychain cases.
+unset TYPESAFE_BASE TYPESAFE_API_KEY OPENROUTER_API_KEY OPENAI_API_KEY \
+  FM_DISPATCH_API_KEY FM_DISPATCH_PROVIDER FM_DISPATCH_MODEL FM_DISPATCH_BASE_URL
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -177,6 +181,17 @@ if [ -n "${FAKE_CANARY_FILE:-}" ] && env | grep -qF -- "$(cat "$FAKE_CANARY_FILE
   printf 'quota-axi:canary-in-env\n' >> "${CHILD_ENV_LOG:?}"
 fi
 printf '%s\n' "$*" >> "${QUOTA_AXI_CALLS:?}"
+# A per-account read (bin/fm-account-quota-lib.sh) answers from the selected
+# root's own quota.json, the way the real --profile-only read answers from that
+# root's credential file; a root with no file cannot be read.
+case "$*" in
+  *--profile-only*)
+    case "$*" in *"--provider codex"*) root=${CODEX_HOME:-} ;; *) root=${CLAUDE_CONFIG_DIR:-} ;; esac
+    printf '%s %s\n' "$root" "$*" >> "${QUOTA_AXI_ROOT_CALLS:?}"
+    [ -f "$root/quota.json" ] || exit 1
+    cat "$root/quota.json"
+    exit 0 ;;
+esac
 [ "${FAKE_QUOTA_FAIL:-0}" = 1 ] && exit 1
 [ "${1:-}" = --json ] || exit 2
 cat "${QUOTA_AXI_FIXTURE:?}"
@@ -236,7 +251,7 @@ SH
 chmod +x "$FAKEBIN/uname"
 
 RESPONSE="$TMP_ROOT/response.json"
-export FAKE_CURL_LOG="$LOG" FAKE_CURL_RESPONSE="$RESPONSE" QUOTA_AXI_CALLS="$LOG/quota-axi.calls" QUOTA_AXI_FIXTURE="$QUOTA" CHILD_ENV_LOG="$LOG/child-env" FAKE_SECURITY_LOG="$LOG/security.argv"
+export FAKE_CURL_LOG="$LOG" FAKE_CURL_RESPONSE="$RESPONSE" QUOTA_AXI_CALLS="$LOG/quota-axi.calls" QUOTA_AXI_ROOT_CALLS="$LOG/quota-axi.roots" QUOTA_AXI_FIXTURE="$QUOTA" CHILD_ENV_LOG="$LOG/child-env" FAKE_SECURITY_LOG="$LOG/security.argv"
 
 reset_log() {
   rm -rf "$LOG"
@@ -422,13 +437,14 @@ assert_contains "$out" 'dispatch-resolve:' "TOON block header"
 assert_contains "$out" '  status: clear' "clear status"
 assert_contains "$out" '  rule: rule_4 (A simple bug fix with a stated root cause.)   confidence: 0.9' "rule and confidence line"
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "argmax picks the highest spendPriority"
+assert_absent "$TMP_ROOT/dispatch-resolution.json" "a brief outside data/<id>/ writes no task record"
 assert_contains "$out" 'candidate: claude:sonnet  provider=claude  scope=all_models  remaining=79%  spendPriority=-0.4627  runway=projected_exhaustion  -> eligible' "every candidate is accounted for"
 assert_contains "$out" 'candidate: kimi:kimi-code/k3  provider=kimi  -> eligible, unranked: provider kimi unmeasured (unknown): disclosed uncertainty' "unmeasured provider stays listed as eligible and unranked"
 assert_contains "$out" '  note: 1 eligible candidate(s) unranked (kimi)' "clear results flag eligible unranked candidates once"
 assert_not_contains "$out" '--effort' "cursor profile without effort emits no --effort"
 argv=$(cat "$LOG/argv")
 assert_not_contains "$argv" "$KEY" "the key never appears on curl argv"
-assert_contains "$argv" 'https://api.typesafe.ai/v1/systemone' "the request uses the fixed typesafe.ai endpoint"
+assert_contains "$argv" 'https://api.typesafe.ai/v1/systemone' "the request defaults to the typesafe.ai endpoint"
 assert_contains "$argv" $'--max-time\n5' "the request uses the fixed five-second timeout"
 assert_contains "$argv" '@/dev/fd/3' "the header is read from a file descriptor"
 assert_equals "Authorization: Bearer $KEY" "$(cat "$LOG/header")" "curl receives the bearer header on fd 3"
@@ -447,6 +463,127 @@ assert_not_contains "$body" 'spendPriority' "quota never leaves the machine"
 assert_not_contains "$body" 'cursor-grok' "use profiles never leave the machine"
 pass "clear: one rule Choice request, key on the fd header only, spendPriority argmax over every candidate"
 
+# --- TypeSafe base: default, environment/.env precedence, and safe URLs ------
+while IFS='|' read -r base endpoint; do
+  reset_log
+  TYPESAFE_BASE=$base TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+  expect_code 0 "$code" "custom TypeSafe base resolves"
+  assert_contains "$out" '  status: clear' "custom TypeSafe base keeps the typed response contract"
+  assert_equals "$endpoint" "$(grep -E '^https?://' "$LOG/argv")" "custom base has exactly one endpoint suffix"
+  # curl argv is the external request contract: --globoff makes punctuation literal.
+  assert_contains "$(cat "$LOG/argv")" $'--globoff\n' "custom base disables curl URL expansion"
+  assert_equals "Authorization: Bearer $KEY" "$(cat "$LOG/header")" "custom base keeps the fd header transport"
+  assert_not_contains "$(cat "$LOG/argv")" "$KEY" "custom base keeps the key out of argv"
+  assert_equals $'curl:clean\nquota-axi:clean' "$(cat "$LOG/child-env")" "custom base keeps the key out of child environments"
+done <<'BASE_ENDPOINTS'
+https://gateway.example/typesafe/|https://gateway.example/typesafe/v1/systemone
+http://localhost:8080/proxy///|http://localhost:8080/proxy/v1/systemone
+http://typesafe_gateway:8080|http://typesafe_gateway:8080/v1/systemone
+https://[::1]:8443/typesafe/|https://[::1]:8443/typesafe/v1/systemone
+https://gateway.example:1/tenant/{a,b}/|https://gateway.example:1/tenant/{a,b}/v1/systemone
+https://gateway.example:65535/|https://gateway.example:65535/v1/systemone
+http://127.0.0.1:8080/|http://127.0.0.1:8080/v1/systemone
+https://[2001:db8::abcd]/|https://[2001:db8::abcd]/v1/systemone
+https://[2001:db8:0:1:2:3:4:5]/|https://[2001:db8:0:1:2:3:4:5]/v1/systemone
+https://[::ffff:192.0.2.1]/|https://[::ffff:192.0.2.1]/v1/systemone
+BASE_ENDPOINTS
+printf '%s\n' 'TYPESAFE_BASE=https://dotenv.example/typesafe/' > "$HOME_DIR/.env"
+reset_log
+FM_DISPATCH_PROVIDER=typesafe TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_equals 'https://dotenv.example/typesafe/v1/systemone' "$(grep -E '^https?://' "$LOG/argv")" ".env supplies the TypeSafe base"
+reset_log
+TYPESAFE_BASE=https://environment.example/gateway/ TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_equals 'https://environment.example/gateway/v1/systemone' "$(grep -E '^https?://' "$LOG/argv")" "environment base wins over .env"
+rm -f "$HOME_DIR/.env"
+for base in \
+  ftp://gateway.example/typesafe \
+  gateway.example/typesafe \
+  https:///typesafe \
+  https://user:password@gateway.example/typesafe \
+  https://gateway.example/typesafe?key=value \
+  https://gateway.example/typesafe? \
+  https://gateway.example/typesafe#fragment \
+  https://gateway.example/typesafe# \
+  https://gateway.example:0 \
+  https://gateway.example:65536 \
+  https://gateway.example:999999999999999999999999999999 \
+  https://gateway.example:abc \
+  https://gateway.example: \
+  'https://[abc]' \
+  'https://[1:2:3:4:5:6:7]' \
+  'https://[1:2:3:4:5:6:7:8:9]' \
+  'https://[1:2:3:4:5:6:7::8]' \
+  'https://[1::2::3]' \
+  'https://[:::1]' \
+  'https://[12345::1]' \
+  'https://[::ffff:192.0.2.999]' \
+  https://::1 \
+  'https://gateway.example/tenant[1-2]' \
+  'https://gateway.example/tenant[' \
+  'https://gateway.example/tenant]' \
+  'https://gateway.example/bad path' \
+  $'https://gateway.example/\n' \
+  $'https://gateway.example/\npath'; do
+  reset_log
+  TYPESAFE_BASE=$base TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+  expect_code 2 "$code" "invalid TypeSafe base is a configuration error"
+  assert_contains "$err" 'TYPESAFE_BASE' "invalid base names the setting"
+  assert_equals '' "$out" "invalid base never produces a fallback profile"
+  assert_absent "$LOG/argv" "invalid base never sends a request"
+  assert_absent "$LOG/quota-axi.calls" "invalid base never reads quota"
+done
+printf '%s\n' 'TYPESAFE_BASE=https://user:password@dotenv.example' > "$HOME_DIR/.env"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+expect_code 2 "$code" "invalid .env base is a configuration error"
+assert_contains "$err" 'TYPESAFE_BASE' "invalid .env base names the setting"
+assert_not_contains "$err" 'password' "invalid base diagnostic does not echo credentials"
+assert_absent "$LOG/argv" "invalid .env base never sends a request"
+reset_log
+run code out err "$BRIEF"
+expect_code 2 "$code" "invalid base is actionable even without a key"
+assert_absent "$LOG/argv" "invalid base without a key never sends a request"
+reset_log
+TYPESAFE_BASE=https://environment.example TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_equals 'https://environment.example/v1/systemone' "$(grep -E '^https?://' "$LOG/argv")" "valid environment base overrides an invalid .env base"
+rm -f "$HOME_DIR/.env"
+
+# The configuration contract precedes both off and declared-key selection.
+# Invalid addresses must never reach Keychain, curl, or quota, for either
+# provider spelling and either configuration source. Literal errors are the
+# oracle; returning off or an HTTP error would violate that contract.
+for base in https://gateway.example:99999 'https://[abc]' \
+  'https://gateway.example/tenant[1-2]' 'https://gateway.example/tenant[' 'https://gateway.example/tenant]'; do
+  for provider in '' typesafe; do
+    for source in environment dotenv; do
+      for credential in absent environment declared; do
+        reset_log
+        configured_base=$base
+        configured_key=''
+        [ "$credential" != environment ] || configured_key=$KEY
+        if [ "$source" = dotenv ]; then
+          printf 'TYPESAFE_BASE=%s\n' "$base" > "$HOME_DIR/.env"
+          configured_base=''
+        fi
+        if [ "$credential" = declared ]; then
+          printf '%s\n' '{"typesafe":{"source":"macos-keychain","service":"must-not-be-read"}}' > "$HOME_DIR/config/dispatch-credential-sources.json"
+        fi
+        FM_DISPATCH_PROVIDER=$provider TYPESAFE_BASE=$configured_base TYPESAFE_API_KEY=$configured_key run code out err "$BRIEF"
+        expect_code 2 "$code" "invalid address fails before credential selection"
+        assert_contains "$err" 'TYPESAFE_BASE' "invalid address reports a configuration error"
+        assert_equals '' "$out" "invalid address emits no resolution"
+        assert_not_contains "$err" "$base" "invalid address is not echoed"
+        assert_not_contains "$err" "$KEY" "invalid address error keeps credentials private"
+        assert_absent "$LOG/security.argv" "invalid address never looks up credentials"
+        assert_absent "$LOG/argv" "invalid address never sends a request"
+        assert_absent "$LOG/quota-axi.calls" "invalid address never reads quota"
+        rm -f "$HOME_DIR/.env" "$HOME_DIR/config/dispatch-credential-sources.json"
+      done
+    done
+  done
+done
+pass "TypeSafe base supports environment and .env overrides and rejects unsafe URLs before sending"
+
 # --- OpenRouter uses the same Choice validation and resolution path ---------
 OR_KEY='test-openrouter-key-never-in-child-env-or-argv'
 OR_RESPONSE="$TMP_ROOT/openrouter-response.json"
@@ -462,7 +599,7 @@ assert_equals '' "$out" "an OpenRouter key alone does not select the provider"
 assert_contains "$err" 'TYPESAFE_API_KEY absent' "unset provider retains the typesafe off gate"
 assert_absent "$LOG/argv" "an OpenRouter key alone sends nothing"
 reset_log
-FM_DISPATCH_PROVIDER=openrouter FM_DISPATCH_MODEL=typesafe/jev-1.13 \
+TYPESAFE_BASE=invalid-but-unused FM_DISPATCH_PROVIDER=openrouter FM_DISPATCH_MODEL=typesafe/jev-1.13 \
   OPENROUTER_API_KEY=$OR_KEY FAKE_CURL_RESPONSE=$OR_RESPONSE run code out err "$BRIEF" --project pager
 expect_code 0 "$code" "OpenRouter clear exits 0"
 assert_contains "$out" '  status: clear' "OpenRouter clear status"
@@ -836,6 +973,7 @@ assert_contains "$out" '  status: clear' "systemone clear status"
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "systemone uses the shared quota argmax"
 assert_contains "$(cat "$LOG/argv")" 'http://127.0.0.1:8080/v1/systemone' "systemone posts to <base>/v1/systemone with a trailing slash trimmed"
 assert_contains "$(cat "$LOG/argv")" $'--max-time\n10' "systemone timeout"
+assert_contains "$(cat "$LOG/argv")" $'--globoff\n' "the keyless request path also disables curl URL expansion"
 assert_not_contains "$(cat "$LOG/argv")" '@/dev/fd/3' "systemone without a key sends no Authorization header"
 assert_equals 'fd3 unreadable' "$(cat "$LOG/header")" "systemone without a key opens no header descriptor"
 assert_equals "$(jq -Sc 'del(.model)' "$TMP_ROOT/typesafe-body.json")" "$(jq -Sc 'del(.model)' "$LOG/body")" "systemone sends the unchanged System One request"
@@ -974,6 +1112,15 @@ openai_rejects() {  # <response-json> <label>
 openai_rejects '{"answers":[{"type":"refusal","name":"rule"}]}' "an openai refusal"
 openai_rejects '{"answers":{"rule":{"choice":"rule_4"}}}' "an openai answers object"
 openai_rejects '{"answers":[]}' "an openai response without the rule answer"
+OA_VALID_RULE='{"type":"choice","name":"rule","choice":"rule_4","confidence":0.9,"probabilities":[{"value":"rule_1","probability":0.01},{"value":"rule_2","probability":0.01},{"value":"rule_3","probability":0.01},{"value":"rule_4","probability":0.96},{"value":"default","probability":0.01}]}'
+# The array check must guard the whole rule check, on every supported jq:
+# jq 1.7 and 1.8 group an unparenthesized `A and B as $x | C` differently.
+openai_rejects "{\"answers\":{\"only\":$OA_VALID_RULE}}" "an otherwise valid openai rule outside an answers array"
+reset_log
+printf '{"answers":[{"type":"text","name":"note"},%s]}\n' "$OA_VALID_RULE" > "$OA_RESPONSE"
+FM_DISPATCH_PROVIDER=openai FM_DISPATCH_MODEL=gpt-6-luna OPENAI_API_KEY=$OA_KEY \
+  FAKE_CURL_RESPONSE=$OA_RESPONSE run code out err "$BRIEF"
+assert_contains "$out" '  status: clear' "a valid openai rule in an answers array is accepted beside other answers"
 openai_rejects 'not json' "a non-JSON openai response"
 openai_rejects '{"answers":[{"type":"choice","name":"rule","choice":"rule_4","confidence":0.9,"probabilities":[{"value":"rule_4","probability":0.5},{"value":"rule_4","probability":0.5}]}]}' "duplicate openai option values"
 openai_rejects '{"answers":[{"type":"choice","name":"rule","choice":"rule_4","confidence":0.9,"probabilities":[{"value":"rule_4","probability":0.99},{"value":"default","probability":0.01}]}]}' "openai probabilities missing options"
@@ -1233,6 +1380,53 @@ assert_contains "$out" 'candidate: kimi:kimi-code/k3  provider=kimi  -> eligible
 assert_not_contains "$out" '  profile:' "ambiguous emits no profile line"
 pass "ambiguous: confidence below the fixed floor hands the decision back"
 
+# --- task record: data/<id>/dispatch-resolution.json for fm-spawn ---------------
+TASK_BRIEF="$HOME_DIR/data/pager-fix/brief.md"
+TASK_RECORD="$HOME_DIR/data/pager-fix/dispatch-resolution.json"
+mkdir -p "$(dirname "$TASK_BRIEF")"
+cp "$BRIEF" "$TASK_BRIEF"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$TASK_BRIEF" --project pager
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the task brief resolves clear"
+assert_equals '{"task":"pager-fix","status":"clear","profile":{"harness":"cursor","model":"cursor-grok-4.6-medium","effort":null}}' \
+  "$(jq -c '{task, status, profile: (.profile | {harness, model, effort})}' "$TASK_RECORD")" \
+  "a clear run records the task, status, and the printed profile with an unset effort as null"
+reset_log
+write_response "$RESPONSE" rule_4 0.41
+TYPESAFE_API_KEY=$KEY run code out err "$TASK_BRIEF" --project pager
+assert_equals 'ambiguous null' "$(jq -r '"\(.status) \(.profile)"' "$TASK_RECORD")" \
+  "a later non-clear run replaces the clear selection, so the manual intake is not bound to it"
+reset_log
+run code out err "$TASK_BRIEF" --project pager
+assert_contains "$err" 'dispatch-resolve: off (' "the keyless run is off"
+assert_equals 'off null' "$(jq -r '"\(.status) \(.profile)"' "$TASK_RECORD")" "an off run records off so fm-spawn accepts the manual intake"
+mv "$RULES" "$RULES.keep"
+printf '{"broken":\n' > "$RULES"
+TYPESAFE_API_KEY=$KEY run code out err "$TASK_BRIEF" --project pager
+expect_code 2 "$code" "malformed rules exit 2"
+assert_absent "$TASK_RECORD" "a configuration error leaves no task record to act on"
+mv "$RULES.keep" "$RULES"
+pass "task record: every exit-0 outcome records its decision for data/<id>/brief.md, and exit 2 records none"
+
+# A home with FM_DATA_OVERRIDE keeps briefs outside $FM_HOME/data; fm-spawn.sh
+# reads the record there, so the resolver must write it there too.
+OVERRIDE_DATA="$TMP_ROOT/custom-records"
+mkdir -p "$OVERRIDE_DATA/pager-fix" "$TMP_ROOT/data/pager-fix"
+cp "$BRIEF" "$OVERRIDE_DATA/pager-fix/brief.md"
+cp "$BRIEF" "$TMP_ROOT/data/pager-fix/brief.md"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+FM_DATA_OVERRIDE=$OVERRIDE_DATA TYPESAFE_API_KEY=$KEY run code out err "$OVERRIDE_DATA/pager-fix/brief.md" --project pager
+assert_equals 'pager-fix clear cursor' \
+  "$(jq -r '"\(.task) \(.status) \(.profile.harness)"' "$OVERRIDE_DATA/pager-fix/dispatch-resolution.json")" \
+  "a brief under FM_DATA_OVERRIDE records its decision beside it"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$TMP_ROOT/data/pager-fix/brief.md" --project pager
+assert_absent "$TMP_ROOT/data/pager-fix/dispatch-resolution.json" "a data/<id>/ directory outside the configured data root writes no task record"
+pass "task record: the configured data root, including FM_DATA_OVERRIDE, decides where the record goes"
+
 # --- per-rule confidence floor ------------------------------------------------
 write_floor_response() {  # <path> <choice> <confidence> <rule_1> <rule_2> <rule_3> <rule_4> <default>
   cat > "$1" <<JSON
@@ -1285,10 +1479,11 @@ assert_not_contains "$out" '  fallback:' "a picked rule that clears its own floo
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the picked rule resolves at probability 0.35 over floor 0.3"
 
 reset_log
-write_floor_response "$RESPONSE" rule_2 0.95 0.05 0.55 0.05 0.30 0.05
+# 0.3 prints the same on jq 1.6 through 1.8; a trailing zero in 0.30 does not.
+write_floor_response "$RESPONSE" rule_2 0.95 0.05 0.55 0.05 0.3 0.05
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
 assert_contains "$out" '  status: clear' "a high answer confidence does not lift a picked rule over its own floor"
-assert_contains "$out" '  fallback: rule_4 (A simple bug fix with a stated root cause.) probability 0.30 clears its floor 0.3; rule_2 probability 0.55 is below its floor 0.9' "the runner-up clears the same floor it would need as the pick"
+assert_contains "$out" '  fallback: rule_4 (A simple bug fix with a stated root cause.) probability 0.3 clears its floor 0.3; rule_2 probability 0.55 is below its floor 0.9' "the runner-up clears the same floor it would need as the pick"
 
 reset_log
 write_floor_response "$RESPONSE" rule_2 0.55 0.05 0.55 0.05 0.25 0.10
@@ -1892,5 +2087,198 @@ assert_not_contains "$out" 'quota ranking off' "shared_quota false prints no opt
 assert_contains "$out" 'spendPriority=' "shared_quota false prints quota evidence"
 pass "shared_quota false keeps the unchanged quota-ranked behavior"
 cp "$BASE_RULES" "$RULES"
+
+# --- declared account lists: each declared account is its own candidate --------
+# With config/claude-accounts or config/codex-accounts, the ambient quota row
+# describes only one account, so a runner's profile expands into one candidate
+# per declared entry, each bound to that entry's own --profile-only reading, and
+# a clear result names the entry as --account.
+ACCT_ROOT="$TMP_ROOT/acct"
+ACCT_HOME="$ACCT_ROOT/home"
+SECOND_CLAUDE="$ACCT_ROOT/claude-second"
+SECOND_CODEX="$ACCT_ROOT/codex-second"
+ACCT_RULES="$TMP_ROOT/acct-rules.json"
+ACCT_QUOTA="$TMP_ROOT/acct-quota.json"
+mkdir -p "$ACCT_HOME/.claude" "$ACCT_HOME/.codex" "$SECOND_CLAUDE" "$SECOND_CODEX"
+# The incident: the ambient (ordinary) Claude account is nearly spent, the
+# second is nearly untouched, and Codex ranks below what the second would.
+jq '.rules[3].use = [
+      {harness:"claude",model:"sonnet",effort:"high",floor:{scope:"all_models",min_percent:25}},
+      {harness:"codex",model:"gpt-5.6-sol"}]' "$BASE_RULES" > "$ACCT_RULES"
+jq '(.providers[] | select(.provider == "claude").quotaSemantics.effectiveAvailability[0]) |=
+      (.effectivePercentRemaining = 3 | .selection.spendPriority = -2.1) |
+    (.providers[] | select(.provider == "codex").quotaSemantics.effectiveAvailability[0]) |=
+      (.effectivePercentRemaining = 40 | .selection.spendPriority = -0.85)' "$QUOTA" > "$ACCT_QUOTA"
+
+acct_quota() {  # <dir> <provider> <pct> <spendPriority> [runway] [fable-pct]
+  local dir=$1 provider=$2 pct=$3 sp=$4 runway=${5:-through_reset} fable=${6:-}
+  mkdir -p "$dir"
+  jq -n --arg provider "$provider" --argjson pct "$pct" --argjson sp "$sp" --arg runway "$runway" --arg fable "$fable" '{
+    schemaVersion: 5,
+    providers: [{provider: $provider, quotaSemantics: {status: "known", effectiveAvailability: ([
+      {scope: "all_models", status: "known", effectivePercentRemaining: $pct, runway: {status: $runway}, selection: {spendPriority: $sp}}
+    ] + (if $fable == "" then [] else [
+      {scope: "model:fable", status: "known", effectivePercentRemaining: ($fable | tonumber), runway: {status: "through_reset"}, selection: {spendPriority: $sp}}
+    ] end))}}]
+  }' > "$dir/quota.json"
+}
+
+# run_accounts: the resolver against the ambient fixture, an isolated HOME for
+# the ordinary roots, and the account lists the case wrote.
+run_accounts() {
+  reset_log
+  rm -f "$ACCT_HOME/.claude/quota.json" "$ACCT_HOME/.codex/quota.json" "$SECOND_CLAUDE/quota.json" "$SECOND_CODEX/quota.json"
+  write_response "$RESPONSE" rule_4 0.9
+  QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY "$@"
+}
+
+# Reproduction: today's resolver reads only the ambient row (3% < the 25% floor),
+# marks Claude not eligible, and sends the work to Codex although the second
+# account has 98% and the best spendPriority.
+cp "$ACCT_RULES" "$RULES"
+printf 'ordinary\n%s\n' "$SECOND_CLAUDE" > "$HOME_DIR/config/claude-accounts"
+reset_log
+rm -f "$ACCT_HOME/.claude/quota.json"
+acct_quota "$ACCT_HOME/.claude" claude 3 -2.1
+acct_quota "$SECOND_CLAUDE" claude 98 1.67
+write_response "$RESPONSE" rule_4 0.9
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "declared Claude accounts exit 0"
+assert_contains "$out" '  status: clear' "declared Claude accounts resolve clear"
+assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet' --effort 'high' --account '$SECOND_CLAUDE'" \
+  "the second Claude account wins on spendPriority and the profile line names it with --account"
+assert_contains "$out" "account=ordinary" "the ordinary Claude account is its own candidate line"
+assert_contains "$out" "account=$SECOND_CLAUDE" "the second Claude account is its own candidate line"
+printf '%s\n' "$out" | grep "account=ordinary" | grep -q 'not eligible: profile floor all_models below 25%' ||
+  fail "the ordinary account is below the profile floor on its own row, not the ambient one"
+printf '%s\n' "$out" | grep "account=$SECOND_CLAUDE" | grep -q 'remaining=98%  spendPriority=1.67' ||
+  fail "the second account carries its own measured row"
+printf '%s\n' "$out" | grep "account=$SECOND_CLAUDE" | grep -q -- '-> eligible$' || fail "the second account is eligible"
+pass "each declared Claude account is its own candidate, measured on its own row, and the clear profile names the account"
+
+# Every account below the floor: the Claude candidates are all ineligible.
+run_accounts true
+acct_quota "$ACCT_HOME/.claude" claude 3 -2.1
+acct_quota "$SECOND_CLAUDE" claude 10 -1.2
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "all accounts below the floor exit 0"
+assert_contains "$out" "  profile: --harness 'codex' --model 'gpt-5.6-sol'" "Codex wins when every Claude account is below the floor"
+assert_not_contains "$out" '--account' "a non-account runner's profile line carries no --account"
+[ "$(printf '%s\n' "$out" | grep -c 'not eligible: profile floor all_models below 25%')" -eq 2 ] ||
+  fail "both Claude accounts are not eligible on their own rows"
+pass "all declared Claude accounts below the floor leave the Claude profile ineligible"
+
+# One account unmeasurable: it stays eligible with disclosed uncertainty and
+# never outranks a measured account.
+run_accounts true
+acct_quota "$ACCT_HOME/.claude" claude 60 0.5
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "one unmeasurable account exits 0"
+assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet' --effort 'high' --account 'ordinary'" "the measured account is chosen"
+printf '%s\n' "$out" | grep "account=$SECOND_CLAUDE" | grep -q -- '-> eligible, unranked: .*quota-axi could not read this account.*disclosed uncertainty' ||
+  fail "the unmeasurable account is eligible and unranked with its reason disclosed"
+assert_contains "$out" 'unranked (claude)' "the unranked account is summarized in a note"
+pass "an unmeasurable declared account stays eligible with disclosed uncertainty and is never ranked"
+
+# An unmeasurable account alone is not rankable, so the rankable Codex wins.
+run_accounts true
+printf 'ordinary\n' > "$HOME_DIR/config/claude-accounts"
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+assert_contains "$out" "  profile: --harness 'codex' --model 'gpt-5.6-sol'" "a lone unmeasured account does not displace a rankable candidate"
+printf '%s\n' "$out" | grep "account=ordinary" | grep -q 'eligible, unranked' || fail "the lone unmeasured account is disclosed"
+printf 'ordinary\n%s\n' "$SECOND_CLAUDE" > "$HOME_DIR/config/claude-accounts"
+pass "an unmeasured account is disclosed but does not displace a measured candidate"
+
+# Each account is read once under its own root; the ambient snapshot is read once.
+run_accounts true
+acct_quota "$ACCT_HOME/.claude" claude 3 -2.1
+acct_quota "$SECOND_CLAUDE" claude 98 1.67
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+assert_equals "1" "$(grep -c '^--json$' "$LOG/quota-axi.calls")" "the ambient snapshot is still read once"
+assert_equals "2" "$(grep -c -- '--provider claude --profile-only --json' "$LOG/quota-axi.calls")" "each declared account is read exactly once"
+assert_contains "$(cat "$LOG/quota-axi.roots")" "$ACCT_HOME/.claude --provider claude" "ordinary is read from ~/.claude"
+assert_contains "$(cat "$LOG/quota-axi.roots")" "$SECOND_CLAUDE --provider claude" "the second account is read from its own root"
+pass "each declared account is measured once through the per-account read"
+
+# A rule-level floor on the Claude family is satisfied by any declared account:
+# the ambient fable row (15%) is below the 20% floor, the second account's is not.
+run_accounts true
+cp "$BASE_RULES" "$RULES"
+write_response "$RESPONSE" rule_1 0.9
+sed -i 's/"rule_1": 0.01/"rule_1": 0.96/; s/"rule_4": 0.96/"rule_4": 0.01/' "$RESPONSE"
+acct_quota "$ACCT_HOME/.claude" claude 40 0.2 through_reset 15
+acct_quota "$SECOND_CLAUDE" claude 90 1.0 through_reset 60
+QUOTA_AXI_FIXTURE="$QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "rule floor with declared accounts exits 0"
+assert_contains "$out" "  profile: --harness 'claude' --model 'fable' --effort 'xhigh' --account '$SECOND_CLAUDE'" \
+  "the rule floor is met by the second account, so the rule is kept and names that account"
+acct_quota "$SECOND_CLAUDE" claude 90 1.0 through_reset 12
+QUOTA_AXI_FIXTURE="$QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+assert_contains "$out" 'fall through to default' "every account below the rule floor falls through to default"
+assert_contains "$out" "  profile: --harness 'claude' --model 'opus' --account '$SECOND_CLAUDE'" "the default's own Claude profile is expanded per account and chosen on its best account"
+assert_not_contains "$out" "'fable'" "the rule's fable profile is not offered once its floor fails on every account"
+rm -f "$HOME_DIR/config/claude-accounts"
+pass "a rule-level floor on a declared-account runner is judged on every declared account"
+
+# The Codex list expands the same way, bound to each CODEX_HOME's own reading.
+cp "$ACCT_RULES" "$RULES"
+jq '.rules[3].use = [
+      {harness:"claude",model:"sonnet",effort:"high"},
+      {harness:"codex",model:"gpt-5.6-sol",floor:{scope:"all_models",min_percent:50}}]' "$BASE_RULES" > "$RULES"
+jq '(.providers[] | select(.provider == "claude").quotaSemantics.effectiveAvailability[0].selection.spendPriority) = -3' "$QUOTA" > "$ACCT_QUOTA"
+printf 'ordinary\n%s\n' "$SECOND_CODEX" > "$HOME_DIR/config/codex-accounts"
+run_accounts true
+acct_quota "$ACCT_HOME/.codex" codex 10 -2
+acct_quota "$SECOND_CODEX" codex 80 0.9
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "declared Codex accounts exit 0"
+assert_contains "$out" "  profile: --harness 'codex' --model 'gpt-5.6-sol' --account '$SECOND_CODEX'" "the second Codex home wins and the profile line names it"
+printf '%s\n' "$out" | grep "account=ordinary" | grep -q 'not eligible: profile floor all_models below 50%' ||
+  fail "the ordinary Codex home is judged on its own row"
+assert_not_contains "$(printf '%s\n' "$out" | grep 'candidate: claude')" 'account=' "the Claude candidate is untouched by a Codex-only list"
+assert_equals "2" "$(grep -c -- '--provider codex --profile-only --json' "$LOG/quota-axi.calls")" "each declared Codex home is read once"
+pass "declared Codex homes are candidates measured on their own readings"
+rm -f "$HOME_DIR/config/codex-accounts"
+
+# A refused account list is config, so it exits 2 before the brief is sent.
+cp "$ACCT_RULES" "$RULES"
+printf 'ordinary\nordinary\n' > "$HOME_DIR/config/codex-accounts"
+run_accounts true
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 2 "$code" "a duplicate declared account list is refused"
+assert_equals '' "$out" "a refused account list prints no resolution"
+assert_absent "$LOG/argv" "a refused account list makes no network call"
+assert_absent "$LOG/quota-axi.calls" "a refused account list reads no quota"
+pass "a malformed account list is refused before anything is sent"
+
+# A runner the rules never name is not read, so its broken list blocks nothing.
+jq '.rules |= map(.use = {harness:"claude",model:"sonnet",effort:"high"} | del(.floor))
+    | .default = {harness:"claude",model:"sonnet",effort:"high"}' "$ACCT_RULES" > "$RULES"
+printf 'ordinary\nordinary\n' > "$HOME_DIR/config/codex-accounts"
+run_accounts true
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "a broken list for an unused runner does not block intake"
+assert_contains "$out" '  status: clear' "a Claude-only rules file resolves despite a broken Codex list"
+pass "an account list for a runner the rules never name is not validated"
+rm -f "$HOME_DIR/config/codex-accounts"
+
+# With no account list the output is exactly what the ambient snapshot gives,
+# and no per-account read happens.
+cp "$ACCT_RULES" "$RULES"
+jq '(.providers[] | select(.provider == "claude").quotaSemantics.effectiveAvailability[0]) |=
+      (.effectivePercentRemaining = 3 | .selection.spendPriority = -2.1) |
+    (.providers[] | select(.provider == "codex").quotaSemantics.effectiveAvailability[0]) |=
+      (.effectivePercentRemaining = 40 | .selection.spendPriority = -0.85)' "$QUOTA" > "$ACCT_QUOTA"
+run_accounts true
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "no account list exits 0"
+assert_not_contains "$out" 'account' "no account list prints no account wording"
+assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "no account list makes the one ambient read only"
+assert_equals "0" "$(grep -c . "$LOG/quota-axi.roots" 2>/dev/null || echo 0)" "no account list reads no account root"
+assert_equals "  candidate: claude:sonnet  provider=claude  scope=all_models  remaining=3%  spendPriority=-  runway=projected_exhaustion  -> not eligible: profile floor all_models below 25%" \
+  "$(printf '%s\n' "$out" | grep '^  candidate: claude:')" "the Claude candidate line is the ambient-row line, unchanged"
+pass "without an account list the resolver output and quota reads are unchanged"
+cp "$BASE_RULES" "$RULES"
+cp "$QUOTA" "$ACCT_QUOTA"
 
 printf '# all fm-dispatch-resolve tests passed\n'

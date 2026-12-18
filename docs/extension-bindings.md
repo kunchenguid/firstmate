@@ -88,6 +88,9 @@ The mode-`0600` document has schema `firstmate.extension-binding.v1` and exactly
 - `consents` records `trusted_same_user_code` plus every supported consent fact as an explicit boolean.
 - `timeout_ms` bounds one invocation between 100 and 3,600,000 milliseconds.
 
+Invocation, handshake, launch-readiness, and launch-release deadlines each allow one 1,000 millisecond grace when their expiry check arrives more than 2,000 milliseconds late, as after host suspension.
+An on-time deadline retains its original bound, and a second suspension cannot renew the grace.
+
 The host supports at most 128 binding records and refuses malformed, unsafe, duplicate-id, or duplicate-adapter registries rather than selecting around them.
 Binding publication is atomic and does not replace a concurrent file.
 `list`, `inspect`, and `verify` expose the resulting identity and live compatibility without creating state when no registry exists.
@@ -111,7 +114,8 @@ Each JSON envelope is limited to 65,536 bytes, extension stderr is limited to 8,
 The parser rejects malformed UTF-8, a byte-order mark, duplicate object keys, unknown fields, unescaped controls, unpaired surrogates, multiple documents, and trailing bytes.
 A tracked static core launch barrier publishes one exact host-created process group before the host releases package code, without `eval`, generated source, a shell, or a package-controlled bootstrap.
 A timeout, output-bound violation, failed response, host interruption, or successful parent that leaves that group live sends `TERM`, escalates to `KILL`, and rejects the invocation until that exact group is proved gone.
-If the host dies first, its private identity-bound cleanup record keeps source reconciliation, home cleanup, and binding retirement from releasing ownership until a later core invocation proves that exact group extinct; an uncertain or reused live identity is retained and never signalled.
+If the host dies first, its private identity-bound cleanup record keeps source reconciliation, a `start` replacing a dead runner, home cleanup, and binding retirement from releasing ownership until a later core invocation proves that exact group extinct; an uncertain or reused live identity is retained and never signalled.
+A process-event invocation's cleanup record, including the one for its opening handshake, names the source it serves, so cleanup scoped to that source reclaims both.
 An ownerless readiness record carries no source or binding authority and never authorizes signalling.
 Cleanup reclaims it only after validating its private file and exact filename-bound barrier token, proving both its PID and process group gone, and rechecking that the record is unchanged and its owner is still absent.
 This check applies even during source- or binding-filtered cleanup because the readiness record cannot establish either association; unsafe or unprovable residue remains a refusal.
@@ -215,7 +219,11 @@ An unknown enabled version refuses rather than downgrading.
 A missing or changed package never executes.
 A malformed binding, integrity mismatch, failed handshake, crash, nonzero exit, timeout, oversized stream, wrong request id, or invalid response never selects another adapter.
 A source invocation failure becomes a bounded host-produced `firstmate.process-event-extension-error.v1` result and remains unhandled.
-For the same source, a repeated complete host-error envelope reuses an existing unhandled capture only when its host-error sidecar, exact result bytes, adapter, and immutable extension identity all match.
+Host timeout evidence includes a `deadline` object identifying the bound, actual operation, configured `timeout_ms`, measured `elapsed_ms` and `overrun_ms`, and granted `grace_ms`.
+The launch barrier reports its release-deadline diagnostics on its bounded stderr.
+For the same source, a repeated complete host-error envelope reuses an existing unhandled capture only when its host-error sidecar, result identity, adapter, and immutable extension identity all match.
+For timeout envelopes with deadline evidence, result identity compares parsed fields with `elapsed_ms` and `overrun_ms` excluded, retaining the first complete diagnostic capture for that bound.
+Other host-error envelopes require exact result bytes.
 A matching retry allocates no new result sequence and records no handled acknowledgement.
 Ordinary reconciliation continues to publish the retained evidence and retry polling, so old failure evidence does not block recovery.
 A changed error or extension identity remains distinct, and a failure after its matching evidence was handled receives a fresh capture.
