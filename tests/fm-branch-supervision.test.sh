@@ -664,8 +664,8 @@ test_outcome_append_encodes_backslashes_and_control_characters() {
   home="$TMP_ROOT/store-escape-home"
   mkdir -p "$home/state"
   store="$home/state/branch-outcomes.jsonl"
-  summary=$(printf 'path C:\\Users\\me "q"\ttab\nline\rcr\001\037 end\\')
-  wake=$(printf 'signal: C:\\tmp\\x\033[0m\\')
+  summary=$(printf 'path C:\\Users\\me "q"\ttab\nline\rcr\001\037 end%s' "\\")
+  wake=$(printf 'signal: C:\\tmp\\x\033[0m%s' "\\")
   FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append \
     --task task-esc --verdict captain --summary "$summary" --wake "$wake" >/dev/null \
     || fail "append with backslashes and control characters failed"
