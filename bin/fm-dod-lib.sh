@@ -1066,11 +1066,12 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # local-only project's origin is exactly that: a branch pushed there is only a
 # branch in the project the work came from, so it never proves the work landed
 # anywhere that survives cleanup. Any URL spelling of the same repository counts:
-# a plain path (absolute or relative to the repository's working tree), a file://
-# URL, a path to its git directory, and a path to another working tree of it
-# (same git common dir). A distinct local path - a bare mirror, a fork on the same
-# disk - is a real remote and keeps counting. scp-like `[user@]host:path` URLs and
-# every scheme URL other than file:// are remote. Returns 1 when the remote or its
+# a plain path (absolute, relative to the repository's working tree, or home-
+# relative with ~), a file:// URL, a path to its git directory, and a path to
+# another working tree of it (same git common dir). A distinct local path - a
+# bare mirror, a fork on the same disk - is a real remote and keeps counting.
+# scp-like `[user@]host:path` URLs and every scheme URL other than file:// are
+# remote. Returns 1 when the remote or its
 # URL cannot be read or resolved, so a caller only exempts a remote it can
 # positively identify as this repository.
 fm_dod_remote_is_self_reference() {  # <repo> <remote>
@@ -1110,6 +1111,12 @@ fm_dod_remote_is_self_reference() {  # <repo> <remote>
     *) path=$url ;;
   esac
   [ -n "$path" ] || return 1
+  case "$path" in
+    '~'*)
+      path=$(git -C "$repo" config --path --get-all "remote.$remote.url" 2>/dev/null) || return 1
+      path=${path%%$'\n'*}
+      [ -n "$path" ] || return 1 ;;
+  esac
   case "$path" in
     /*|[A-Za-z]:[\\/]*) ;;
     *) path=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)/$path ;;

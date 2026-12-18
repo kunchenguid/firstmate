@@ -924,7 +924,7 @@ test_local_only_merged_to_local_main_allows() {
 # Every spelling git resolves to the project's own local copy.
 SELF_ORIGIN_FORMS=(
   path file file_localhost file_encoded file_encoded_separator
-  file_encoded_leading_slash file_ignored_authority path_with_colon
+  file_encoded_leading_slash file_ignored_authority path_with_colon home
 )
 
 # Args: case_dir <form>; echoes the origin URL for that form.
@@ -941,6 +941,10 @@ self_origin_url() {
     path_with_colon)
       ln -sfn "$case_dir/project" "$case_dir/pro:ject"
       printf '%s\n' "$case_dir/pro:ject" ;;
+    home)
+      mkdir -p "$case_dir/home"
+      ln -sfn "$case_dir/project" "$case_dir/home/project"
+      printf '%s\n' '~/project' ;;
     *) fail "self_origin_url: unknown form $form" ;;
   esac
 }
@@ -949,10 +953,26 @@ add_self_origin_pushed_branch() {
   local case_dir=$1 form=${2:-path} url
   url=$(self_origin_url "$case_dir" "$form")
   git -C "$case_dir/project" remote set-url origin "$url"
-  git -C "$case_dir/wt" push -q origin fm/task-x1
-  git -C "$case_dir/project" fetch -q origin
+  if [ "$form" = home ]; then
+    HOME="$case_dir/home" git -C "$case_dir/wt" push -q origin fm/task-x1
+    HOME="$case_dir/home" git -C "$case_dir/project" fetch -q origin
+  else
+    git -C "$case_dir/wt" push -q origin fm/task-x1
+    git -C "$case_dir/project" fetch -q origin
+  fi
   git -C "$case_dir/wt" show-ref --verify --quiet refs/remotes/origin/fm/task-x1 \
     || fail "self-origin fixture ($form): the task branch is not on the tracking ref"
+}
+
+# The home form spells its origin ~/project, so teardown must resolve it against
+# the case's own home rather than the runner's.
+run_self_origin_teardown() {  # <case_dir> <form>
+  local case_dir=$1 form=$2
+  if [ "$form" = home ]; then
+    HOME="$case_dir/home" run_teardown "$case_dir"
+  else
+    run_teardown "$case_dir"
+  fi
 }
 
 # Cleanup reads "landed" from remote-tracking refs, so a remote that resolves to
@@ -975,7 +995,7 @@ test_self_origin_pushed_work_is_refused() {
       | grep -q . && fail "self-origin-$form: fixture tracking refs do not hold the work"
 
     set +e
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    run_self_origin_teardown "$case_dir" "$form" > "$case_dir/stdout" 2> "$case_dir/stderr"
     rc=$?
     set -e
 
@@ -997,7 +1017,7 @@ test_self_origin_pushed_work_is_refused() {
       && fail "self-origin-refresh-$form: fixture tracking ref already holds the work"
 
     set +e
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    run_self_origin_teardown "$case_dir" "$form" > "$case_dir/stdout" 2> "$case_dir/stderr"
     rc=$?
     set -e
 
@@ -1021,7 +1041,7 @@ test_self_origin_merged_work_still_closes() {
     git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
 
     set +e
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    run_self_origin_teardown "$case_dir" "$form" > "$case_dir/stdout" 2> "$case_dir/stderr"
     rc=$?
     set -e
 
