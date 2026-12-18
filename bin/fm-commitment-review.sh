@@ -416,50 +416,93 @@ artifact_snapshot() {  # <id> <body> <base-dir>
   contents_digest=$(hash_sha256 "$(printf '%s' "$lines" | sort -u)") || contents_digest=unavailable
   printf '%s %s\n' "$paths_digest" "$contents_digest"
 }
-message_names_task() {  # <file> <task-id>
-  local file=$1 id=$2
-  awk -v id="$id" '
-    function has_token(s, token,   pos, p, before, after, n) {
-      n = length(token); pos = 1
-      while ((p = index(substr(s, pos), token)) > 0) {
-        p = pos + p - 1
-        before = (p > 1) ? substr(s, p - 1, 1) : ""
-        after = substr(s, p + n, 1)
-        if (before !~ /[A-Za-z0-9._-]/ && after !~ /[A-Za-z0-9._-]/) return 1
-        pos = p + 1
-      }
-      return 0
-    }
-    /^schema=/ || /^at=/ || /^delivery=/ { next }
-    { if (has_token($0, id)) { found = 1; exit } }
-    END { exit !found }
-  ' "$file"
-}
-action_snapshot_for_task() {  # <id> <last-reminder-epoch>
-  local id=$1 last=$2 f at at_epoch sig lines='' digest rel inbox base
+ACTION_INDEX=
+ACTION_INDEX_IDS=
+ACTION_INDEX_BUILT=0
+action_index() {  # <id-list>
+  local ids=$1 f hashes hash_status=ok
+  local -a list
+  list=()
+  if [ "$ACTION_INDEX_BUILT" -eq 1 ] && [ "$ACTION_INDEX_IDS" = "$ids" ]; then return 0; fi
+  ACTION_INDEX_BUILT=0
+  ACTION_INDEX=
+  ACTION_INDEX_IDS=$ids
   for f in "$STATE"/*.inbox/*.msg "$STATE"/*.inbox/handled/*.msg; do
     [ -e "$f" ] || continue
-    [ -f "$f" ] && [ ! -L "$f" ] || continue
-    at=$(sed -n 's/^at=//p' "$f" | head -1 || true)
-    [ -n "$at" ] || continue
-    at_epoch=$(fm_utc_iso_to_epoch "$at" 2>/dev/null || true)
-    [ -n "$at_epoch" ] || continue
-    [ "$at_epoch" -gt "$last" ] || continue
-    message_names_task "$f" "$id" || continue
-    # A worker acknowledges a message by moving it into handled/, so the inbox
-    # directory and basename identify one delivery across that move; the full
-    # path would count the acknowledgement itself as a new delivery.
-    rel=${f#"$STATE"/}
-    inbox=${rel%%/*}
-    base=${rel##*/}
-    sig="$inbox/$base|$at_epoch|$(file_sha256 "$f")"
-    lines="${lines}${sig}"$'\n'
+    [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
+    list+=("$f")
   done
+  [ "${#list[@]}" -gt 0 ] || { ACTION_INDEX_BUILT=1; return 0; }
+  hashes=$(mktemp "$STATE/.commitment-action-hash.XXXXXX") || return 1
+  printf -- '-\t-\n' > "$hashes"
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s\0' "${list[@]}" | xargs -0 sha256sum >> "$hashes" 2>/dev/null || :
+  elif command -v shasum >/dev/null 2>&1; then
+    printf '%s\0' "${list[@]}" | xargs -0 shasum -a 256 >> "$hashes" 2>/dev/null || :
+  else
+    hash_status=unavailable
+  fi
+  ACTION_INDEX=$(awk -v ids="$ids" -v prefix="$STATE/" -v hash_status="$hash_status" '
+    function ts_epoch(ts,   y, mo, d, h, mi, s, era, yoe, doy, doe) {
+      if (ts !~ /^[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9](:[0-5][0-9])?Z$/) return ""
+      y = substr(ts, 1, 4) + 0; mo = substr(ts, 6, 2) + 0; d = substr(ts, 9, 2) + 0
+      h = substr(ts, 12, 2) + 0; mi = substr(ts, 15, 2) + 0
+      s = (length(ts) == 20) ? substr(ts, 18, 2) + 0 : 0
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) return ""
+      y -= (mo <= 2)
+      era = int(y / 400); yoe = y - era * 400
+      doy = int((153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5) + d - 1
+      doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+      return (era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + s
+    }
+    BEGIN {
+      gsub(/\n/, " ", ids)
+      n = split(ids, a, " ")
+      for (i = 1; i <= n; i++) wanted[a[i]] = 1
+    }
+    NR == FNR { hash[$2] = $1; next }
+    FNR == 1 { order[++files] = FILENAME; at[FILENAME] = "" }
+    /^schema=/ || /^at=/ || /^delivery=/ {
+      if (/^at=/ && at[FILENAME] == "") at[FILENAME] = ts_epoch(substr($0, 4))
+      next
+    }
+    {
+      line = $0
+      while (match(line, /[A-Za-z0-9._-]+/)) {
+        token = substr(line, RSTART, RLENGTH)
+        line = substr(line, RSTART + RLENGTH)
+        if ((token in wanted) && !((FILENAME SUBSEP token) in seen)) {
+          seen[FILENAME SUBSEP token] = 1
+          named[FILENAME] = named[FILENAME] " " token
+        }
+      }
+    }
+    END {
+      for (i = 1; i <= files; i++) {
+        f = order[i]
+        if (at[f] == "") continue
+        rel = f
+        if (index(rel, prefix) == 1) rel = substr(rel, length(prefix) + 1)
+        inbox = rel; sub(/\/.*/, "", inbox)
+        base = rel; sub(/.*\//, "", base)
+        digest = (f in hash) ? hash[f] : (hash_status == "unavailable" ? "unavailable" : "unreadable")
+        k = split(named[f], tokens, " ")
+        for (j = 1; j <= k; j++) printf "%s\t%s/%s\t%d\t%s\n", tokens[j], inbox, base, at[f], digest
+      }
+    }
+  ' "$hashes" "${list[@]}") || { rm -f "$hashes"; return 1; }
+  rm -f "$hashes"
+  ACTION_INDEX_BUILT=1
+}
+action_snapshot_for_task() {  # <id> <last-reminder-epoch>
+  local id=$1 last=$2 lines digest
+  action_index "$ACTION_IDS" || { printf -- '-\n'; return 0; }
+  lines=$(printf '%s\n' "$ACTION_INDEX" | awk -F '\t' -v id="$id" -v last="$last" '$1 == id && $3 + 0 > last + 0 { print $2 "|" $3 "|" $4 }' | sort -u)
   if [ -z "$lines" ]; then
     printf -- '-\n'
     return 0
   fi
-  digest=$(hash_sha256 "$(printf '%s' "$lines" | sort -u)") || { printf 'unavailable\n'; return 0; }
+  digest=$(hash_sha256 "$lines") || { printf 'unavailable\n'; return 0; }
   printf '%s\n' "$digest"
 }
 spawn_snapshot_for_task() {  # <id>
@@ -824,6 +867,10 @@ scan() {
       return 0
     fi
   fi
+  ACTION_IDS=$scan_ids
+  ACTION_INDEX=
+  ACTION_INDEX_IDS=
+  ACTION_INDEX_BUILT=0
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     if [ "$skipping" -eq 1 ]; then
