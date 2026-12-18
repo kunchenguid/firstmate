@@ -67,9 +67,15 @@ A state-scoped replacement handoff carries every actionable close whose delivery
 A handoff marker never satisfies the extension-ownership tolerance.
 So a running Pi process whose replacement did not load this extension is reported as missing, rather than borrowing stale load evidence from its predecessor.
 
-A main follow-up counts as delivered once Pi accepts it, never once the model reads it.
-The reason is that a follow-up queued while main is streaming joins the running run without a `before_agent_start`.
-The extension header owns how consumption is observed and why it only decides what a replacement replays.
+The extension header distinguishes delivery from consumption for idle and streaming sessions.
+A handoff does not guarantee a separate main prompt for each close.
+Pi skips a plain `signal:` or `stale:` reminder when the queue is known empty or one unconsumed main prompt already covers every unread sequence.
+
+Within one replacement handoff, any accepted main drain prompt with known unread sequences, including a check or heartbeat, also covers later reminders and `check: rearm-resurface` even after Pi consumes the prompt.
+This holds if some or all covered rows have been acknowledged, but not if a new sequence appears or Pi cannot determine what's unread.
+Branch handling alone never establishes main coverage.
+Independent checks, heartbeats, diagnostics and required branch fallbacks still go through.
+Skipping a prompt never acknowledges work, so a later recovery can resurface interrupted work.
 
 ### omp session replacement
 
@@ -145,7 +151,7 @@ After an actionable Pi, omp, or OpenCode child close, the adapter:
 1. Waits for the predecessor process to close.
 2. Starts and verifies one singleton successor.
 3. Confirms the handling handoff before scheduling the follow-up: Pi confirms against the restoration's own recovery token, while omp and OpenCode confirm against the current successor.
-4. Delivers the original wake.
+4. Routes the original wake, subject to [Pi’s reminder rules](#pi-session-replacement).
 
 A complete Pi reason line can be observed while the predecessor is still finishing durable cleanup.
 That line is retained for replacement handoff, but the adapter never treats that already-ready predecessor as its own successor.
