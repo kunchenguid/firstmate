@@ -871,6 +871,7 @@ scan() {
   ACTION_INDEX=
   ACTION_INDEX_IDS=
   ACTION_INDEX_BUILT=0
+  action_index "$ACTION_IDS" || :
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     if [ "$skipping" -eq 1 ]; then
