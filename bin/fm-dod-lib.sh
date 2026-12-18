@@ -1074,12 +1074,35 @@ fm_dod_nm_custody_returned() {  # <worktree>
 # URL cannot be read or resolved, so a caller only exempts a remote it can
 # positively identify as this repository.
 fm_dod_remote_is_self_reference() {  # <repo> <remote>
-  local repo=$1 remote=$2 url path own_common own_toplevel their_common
+  local repo=$1 remote=$2 url path own_common own_toplevel their_common hex decoded
   [ -n "$repo" ] && [ -n "$remote" ] || return 1
   url=$(git -C "$repo" remote get-url "$remote" 2>/dev/null) || return 1
   [ -n "$url" ] || return 1
   case "$url" in
-    file://*) path=${url#file://} ;;
+    file://*)
+      # git accepts an empty authority or localhost for a local file URL, and
+      # percent-encoded path bytes; parse and decode both before resolving, so
+      # file://localhost/<path> and file:///<path> with %HH all name the same
+      # repository. Any other authority is a host we cannot identify as self.
+      path=${url#file://}
+      case "$path" in
+        /*) ;;
+        localhost/*) path=${path#localhost} ;;
+        *) return 1 ;;
+      esac
+      hex= decoded=
+      while [ -n "$path" ]; do
+        case "$path" in
+          %[0-9A-Fa-f][0-9A-Fa-f]*)
+            printf -v hex '\\x%s' "${path:1:2}"
+            printf -v decoded '%s%b' "$decoded" "$hex"
+            path=${path:3} ;;
+          *)
+            decoded=$decoded${path:0:1}
+            path=${path:1} ;;
+        esac
+      done
+      path=$decoded ;;
     *://*) return 1 ;;
     [A-Za-z]:[\\/]*) path=$url ;;
     *:*) return 1 ;;

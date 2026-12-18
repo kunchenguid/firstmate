@@ -921,12 +921,14 @@ test_local_only_merged_to_local_main_allows() {
 # local-only project normally has - and push the task branch there, so the task
 # branch also appears as refs/remotes/origin/fm/task-x1. A distinct bare remote
 # stays a real remote: only a URL resolving to this repository is self.
-# Args: case_dir [path|file]
+# Args: case_dir [path|file|file_localhost|file_encoded]
 add_self_origin_pushed_branch() {
   local case_dir=$1 form=${2:-path} url
   case "$form" in
     path) url=$case_dir/project ;;
     file) url="file://$case_dir/project" ;;
+    file_localhost) url="file://localhost$case_dir/project" ;;
+    file_encoded) url="file://${case_dir}/%70roject" ;;
     *) fail "add_self_origin_pushed_branch: unknown form $form" ;;
   esac
   git -C "$case_dir/project" remote set-url origin "$url"
@@ -942,7 +944,7 @@ add_self_origin_pushed_branch() {
 # it. issue 8670.
 test_self_origin_pushed_work_is_refused() {
   local case_dir rc form wt_head
-  for form in path file; do
+  for form in path file file_localhost file_encoded; do
     case_dir=$(make_case "self-origin-unmerged-$form")
     write_meta "$case_dir" local-only ship
     wt_commit "$case_dir" "unmerged work"
@@ -991,7 +993,7 @@ test_self_origin_pushed_work_is_refused() {
 
 test_self_origin_merged_work_still_closes() {
   local case_dir rc form wt_head
-  for form in path file; do
+  for form in path file file_localhost file_encoded; do
     case_dir=$(make_case "self-origin-merged-$form")
     write_meta "$case_dir" local-only ship
     wt_commit "$case_dir" "merged work"
