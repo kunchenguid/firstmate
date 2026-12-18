@@ -43,11 +43,14 @@
 # that closes the call.
 # REFUSES if the worktree holds work that has not LANDED, because cleanup
 # hard-resets/removes the worktree and kills its processes. Work has landed when it is
-# reachable from any remote-tracking branch other than the local no-mistakes
+# reachable from a remote-tracking branch other than the local no-mistakes
 # mirror (a fork counts as a remote, so upstream-contribution PRs pushed to a
-# fork satisfy this in any mode; the mirror is not a forge), after
-# refresh_remote_refs has updated those refs from each remote when the local ones
-# do not show the work, OR - for a
+# fork satisfy this in any mode; the mirror is not a forge) and other than a
+# branch of a remote that resolves to the project's own local copy (a
+# self-referencing remote only holds a branch in the project the work came from,
+# so it proves nothing landed), after
+# refresh_remote_refs has updated those refs from each remote that is not the
+# project's own copy when the local ones do not show the work, OR - for a
 # normal ship task whose commits are not so reachable - when its PR is merged and
 # the forge (GitHub, Forgejo, or - only when config/park-on-review or
 # config/auto-land opts this home in - a GitLab merge request) reports a PR head
@@ -1708,6 +1711,26 @@ patch_id_for_commit() {
     | awk 'NR == 1 { print $1 }'
 }
 
+# The remote-tracking refs the landed test may count as proof: every remote's,
+# except the local no-mistakes gate mirror and any remote that resolves to the
+# project's own local copy (bin/fm-dod-lib.sh's fm_dod_remote_is_self_reference).
+# A self-referencing remote proves nothing landed - the branch pushed there lives
+# in the project the work came from - while a forge, and a distinct local mirror
+# or fork, still counts. Sets REMOTE_LANDED_EXCLUDES to the `--exclude` arguments
+# that apply to `git log --remotes`.
+REMOTE_LANDED_EXCLUDES=(--exclude='no-mistakes/*')
+remote_landed_excludes() {  # <repo>
+  local repo=$1 remote
+  REMOTE_LANDED_EXCLUDES=(--exclude='no-mistakes/*')
+  while IFS= read -r remote; do
+    [ -n "$remote" ] || continue
+    fm_dod_remote_is_self_reference "$repo" "$remote" || continue
+    REMOTE_LANDED_EXCLUDES+=(--exclude="$remote/*")
+  done <<EOF
+$(git -C "$repo" remote 2>/dev/null)
+EOF
+}
+
 unpushed_patches_are_in_pr_head() {
   local pr_head=$1 current base pr_patch_ids commit patch_id unpushed
   current=$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null) || return 1
@@ -1721,7 +1744,8 @@ unpushed_patches_are_in_pr_head() {
       | sort -u
   ) || return 1
   [ -n "$pr_patch_ids" ] || return 1
-  unpushed=$(git -C "$WT" log --format=%H HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null) || return 1
+  remote_landed_excludes "$WT"
+  unpushed=$(git -C "$WT" log --format=%H HEAD --not "${REMOTE_LANDED_EXCLUDES[@]}" --remotes -- 2>/dev/null) || return 1
   [ -n "$unpushed" ] || return 1
   while IFS= read -r commit; do
     [ -n "$commit" ] || continue
@@ -2238,7 +2262,8 @@ validate_worktree_teardown_safety() {
 
   read_worktree_dirt || return
 
-  if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null); then
+  remote_landed_excludes "$WT"
+  if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not "${REMOTE_LANDED_EXCLUDES[@]}" --remotes -- 2>/dev/null); then
     if worktree_safety_blocked_by_lock "commits not on a remote"; then
       return "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED"
     fi
@@ -2252,7 +2277,7 @@ validate_worktree_teardown_safety() {
     # The task's processes are still running, so edits may have arrived during
     # the wait; the refusals below act on this fresh read.
     read_worktree_dirt || return
-    if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null); then
+    if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not "${REMOTE_LANDED_EXCLUDES[@]}" --remotes -- 2>/dev/null); then
       if worktree_safety_blocked_by_lock "commits not on a remote"; then
         return "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED"
       fi
@@ -2286,7 +2311,7 @@ validate_worktree_teardown_safety() {
     fi
     unmerged=$(printf '%s\n' "$unmerged_raw" | head -5)
     if [ -n "$dirty" ] || [ -n "$unmerged" ]; then
-      echo "REFUSED: local-only worktree $WT has work not yet merged into $DEFAULT and not on any remote." >&2
+      echo "REFUSED: local-only worktree $WT has work not yet merged into $DEFAULT and not on any remote outside the project itself." >&2
       [ -n "$dirty" ] && report_worktree_dirt "$dirty"
       [ -n "$unmerged" ] && printf 'commits not yet on %s:\n%s\n' "$DEFAULT" "$unmerged" >&2
       report_remote_refresh_failure

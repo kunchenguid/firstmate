@@ -27,6 +27,9 @@
 #   (d) no-mistakes + HEAD on origin remote-tracking branch    -> ALLOW  (no regression)
 #   (e) no-mistakes + unpushed, no PR, content not in default  -> REFUSE (safety)
 #   (f) local-only + truly unpushed + --force                  -> ALLOW  (escape hatch)
+#   (f2) self-referencing origin (the project's own copy): pushed-but-unmerged
+#        work -> REFUSE and the origin is never fetched; merged into local main
+#        -> ALLOW; a distinct local bare remote -> ALLOW (issue 8670)
 #   (g) no-mistakes + squash-merged PR, exact PR head          -> ALLOW  (squash fix)
 #   (h) no-mistakes + no PR but content already in default     -> ALLOW  (content fallback)
 #   (i) no-mistakes + dirty worktree, even when work landed     -> REFUSE (dirty wins)
@@ -912,6 +915,179 @@ test_local_only_merged_to_local_main_allows() {
   expect_code 0 "$rc" "merged-main: teardown should succeed when work is merged into local main"
   ! grep -q REFUSED "$case_dir/stderr" || fail "merged-main: teardown printed a REFUSED line"
   pass "local-only worktree with work merged into local main is torn down (no regression)"
+}
+
+# Point the project's origin at the project's OWN local copy - the setup a
+# local-only project normally has - and push the task branch there, so the task
+# branch also appears as refs/remotes/origin/fm/task-x1. A distinct bare remote
+# stays a real remote: only a URL resolving to this repository is self.
+# Every spelling git resolves to the project's own local copy.
+SELF_ORIGIN_FORMS=(
+  path file file_localhost file_encoded file_encoded_separator
+  file_encoded_leading_slash file_ignored_authority path_with_colon home
+  alias_home
+)
+
+# Args: case_dir <form>; echoes the origin URL for that form.
+self_origin_url() {
+  local case_dir=$1 form=$2
+  case "$form" in
+    path) printf '%s\n' "$case_dir/project" ;;
+    file) printf '%s\n' "file://$case_dir/project" ;;
+    file_localhost) printf '%s\n' "file://localhost$case_dir/project" ;;
+    file_encoded) printf '%s\n' "file://${case_dir}/%70roject" ;;
+    file_encoded_separator) printf '%s\n' "file://${case_dir}%2Fproject" ;;
+    file_encoded_leading_slash) printf '%s\n' "file://%2F${case_dir#/}/project" ;;
+    file_ignored_authority) printf '%s\n' "file://example.invalid$case_dir/project" ;;
+    path_with_colon)
+      ln -sfn "$case_dir/project" "$case_dir/pro:ject"
+      printf '%s\n' "$case_dir/pro:ject" ;;
+    home)
+      mkdir -p "$case_dir/home"
+      ln -sfn "$case_dir/project" "$case_dir/home/project"
+      printf '%s\n' '~/project' ;;
+    alias_home)
+      mkdir -p "$case_dir/home"
+      ln -sfn "$case_dir/project" "$case_dir/home/project"
+      git -C "$case_dir/project" config 'url.~/project.insteadOf' 'myproj:'
+      printf '%s\n' 'myproj:' ;;
+    *) fail "self_origin_url: unknown form $form" ;;
+  esac
+}
+
+self_origin_uses_home() {  # <form>
+  case "$1" in
+    home|alias_home) return 0 ;;
+  esac
+  return 1
+}
+
+add_self_origin_pushed_branch() {
+  local case_dir=$1 form=${2:-path} url
+  url=$(self_origin_url "$case_dir" "$form")
+  git -C "$case_dir/project" remote set-url origin "$url"
+  if self_origin_uses_home "$form"; then
+    HOME="$case_dir/home" git -C "$case_dir/wt" push -q origin fm/task-x1
+    HOME="$case_dir/home" git -C "$case_dir/project" fetch -q origin
+  else
+    git -C "$case_dir/wt" push -q origin fm/task-x1
+    git -C "$case_dir/project" fetch -q origin
+  fi
+  git -C "$case_dir/wt" show-ref --verify --quiet refs/remotes/origin/fm/task-x1 \
+    || fail "self-origin fixture ($form): the task branch is not on the tracking ref"
+}
+
+# Home-relative forms spell their origin with ~/project, so teardown must
+# resolve it against the case's own home rather than the runner's.
+run_self_origin_teardown() {  # <case_dir> <form>
+  local case_dir=$1 form=$2
+  if self_origin_uses_home "$form"; then
+    HOME="$case_dir/home" run_teardown "$case_dir"
+  else
+    run_teardown "$case_dir"
+  fi
+}
+
+# Cleanup reads "landed" from remote-tracking refs, so a remote that resolves to
+# the project's own local copy must never count as proof: the branch pushed there
+# lives only in the project the work came from, and closing the record deletes
+# it. issue 8670.
+test_self_origin_pushed_work_is_refused() {
+  local case_dir rc form wt_head
+  for form in "${SELF_ORIGIN_FORMS[@]}"; do
+    case_dir=$(make_case "self-origin-unmerged-$form")
+    write_meta "$case_dir" local-only ship
+    wt_commit "$case_dir" "unmerged work"
+    add_self_origin_pushed_branch "$case_dir" "$form"
+    wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    git -C "$case_dir/project" merge-base --is-ancestor "$wt_head" main 2>/dev/null \
+      && fail "self-origin-$form: fixture work is already on main"
+    # The tracking ref really does hold the commit, so only the self-reference
+    # rule keeps it from reading as landed.
+    git -C "$case_dir/wt" log --format=%H HEAD --not --exclude='no-mistakes/*' --remotes -- \
+      | grep -q . && fail "self-origin-$form: fixture tracking refs do not hold the work"
+
+    set +e
+    run_self_origin_teardown "$case_dir" "$form" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 1 "$rc" "self-origin-$form: unmerged work only on the project's own copy should be refused"
+    grep -q REFUSED "$case_dir/stderr" || fail "self-origin-$form: no REFUSED line in stderr"
+    assert_refusal_retained_task_state "$case_dir" "self-origin-$form" "$wt_head"
+  done
+
+  # A push made from elsewhere leaves no tracking ref here, so the refresh step
+  # is what would create one. It must not fetch a self-referencing origin either.
+  for form in "${SELF_ORIGIN_FORMS[@]}"; do
+    case_dir=$(make_case "self-origin-refresh-$form")
+    write_meta "$case_dir" local-only ship
+    wt_commit "$case_dir" "work pushed from another copy"
+    wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    git -C "$case_dir/project" remote set-url origin "$(self_origin_url "$case_dir" "$form")"
+    git -C "$case_dir/project" update-ref refs/heads/fm/task-x1 "$wt_head"
+    git -C "$case_dir/wt" show-ref --verify --quiet refs/remotes/origin/fm/task-x1 \
+      && fail "self-origin-refresh-$form: fixture tracking ref already holds the work"
+
+    set +e
+    run_self_origin_teardown "$case_dir" "$form" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 1 "$rc" "self-origin-refresh-$form: work only on the project's own copy should be refused"
+    grep -q REFUSED "$case_dir/stderr" || fail "self-origin-refresh-$form: no REFUSED line in stderr"
+    assert_refusal_retained_task_state "$case_dir" "self-origin-refresh-$form" "$wt_head"
+    git -C "$case_dir/wt" show-ref --verify --quiet refs/remotes/origin/fm/task-x1 \
+      && fail "self-origin-refresh-$form: the refresh fetched the project's own copy into a tracking ref"
+  done
+  pass "unmerged work held only by the project's own origin is refused, and that origin is never fetched"
+}
+
+test_self_origin_merged_work_still_closes() {
+  local case_dir rc form wt_head
+  for form in "${SELF_ORIGIN_FORMS[@]}"; do
+    case_dir=$(make_case "self-origin-merged-$form")
+    write_meta "$case_dir" local-only ship
+    wt_commit "$case_dir" "merged work"
+    add_self_origin_pushed_branch "$case_dir" "$form"
+    wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
+
+    set +e
+    run_self_origin_teardown "$case_dir" "$form" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 0 "$rc" "self-origin-merged-$form: work merged into local main should count as landed"
+    ! grep -q REFUSED "$case_dir/stderr" || fail "self-origin-merged-$form: teardown printed a REFUSED line"
+    assert_absent "$case_dir/state/task-x1.meta" "self-origin-merged-$form: teardown kept the record of landed work"
+  done
+  pass "self-origin work merged into the default branch still closes"
+}
+
+# The new rule must not swallow a remote that is a separate repository holding
+# its own copy - a local bare mirror or a fork still proves the work survives.
+test_distinct_local_remote_still_counts_as_landed() {
+  local case_dir rc wt_head
+  case_dir=$(make_case self-origin-distinct-origin)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "pushed to a real remote"
+  wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  # make_case's origin is its own bare repository, a distinct local path.
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  git -C "$case_dir/project" fetch -q origin
+  git -C "$case_dir/wt" log --format=%H HEAD --not --exclude='no-mistakes/*' --remotes -- \
+    | grep -q . && fail "distinct-origin: fixture tracking refs do not hold the work"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "distinct-origin: work on an ordinary remote should still count as landed"
+  ! grep -q REFUSED "$case_dir/stderr" || fail "distinct-origin: teardown printed a REFUSED line"
+  assert_absent "$case_dir/state/task-x1.meta" "distinct-origin: teardown kept the record of landed work"
+  pass "a distinct local bare remote still counts as landed"
 }
 
 # A local-only task that recorded a base branch is judged landed against that
@@ -6781,6 +6957,9 @@ test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
+test_self_origin_pushed_work_is_refused
+test_self_origin_merged_work_still_closes
+test_distinct_local_remote_still_counts_as_landed
 test_local_only_landed_check_uses_recorded_base_branch
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
 test_landed_on_other_origin_branch_with_stale_refs_allows
