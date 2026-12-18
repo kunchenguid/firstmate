@@ -1080,17 +1080,11 @@ fm_dod_remote_is_self_reference() {  # <repo> <remote>
   [ -n "$url" ] || return 1
   case "$url" in
     file://*)
-      # git accepts an empty authority or localhost for a local file URL, and
-      # percent-encoded path bytes; parse and decode both before resolving, so
-      # file://localhost/<path> and file:///<path> with %HH all name the same
-      # repository. Any other authority is a host we cannot identify as self.
-      path=${url#file://}
-      case "$path" in
-        /*) ;;
-        localhost/*) path=${path#localhost} ;;
-        *) return 1 ;;
-      esac
+      # git percent-decodes the whole remainder before treating everything up to
+      # the first slash as an authority it ignores, so file://localhost/<path>,
+      # file://<host><path>, and file://%2F<path> all name the same local path.
       hex= decoded=
+      path=${url#file://}
       while [ -n "$path" ]; do
         case "$path" in
           %[0-9A-Fa-f][0-9A-Fa-f]*)
@@ -1102,15 +1096,22 @@ fm_dod_remote_is_self_reference() {  # <repo> <remote>
             path=${path:1} ;;
         esac
       done
-      path=$decoded ;;
+      case "$decoded" in
+        */*) path=/${decoded#*/} ;;
+        *) return 1 ;;
+      esac ;;
     *://*) return 1 ;;
     [A-Za-z]:[\\/]*) path=$url ;;
-    *:*) return 1 ;;
+    *:*)
+      case "${url%%:*}" in
+        */*) path=$url ;;
+        *) return 1 ;;
+      esac ;;
     *) path=$url ;;
   esac
   [ -n "$path" ] || return 1
   case "$path" in
-    /*) ;;
+    /*|[A-Za-z]:[\\/]*) ;;
     *) path=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)/$path ;;
   esac
   path=$(cd "$path" 2>/dev/null && pwd -P) || return 1
