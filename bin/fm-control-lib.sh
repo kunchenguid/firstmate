@@ -15,13 +15,17 @@
 # This file owns two capability tables, reads a third, and owns their pure
 # artifact-path tables, plus ONE named exception to that purity -
 # fm_control_endpoint_absence_verdict, the single owner of the per-backend
-# endpoint-absence proof, which does run backend reads. Everything else has no
-# side effects, runs no backend command, and reads no state, so sourcing this
-# file is still free and the tables can be read by a test as a pure contract:
+# endpoint-absence proof, which does run backend reads. The Claude session
+# readers and the phase profile lookup near the end read files and process
+# liveness but change nothing. Everything else has no side effects, runs no
+# backend command, and reads no state, so sourcing this file is still free and
+# the tables can be read by a test as a pure contract:
 #
 #   1. Verb allowlist. There is no arbitrary-text and no generic raw-key entry
 #      point on the control plane; a caller either names an allowlisted verb or
-#      is refused.
+#      is refused. The `phase` verb's own tables (its phase names and the
+#      harnesses that can switch model in place of a fresh session) live here
+#      too.
 #   2. Per-harness control mechanics: which key interrupts a running turn, how
 #      many times it must be sent, whether the composer needs clearing after
 #      that key, which adapter-owned cancellation acknowledgement is observable,
@@ -52,12 +56,42 @@ fm_control_verbs() {
 interrupt
 exit
 relaunch
+phase
 EOF
 }
 
 fm_control_verb_allowed() {  # <verb>
   case "${1-}" in
-    interrupt|exit|relaunch) return 0 ;;
+    interrupt|exit|relaunch|phase) return 0 ;;
+  esac
+  return 1
+}
+
+# The phases the `phase` verb can move a ship worker into, one per line.
+# `landing` begins once the worker has reported its PR or ready branch: what
+# is left is CI, review-bot follow-up, and waiting on the merge decision.
+fm_control_phases() {
+  printf '%s\n' landing
+}
+
+fm_control_phase_known() {  # <phase>
+  case "${1-}" in
+    landing) return 0 ;;
+  esac
+  return 1
+}
+
+# Which adapters can take a phase model switch. The switch must keep the
+# worker's conversation, so it needs a verified way to reopen that exact
+# conversation on a new model without a side effect outside the task. Claude
+# has one: `claude --resume <session-id> --model <m> --effort <e>` keeps the
+# session id and transcript and writes no user setting, whereas an in-session
+# `/model <m>` also saves <m> as the user's default for every new Claude
+# session (docs/verification/runtime-backends.md "Claude phase model switch").
+# Every other adapter reports the switch unsupported and keeps its model.
+fm_control_phase_harness_supported() {  # <harness>
+  case "${1-}" in
+    claude) return 0 ;;
   esac
   return 1
 }
@@ -399,6 +433,99 @@ fm_control_claude_resumable_session() {  # <claude-root> <recorded-harness> <rec
     [ -e "$dir$id.jsonl" ] && { printf '%s' "$id"; return 0; }
   done
   return 1
+}
+
+# The Claude store a worker reads, from its worker-account selection line
+# (bin/fm-worker-account-lib.sh's fm_worker_account_select output, empty when no
+# pin applies): a pinned account's root, $HOME/.claude for a pin with no root,
+# and otherwise the inherited CLAUDE_CONFIG_DIR or $HOME/.claude.
+fm_control_claude_config_root() {  # <account-selection-line>
+  local line=${1-} root
+  if [ -n "$line" ]; then
+    root=${line#*$'\t'}
+    root=${root%%$'\t'*}
+    printf '%s' "${root:-$HOME/.claude}"
+  else
+    printf '%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  fi
+}
+
+# The session id of the ONE live interactive Claude process whose own
+# <claude-root>/sessions/<pid>.json names <worktree> as its cwd. A task
+# worktree belongs to exactly one task, so that file identifies the worker's
+# conversation on any backend without reading the pane. A file counts only
+# while its pid is alive and that process's command line names claude, so a
+# stale file left by a crashed session, or one whose pid was reused, is
+# skipped. Fails unless exactly one file qualifies: none means no live worker
+# to resume, and two would make the choice a guess.
+fm_control_claude_live_session() {  # <claude-root> <worktree>
+  local root=${1-} wt=${2-} wt_real file row pid id found='' count=0
+  [ -n "$root" ] && [ -n "$wt" ] || return 1
+  # Claude records its process cwd, which is the physical path.
+  wt_real=$(cd "$wt" 2>/dev/null && pwd -P) || wt_real=$wt
+  for file in "$root"/sessions/*.json; do
+    [ -f "$file" ] || continue
+    row=$(jq -r --arg wt "$wt" --arg wtr "$wt_real" \
+      'select((.cwd == $wt or .cwd == $wtr) and ((.kind // "interactive") == "interactive")) | "\(.pid // "")\t\(.sessionId // "")"' \
+      "$file" 2>/dev/null) || continue
+    [ -n "$row" ] || continue
+    pid=${row%%$'\t'*}
+    id=${row#*$'\t'}
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || continue
+    fm_control_claude_session_id_valid "$id" || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    case "$(ps -p "$pid" -o args= 2>/dev/null)" in
+      *claude*) ;;
+      *) continue ;;
+    esac
+    count=$((count + 1))
+    found=$id
+  done
+  [ "$count" -eq 1 ] || return 1
+  printf '%s' "$found"
+}
+
+# The model and effort a crew-dispatch profile declares for <phase>, looked up
+# by the launch profile a task records. Firstmate passes a profile's exact
+# harness, model, and effort to fm-spawn, so the recorded triple names the
+# profile it came from; an absent model or effort matches `default`. Prints
+# `<model>\t<effort>` (either may be `default`) and returns 0 when the matching
+# profiles declare the phase, returns 1 when none does, and returns 2 with a
+# reason on stderr for an unreadable file or matching profiles whose maps for
+# the phase disagree. docs/configuration.md "Crew dispatch profiles" owns the
+# `phases` schema.
+fm_control_phase_profile() {  # <crew-dispatch.json> <phase> <harness> <model> <effort>
+  local file=${1-} phase=${2-} out
+  [ -f "$file" ] || return 1
+  out=$(jq -r --arg phase "$phase" --arg h "${3-}" --arg m "${4:-default}" --arg e "${5:-default}" '
+    def profiles($v):
+      if ($v | type) == "array" then $v
+      elif ($v | type) == "object" then [$v]
+      else [] end;
+    def axis($v): if ($v == null or $v == "") then "default" else $v end;
+    [((.rules // [])[]? | profiles(.use?)[]?), profiles(.default?)[]?]
+    | map(select(type == "object"
+        and .harness == $h and axis(.model) == $m and axis(.effort) == $e
+        and ((.phases? // {}) | type) == "object"
+        and ((.phases? // {}) | has($phase))))
+    | map(.phases[$phase] | "\(axis(.model?))\t\(axis(.effort?))")
+    | unique
+    | if length == 0 then "none"
+      elif length == 1 then .[0]
+      else "conflict"
+      end
+  ' "$file" 2>/dev/null) || {
+    echo "config/crew-dispatch.json cannot be read as JSON" >&2
+    return 2
+  }
+  case "$out" in
+    none) return 1 ;;
+    conflict)
+      echo "config/crew-dispatch.json declares different '$phase' phases for the launch profile ${3-}/${4:-default}/${5:-default}" >&2
+      return 2
+      ;;
+  esac
+  printf '%s' "$out"
 }
 
 # fm_control_backend_capable: fm_backend_capable (bin/fm-backend.sh), which

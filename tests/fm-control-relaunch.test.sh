@@ -3397,6 +3397,182 @@ test_rex_claude_resume_is_off_unless_the_home_opts_in() {
   pass "fm-spawn --relaunch: Rex claude resume stays off unless config/rex-claude-resume is on"
 }
 
+# --- phase: a model switch that keeps the conversation ------------------------
+
+PHASE_SESSION=3c4d5e6f-7777-4888-9999-aaaabbbbcccc
+# phase_case runs in a command substitution, so its sleepers are tracked in a
+# file the EXIT trap can still read.
+PHASE_SLEEPERS="$TMP_ROOT/phase-sleepers"
+phase_cleanup() {
+  local pid
+  if [ -f "$PHASE_SLEEPERS" ]; then
+    while read -r pid; do
+      [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    done < "$PHASE_SLEEPERS"
+  fi
+  relaunch_cleanup
+}
+trap phase_cleanup EXIT
+
+# phase_case <name> <id> <dispatch-json|-> [harness] -> a live, idle ship task
+# whose Claude session file and transcript name PHASE_SESSION. The session's
+# pid is a sleeper whose command line reads `claude`, the one property the
+# live-session reader takes from the process table.
+phase_case() {
+  local name=$1 id=$2 dispatch=$3 harness=${4:-claude} dir gen pid
+  dir=$(new_case "$name" "$id")
+  add_ship_task "$dir" "$id" "$harness"
+  printf '%s' "$harness" > "$dir/fake/command"
+  printf '%s' "$harness" > "$dir/fake/becomes"
+  sed -i.bak -e 's/^model=default$/model=opus/' -e 's/^effort=default$/effort=high/' "$dir/home/state/$id.meta"
+  rm -f "$dir/home/state/$id.meta.bak"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" "$id" --state idle --source claude-hook --event Stop)
+  printf 'busy_gen=%s\n' "$gen" >> "$dir/home/state/$id.meta"
+  mkdir -p "$dir/home/config"
+  [ "$dispatch" = - ] || printf '%s\n' "$dispatch" > "$dir/home/config/crew-dispatch.json"
+  bash -c 'exec -a claude /bin/sleep 600' </dev/null >/dev/null 2>&1 &
+  # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
+  pid=$!
+  printf '%s\n' "$pid" >> "$PHASE_SLEEPERS"
+  mkdir -p "$dir/user-home/.claude/sessions" "$dir/user-home/.claude/projects/p"
+  printf '{"pid":%s,"cwd":"%s","sessionId":"%s","kind":"interactive"}\n' "$pid" "$dir/wt" "$PHASE_SESSION" \
+    > "$dir/user-home/.claude/sessions/$pid.json"
+  : > "$dir/user-home/.claude/projects/p/$PHASE_SESSION.jsonl"
+  printf '%s\n' "$dir"
+}
+
+PHASE_DISPATCH='{"rules":[{"when":"feature work","use":{"harness":"claude","model":"opus","effort":"high","phases":{"landing":{"model":"sonnet","effort":"medium"}}}}]}'
+
+test_phase_switch_resumes_the_conversation_on_the_landing_profile() {
+  local dir out rc url=https://github.com/example/repo/pull/9
+  dir=$(phase_case phase-switch ph1 "$PHASE_DISPATCH")
+  printf 'pr=%s\n' "$url" >> "$dir/home/state/ph1.meta"
+  out=$(run_control "$dir" ph1 phase landing); rc=$?
+  expect_code 0 "$rc" "a configured landing phase should switch"$'\n'"$out"
+  assert_contains "$out" "phase-switched ph1 phase=landing model=sonnet effort=medium session=$PHASE_SESSION" \
+    "the outcome should name the phase, the profile, and the kept session"
+  assert_grep "/exit" "$dir/fake/literal" "the previous agent should have been exited"
+  assert_grep "claude --resume '$PHASE_SESSION'" "$dir/fake/literal" "the replacement must reopen the same conversation"
+  assert_grep "--model 'sonnet'" "$dir/fake/literal" "the replacement must launch on the landing model"
+  assert_grep "--effort 'medium'" "$dir/fake/literal" "the replacement must launch at the landing effort"
+  [ "$(meta_field "$dir" ph1 model)" = sonnet ] || fail "the record must name the landing model"
+  [ "$(meta_field "$dir" ph1 effort)" = medium ] || fail "the record must name the landing effort"
+  [ "$(meta_field "$dir" ph1 model_phase)" = landing ] || fail "the record must name the applied phase"
+  assert_grep "Phase switch: landing" "$dir/home/data/ph1/brief.md" "the instructions must explain the switch"
+  fm_pr_metadata_identity_parse "$dir/home/state/ph1.meta" \
+    || fail "model_phase after the PR must keep the PR identity valid"$'\n'"$(cat "$dir/home/state/ph1.meta")"
+  [ "$FM_PR_META_URL" = "$url" ] || fail "the PR identity changed to '$FM_PR_META_URL'"
+  out=$(run_control "$dir" ph1 phase landing); rc=$?
+  expect_code 0 "$rc" "a repeated phase switch should be a no-op"
+  assert_contains "$out" "phase-unchanged ph1 phase=landing reason=already-applied" "a repeat should say it was applied"
+  [ "$(grep -c '^/exit$' "$dir/fake/literal")" = 1 ] || fail "a repeated phase must not stop the worker again"
+  pass "fm-control phase: landing reopens the same Claude conversation on the declared profile and records it once"
+}
+
+test_phase_without_a_declaration_changes_nothing() {
+  local dir out rc meta_before
+  dir=$(phase_case phase-none ph2 '{"default":{"harness":"claude","model":"opus","effort":"high"}}')
+  meta_before=$(cat "$dir/home/state/ph2.meta")
+  out=$(run_control "$dir" ph2 phase landing); rc=$?
+  expect_code 0 "$rc" "an undeclared phase is not an error"
+  assert_contains "$out" "phase-unchanged ph2 phase=landing reason=unconfigured harness=claude model=opus effort=high" \
+    "the outcome should say nothing is configured"
+  [ "$(cat "$dir/home/state/ph2.meta")" = "$meta_before" ] || fail "an undeclared phase must not touch the record"
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "an undeclared phase must send nothing"
+  rm "$dir/home/config/crew-dispatch.json"
+  out=$(run_control "$dir" ph2 phase landing); rc=$?
+  expect_code 0 "$rc" "a home without dispatch profiles is not an error"
+  assert_contains "$out" "reason=unconfigured" "a home without dispatch profiles changes nothing"
+  pass "fm-control phase: without a phase declaration the worker keeps its launch profile"
+}
+
+test_phase_on_a_harness_that_cannot_switch_reports_unsupported() {
+  local dir out rc
+  dir=$(phase_case phase-codex ph3 '{"default":{"harness":"codex","model":"opus","effort":"high","phases":{"landing":{"model":"gpt-5.5"}}}}' codex)
+  out=$(run_control "$dir" ph3 phase landing); rc=$?
+  expect_code 0 "$rc" "an unsupported harness is reported, not failed"
+  assert_contains "$out" "phase-unchanged ph3 phase=landing reason=unsupported-harness harness=codex" \
+    "the outcome should name the harness that cannot switch"
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "an unsupported harness must be sent nothing"
+  [ -z "$(meta_field "$dir" ph3 model_phase)" ] || fail "an unsupported harness must not record a phase"
+  pass "fm-control phase: a harness without a verified switch keeps its launch model"
+}
+
+test_phase_refuses_before_stopping_anything() {
+  local dir out rc gen
+  # Busy: a phase switch never interrupts a turn.
+  dir=$(phase_case phase-busy ph4 "$PHASE_DISPATCH")
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" ph4 --state busy --source claude-hook --event UserPromptSubmit)
+  sed -i.bak "s/^busy_gen=.*/busy_gen=$gen/" "$dir/home/state/ph4.meta"; rm -f "$dir/home/state/ph4.meta.bak"
+  out=$(run_control "$dir" ph4 phase landing); rc=$?
+  expect_code 1 "$rc" "a busy worker must refuse"
+  assert_contains "$out" "is not proven idle" "the refusal should say the worker is mid-turn"
+  [ -z "$(cat "$dir/fake/literal")" ] && [ -z "$(cat "$dir/fake/keys")" ] || fail "a busy refusal must send nothing"
+  # No live session file: the conversation to keep cannot be identified.
+  dir=$(phase_case phase-nosession ph5 "$PHASE_DISPATCH")
+  rm -f "$dir/user-home/.claude/sessions/"*.json
+  out=$(run_control "$dir" ph5 phase landing); rc=$?
+  expect_code 1 "$rc" "a worker with no live session file must refuse"
+  assert_contains "$out" "no single live Claude session" "the refusal should say the session is unknown"
+  assert_not_contains "$(cat "$dir/fake/literal")" "/exit" "the worker must not be stopped"
+  [ "$(meta_field "$dir" ph5 model)" = opus ] || fail "the record must keep its model"
+  # No transcript: Claude could not reopen the conversation.
+  dir=$(phase_case phase-notranscript ph6 "$PHASE_DISPATCH")
+  rm -f "$dir/user-home/.claude/projects/p/$PHASE_SESSION.jsonl"
+  out=$(run_control "$dir" ph6 phase landing); rc=$?
+  expect_code 1 "$rc" "a session without a transcript must refuse"
+  assert_contains "$out" "holds no transcript" "the refusal should say the transcript is missing"
+  assert_not_contains "$(cat "$dir/fake/literal")" "/exit" "the worker must not be stopped"
+  # Conflicting declarations: the phase cannot be resolved without a guess.
+  dir=$(phase_case phase-conflict ph7 '{"rules":[{"when":"a","use":{"harness":"claude","model":"opus","effort":"high","phases":{"landing":{"model":"sonnet"}}}},{"when":"b","use":{"harness":"claude","model":"opus","effort":"high","phases":{"landing":{"model":"haiku"}}}}]}')
+  out=$(run_control "$dir" ph7 phase landing); rc=$?
+  expect_code 1 "$rc" "conflicting declarations must refuse"
+  assert_contains "$out" "declares different 'landing' phases" "the refusal should name the conflict"
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "a conflicting declaration must send nothing"
+  pass "fm-control phase: a busy worker, an unidentifiable session, a missing transcript, and conflicting declarations refuse before the worker stops"
+}
+
+test_phase_applies_to_ships_and_named_phases_only() {
+  local dir out rc
+  dir=$(phase_case phase-scout ph8 "$PHASE_DISPATCH")
+  sed -i.bak 's/^kind=ship$/kind=scout/' "$dir/home/state/ph8.meta"; rm -f "$dir/home/state/ph8.meta.bak"
+  out=$(run_control "$dir" ph8 phase landing); rc=$?
+  expect_code 1 "$rc" "a scout has no landing phase"
+  assert_contains "$out" "applies to a ship task" "the refusal should name the kind"
+  out=$(run_control "$dir" ph8 phase review); rc=$?
+  expect_code 2 "$rc" "an unknown phase is a usage error"
+  assert_contains "$out" "is not a delivery phase" "the refusal should say the phase is unknown"
+  out=$(run_control "$dir" ph8 phase); rc=$?
+  expect_code 2 "$rc" "a missing phase is a usage error"
+  out=$(run_control "$dir" ph8 phase landing --model haiku); rc=$?
+  expect_code 1 "$rc" "phase takes its profile from configuration, never a flag"
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "a refused phase must send nothing"
+  pass "fm-control phase: only a ship takes the named landing phase, and its profile comes from configuration"
+}
+
+test_spawn_claude_resume_is_an_explicit_relaunch_input() {
+  local dir out rc
+  dir=$(phase_case phase-spawn-flag ph9 -)
+  out=$(run_spawn "$dir" ph9 "$dir/proj" --mode direct-PR --yolo off --harness claude --claude-resume "$PHASE_SESSION"); rc=$?
+  expect_code 1 "$rc" "--claude-resume on a fresh spawn must refuse"
+  assert_contains "$out" "applies to --relaunch only" "the refusal should name the relaunch-only flag"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" ph9 --relaunch --claude-resume not-a-session); rc=$?
+  expect_code 1 "$rc" "a malformed session id must refuse"
+  assert_contains "$out" "requires a Claude session id" "the refusal should name the malformed id"
+  out=$(run_spawn "$dir" ph9 --relaunch --harness codex --claude-resume "$PHASE_SESSION"); rc=$?
+  expect_code 1 "$rc" "resuming a Claude conversation on another harness must refuse"
+  assert_contains "$out" "replacement harness is 'codex'" "the refusal should name the harness"
+  [ "$(meta_field "$dir" ph9 harness)" = claude ] \
+    || fail "a refused resume must leave the record on its previous harness, got '$(meta_field "$dir" ph9 harness)'"
+  rm -f "$dir/user-home/.claude/projects/p/$PHASE_SESSION.jsonl"
+  out=$(run_spawn "$dir" ph9 --relaunch --claude-resume "$PHASE_SESSION"); rc=$?
+  expect_code 1 "$rc" "a session Claude no longer holds must refuse rather than start fresh"
+  assert_contains "$out" "cannot be reopened" "the refusal should say the conversation is gone"
+  assert_not_contains "$(cat "$dir/fake/literal")" "Firstmate operational input waiting" "no fresh session may be launched"
+  pass "fm-spawn --claude-resume: only a claude relaunch takes it, and a session that cannot be reopened refuses"
+}
+
 test_herdr_reclaim_refuses_an_agent_that_came_back() {
   local dir out rc log
   herdr_case_or_skip gone-herdr-alive rl74 || {
@@ -3740,6 +3916,12 @@ test_rex_claude_relaunch_keeps_the_recorded_pr_identity
 test_rex_pi_to_claude_relaunch_does_not_resume_an_old_claude_session
 test_rex_claude_relaunch_without_a_live_session_file_drops_the_old_id
 test_rex_claude_resume_is_off_unless_the_home_opts_in
+test_phase_switch_resumes_the_conversation_on_the_landing_profile
+test_phase_without_a_declaration_changes_nothing
+test_phase_on_a_harness_that_cannot_switch_reports_unsupported
+test_phase_refuses_before_stopping_anything
+test_phase_applies_to_ships_and_named_phases_only
+test_spawn_claude_resume_is_an_explicit_relaunch_input
 test_herdr_reclaim_keeps_the_task_whole
 test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause

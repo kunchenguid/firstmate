@@ -761,6 +761,41 @@ The token-free live guard refreshes the per-version evidence and fails naming th
 bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ```
 
+## Claude phase model switch
+
+`bin/fm-control.sh <id> phase landing` moves a Claude worker onto a later-phase model by relaunching it on its own conversation; [Phase model switch](../agent-control.md#phase-model-switch) owns the contract and this record owns the measurement.
+Measured on 2026-12-19 with Claude Code 2.1.286 on macOS in tmux.
+
+Typing the switch in the session is not session-scoped.
+In a session launched as `claude --model sonnet --effort high`, submitting `/model haiku` printed:
+
+```text
+Set model to Haiku 4.5 and saved as your default for new sessions
+```
+
+and rewrote the user settings file's `model` key from `opus[1m]` to `haiku`, so every later Claude session without its own `--model`, including the supervisor's, would have started on Haiku.
+The 2.1.286 bundle passes that save for every interactive inline `/model <name>`, and only a non-interactive session reports `for this session only`.
+
+Reopening the conversation is session-scoped.
+After that session exited, `claude --resume <session-id> --model sonnet --effort low` in the same directory showed `Sonnet 5.5 with low effort`, Claude's `sessions/<pid>.json` for the new process named the same `sessionId`, the transcript's next assistant entry recorded `claude-sonnet-5-5` after the earlier `claude-haiku-4-5-20251001` entries, and the user settings file was unchanged.
+
+A clean `/exit` removes the process's `sessions/<pid>.json`.
+The file's `procStart` is not comparable with `ps -o lstart`: the same process read `"procStart":"Fri Dec 18 13:19:53 2026"` in the file and `Sat 19 Dec 00:19:53 2026` from `ps`, a different time zone and field order, so the live-session reader proves a file current by its pid being alive with a command line naming `claude`, not by start time.
+
+The token-free live guard launches the installed `claude` twice in a private tmux server against the capture-only server from [Claude worker tool exclusions](#claude-worker-tool-exclusions): once as `--model sonnet --effort high --session-id <id>`, then as `--resume <id> --model haiku --effort low`.
+It requires the session file to name the worktree and session for each launch, the resumed request to ask the new model while carrying the first prompt, and no `model` key in the private settings file.
+On 2026-12-19 it printed:
+
+```text
+ok - Claude Code 2.1.286 (Claude Code): the session file names the live conversation, and --resume with --model keeps it on the new model without saving a setting
+```
+
+Refresh it after a Claude Code upgrade:
+
+```sh
+bin/fm-test-run.sh tests/fm-claude-phase-resume-live.test.sh
+```
+
 ## Secondmate busy contract
 
 Verified 2026-09-22 on this host with Claude Code 2.1.278, OpenCode 1.18.31, Pi 0.86.1, and Grok 1.0.40.

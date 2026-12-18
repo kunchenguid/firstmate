@@ -1667,6 +1667,14 @@ default array profile without harness is flagged^{"default":[{"model":"gpt-5.5"}
 default array malformed effort is flagged^{"default":[{"harness":"codex","effort":3}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - default profile model and effort must be non-empty strings, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\z when present
 default profile floor without min_percent is flagged^{"default":[{"harness":"codex","floor":{"scope":"all_models"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - default profile floor needs scope and min_percent 0..100
 default profile floor provider override is flagged^{"default":{"harness":"codex","floor":{"scope":"all_models","min_percent":50,"provider":"claude"}}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - default profile floor needs scope and min_percent 0..100
+claude landing phase is accepted^{"rules":[{"when":"feature","use":{"harness":"claude","model":"opus","effort":"high","phases":{"landing":{"model":"sonnet","effort":"medium"}}}}]}^empty^
+effort-only landing phase is accepted^{"default":{"harness":"claude","model":"opus","phases":{"landing":{"effort":"low"}}}}^empty^
+unknown phase name is flagged^{"default":{"harness":"claude","phases":{"review":{"model":"sonnet"}}}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - profile phases must map landing to an object naming a non-empty model, effort, or both
+empty landing phase is flagged^{"default":{"harness":"claude","phases":{"landing":{}}}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - profile phases must map landing to an object naming a non-empty model, effort, or both
+landing phase with a foreign field is flagged^{"default":{"harness":"claude","phases":{"landing":{"model":"sonnet","harness":"codex"}}}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - profile phases must map landing to an object naming a non-empty model, effort, or both
+landing phase effort is checked against the harness^{"default":{"harness":"claude","model":"opus","phases":{"landing":{"effort":"ultra"}}}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - invalid effort: claude:ultra
+conflicting phases for one launch profile are flagged^{"rules":[{"when":"a","use":{"harness":"claude","model":"opus","phases":{"landing":{"model":"sonnet"}}}},{"when":"b","use":{"harness":"claude","model":"opus","phases":{"landing":{"model":"haiku"}}}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - profiles sharing a launch profile declare different phases: claude/opus/default
+identical phases for one launch profile are accepted^{"rules":[{"when":"a","use":{"harness":"claude","model":"opus","phases":{"landing":{"model":"sonnet"}}}}],"default":{"harness":"claude","model":"opus","phases":{"landing":{"model":"sonnet"}}}}^empty^
 ROWS
 
   case_dir="$TMP_ROOT/dispatch-opt-in-gate"
