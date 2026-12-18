@@ -2411,6 +2411,20 @@ When stripping is enabled, the hooks directory is read-only, so a hook manager r
 The flag is a home-wide attribution choice, so it is inherited into secondmate homes under the [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract and a secondmate's own workers keep AI trailers too.
 Per-machine Cursor `cli-config.json` attribution-off is not this contract: it does not travel with Firstmate, defaults back to on when unset, and only feeds the CLI's request to the server, so it suppresses the trailer rather than preventing it.
 
+## Launch environment forwarding (config/launch-env-forward)
+
+Do not assume a value newly exported into the primary firstmate process's own environment reaches a worker: a long-lived backend daemon or session (a tmux server, for example) captures its own environment once and keeps it, so a later change to the launching process's environment - even from the same launcher script - never arrives on its own (measured 08.09.2026: `SUPABASE_DB_URL` exported by a launcher script into firstmate's process failed a worker's push hook twice, on 04.09.2026 and 08.09.2026, until exported by hand inside the worker).
+The optional local, gitignored `config/launch-env-forward` closes that gap explicitly, for ship, scout, secondmate, and raw-command launches alike, including relaunches.
+It is a distinct opt-in from `config/launch-env-allowlist` above: the allowlist only permits already-present ambient names through the exec-boundary filter and never copies a value from the invoking Firstmate process, while `launch-env-forward` does exactly that, deliberately, for the names it lists.
+Absent means no change: nothing is copied, matching every home that predates this option.
+
+Create the file with one environment variable **name** per line, in the same format as `launch-env-allowlist` (never a value, assignment, wildcard, or shell command; blank lines and `#` comments allowed).
+For each valid name currently set in firstmate's own process at spawn time, `bin/fm-spawn.sh` sends one literal, quoted `export NAME=value` into the fresh pane through the same pre-launch channel already used for `GOTMPDIR`, `FM_TASK_ID`, and `TRACEPARENT`, before the harness launch command.
+A listed name that is unset in firstmate's own process is skipped, never forced empty.
+When `launch-env-allowlist` is also enabled, every forwarded name is added to its retained set automatically, so the explicit export a forwarding name produces is not then stripped by the exec-boundary filter.
+The file is inherited into secondmate homes through the same [primary-authoritative configuration contract](../.agents/skills/secondmate-provisioning/SKILL.md) as `launch-env-allowlist`.
+Regression coverage lives in [`tests/fm-launch-env-forward.test.sh`](../tests/fm-launch-env-forward.test.sh); the underlying tmux staleness this closes is demonstrated against a real, isolated tmux server in [`tests/fm-backend-tmux-smoke.test.sh`](../tests/fm-backend-tmux-smoke.test.sh).
+
 ## Project capacity (config/project-capacity)
 
 The optional local, gitignored `config/project-capacity` tells Firstmate how many workers a project can run at once on this machine, for a project whose machine-local resource - a heavy test suite, a local editor stack, a device - only serves a few workers at a time.
