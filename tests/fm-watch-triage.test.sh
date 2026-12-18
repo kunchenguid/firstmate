@@ -4552,45 +4552,99 @@ SH
   ) || exit 1
 }
 
-test_rex_direct_exit_requires_matching_server() {
-  local scenario dir mode server key
+rex_readable_pane_fixture() {  # <dir> <window>
+  local dir=$1 window=$2
+  printf '{"sessions":[{"session_id":"session:%s","windows":[{"blocks":[{"block_id":"block:%s"}]}]}]}\n' \
+    "${window%%:*}" "${window#*:}" > "$dir/fake/state.json"
+  cp "$dir/pane.txt" "$dir/fake/capture/${window#*:}.txt"
+  printf '{"foreground":null,"ancestors":[],"last_exit":0}\n' > "$dir/fake/process/${window#*:}.json"
+}
+
+test_rex_skips_direct_exit_probes() {
+  local scenario dir server key harness
   local window=00000001-0000-7000-8000-000000000001:00000002-0000-7000-8000-000000000002
   local recorded=unix:///fake/recorded.sock
-  command -v jq >/dev/null || { pass "Rex direct exit attribution # SKIP jq not found"; return 0; }
+  command -v jq >/dev/null || { pass "Rex direct exit exclusion # SKIP jq not found"; return 0; }
   key=$(watch_window_key "$window")
-  for scenario in other-server matching-server no-metadata no-endpoint unreadable stopped; do
-    dir=$(liveness_fixture "rex-$scenario" agy 300)
+  for scenario in other-server matching-server no-metadata no-endpoint unreadable stopped busy paused; do
+    harness=agy
+    [ "$scenario" != busy ] || harness=opencode
+    dir=$(liveness_fixture "rex-$scenario" "$harness" 300)
     make_rex_fake "$dir" && [ -x "$dir/bin/rex" ] || fail "could not install the Rex fixture CLI"
-    fm_write_meta "$dir/state/lane.meta" "window=$window" kind=ship harness=agy backend=rex \
+    fm_write_meta "$dir/state/lane.meta" "window=$window" kind=ship "harness=$harness" backend=rex \
       "worktree=$dir/wt" spawn_gen=sg-1
     if [ "$scenario" != no-metadata ]; then
       printf 'rex_server=%s\n' "$recorded" >> "$dir/state/lane.meta"
     fi
     printf '{}\n' > "$dir/state/home-summary.json"
-    mode='absorb'; server=$recorded
+    server=$recorded
     case "$scenario" in
       other-server) server=unix:///fake/other.sock ;;
-      matching-server) mode='exit' ;;
       no-endpoint) printf '{}\n' > "$dir/fake/whoami.json" ;;
       unreadable) touch "$dir/fake/whoami-fail" ;;
       stopped) touch "$dir/fake/down" ;;
+      busy|paused) rex_readable_pane_fixture "$dir" "$window" ;;
     esac
-    printf '%s\n' "$server" > "$dir/fake/endpoint"
-    liveness_round "$dir" "$mode" FM_HOME="$dir" FM_BACKEND=rex FM_BACKEND_REX_EVENTS_FORCE=0 \
-      FM_REX_FAKE_DIR="$dir/fake" REX_BIN_DIR="$dir/bin" FM_BACKEND_REX_NO_AUTOSTART=0 \
-      || fail "Rex $scenario watcher should $mode: $(cat "$dir/watch.out")"
-    [ -s "$dir/state/.gone-probed-$key" ] || fail "Rex $scenario did not reach the direct exit probe"
-    if [ "$mode" = exit ]; then
-      grep -F "stale: $window (its pane could not be read, agent missing" "$dir/watch.out" >/dev/null \
-        || fail "the matching Rex server did not report the missing worker: $(cat "$dir/watch.out")"
-      assert_equals 1 "$(wedge_stale_wakes "$dir/state" "$window")" "Rex matching server queues one wake"
-    else
-      assert_equals 0 "$(wedge_stale_wakes "$dir/state" "$window")" "Rex $scenario queues no wake"
+    if [ "$scenario" = paused ]; then
+      printf 'paused: waiting for review\n' > "$dir/state/lane.status"
+      prime_status_seen "$dir/state" "$dir/state/lane.status" || fail "could not mark the Rex pause as seen"
     fi
-    assert_no_regex '^rex (whoami |block call .* process$)' "$dir/fake/log" "Rex attribution and state reads disable autostart"
+    printf '%s\n' "$server" > "$dir/fake/endpoint"
+    liveness_round "$dir" absorb FM_HOME="$dir" FM_BACKEND=rex FM_BACKEND_REX_EVENTS_FORCE=0 \
+      FM_REX_FAKE_DIR="$dir/fake" REX_BIN_DIR="$dir/bin" FM_BACKEND_REX_NO_AUTOSTART=0 \
+      || fail "Rex $scenario woke firstmate: $(cat "$dir/watch.out")"
+    assert_grep 'rex --autostart=false capture ' "$dir/fake/log" "ordinary Rex capture must still run"
+    if [ "$scenario" = busy ] || [ "$scenario" = paused ]; then
+      assert_equals "$(hash_text 'idle prompt')" "$(cat "$dir/state/.hash-$key" 2>/dev/null)" "ordinary Rex patrol must track the readable pane"
+    fi
+    assert_absent "$dir/state/.gone-probed-$key" "Rex $scenario recorded a direct exit probe"
+    assert_equals 0 "$(wedge_stale_wakes "$dir/state" "$window")" "Rex $scenario queues no wake"
+    assert_no_regex '^rex (whoami |capture |block call .* process$)' "$dir/fake/log" "Rex patrol reads disable autostart"
     [ "$scenario" != stopped ] || [ -f "$dir/fake/down" ] || fail "the watcher started the stopped Rex server"
   done
-  pass "a missing Rex worker is reported only when its recorded server answers"
+  pass "Rex retains ordinary capture and patrol without direct exit probes"
+}
+
+test_rex_ordinary_wedge_preserves_exit_records() {
+  local dir state key hash marker verdict
+  local window=00000001-0000-7000-8000-000000000001:00000002-0000-7000-8000-000000000002
+  local -a fixture_env
+  command -v jq >/dev/null || { pass "Rex ordinary wedge # SKIP jq not found"; return 0; }
+  dir=$(liveness_fixture rex-wedge agy 300)
+  state="$dir/state"
+  key=$(watch_window_key "$window")
+  hash=$(hash_text 'idle prompt')
+  marker="$state/.dead-reported-$key"
+  make_rex_fake "$dir" && [ -x "$dir/bin/rex" ] || fail "could not install the Rex fixture CLI"
+  fm_write_meta "$state/lane.meta" "window=$window" kind=ship harness=agy backend=rex \
+    "worktree=$dir/wt" spawn_gen=sg-1 rex_server=unix:///fake/rex.sock
+  printf '{}\n' > "$state/home-summary.json"
+  rex_readable_pane_fixture "$dir" "$window"
+  fixture_env=(FM_HOME="$dir" FM_BACKEND=rex FM_BACKEND_REX_EVENTS_FORCE=0
+    FM_REX_FAKE_DIR="$dir/fake" REX_BIN_DIR="$dir/bin" FM_STALE_ESCALATE_SECS=10)
+  printf 'missing %s\n' "$hash" > "$marker"
+  for verdict in dead unreadable; do
+    printf '%s\n' "$hash" > "$state/.hash-$key"
+    printf '%s\n' "$hash" > "$state/.stale-$key"
+    printf '3\n' > "$state/.count-$key"
+    printf '%s\n' "$(( $(date +%s) - 100 ))" > "$state/.stale-since-$key"
+    if [ "$verdict" = unreadable ]; then
+      printf '{\n' > "$dir/fake/process/${window#*:}.json"
+    fi
+    liveness_round "$dir" exit "${fixture_env[@]}" || fail "ordinary Rex patrol did not wake for $verdict"
+    if [ "$verdict" = dead ]; then
+      assert_grep 'agent dead' "$dir/watch.out" "ordinary Rex patrol must report the changed verdict"
+      assert_equals "dead $hash" "$(cat "$marker" 2>/dev/null)" "ordinary Rex patrol must record the verdict and pane hash"
+    else
+      assert_grep 'possible wedge' "$dir/watch.out" "an unreadable Rex process must follow ordinary escalation"
+      assert_absent "$marker" "ordinary Rex patrol must clear the exit marker after an unreadable probe"
+    fi
+    assert_absent "$state/.gone-probed-$key" "ordinary Rex patrol must skip direct probes"
+    assert_equals 1 "$(wedge_stale_wakes "$state" "$window")" "ordinary Rex patrol must queue one wake for $verdict"
+    FM_HOME="$dir" FM_REX_FAKE_DIR="$dir/fake" REX_BIN_DIR="$dir/bin" \
+      ack_stopped_cycle "$state" >/dev/null || fail "could not acknowledge the Rex ordinary wake"
+  done
+  pass "ordinary Rex patrol clears inconclusive records and keeps verdict-specific exit deduplication"
 }
 
 test_herdr_handoff_does_not_report_missing_endpoint() {
@@ -5070,7 +5124,8 @@ fm_test_run \
   test_unsupported_backend_skips_exit_probes \
   test_t3code_skips_direct_exit_checks \
   test_vanished_tmux_session_reports_beside_refreshing_neighbor \
-  test_rex_direct_exit_requires_matching_server \
+  test_rex_skips_direct_exit_probes \
+  test_rex_ordinary_wedge_preserves_exit_records \
   test_herdr_handoff_does_not_report_missing_endpoint \
   test_herdr_park_rechecks_without_a_socket_in_status \
   test_dead_agent_under_launch_seed_reports_once \

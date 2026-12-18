@@ -97,9 +97,9 @@ Every absence of write evidence, including a missing worktree record, a torn-dow
 A secondmate's recorded worktree is never probed for write activity, because it is a provisioned firstmate home whose own supervision keeps writing inside it whether or not the mate produces anything, so its endpoint keeps escalating on the unchanged schedule.
 
 The watcher can queue a `stale:` wake carrying the backend's `dead` or `missing` verdict as `agent dead` or `agent missing`.
-Direct exit reporting covers only tmux, Herdr, Rex, and Tern.
-Direct exit notifications do not cover hc.
-Existing stale patrol still handles hc tasks.
+Direct exit reporting covers only tmux, Herdr, and Tern.
+Direct exit notifications do not cover hc or Rex.
+Existing stale patrol still handles hc and Rex tasks.
 Other verdicts leave ordinary triage in charge.
 On the wedge path, the watcher uses the shared backend liveness probe, normally at the escalation threshold after the wait and worktree-write checks let escalation proceed.
 Before ordinary stale triage, the watcher also probes recorded ships and scouts when ordinary capture fails or when an unchanged display still reads busy or has a declared `paused:` wait.

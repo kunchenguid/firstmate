@@ -2270,7 +2270,7 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
 # A declared pause can explain a static display after the agent has exited.
 direct_report_generation() {  # <window> <task> <backend>
   local win=$1 task=$2 backend=$3 meta="$STATE/$2.meta" pending="$STATE/$2.backlog-close" lock pid gen
-  case "$backend" in tmux|herdr|rex|tern) ;; *) return 1 ;; esac
+  case "$backend" in tmux|herdr|tern) ;; *) return 1 ;; esac
   [ -n "$task" ] || return 1
   [ -f "$meta" ] || return 1
   [ "$(fm_backend_of_meta "$meta")" = "$backend" ] || return 1
@@ -2302,17 +2302,10 @@ direct_report_current() {  # <window> <task> <backend> <incarnation>
   [ "$gen" = "$4" ]
 }
 
-direct_report_agent_state() {  # <backend> <window> <task>
-  local recorded_server current_server
+direct_report_agent_state() {  # <backend> <window>
   case "$1:$2" in
     tmux:?*:*) fm_backend_agent_state tmux "=${2#=}" ;;
     herdr:*) fm_backend_source herdr && fm_backend_herdr_watch_agent_state "$2" ;;
-    rex:*)
-      recorded_server=$(fm_backend_meta_exact_value "$STATE/$3.meta" rex_server) || return 1
-      fm_backend_source rex || return 1
-      current_server=$(FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_server_endpoint) || return 1
-      [ "$current_server" = "$recorded_server" ] || return 1
-      fm_backend_rex_agent_state "$2" ;;
     *) fm_backend_agent_state "$1" "$2" ;;
   esac
 }
@@ -2330,7 +2323,7 @@ direct_report_gone_check() {  # <window> <task> <backend> <how-seen> <probe-mark
     return 1
   fi
   printf '%s' "$token" > "$probed"
-  watcher_waited direct_report_agent_state "$backend" "$win" "$task" || return 1
+  watcher_waited direct_report_agent_state "$backend" "$win" || return 1
   agent_state=$WATCHER_CAPTURE
   case "$agent_state" in
     dead|missing) dead_endpoint_report "$win" "$agent_state" "$seen" "$inc" "direct report $seen" "$task" "$backend" ;;
