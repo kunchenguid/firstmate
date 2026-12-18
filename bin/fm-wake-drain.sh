@@ -1160,7 +1160,7 @@ DRAIN_LOCK_HELD=false
 # than making it ask again. This is a read-only projection of the backlog.
 if [ "$ACTOR" = main ] && printf '%s\n' "$RAW_ROWS" | awk -F '\t' \
     '$3 == "check" && index($4, "commitment-review:") == 1 { found=1 } END { exit !found }'; then
-  if commitment_ready=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-commitment-review.sh" ready); then
+  if commitment_ready=$(fm_run_timed 20 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-commitment-review.sh" ready); then
     [ -z "$commitment_ready" ] || printf '%s\n' "$commitment_ready"
   else
     printf 'COMMITMENT NEXT WORK UNAVAILABLE: inspect the native backlog before acting on commitment review rows.\n' >&2

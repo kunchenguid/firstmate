@@ -565,7 +565,7 @@ prune_marker_receipt() {  # <id>
   if ! chmod 600 "$tmp" || ! mv -f "$tmp" "$MARKER"; then rm -f "$tmp"; return 1; fi
 }
 quick_evidence() {
-  local ids=$1 id evidence digest backlog_struct meta_struct
+  local ids=$1 id meta meta_ids='' evidence digest backlog_struct
   evidence=$ids
   # An empty enrollment needs no backlog resolution: a home with no native
   # backlog configured must still scan cleanly rather than report failure.
@@ -580,11 +580,22 @@ quick_evidence() {
   fi
   while IFS= read -r id; do
     [ -n "$id" ] || continue
-    if [ -f "$STATE/$id.meta" ] && [ ! -L "$STATE/$id.meta" ]; then
-      meta_struct=$(grep -E '^(spawn_gen|window|session|generation)=' "$STATE/$id.meta" 2>/dev/null || true)
-      evidence="$evidence|meta:$id:$meta_struct"
+    meta=$STATE/$id.meta
+    if [ -f "$meta" ] && [ ! -L "$meta" ]; then
+      meta_ids="${meta_ids:+$meta_ids$'\n'}$id"
     fi
   done <<< "$ids"
+  if [ -n "$meta_ids" ]; then
+    evidence="$evidence$(printf '%s\n' "$meta_ids" | awk -v state="$STATE" '
+      {
+        path = state "/" $0 ".meta"
+        struct = ""
+        while ((getline line < path) > 0)
+          if (line ~ /^(spawn_gen|window|session|generation)=/) struct = struct (struct == "" ? "" : "\n") line
+        close(path)
+        printf "|meta:%s:%s", $0, struct
+      }')"
+  fi
   digest=$(hash_sha256 "$evidence") || return 1
   [ -n "$FM_BACKLOG_AXI_FILE" ] || digest="$digest:untracked"
   printf '%s\n' "$digest"
