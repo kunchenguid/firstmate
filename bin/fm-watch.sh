@@ -62,7 +62,8 @@
 #                          of the worker or its tool process.
 #   stale: <window> (unread firstmate instruction: ...)
 #                          the steering-inbox ladder spent its delivery-attempt
-#                          budget on an idle pane without an acknowledgement
+#                          budget on an idle pane without an acknowledgement,
+#                          or the finished worker's pane is already closed
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #                          an unhandled record's ladder cannot advance; quiet
 #                          successful attempts never wake firstmate
@@ -322,8 +323,11 @@ window_key() {  # <window>
 # blocking. Runs for secondmates
 # too: their pane-staleness exemption is about quiet panes being healthy,
 # while an unacknowledged instruction past the ladder is a stuck steer.
+# A pane retired on purpose (pane_closed=1) has nobody to ring and its recorded
+# target may resolve to another window, so it is never read or typed into: the
+# first due action surfaces the instruction directly.
 inbox_steer_check() {  # <window> <task>
-  local w=$1 task=$2 action verb rec count tail40 reason ring_rc
+  local w=$1 task=$2 action verb rec count tail40 reason ring_rc closed=0
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -335,48 +339,67 @@ inbox_steer_check() {  # <window> <task>
       rec=${rec% *}
       ;;
   esac
-  tail40=$(fm_backend_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" 2>/dev/null) || tail40=
-  if window_is_busy "$w" "$tail40"; then
-    return 0
+  if task_pane_closed "$task"; then
+    closed=1
+  else
+    tail40=$(fm_backend_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" 2>/dev/null) || tail40=
+    if window_is_busy "$w" "$tail40"; then
+      return 0
+    fi
   fi
-  case "$verb" in
-    ring)
-      ring_rc=0
+  if [ "$verb" = ring ]; then
+    ring_rc=0
+    if [ "$closed" = 1 ]; then
+      ring_rc=closed
+    else
       fm_task_inbox_ring "$(window_backend "$w")" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
-      if ! fm_task_inbox_record_ring "$STATE" "$task" "$rec"; then
-        if [ ! -f "$rec" ]; then
-          fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
-          return 0
-        fi
-        if [ -d "${rec%/*}" ]; then
-          reason="stale: $w (steering-inbox ladder bookkeeping unwritable: ${rec%/*}/.ring-state cannot be written while $rec stays unhandled; the doorbell cannot advance toward escalation - inspect the inbox directory)"
-          fm_wake_append stale "$w" "$reason" || exit 1
-          wake "$reason"
-        fi
-      fi
-      triage_log "steer-inbox delivery attempt: $task ${rec##*/} result=$ring_rc"
-      ;;
-    escalate)
-      reason="stale: $w (unread firstmate instruction: $rec still unhandled after $count doorbell delivery attempts with an idle pane; inspect the worker)"
-      if [ ! -d "${rec%/*}" ] || [ ! -f "$rec" ]; then
+    fi
+    if ! fm_task_inbox_record_ring "$STATE" "$task" "$rec"; then
+      if [ ! -f "$rec" ]; then
         fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
         return 0
       fi
-      fm_wake_append stale "$w" "$reason" || exit 1
-      if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
-        echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
-        exit 1
+      if [ -d "${rec%/*}" ]; then
+        reason="stale: $w (steering-inbox ladder bookkeeping unwritable: ${rec%/*}/.ring-state cannot be written while $rec stays unhandled; the doorbell cannot advance toward escalation - inspect the inbox directory)"
+        fm_wake_append stale "$w" "$reason" || exit 1
+        wake "$reason"
       fi
-      wake "$reason"
-      ;;
-  esac
+    fi
+    triage_log "steer-inbox delivery attempt: $task ${rec##*/} result=$ring_rc"
+    [ "$closed" = 1 ] || return 0
+  fi
+  if [ "$closed" = 1 ]; then
+    reason="stale: $w (unread firstmate instruction: $rec still unhandled and the finished worker's pane is already closed; nobody will read it there)"
+  else
+    reason="stale: $w (unread firstmate instruction: $rec still unhandled after $count doorbell delivery attempts with an idle pane; inspect the worker)"
+  fi
+  if [ ! -d "${rec%/*}" ] || [ ! -f "$rec" ]; then
+    fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
+    return 0
+  fi
+  fm_wake_append stale "$w" "$reason" || exit 1
+  if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
+    echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
+    exit 1
+  fi
+  wake "$reason"
 }
 
+task_pane_closed() {  # <task>
+  [ "$(fm_meta_get "$STATE/$1.meta" pane_closed)" = 1 ]
+}
+
+# A deliberately closed pane is listed only while its inbox holds an unhandled
+# record, and then only for inbox_steer_check.
 recorded_windows() {
-  local meta w seen=
+  local meta w task seen=
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
-    [ "$(fm_meta_get "$meta" pane_closed)" = 1 ] && continue
+    task=${meta##*/}
+    task=${task%.meta}
+    if task_pane_closed "$task" && ! fm_task_inbox_oldest_unhandled "$STATE" "$task" >/dev/null; then
+      continue
+    fi
     w=$(fm_backend_target_of_meta "$meta")
     [ -n "$w" ] || continue
     case "$seen" in
@@ -401,15 +424,16 @@ close_exited_panes_enabled() {
 }
 
 # Close a finished ship/scout pane whose agent has actually exited, without
-# landing the copy. Cheap local gates avoid calling teardown on every poll:
-# unfinished crash husks stay visible for recovery (fm-classify-lib.sh's
-# task_finished_for_pane_close owns that rule). Teardown owns the close.
+# landing the copy. Cheap local gates keep unfinished, unread-steer and live
+# tasks from reaching teardown: unfinished crash husks stay visible for recovery
+# (fm-classify-lib.sh's task_finished_for_pane_close owns that rule). Teardown
+# owns the close, and a pane it refuses (for example over pending composer text)
+# is offered to it again on every poll.
 close_finished_exited_pane() {  # <window> <task>
   local win=$1 task=$2 meta kind agent_state
   [ -n "$task" ] || return 1
   meta="$STATE/$task.meta"
   [ -f "$meta" ] || return 1
-  [ "$(fm_meta_get "$meta" pane_closed)" = 1 ] && return 0
   kind=$(window_kind "$win")
   case "$kind" in
     ship|scout) ;;
@@ -417,6 +441,7 @@ close_finished_exited_pane() {  # <window> <task>
   esac
   task_finished_for_pane_close "$kind" "$(fm_meta_get "$meta" pr)" \
     "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$task/report.md" "$STATE/$task.status" || return 1
+  fm_task_inbox_oldest_unhandled "$STATE" "$task" >/dev/null && return 1
   agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null || printf 'unreadable')
   case "$agent_state" in
     dead|missing) ;;
@@ -994,6 +1019,7 @@ event_wait_or_sleep() {
     # they are excluded from the fast escalation exactly as the stale loop skips
     # them.
     [ "$(window_kind "$w")" = secondmate ] && continue
+    task_pane_closed "$(window_to_task "$w" "$STATE")" && continue
     session=${w%%:*}
     if [ -z "$first_backend" ]; then first_backend=$b; first_session=$session; fi
     # One socket connection covers one backend+session; a home normally has a
@@ -1352,6 +1378,10 @@ EOF
   while IFS= read -r w; do
     kind=$(window_kind "$w")
     task=$(window_to_task "$w" "$STATE")
+    if [ -n "$task" ] && task_pane_closed "$task"; then
+      inbox_steer_check "$w" "$task"
+      continue
+    fi
     if [ -n "$task" ] && close_exited_panes_enabled && close_finished_exited_pane "$w" "$task"; then
       key=$(window_key "$w")
       clear_pause_tracking "$key"

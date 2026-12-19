@@ -654,6 +654,101 @@ test_watcher_closes_finished_pr_workers() {
   pass "watcher closes an exited PR worker with a done or absent status"
 }
 
+inbox_write() {  # <case_dir> <text> -> record path, aged past any grace
+  local rec
+  rec=$(FM_STATE_OVERRIDE="$1/state" bash -c '
+    . "$1"
+    fm_task_inbox_write "$2" task-x1 "$3"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$1/state" "$2") || fail "could not write the steer"
+  touch -t 202001010000 "$rec"
+  printf '%s\n' "$rec"
+}
+
+run_watcher() {  # <case_dir> <seconds>; the watcher exits by itself on a wake
+  local pid i=0
+  # Stopping the previous run is this test's doing, not an outage to report.
+  rm -f "$1/state/.watcher-down"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" \
+  FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" \
+  FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+  FM_TASK_INBOX_GRACE_SECS=1 FM_CLOSE_EXITED_PANES=1 \
+  PATH="$TMP_ROOT/shim:$1/fakebin:$PATH" \
+    "$ROOT/bin/fm-watch.sh" > "$1/watch.out" 2> "$1/watch.err" &
+  pid=$!
+  while [ "$i" -lt $(($2 * 10)) ] && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill "$pid" 2>/dev/null; then
+    wait "$pid" 2>/dev/null
+    return 1
+  fi
+  wait "$pid" 2>/dev/null
+  return 0
+}
+
+test_pending_steer_keeps_pane() {
+  local case_dir rec
+  case_dir=$(make_case pending-steer)
+  open_shell_window "$case_dir/wt"
+  wait_for_state "$SESSION:$WNAME" dead
+  write_ship_meta "$case_dir" 'pr=https://github.com/example/repo/pull/7'
+  printf 'done: PR opened\n' > "$case_dir/state/task-x1.status"
+  rec=$(inbox_write "$case_dir" 'address the review')
+
+  run_teardown "$case_dir" --close-pane > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    && fail "close-pane closed a worker holding an unread steer"
+  grep -qF "unread firstmate instruction ($rec)" "$case_dir/stderr" \
+    || fail "refusal did not name the unread steer: $(cat "$case_dir/stderr")"
+  watcher_close "$case_dir" && fail "watcher closed a worker holding an unread steer"
+  window_exists || fail "pane with an unread steer was closed"
+
+  mv "$rec" "$case_dir/state/task-x1.inbox/handled/"
+  watcher_close "$case_dir" || fail "watcher kept the pane after the steer was handled"
+  window_exists && fail "pane still open after the steer was handled"
+  pass "unread steer at close time: pane kept until it is handled"
+}
+
+test_steer_after_close_is_surfaced_without_typing() {
+  local case_dir rec before after seq gen
+  case_dir=$(make_case steer-after-close)
+  open_shell_window "$case_dir/wt"
+  wait_for_state "$SESSION:$WNAME" dead
+  write_ship_meta "$case_dir" 'pr=https://github.com/example/repo/pull/7'
+  printf 'done: PR opened\n' > "$case_dir/state/task-x1.status"
+  watcher_close "$case_dir" || fail "could not close the finished pane"
+  rm -f "$case_dir/state/task-x1.status"
+  before=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -S - -t "$SESSION:seed")
+
+  run_watcher "$case_dir" 5 \
+    && fail "a closed task with an empty inbox woke firstmate: $(cat "$case_dir/watch.out")"
+  [ ! -s "$case_dir/state/.wake-queue" ] \
+    || fail "a closed task with an empty inbox queued a wake: $(cat "$case_dir/state/.wake-queue")"
+
+  rec=$(inbox_write "$case_dir" 'address the review')
+  run_watcher "$case_dir" 20 || fail "a steer sent after close was never surfaced"
+  grep -F 'unread firstmate instruction' "$case_dir/state/.wake-queue" | grep -qF "$rec" \
+    || fail "the wake did not name the unread steer: $(cat "$case_dir/state/.wake-queue")"
+
+  [ "$(grep -c . "$case_dir/state/.wake-queue")" = 1 ] \
+    || fail "a closed pane raised another alarm: $(cat "$case_dir/state/.wake-queue")"
+
+  FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+    "$ROOT/bin/fm-wake-drain.sh" > "$case_dir/drain.out" 2>&1 \
+    || fail "could not drain the wake: $(cat "$case_dir/drain.out")"
+  seq=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9]*\) .*/\1/p' "$case_dir/drain.out")
+  gen=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation \([^ ]*\)$/\1/p' "$case_dir/drain.out")
+  FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+    "$ROOT/bin/fm-wake-drain.sh" --ack-through "$seq" --recovery-generation "$gen" \
+    > "$case_dir/ack.out" 2>&1 || fail "could not acknowledge the wake: $(cat "$case_dir/ack.out")"
+  run_watcher "$case_dir" 5 && fail "the same steer was surfaced twice: $(cat "$case_dir/watch.out")"
+  [ ! -s "$case_dir/state/.wake-queue" ] \
+    || fail "a closed pane raised another alarm: $(cat "$case_dir/state/.wake-queue")"
+  after=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -S - -t "$SESSION:seed")
+  [ "$before" = "$after" ] || fail "the other window was typed into: $after"
+  pass "steer after close: surfaced once, other window untouched, empty inbox silent"
+}
+
 test_recorded_windows_skips_closed_panes() {
   local home w
   home="$TMP_ROOT/watch-skip"
@@ -692,4 +787,6 @@ test_teardown_after_close_still_returns_copy
 test_closed_pane_reads_done_and_closed_beside_open_windows
 test_unfinished_last_line_outranks_finish_signals
 test_watcher_closes_finished_pr_workers
+test_pending_steer_keeps_pane
+test_steer_after_close_is_surfaced_without_typing
 test_recorded_windows_skips_closed_panes

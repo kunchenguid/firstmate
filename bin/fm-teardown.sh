@@ -69,14 +69,15 @@
 #     the last status line is not an explicit working:, blocked:,
 #     needs-decision: or paused:), and the composer is not pending. It never
 #     returns the isolated copy, never removes task records, and never discards
-#     unlanded work. A live agent, an idle live agent, a pending composer or one that cannot be proven empty
-#     (only tmux exposes the pane geometry that proof needs), a secondmate, an
-#     unverified backend (zellij, orca, cmux), or a Herdr pane that is the
-#     captain's active tab is refused and the pane is kept. After a confirmed
-#     close it records pane_closed=1 so supervision does not treat the leftover
-#     husk as stale or as a missing-endpoint recovery. Full teardown after
-#     landing still returns the copy. --close-pane and --force cannot be
-#     combined.
+#     unlanded work. A live agent, an idle live agent, an unhandled
+#     steering-inbox record, a pending composer or one that cannot be proven
+#     empty (only tmux exposes the pane geometry that proof needs), a
+#     secondmate, an unverified backend (zellij, orca, cmux), or a Herdr pane
+#     that is the captain's active tab is refused and the pane is kept. After a
+#     confirmed close it records pane_closed=1 so supervision does not treat
+#     the leftover husk as stale or as a missing-endpoint recovery. Full
+#     teardown after landing still returns the copy. --close-pane and --force
+#     cannot be combined.
 #
 # Transient / stale worktree git lock recovery (teardown-lock-race): a crew process
 # killed mid-git-operation can leave a .git/worktrees/<wt>/index.lock (or, for a
@@ -187,6 +188,8 @@ SUB_HOME_PARENT_MARKER=".fm-secondmate-parent"
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-pending-reply-lib.sh
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
+# shellcheck source=bin/fm-task-inbox-lib.sh
+. "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 # shellcheck source=bin/fm-nm-run-lib.sh
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 if [ "$#" -lt 1 ] || ! fm_task_id_path_safe "$1"; then
@@ -2597,7 +2600,7 @@ teardown_close_recorded_endpoint() {
 }
 
 teardown_close_exited_pane() {
-  local agent_state already
+  local agent_state already unread
   if [ "$KIND" = secondmate ]; then
     echo "REFUSED: --close-pane does not apply to a secondmate; its idle pane is healthy." >&2
     return 1
@@ -2611,6 +2614,10 @@ teardown_close_exited_pane() {
   esac
   if ! task_finished_for_pane_close "$KIND" "$PR_URL" "$DATA/$ID/report.md" "$STATE/$ID.status"; then
     echo "REFUSED: task $ID is not a finished ship or scout; keeping the pane so an unfinished exit can still be recovered." >&2
+    return 1
+  fi
+  if unread=$(fm_task_inbox_oldest_unhandled "$STATE" "$ID"); then
+    echo "REFUSED: task $ID has an unread firstmate instruction ($unread); not closing the pane until it is handled." >&2
     return 1
   fi
   already=$(fm_meta_get "$META" pane_closed)
