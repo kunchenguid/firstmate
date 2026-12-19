@@ -725,21 +725,25 @@ fm_backend_capture_joined() {  # <backend> <target> <lines> [expected-label]
   esac
 }
 
-# fm_backend_capture_joined_reliable: 0 only for a backend whose
-# fm_backend_capture_joined performs genuine logical-line joining of
-# soft-wrapped rows (tmux -J). Every other backend's arm above silently falls
-# back to the row-oriented fm_backend_capture, so its "joined" output still
-# splits a long unsubmitted command across physical rows. A caller proving a
-# full logical line is empty before an irreversible action (fm-teardown.sh's
-# --close-pane composer-emptiness fallback proof) must not trust that
-# fallback capture on a backend where this returns non-zero - inspecting only
-# the last physical row of a wrapped line can find a lone trailing prompt
-# glyph and wrongly treat unsubmitted typed text as an empty prompt (Greptile
-# P1: task fm-close-exited-panes review - Herdr reaches the same close logic
-# through an unchanged row-oriented capture).
-fm_backend_capture_joined_reliable() {  # <backend>
-  case "$1" in
-    tmux) return 0 ;;
+# fm_backend_pane_geometry: "<width> <history-rows>" for the target pane, for
+# a caller that must tell a soft-wrapped continuation row from a fresh one in
+# the row-oriented fm_backend_capture output - e.g. fm-teardown.sh's
+# --close-pane composer-emptiness proof, which treats a row filled to the
+# pane edge as a possible wrap into the row below it, and a first captured
+# row as possibly cut off unless the capture reached the top of history.
+# tmux is the only backend that exposes both (`#{pane_width}`,
+# `#{history_size}`); every other backend returns non-zero, and that caller
+# then refuses to trust a proof it cannot bound (Greptile P1: task
+# fm-close-exited-panes review). fm_backend_capture_joined alone is not
+# enough: zsh's line editor redraws a long command with explicit cursor moves
+# instead of terminal autowrap, so tmux never flags those rows as wrapped and
+# `-J` leaves them split.
+fm_backend_pane_geometry() {  # <backend> <target>
+  local backend=$1
+  shift
+  fm_backend_source "$backend" || return 1
+  case "$backend" in
+    tmux) fm_backend_tmux_pane_geometry "$@" ;;
     *) return 1 ;;
   esac
 }

@@ -68,12 +68,14 @@
 #     finished (a recorded pr=, a scout report, or a done:/failed: status), and
 #     the composer is not pending. It never returns the isolated copy, never
 #     removes task records, and never discards unlanded work. A live agent, an
-#     idle live agent, a pending composer, a secondmate, an unverified backend
-#     (zellij, orca, cmux), or a Herdr pane that is the captain's active tab is
-#     refused and the pane is kept. After a confirmed close it records
-#     pane_closed=1 so supervision does not treat the leftover husk as stale or
-#     as a missing-endpoint recovery. Full teardown after landing still returns
-#     the copy. --close-pane and --force cannot be combined.
+#     idle live agent, a pending composer or one that cannot be proven empty
+#     (only tmux exposes the pane geometry that proof needs), a secondmate, an
+#     unverified backend (zellij, orca, cmux), or a Herdr pane that is the
+#     captain's active tab is refused and the pane is kept. After a confirmed
+#     close it records pane_closed=1 so supervision does not treat the leftover
+#     husk as stale or as a missing-endpoint recovery. Full teardown after
+#     landing still returns the copy. --close-pane and --force cannot be
+#     combined.
 #
 # Transient / stale worktree git lock recovery (teardown-lock-race): a crew process
 # killed mid-git-operation can leave a .git/worktrees/<wt>/index.lock (or, for a
@@ -2442,8 +2444,44 @@ teardown_task_finished_for_pane_close() {
   teardown_status_is_terminal_outcome
 }
 
+# teardown_last_line_if_start: print <capture>'s bottom-most non-blank line,
+# trimmed, only when it provably starts a line. Non-zero when it may instead
+# continue a command wrapped from above:
+# - it is the first line captured while history runs past the capture, so its
+#   start may be cut off. A capture that reached the top of history has
+#   nothing above its first line;
+# - the line directly above reaches the pane's right edge. Terminal autowrap
+#   and zsh's own redraw both fill a row to the edge before continuing.
+#   Trailing blanks are trimmed, so width-1 counts too, and length is taken
+#   in bytes, which never undercounts a row's columns, so the check errs
+#   toward keeping the pane. A wrap whose row ends in several typed blanks
+#   still reads short and is not caught.
+teardown_last_line_if_start() {  # <capture> <width> <history-rows> <bound>
+  local LC_ALL=C row line last='' prior='' prior_seen=0 above='' above_seen=0
+  while IFS= read -r row; do
+    line=$row
+    fm_composer_normalize_trim_var line
+    if [ -n "$line" ]; then
+      last=$line
+      above=$prior
+      above_seen=$prior_seen
+    fi
+    prior=${row%"${row##*[![:space:]]}"}
+    prior_seen=1
+  done <<EOF
+$1
+EOF
+  [ -n "$last" ] || return 1
+  if [ "$above_seen" -eq 1 ]; then
+    [ "${#above}" -lt $(($2 - 1)) ] || return 1
+  else
+    [ "$3" -le "$4" ] || return 1
+  fi
+  printf '%s' "$last"
+}
+
 teardown_composer_blocks_pane_close() {
-  local verdict cap line last=''
+  local verdict geometry width history bound capture cap last
   # A dead agent's shell prompt reads `unknown` by the fleet-wide dead-shell
   # safety rule (bin/fm-composer-lib.sh) even with no typed content, so
   # requiring the proven `empty` verdict here would refuse every ordinary
@@ -2464,27 +2502,28 @@ teardown_composer_blocks_pane_close() {
   # capture whose bottom-most non-blank row ends in a bare prompt glyph, with
   # nothing after it, is safe. A capture failure or any other trailing
   # content blocks.
-  # A joined capture, not the plain capture, so a long unsubmitted command
-  # that soft-wrapped across the terminal width is inspected as ONE logical
-  # line rather than just its last physical fragment - a lone trailing
-  # prompt glyph on that fragment alone is not proof the composer is empty
-  # (Greptile P1: task fm-close-exited-panes review). Only trust this on a
-  # backend where fm_backend_capture_joined actually performs that join
-  # (fm_backend_capture_joined_reliable): every other backend's "joined"
-  # capture silently falls back to the row-oriented plain capture, so a
-  # wrapped command would still reach this proof one physical fragment at a
-  # time and could pass it wrongly (Greptile P1: task fm-close-exited-panes
-  # review - Herdr reaches this same fallback through an unjoined capture).
-  fm_backend_capture_joined_reliable "$BACKEND" || return 0
-  cap=$(fm_backend_capture_joined "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" 2>/dev/null) || return 0
-  while IFS= read -r line; do
-    fm_composer_normalize_trim_var line
-    [ -n "$line" ] && last=$line
-  done <<EOF
-$cap
+  # That row must also be proven to START a line, not continue a long
+  # unsubmitted command wrapped from above: only the last fragment of one can
+  # end in a lone glyph and read as an idle prompt (Greptile P1: task
+  # fm-close-exited-panes review). teardown_last_line_if_start owns that
+  # proof. Either capture may supply it, since each is sound alone: the joined
+  # one covers a prompt that itself wraps (a long cwd), the row-oriented one a
+  # wrapped output line directly above the prompt. A backend with no pane
+  # geometry cannot bound the proof and blocks, the same as a capture failure.
+  bound=${FM_COMPOSER_CAPTURE_LINES:-20}
+  geometry=$(fm_backend_pane_geometry "$BACKEND" "$T" 2>/dev/null) || return 0
+  read -r width history <<EOF
+$geometry
 EOF
-  fm_composer_trailing_shell_glyph_only "$last" || return 0
-  return 1
+  case "$width" in ''|*[!0-9]*) return 0 ;; esac
+  case "$history" in ''|*[!0-9]*) return 0 ;; esac
+  for capture in fm_backend_capture_joined fm_backend_capture; do
+    cap=$("$capture" "$BACKEND" "$T" "$bound" 2>/dev/null) || return 0
+    last=$(teardown_last_line_if_start "$cap" "$width" "$history" "$bound") || continue
+    fm_composer_trailing_shell_glyph_only "$last" || return 0
+    return 1
+  done
+  return 0
 }
 
 teardown_mark_pane_closed() {

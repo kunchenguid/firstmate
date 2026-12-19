@@ -68,6 +68,16 @@ wait_for_state() {  # <target> <expected> [tries]
   fail "agent state for $target never became $expected (last $got)"
 }
 
+wait_for_pane_text() {  # <fixed-string> [tries]
+  local want=$1 tries=${2:-100} i=0
+  while [ "$i" -lt "$tries" ]; do
+    "$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$SESSION:$WNAME" | grep -Fq -- "$want" && return 0
+    sleep 0.05
+    i=$((i + 1))
+  done
+  fail "pane never showed: $want"
+}
+
 make_case() {  # <name>
   local name=$1 case_dir fakebin
   case_dir="$TMP_ROOT/$name"
@@ -233,18 +243,16 @@ run_herdr_teardown() {  # <case_dir> [args...]
     "$TEARDOWN" task-x1 "$@"
 }
 
-# The Herdr adapter has no logical-line-join primitive (unlike tmux's
-# `capture-pane -J`), so fm_backend_capture_joined falls back to its
-# row-oriented plain capture for it. A long unsubmitted command that
-# soft-wraps still splits across physical rows there, and a check that only
-# proves the LAST physical row is a bare trailing prompt glyph would wrongly
-# call that an empty composer - the same class of bug already fixed for tmux,
-# left open on Herdr (Greptile P1: task fm-close-exited-panes review, PR
-# #2970 - "Herdr reaches the same close logic through an unchanged
-# row-oriented capture"). fm_backend_capture_joined_reliable (bin/fm-backend.sh)
-# closes this by refusing to trust that fallback proof at all on Herdr: an
-# `unknown` composer verdict blocks the close outright, the same as a
-# genuine capture failure.
+# The Herdr adapter exposes no pane geometry (width and history size), so
+# fm-teardown.sh cannot tell a soft-wrapped continuation row from a fresh one
+# in its row-oriented capture. A long unsubmitted command that soft-wraps
+# splits across physical rows there, and a check that only proves the LAST
+# physical row is a bare trailing prompt glyph would wrongly call that an
+# empty composer (Greptile P1: task fm-close-exited-panes review, PR #2970 -
+# "Herdr reaches the same close logic through an unchanged row-oriented
+# capture"). fm_backend_pane_geometry (bin/fm-backend.sh) closes this by
+# failing on Herdr, so an `unknown` composer verdict blocks the close
+# outright, the same as a genuine capture failure.
 test_herdr_unknown_composer_keeps_pane() {
   local case_dir rc pane=w1:p2 target
   command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (required by the herdr adapter)"; return; }
@@ -408,6 +416,77 @@ test_wrapped_unsubmitted_glyph_keeps_pane() {
   pass "wrapped unsubmitted text ending in a shell glyph: pane kept"
 }
 
+# The joined capture is bounded (FM_COMPOSER_CAPTURE_LINES rows of history
+# plus the visible pane), so an unsubmitted command long enough to wrap past
+# that bound reaches the proof with its start - the real prompt and its
+# glyph - cut off. What is left is the command's tail, which here ends in a
+# single shell glyph and would read as a bare idle prompt if trusted
+# (Greptile P1: task fm-close-exited-panes review, bin/fm-teardown.sh).
+test_wrapped_past_capture_bound_keeps_pane() {
+  local case_dir rc target width height bound pad_len text
+  case_dir=$(make_case wrapped-past-bound)
+  open_shell_window "$case_dir/wt"
+  wait_for_state "$SESSION:$WNAME" dead
+  target="$SESSION:$WNAME"
+
+  width=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$target" '#{pane_width}')
+  height=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$target" '#{pane_height}')
+  bound=${FM_COMPOSER_CAPTURE_LINES:-20}
+  # Enough rows to overflow the whole capture window (history bound plus
+  # every visible row) with a few to spare, so the prompt row is gone.
+  pad_len=$((width * (bound + height + 4)))
+  text=$(printf 'x%.0s' $(seq 1 $((pad_len - 1))))
+  text="${text}>"
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$target" -l "$text"
+
+  write_ship_meta "$case_dir" \
+    'pr=https://github.com/example/repo/pull/7'
+  git -C "$case_dir/wt" -c user.email=t@t -c user.name=t \
+    commit -q --allow-empty -m "task work"
+  : > "$case_dir/treehouse.log"
+
+  set +e
+  run_teardown "$case_dir" --close-pane > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] \
+    || fail "close-pane closed a pane whose unsubmitted text wrapped past the capture bound: $(cat "$case_dir/stdout")"
+  grep -q 'pending composer' "$case_dir/stderr" \
+    || fail "past-bound refusal did not name pending composer text: $(cat "$case_dir/stderr")"
+  window_exists || fail "pane with unsubmitted text wrapped past the capture bound was closed"
+  [ ! -s "$case_dir/treehouse.log" ] \
+    || fail "close-pane returned the copy for a past-bound refusal: $(cat "$case_dir/treehouse.log")"
+  kill_task_window
+  pass "unsubmitted text wrapped past the capture bound: pane kept"
+}
+
+# A prompt can itself be wider than the pane (a long cwd in PS1). Its rows wrap
+# exactly like a long typed command's do, but nothing is pending, so this is
+# still an ordinary finished-worker close.
+test_wrapped_idle_prompt_closes_pane() {
+  local case_dir rc ps1
+  case_dir=$(make_case wrapped-prompt)
+  ps1="$(printf 'p%.0s' $(seq 1 100))\$ "
+  kill_task_window
+  "$REAL_TMUX" -L "$SOCKET" new-window -d -t "$SESSION:" -n "$WNAME" -c "$case_dir/wt" \
+    "exec env BASH_SILENCE_DEPRECATION_WARNING=1 PS1=$(printf '%q' "$ps1") bash --noprofile --norc -i" \
+    || fail "could not create the wrapped-prompt window"
+  wait_for_state "$SESSION:$WNAME" dead
+  wait_for_pane_text 'p$'
+  write_ship_meta "$case_dir" \
+    'pr=https://github.com/example/repo/pull/7'
+  : > "$case_dir/treehouse.log"
+
+  set +e
+  run_teardown "$case_dir" --close-pane > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "close-pane refused an idle prompt wider than the pane: $(cat "$case_dir/stderr")"
+  window_exists && fail "pane with a wrapped idle prompt was still open after --close-pane"
+  [ -d "$case_dir/wt" ] || fail "close-pane discarded the isolated copy"
+  pass "idle prompt wider than the pane: pane closed, copy retained"
+}
+
 test_unfinished_exit_keeps_pane() {
   local case_dir rc
   case_dir=$(make_case unfinished)
@@ -484,6 +563,8 @@ test_recorded_windows_skips_closed_panes() {
 test_exited_pr_open_closes_pane_keeps_copy
 test_unsubmitted_typed_text_keeps_pane
 test_wrapped_unsubmitted_glyph_keeps_pane
+test_wrapped_past_capture_bound_keeps_pane
+test_wrapped_idle_prompt_closes_pane
 test_herdr_unknown_composer_keeps_pane
 test_live_agent_keeps_pane
 test_unfinished_exit_keeps_pane
