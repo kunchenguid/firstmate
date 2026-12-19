@@ -26,7 +26,7 @@ It changes no merge, release, or deploy gate.
 | Backend endpoint probes are bounded | Firstmate PR #140 bounds backend endpoint probes so the fleet snapshot stops timing out | Merged |
 | The session lock records an anchor pid and a trusted session id | `bin/fm-lock.sh` and `bin/fm-session-lock-lib.sh` own the anchor and the `state/.lock-session` sidecar | Present |
 | The watchdog publishes a durable captain record | Firstmate PR #147 publishes `state/watchdog/captain` with `live`, `dead`, `unconfirmed`, and `none` verdicts | Merged |
-| The watchdog detects a dead lock owner | The agent-gone row in `docs/watchdog.md` restarts only after the transcript stays quiet for `frozen-secs` | Present |
+| The watchdog detects a dead lock owner | The agent-gone row in `docs/watchdog.md` restarts only after its activity source stays quiet for `restart-quiet-secs`, or, with no activity source, after the holder has been seen dead that long | Present |
 | A watcher heartbeat older than a bound is a gap | `watcher-stale-secs` uses the per-home default in `docs/watchdog.md` | Present |
 | An outer process manager keeps one watcher arm alive | `bin/fm-monitor-watchdog.sh` runs under launchd or systemd and owns `run`, `status`, and `manager-status` | Present |
 | Outer guard restart budget | The `bin/fm-monitor-watchdog.sh` header owns the opt-in budget whose default is the uncapped one-second loop | Present (opt-in, default off) |
@@ -113,7 +113,7 @@ Rollout per host requires the watchdog in `act` mode with its status reader enab
 | Watcher polling liveness | `bin/fm-supervise-daemon.sh` and the process manager unit from `bin/fm-monitor-watchdog.sh` | Restart the watcher arm only |
 | Watcher freshness escalation | The monitor's `watchdog_alert` in `bin/fm-monitor-watchdog.sh`, through the escalation gate under class `watcher-recovery-failed` | Report one gap per home |
 | Health verdict | `bin/fm-watchdog.sh` | Record the verdict and at most one escalation |
-| Dead primary restart | The watchdog agent-gone restart in `bin/fm-watchdog.sh`, which launches the successor through `restart-command`, when `restart` is on; otherwise an external restarter under the `docs/watchdog.md` captain-record contract for a supervisor that restarts captains itself; when neither is configured, one escalation and no restart. The two restarters are never enabled together for one home, and the acting one is named in the restart ledger owner field | Restart once inside budget |
+| Dead primary restart | The watchdog agent-gone restart in `bin/fm-watchdog.sh`, which launches the successor through `restart-command`, when `restart` is on; otherwise an external restarter under the `docs/watchdog.md` captain-record contract for a supervisor that restarts captains itself; when neither is configured, one escalation and no restart. The two restarters are never enabled together for one home, and the acting one is named in the restart ledger owner field | Restart a dead primary every time, escalated or not, spaced by `dead-restart-backoff`, and page the owner on each restart |
 | External poll loop | The external Orca watchdog owner | Poll and beacon only |
 
 No second component restarts, types into, or re-arms a layer another row owns.

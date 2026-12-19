@@ -39,7 +39,9 @@
 #   state/watchdog/model-calls.tsv  epoch purpose model outcome in-tokens out-tokens answer cost.
 #   state/watchdog/subjects/<home-basename>-<path-cksum>   the previous observation of each subject.
 #   state/watchdog/near-loop/<home-basename>-<path-cksum>  epoch, evidence cksum, and answer of the last near-loop judgment.
-#   state/watchdog/escalated/<home-basename>-<path-cksum>  present after a restart loop; remove it to clear.
+#   state/watchdog/escalated/<home-basename>-<path-cksum>  present after a restart loop; remove it to clear,
+#                                or it clears itself after escalation-clear-secs of a live owner with no symptom.
+#   state/watchdog/escalated-healthy/<home-basename>-<path-cksum>  start epoch of that healthy streak.
 #   state/watchdog/permission/<home-basename>-<path-cksum>-<task>.open      key and prompt checksum of the
 #                                worker prompt this watchdog reported as blocked and has not yet resolved.
 #   state/watchdog/permission/<home-basename>-<path-cksum>-<task>.declined  checksums of the worker prompts it declined.
@@ -495,6 +497,37 @@ wd_read_owner() {
   else
     O_OWNER=dead
   fi
+}
+
+# wd_holder_reused <state-dir>: the lock pid runs, but the lock's own anchor
+# proves it is another process: the anchor names that pid and records a start
+# that differs from the running process's readable start. A missing anchor or
+# an unreadable start proves nothing.
+wd_holder_reused() {
+  local st=$1 pid recorded current
+  pid=$(head -n 1 "$st/.lock" 2>/dev/null | tr -cd '0-9')
+  recorded=$(sed -n 's/^anchor_start=//p' "$st/.lock-session" 2>/dev/null)
+  [ -n "$pid" ] && [ -n "$recorded" ] || return 1
+  [ "$(sed -n 's/^anchor_pid=//p' "$st/.lock-session" 2>/dev/null)" = "$pid" ] || return 1
+  current=$(fm_session_process_start "$pid") || return 1
+  [ "$current" != "$recorded" ]
+}
+
+# wd_holder_still_dead <state-dir>: the lock still names the holder this pass
+# read dead, and that holder is still gone or still reused by another process.
+wd_holder_still_dead() {
+  [ "$(head -n 1 "$1/.lock" 2>/dev/null | tr -cd '0-9')" = "$O_LOCK_PID" ] || return 1
+  if wd_pid_alive "$O_LOCK_PID" && ! wd_holder_reused "$1"; then return 1; fi
+  ! fm_session_lock_recorded_owner_live "$1" >/dev/null 2>&1
+}
+
+# wd_holder_anchored <state-dir>: the lock records anchor_pid and anchor_start
+# for its pid and that process started then. Only such a holder is signaled; a
+# lock with no start time proves no identity for a running pid.
+wd_holder_anchored() {
+  local st=$1
+  [ -n "$(sed -n 's/^anchor_start=//p' "$st/.lock-session" 2>/dev/null)" ] || return 1
+  fm_session_lock_anchor_instance_matches "$st" 2>/dev/null
 }
 
 # wd_same_live_owner <state-dir>: the lock still names the owner wd_read_owner
@@ -1505,9 +1538,67 @@ wd_restart_command_yolo() {
   fi
 }
 
+# wd_dead_backoff <restarts-in-24h>: seconds a dead-holder restart waits after
+# the previous restart, from dead-restart-backoff (one entry per restart, the
+# last repeating). A list with no whole number reads as 900.
+wd_dead_backoff() {
+  cfg dead-restart-backoff 60,300,900 | tr ',' '\n' | awk -v n="$1" '
+    $1 ~ /^[0-9]+$/ { v[++c] = $1 }
+    END { if (!c) { print 900; exit } i = n < 1 ? 1 : (n > c ? c : n); print v[i] }'
+}
+
+# wd_launched_restarts <since>: prints "<count> <last-epoch>" for this home's
+# restarts that went past the stop, counting those started since <since>. A
+# restart whose own failed row says nothing was launched is not one. A launch
+# that was attempted and failed does count, so a launcher that keeps failing
+# backs off instead of retrying and paging on every pass.
+wd_launched_restarts() {
+  [ -f "$LEDGER" ] || { printf '0 \n'; return 0; }
+  awk -F'\t' -v h="$O_HOME" -v since="$1" '
+    $3 == h && $6 == "restart" && $7 == "pending" { at[$2] = $1; next }
+    $3 == h && $6 == "restart" && $7 == "failed" && $8 ~ /(nothing|not) launched/ { delete at[$2] }
+    END {
+      n = 0; last = ""
+      for (i in at) { if (at[i] >= since) n++; if (last == "" || at[i] > last) last = at[i] }
+      print n, last
+    }' "$LEDGER"
+}
+
+# wd_dead_restart_gate: a dead lock holder is always restarted. The escalation
+# file, max-restarts, and restart-secs brake only the stopping of a live
+# session, and a dead holder never writes an escalation; its brake is the
+# dead-restart-backoff schedule. Restart off, do-not-touch, and dry-run still hold.
+wd_dead_restart_gate() {
+  local id now count last wait
+  id=$(wd_id) now=$(wd_now)
+  if wd_do_not_touch "$O_HOME" "$O_TARGET"; then
+    wd_rate_open agent-gone restart "$(cfgi restart-secs 7200)" && wd_rec "$id" agent-gone restart refused "endpoint is on do-not-touch"
+    return 1
+  fi
+  if [ "$(cfg restart off)" != on ]; then
+    wd_rate_open agent-gone restart "$(cfgi restart-secs 7200)" && wd_rec "$id" agent-gone restart refused "restart is off; the lock holder is dead"
+    return 1
+  fi
+  # Only launched restarts count: a dry-run record or a stop that failed is not one.
+  read -r count last <<< "$(wd_launched_restarts "$((now - 86400))")"
+  count=${count:-0}
+  wait=$(wd_dead_backoff "$count")
+  if [ -n "$last" ] && [ $((now - last)) -lt "$wait" ]; then
+    wd_gap "lock holder is dead; restart backs off until ${wait}s after the last restart ($((now - last))s ago)"
+    return 1
+  fi
+  if [ "$(wd_mode)" != act ]; then
+    wd_rate_open agent-gone restart "$wait" && wd_rec "$id" agent-gone restart dry-run "would restart the dead lock holder"
+    return 1
+  fi
+  [ ! -f "$WD/escalated/$O_KEY" ] || wd_gap "restarts are escalated, but a dead lock holder is restarted anyway"
+  return 0
+}
+
 wd_restart_gate() {  # <symptom> <kind>...  -> 0 to proceed; records the refusal otherwise
   local symptom=$1 id now count last
   shift
+  if [ "$symptom" = agent-gone ]; then wd_dead_restart_gate; return; fi
   id=$(wd_id) now=$(wd_now)
   wd_rate_open "$symptom" restart "$(cfgi restart-secs 7200)" || return 1
   if [ -f "$WD/escalated/$O_KEY" ]; then wd_gap "RESTART LOOP escalated; clear $WD/escalated/$O_KEY after review"; return 1; fi
@@ -1645,6 +1736,11 @@ wd_restart() {  # <symptom> <kind>...
   fi
   wd_restart_run "$symptom" || rc=$?
   [ -z "$launch_lock" ] || fm_lock_release "$launch_lock"
+  if [ "$symptom" = agent-gone ] && [ "$WD_RESTARTED" = 1 ]; then
+    local outcome='a replacement was launched; its pickup is verified on a later pass'
+    [ "$(fm_wd_last_epoch "$LEDGER" "$O_HOME" agent-gone restart '^failed$')" != "$(wd_now)" ] || outcome='launching the replacement failed; it is retried after the backoff'
+    wd_page_owner agent-gone "the captain of $O_TAG" "Firstmate watchdog: the captain session of $O_TAG had exited (lock pid $O_LOCK_PID gone); $outcome. Its ledger is $LEDGER."
+  fi
   return "$rc"
 }
 
@@ -1772,6 +1868,10 @@ wd_restart_run() {  # <symptom>
     # The handoff never reaches a second mate, so it cannot run pickup; its own
     # session start proves the takeover instead, and wd_reconcile_pending closes the row.
     wd_rec "$id" "$symptom" restart pending "second mate relaunch through its parent; pickup=session-start old_pid=$O_LOCK_PID handoff=$handoff"
+    if [ "$O_ALIVE" = 0 ] && ! wd_holder_still_dead "$O_HOME/state"; then
+      wd_rec "$id" "$symptom" restart failed "lock holder changed or came back before the relaunch; nothing launched"
+      return 0
+    fi
     WD_RESTARTED=1
     if ! FM_HOME=$O_PARENT fm_run_timed "$(cfgi relaunch-timeout-secs 900)" "$SCRIPT_DIR/fm-control.sh" "$O_ID" relaunch --note-file "$handoff" >/dev/null 2>&1; then
       wd_rec "$id" "$symptom" restart failed "fm-control relaunch refused or failed"
@@ -1788,7 +1888,12 @@ wd_restart_run() {  # <symptom>
   if [ -z "$O_LOCK_PID" ]; then wd_rec "$id" "$symptom" restart refused "no lock holder recorded"; return 0; fi
   if [ "$O_ALIVE" = 1 ]; then
     case "$O_INSTANCE" in
-      match) ;;
+      match)
+        if ! wd_holder_anchored "$O_HOME/state"; then
+          wd_rec "$id" "$symptom" restart refused "the lock records no start time for its live pid, so that process is not proven this home's session; nothing signaled"
+          return 0
+        fi
+        ;;
       daemon-endpoint)
         if [ "$O_BACKEND" != orca ] || [ -z "${O_LOCK_TERMINAL:-}" ] || [ "$O_TARGET" != "$O_LOCK_TERMINAL" ]; then
           wd_rec "$id" "$symptom" restart refused "daemon owner endpoint is not verified on orca"
@@ -1812,7 +1917,6 @@ wd_restart_run() {  # <symptom>
   token=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   pid=$O_LOCK_PID
   wd_rec "$id" "$symptom" restart pending "token=$token old_pid=$pid handoff=$handoff$yolo_note"
-  WD_RESTARTED=1
   if [ "$O_ALIVE" = 1 ]; then
     if [ "$O_INSTANCE" = daemon-endpoint ]; then
       if ! wd_close_daemon_endpoint "$O_HOME/state" "$O_LOCK_TERMINAL"; then
@@ -1820,15 +1924,29 @@ wd_restart_run() {  # <symptom>
         return 0
       fi
     else
+      # The owner was proven earlier in this pass; prove it again right before
+      # the signal, so a pid that exited and was reused is never signaled.
+      if ! wd_same_live_owner "$O_HOME/state" || ! wd_holder_anchored "$O_HOME/state"; then
+        wd_rec "$id" "$symptom" restart failed "lock owner changed before the stop; nothing signaled, nothing launched"
+        return 0
+      fi
       kill -TERM "$pid" 2>/dev/null || true
       i=0
       while wd_pid_alive "$pid" && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
       if wd_pid_alive "$pid"; then
-        wd_rec "$id" "$symptom" restart failed "old session pid $pid did not stop on TERM; left running"
+        wd_rec "$id" "$symptom" restart failed "old session pid $pid did not stop on TERM; left running, nothing launched"
         return 0
       fi
     fi
   fi
+  # A dead holder was read earlier in this pass: right before the launch, a
+  # lock taken or a holder back since then means a session is already there.
+  if [ "$O_ALIVE" = 0 ] && ! wd_holder_still_dead "$O_HOME/state"; then
+    wd_rec "$id" "$symptom" restart failed "lock holder changed or came back before the launch; nothing launched"
+    return 0
+  fi
+  # The old session is gone: it gets nothing more this pass.
+  WD_RESTARTED=1
   prompt=$(fm_wd_restart_prompt "$handoff" "$O_HOME" "$SCRIPT_DIR" "$token")
   case "$O_BACKEND" in
     orca) fm_orca_cli_mutation fm_run_timed 60 orca terminal create --worktree "path:$O_HOME" --title "firstmate captain" --command "$cmd $(printf '%q' "$prompt")" --json >/dev/null 2>&1 ;;
@@ -2005,6 +2123,9 @@ wd_ladder_nudge_then_restart() {  # <symptom> <nudge-body> <kind>...
     wd_nudge "$symptom" "$body"
   else
     wd_restart "$symptom" "$@"
+    # A restart that did not start (escalated, held, off, dry-run, refused)
+    # leaves the session nothing else to ring it, so the doorbell keeps going.
+    [ "$WD_RESTARTED" = 1 ] || wd_nudge "$symptom" "$body"
   fi
 }
 
@@ -2561,25 +2682,32 @@ wd_permission_prompt() {
 # as the away permission page, at most once per nudge-secs, with no pane text.
 # The page and the gap name the worker reroute path for a manual successor:
 # bin/fm-quota-reroute.sh suggest names the pick.
-wd_page_captain_autowait() {
-  local id summary out rc
-  fm_wd_rate_ok "$LEDGER" "$O_HOME" usage-limit-autowait page "$(cfgi nudge-secs 900)" "$(wd_now)" "$O_TAG" || return 0
+# wd_page_owner <symptom> <what> <summary> [detail]: one page through the
+# home's alert channels, recorded as a page row of <symptom> whose detail is
+# [detail], else the summary; <what> names it in a gap.
+wd_page_owner() {
+  local symptom=$1 what=$2 summary=$3 detail=${4:-$3} id out rc
   id=$(wd_id)
-  if [ "$(wd_mode)" != act ]; then wd_rec "$id" usage-limit-autowait page dry-run "would page the owner; the captain session is on a usage-limit auto-wait"; return 0; fi
-  wd_rec "$id" usage-limit-autowait page pending "the captain session is on a usage-limit auto-wait; run bin/fm-quota-reroute.sh suggest for a successor pick"
-  summary="Firstmate watchdog: the captain session of $O_TAG is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually. Its captain record is $O_HOME/state/watchdog/captain and the ledger is $LEDGER."
+  if [ "$(wd_mode)" != act ]; then wd_rec "$id" "$symptom" page dry-run "would page the owner; $detail"; return 0; fi
+  wd_rec "$id" "$symptom" page pending "$detail"
   out=$(FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_CONFIG_OVERRIDE=$O_HOME/config \
     fm_run_timed 60 bash "$SCRIPT_DIR/fm-supervise-daemon.sh" page "$summary" "$LEDGER" 2>/dev/null)
   rc=$?
   case "$rc:$out" in
-    '0:page: sent') wd_rec "$id" usage-limit-autowait page "done" "owner paged" ;;
+    '0:page: sent') wd_rec "$id" "$symptom" page "done" "owner paged" ;;
     2:*)
-      wd_rec "$id" usage-limit-autowait page refused "alerts are off or no alert channel is configured"
-      wd_gap "usage-limit auto-wait on $O_TAG not paged: alerts are off or no alert channel is configured" ;;
+      wd_rec "$id" "$symptom" page refused "alerts are off or no alert channel is configured"
+      wd_gap "$what not paged: alerts are off or no alert channel is configured" ;;
     *)
-      wd_rec "$id" usage-limit-autowait page failed "no alert channel delivered the page (exit $rc)"
-      wd_gap "usage-limit auto-wait page failed on every alert channel for $O_TAG" ;;
+      wd_rec "$id" "$symptom" page failed "no alert channel delivered the page (exit $rc)"
+      wd_gap "$what page failed on every alert channel" ;;
   esac
+}
+
+wd_page_captain_autowait() {
+  fm_wd_rate_ok "$LEDGER" "$O_HOME" usage-limit-autowait page "$(cfgi nudge-secs 900)" "$(wd_now)" "$O_TAG" || return 0
+  wd_page_owner usage-limit-autowait "usage-limit auto-wait on $O_TAG" \
+    "Firstmate watchdog: the captain session of $O_TAG is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually. Its captain record is $O_HOME/state/watchdog/captain and the ledger is $LEDGER."
 }
 
 wd_handle_captain_autowait() {
@@ -2866,28 +2994,16 @@ EOF
 # wd_stall_send <symptom> <detail> <summary>: reports the stall as a gap on every
 # pass, and pages the owner at most once per stall-page-secs per home and trigger.
 wd_stall_send() {
-  local symptom=$1 detail=$2 summary=$3 id out rc
+  local symptom=$1 detail=$2 summary=$3
+  WD_STALLED=1
   wd_gap "$detail"
   fm_wd_rate_ok "$LEDGER" "$O_HOME" "$symptom" page "$(cfgi stall-page-secs 3600)" "$(wd_now)" "$O_TAG" || return 0
-  id=$(wd_id)
-  if [ "$(wd_mode)" != act ]; then wd_rec "$id" "$symptom" page dry-run "would page the owner; $detail"; return 0; fi
-  wd_rec "$id" "$symptom" page pending "$detail"
-  out=$(FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_CONFIG_OVERRIDE=$O_HOME/config \
-    fm_run_timed 60 bash "$SCRIPT_DIR/fm-supervise-daemon.sh" page "$summary" "$LEDGER" 2>/dev/null)
-  rc=$?
-  case "$rc:$out" in
-    '0:page: sent') wd_rec "$id" "$symptom" page "done" "owner paged" ;;
-    2:*)
-      wd_rec "$id" "$symptom" page refused "alerts are off or no alert channel is configured"
-      wd_gap "$symptom not paged: alerts are off or no alert channel is configured" ;;
-    *)
-      wd_rec "$id" "$symptom" page failed "no alert channel delivered the page (exit $rc)"
-      wd_gap "$symptom page failed on every alert channel" ;;
-  esac
+  wd_page_owner "$symptom" "$symptom" "$summary" "$detail"
 }
 
 wd_handle_stall() {
   local secs mins
+  WD_STALLED=0
   secs=$(cfgi stall-secs 900)
   wd_stall_scan
   if [ "$S_FLIGHT" -gt 0 ] && [ "$S_IN_N" -gt 0 ] && [ "$S_IN_AGE" -ge "$secs" ]; then
@@ -3606,6 +3722,20 @@ wd_visit_worker_dialogs() {
   unset O_REC_SUBJECT WD_PP_REASON
 }
 
+# wd_dead_quiet_age: the dead holder's activity quiet, or with no activity
+# source, how long this lock pid has been seen dead, from
+# state/watchdog/dead-since/<key>; a dead holder never waits on a missing source.
+wd_dead_quiet_age() {
+  local f=$WD/dead-since/$O_KEY pid='' at=''
+  if [ "$O_ACT_AGE" != unknown ]; then printf '%s\n' "$O_ACT_AGE"; return 0; fi
+  read -r pid at < "$f" 2>/dev/null || true
+  if [ "$pid" != "$O_LOCK_PID" ] || ! fm_wd_epoch_ok "$at"; then
+    at=$(wd_now)
+    mkdir -p "${f%/*}" && printf '%s %s\n' "$O_LOCK_PID" "$at" > "$f"
+  fi
+  printf '%s\n' "$(($(wd_now) - at))"
+}
+
 # wd_home_awaits_restart <home>: a restart of that home is still pending pickup.
 wd_home_awaits_restart() {
   fm_wd_open_pending "$LEDGER" | awk -F'\t' -v h="$1" '$2 == h && $4 == "restart" { f = 1 } END { exit !f }'
@@ -3618,22 +3748,25 @@ wd_handle_subject() {
   wd_rearm_feedback_dialog "$O_BACKEND" "$O_TARGET" "${O_HARNESS:-}" "$O_PANE"
   if wd_home_awaits_restart "$O_HOME"; then
     WD_SYMPTOM='restart-awaiting-pickup'
+    wd_escalation_heal
     return 0
   fi
   frozen=$(cfgi frozen-secs 900)
   owed=$(cfgi owed-input-secs 900)
   quiet=$(cfgi restart-quiet-secs 120)
-  if [ -n "$O_LOCK_PID" ] && [ "$O_ALIVE" = 0 ]; then dead=1; fi
+  # A holder whose pid now runs another process is as dead as an exited one.
+  if [ -n "$O_LOCK_PID" ] && { [ "$O_ALIVE" = 0 ] || { [ "$O_OWNER" = unconfirmed ] && wd_holder_reused "$O_HOME/state"; }; }; then dead=1; fi
+  [ "$dead" = 1 ] || rm -f "$WD/dead-since/$O_KEY"
   if [ "$O_DIALOG" = unknown ]; then
     wd_gap "the visible pane could not be read; dialog unknown"
   fi
   [ -z "$O_HERDR_MISMATCH" ] || wd_gap "$O_HERDR_MISMATCH"
   if [ "$dead" = 1 ]; then
     symptom='agent-gone'
-    if [ "$O_ACT_AGE" != unknown ] && [ "$O_ACT_AGE" -ge "$frozen" ]; then
-      O_TURN=0 O_CPU_BUSY=0 wd_restart agent-gone kernel filesystem
+    if [ "$(wd_dead_quiet_age)" -ge "$quiet" ]; then
+      O_TURN=0 O_CPU_BUSY=0 O_ALIVE=0 wd_restart agent-gone kernel filesystem
     else
-      wd_gap "lock holder is dead; restart needs ${frozen}s of activity quiet; nothing typed"
+      wd_gap "lock holder is dead; restart needs ${quiet}s of activity quiet; nothing typed"
     fi
   elif [ -n "$O_HUMAN_STEP" ]; then
     # A person must complete it: no key, nudge, Enter, or restart reaches this pane.
@@ -3679,7 +3812,7 @@ wd_handle_subject() {
     wd_handle_heartbeat_frozen
   fi
   # A restart this pass stopped the recorded session, so its old endpoint gets nothing more.
-  if [ "$WD_RESTARTED" = 1 ]; then WD_SYMPTOM=$symptom; return 0; fi
+  if [ "$WD_RESTARTED" = 1 ]; then WD_SYMPTOM=$symptom; wd_escalation_heal; return 0; fi
   if [ -z "$O_HUMAN_STEP" ] && [ -n "$O_PANE" ] && [ "$O_DIALOG" != unknown ]; then wd_human_step_clear; fi
   if [ "$dead" = 1 ] || [ "$symptom" = usage-limit-autowait ] || [ "$symptom" = human-step ]; then reachable=0; fi
   if [ "$reachable" = 1 ] && [ "$O_AFK" = 1 ] && [ "$O_DAEMON" = 0 ]; then
@@ -3699,13 +3832,38 @@ wd_handle_subject() {
   fi
   WD_SYMPTOM=${symptom:-ok}
   if [ "$O_ACT_AGE" = unknown ]; then
-    wd_gap "no activity source; frozen, dead-holder, and low-context restarts are unavailable"
+    wd_gap "no activity source; frozen and low-context restarts are unavailable, and a dead holder waits from when it was first seen dead"
     WD_SYMPTOM=${symptom:-no-activity-source}
   fi
   if [ -z "$O_BACKEND" ] || [ -z "$O_TARGET" ]; then
     wd_gap "no recorded terminal endpoint; the pane cannot be read or typed into"
     WD_SYMPTOM=${symptom:-no-endpoint}
   fi
+  wd_escalation_heal
+}
+
+# wd_escalation_heal: an escalation lifts itself once its home has read ok,
+# with a proven live owner, on every pass for escalation-clear-secs. A dead,
+# unproven, symptomatic, or stalled pass, or a gap of more than three scan intervals
+# with no pass, restarts that healthy streak. The streak's start and last ok
+# pass are kept in state/watchdog/escalated-healthy/<key>.
+wd_escalation_heal() {
+  local f=$WD/escalated/$O_KEY mark=$WD/escalated-healthy/$O_KEY now since last
+  # Only a proven owner is healthy. An anchor proof counts only when the lock
+  # records its pid's start time, since a lock without one passes the anchor
+  # check for any running pid; daemon, session-scan, and Windows proofs stand.
+  if [ ! -f "$f" ] || [ "$O_OWNER" != live ] || [ "$WD_SYMPTOM" != ok ] || [ "${WD_STALLED:-0}" = 1 ] \
+     || { [ "${O_OWNER_PROOF:-}" = anchor ] && ! wd_holder_anchored "$O_HOME/state"; }; then rm -f "$mark"; return 0; fi
+  now=$(wd_now)
+  since=$(sed -n 1p "$mark" 2>/dev/null | tr -cd '0-9')
+  last=$(sed -n 2p "$mark" 2>/dev/null | tr -cd '0-9')
+  if [ -z "$since" ] || [ -z "$last" ] || [ $((now - last)) -gt $((3 * $(cfgi interval-secs 120))) ]; then since=$now; fi
+  if [ $((now - since)) -lt "$(cfgi escalation-clear-secs 7200)" ]; then
+    mkdir -p "${mark%/*}" && printf '%s\n%s\n' "$since" "$now" > "$mark"
+    return 0
+  fi
+  rm -f "$f" "$mark"
+  wd_rec "$(wd_id)" restart-loop escalation cleared "owner live with no symptom for $(((now - since) / 60))m"
 }
 
 # --- status file -------------------------------------------------------------------

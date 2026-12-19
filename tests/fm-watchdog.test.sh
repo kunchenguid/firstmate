@@ -339,6 +339,19 @@ wd_release_earlier_tests_sessions() {
 # make_home <screen-text> [extra-config]: builds a disposable home whose captain
 # pane shows <screen-text> and then echoes everything typed into typed.log.
 # Sets H (home), T (pane target), LOCKPID, SID.
+# anchor_lock: the lock's sidecar names the current lock pid and its process
+# start time, as bin/fm-lock.sh records them when a session takes the lock.
+anchor_lock() {
+  local pid side=$H/state/.lock-session
+  pid=$(head -n 1 "$H/state/.lock")
+  { head -n 1 "$side"; sed -n '2,$p' "$side" | grep -v '^anchor_\(pid\|start\)='
+    printf 'anchor_pid=%s\nanchor_start=%s\n' "$pid" \
+      "$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$pid")"
+  } > "$side.new"
+  mv "$side.new" "$side"
+  touch -r "$H/state/.lock" "$side"
+}
+
 make_home() {
   local screen=$1 extra=${2:-} sess
   wd_release_earlier_tests_sessions
@@ -364,12 +377,16 @@ SH
   LOCKPID=$(cat "$H/lockpid")
   LOCK_PIDS="$LOCK_PIDS $LOCKPID"
   printf '%s\n' "$LOCKPID" > "$H/state/.lock"
-  printf '%s\n' "$SID" > "$H/state/.lock-session"
+  # As bin/fm-lock.sh writes it: the holder's pid and its process start time.
+  printf '%s\nanchor_pid=%s\nanchor_start=%s\n' "$SID" "$LOCKPID" \
+    "$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$LOCKPID")" > "$H/state/.lock-session"
   fm_touch_epoch "$((BASE - 1))" "$H/state/.lock" "$H/state/.lock-session"
   # Written by the lock owner itself, as when the owner's own watcher runs it.
   jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
     '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
     > "$H/state/heartbeat.json"
+  # An unconfigured home pages the platform default; route every page to a log.
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
   printf 'mode=act\nclaude-config-dirs=%s\nkey-settle-secs=1\nmodels=\nquota-guard=off\nmemory-guard=off\nheartbeat-frozen-secs=0\n%s\n' "$H/claude" "$extra" > "$H/config/watchdog"
   # A loaded host can start the agent late; a blank pane would read as an
   # unknown composer and silently change what a pass decides.
@@ -923,7 +940,8 @@ restart-command=/bin/true'
   for off in 0 1000 2000 3000 4000; do FM_WD_TEST_COMPOSER=pending run_wd "$off" once >/dev/null 2>&1; done
   assert_equals 0 "$(ledger_rows pasted-input key pending)" "a plain draft on the restart path gets no Enter: $(ledger | cut -f5-8)"
   assert_equals 1 "$(ledger_rows frozen restart pending)" "a plain draft still reaches the restart: $(ledger | cut -f5-8)"
-  handoff=$(ls "$H/data/watchdog/handoffs/"*.md)
+  # The frozen restart's handoff; the dead holder it left gets restarts of its own.
+  handoff=$(ls "$H/data/watchdog/handoffs/"*.md | head -n 1)
   assert_grep "GAP: an unsent draft could not be read" "$handoff" "the handoff names the unproven draft"
 
   make_home $'> finish the summary\n  7% until auto-compact' 'restart=on
@@ -3117,6 +3135,7 @@ relock_same_session() {
   ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
   LOCK_PIDS="$LOCK_PIDS $(cat "$H/lockpid")"
   cat "$H/lockpid" > "$H/state/.lock"
+  anchor_lock
 }
 
 test_captain_record_follows_the_lock_owner() {
@@ -3236,8 +3255,10 @@ SH
   # A Codex owner proven by its session id stays live after its lock pid exits.
   make_home $'Captain session\n> '
   transcript 3000 "Working." "Testing." "Green."
-  # macOS hides a platform binary's environment, so the bound process is python.
-  ( env CODEX_THREAD_ID="$SID" CODEX_SESSION_ID="$SID" python3 -c 'import time; time.sleep(100000)' "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/bound" )
+  # macOS hides a platform binary's environment, and the owner scan accepts
+  # only a harness session, so the bound process is node running a codex script.
+  printf 'setInterval(() => {}, 1e9);\n' > "$H/codex.js"
+  ( env CODEX_THREAD_ID="$SID" CODEX_SESSION_ID="$SID" node "$H/codex.js" "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/bound" )
   bound=$(cat "$H/bound")
   LOCK_PIDS="$LOCK_PIDS $bound"
   for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$SID" && break; sleep 0.1; done
@@ -3563,7 +3584,7 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   wait_pickup || fail "the new captain never proved pickup"
   LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
   assert_equals "" "$(cat "$H/typed.log")" "nothing is typed into the pane a dead holder left"
-  assert_equals 1 "$(ledger | wc -l | tr -d ' ')" "the restart is the only action: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(ledger | awk -F'\t' '$6 != "page"' | wc -l | tr -d ' ')" "the restart and its owner page are the only actions: $(ledger | cut -f5-8)"
 
   make_home $'Captain session\n> ' "restart=on
 restart-command=$TMP_ROOT/fake-captain.sh"
@@ -4595,6 +4616,7 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   local sess="wd$CASE_N"
   "$REAL_TMUX" -f /dev/null -L "$SOCKET" list-panes -t "=$sess" -F '#{pane_pid}' | head -n 1 > "$H/state/.lock"
   LOCKPID=$(cat "$H/state/.lock")
+  anchor_lock
   owner_heartbeat
   fm_touch_epoch "$((BASE - 1))" "$H/state/.lock" "$H/state/.lock-session"
   transcript 3000 "Working." "Testing." "Green."
@@ -8772,6 +8794,7 @@ hv_revive_lock() {
   LOCKPID=$(cat "$H/lockpid")
   LOCK_PIDS="$LOCK_PIDS $LOCKPID"
   printf '%s\n' "$LOCKPID" > "$H/state/.lock"
+  anchor_lock
   jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
     '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
     > "$H/state/heartbeat.json"
@@ -9643,6 +9666,433 @@ EOF
   pass "safety: daemon-codex restart fails closed when predecessor Orca endpoint does not close"
 }
 
+# prior_restart <age-secs>: one earlier restart of this home, already picked up.
+prior_restart() {
+  local home
+  home=$(cd -P "$H" && pwd -P)
+  mkdir -p "$H/state/watchdog"
+  printf '%s\tp%s\t%s\thome\tfrozen\trestart\tpending\ttoken=ab old_pid=1\n%s\tp%s\t%s\thome\tfrozen\trestart\tdone\tverified\n' \
+    "$((BASE - $1))" "$1" "$home" "$((BASE - $1 + 1))" "$1" "$home" >> "$H/state/watchdog/actions.tsv"
+}
+
+escalate_home() {
+  mkdir -p "$H/state/watchdog/escalated"
+  printf '%s\n' "$((BASE - 100))" > "$H/state/watchdog/escalated/$(home_key)"
+}
+
+test_dead_captain_restarts_while_escalated_and_pages() {
+  local escalated
+  for escalated in yes no; do
+    make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+    transcript 3000 "Working." "Testing." "Green."
+    # Two restarts today already reach max-restarts, which escalates a live session.
+    prior_restart 20000
+    prior_restart 10000
+    [ "$escalated" = no ] || escalate_home
+    kill_holder_with_anchor
+    run_wd 0 once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows agent-gone restart pending)" "escalated=$escalated: a dead captain restarts: $(ledger | cut -f5-8)"
+    wait_pickup || fail "escalated=$escalated: the new captain never proved pickup: $(ledger | cut -f5-8)"
+    LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+    assert_equals 1 "$(ledger_rows agent-gone page "done")" "escalated=$escalated: the restart pages the owner: $(ledger | cut -f5-8)"
+    assert_grep "had exited" "$H/paged.log" "escalated=$escalated: the page says the captain exited and was restarted"
+    if [ "$escalated" = yes ]; then
+      assert_present "$H/state/watchdog/escalated/$(home_key)" "the escalation still brakes a live session"
+    else
+      assert_absent "$H/state/watchdog/escalated/$(home_key)" "a dead-holder restart never escalates"
+    fi
+  done
+  # A lock pid reused by another process is a dead holder: restarted, and the stranger is never signaled.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  escalate_home
+  printf '%s\nanchor_pid=%s\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" "$LOCKPID" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "a reused lock pid restarts the captain: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "the process that reused the pid was signaled"
+
+  # Negative control: an escalated live, frozen captain is never restarted.
+  make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+restart-command=$TMP_ROOT/fake-captain.sh"
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows frozen restart pending)" "an escalated live session is not restarted: $(ledger | cut -f5-8)"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "an escalated live session was stopped"
+  pass "agent gone: a dead captain restarts and pages despite escalation or max-restarts, and never escalates"
+}
+
+# A second mate seen dead is relaunched only while its lock still names that
+# dead holder. A patched copy of the code root moves the lock to a live
+# session right after the handoff is written, the boundary before the relaunch.
+test_dead_second_mate_taken_over_before_relaunch_is_left_alone() {
+  local parent mate code=$TMP_ROOT/takeover-code takeover=$TMP_ROOT/takeover.pid stoplate=$TMP_ROOT/stoplate.pid live
+  rm -rf "$code"
+  mkdir -p "$code"
+  cp -R "$ROOT/bin" "$code/bin"
+  cat > "$code/bin/fm-control.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$code/control.log"
+exit 0
+SH
+  chmod +x "$code/bin/fm-control.sh"
+  # Two seams: right after the handoff is written, and right after a live
+  # restart is recorded, past its up-front checks and before the stop.
+  awk -v f="$takeover" -v g="$stoplate" '{ print } /handoff=\$\(wd_write_handoff "\$symptom"\)/ {
+    print "  [ ! -f \"" f "\" ] || { cat \"" f "\" > \"$O_HOME/state/.lock\"; rm -f \"" f "\"; }" }
+    /restart pending "token=/ {
+    print "  [ ! -f \"" g "\" ] || { cat \"" g "\" > \"$O_HOME/state/.lock\"; rm -f \"" g "\"; }" }' \
+    "$ROOT/bin/fm-watchdog.sh" > "$code/bin/fm-watchdog.sh"
+  grep -q "$takeover" "$code/bin/fm-watchdog.sh" || fail "the takeover seam was not inserted"
+  grep -q "$stoplate" "$code/bin/fm-watchdog.sh" || fail "the stop seam was not inserted"
+  local takes
+  for takes in no yes; do
+    : > "$code/control.log"
+    make_home $'Captain session\n> '
+    parent=$H
+    make_home $'Mate session\n> '
+    mate=$H
+    transcript 3000 "Working." "Testing." "Green."
+    kill_holder_with_anchor
+    printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+    printf 'mode=act\nclaude-config-dirs=%s\nkey-settle-secs=1\nmodels=\nrestart=on\nrelaunch-timeout-secs=20\n' "$mate/claude" > "$parent/config/watchdog"
+    rm -f "$takeover"
+    if [ "$takes" = yes ]; then live=$(live_pid); LOCK_PIDS="$LOCK_PIDS $live"; printf '%s\n' "$live" > "$takeover"; fi
+    H=$parent
+    WD=$code/bin/fm-watchdog.sh run_wd 0 once >/dev/null 2>&1
+    if [ "$takes" = no ]; then
+      assert_grep "ghost-mate relaunch --note-file" "$code/control.log" "a dead second mate is relaunched: $(ledger | cut -f5-8)"
+      assert_grep "had exited" "$mate/paged.log" "the relaunch pages the owner through the second mate's alert channel"
+    else
+      assert_absent "$takeover" "the takeover ran at the relaunch boundary"
+      assert_no_grep "relaunch" "$code/control.log" "a second mate that took its lock is not relaunched"
+      assert_equals 1 "$(ledger_rows agent-gone restart failed)" "the attempt is recorded as not launched: $(ledger | cut -f5-8)"
+      assert_grep "nothing launched" "$H/state/watchdog/actions.tsv" "the failed row says nothing launched"
+      assert_equals 0 "$(ledger_rows agent-gone page "done")" "no page for a relaunch that never ran: $(ledger | cut -f5-8)"
+    fi
+  done
+  # The primary captain's launch rechecks the same boundary.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  kill_holder_with_anchor
+  live=$(live_pid)
+  LOCK_PIDS="$LOCK_PIDS $live"
+  printf '%s\n' "$live" > "$takeover"
+  WD=$code/bin/fm-watchdog.sh run_wd 0 once >/dev/null 2>&1
+  assert_absent "$takeover" "the primary takeover ran at the launch boundary"
+  assert_equals "$live" "$(cat "$H/state/.lock")" "no replacement captain took the lock"
+  assert_grep "came back before the launch; nothing launched" "$H/state/watchdog/actions.tsv" "the primary attempt is recorded as not launched"
+  assert_equals 0 "$(ledger_rows agent-gone page "done")" "no page for a launch that never ran: $(ledger | cut -f5-8)"
+  # A live frozen holder proven earlier in the pass hands its lock to another
+  # session right before the stop: the old pid is never signaled.
+  make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  WD=$code/bin/fm-watchdog.sh run_wd 0 once >/dev/null 2>&1
+  live=$(live_pid)
+  LOCK_PIDS="$LOCK_PIDS $live"
+  printf '%s\n' "$live" > "$stoplate"
+  WD=$code/bin/fm-watchdog.sh run_wd 1000 once >/dev/null 2>&1
+  assert_absent "$stoplate" "the live takeover ran after the restart was recorded"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "the old holder was signaled after its lock moved"
+  assert_equals "$live" "$(cat "$H/state/.lock")" "no replacement took the moved lock"
+  assert_grep "lock owner changed before the stop; nothing signaled, nothing launched" "$H/state/watchdog/actions.tsv" "the stop records that nothing was signaled: $(ledger | cut -f4-8)"
+  pass "agent gone: a captain or second mate that takes its lock before the launch is not relaunched or paged, and a live holder whose lock moves before the stop is never signaled"
+}
+
+# A live frozen holder is stopped only when its lock records that process's
+# own start time. A lock with no start time, as a legacy or hand-made lock,
+# proves nothing about whatever process now holds that pid.
+test_live_holder_without_start_time_is_never_signaled() {
+  local anchored
+  for anchored in yes no; do
+    make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    transcript 3000 "Working." "Testing." "Green."
+    owe_input 3000
+    [ "$anchored" = yes ] || printf '%s\n' "$SID" > "$H/state/.lock-session"
+    fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 1000 once >/dev/null 2>&1
+    if [ "$anchored" = yes ]; then
+      assert_equals 1 "$(ledger_rows frozen restart pending)" "an anchored frozen holder is restarted: $(ledger | cut -f5-8)"
+      wait_pickup || fail "the anchored restart never proved pickup: $(ledger | cut -f5-8)"
+      LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+    else
+      kill -0 "$LOCKPID" 2>/dev/null || fail "a holder with no recorded start time was stopped"
+      assert_equals 0 "$(ledger_rows frozen restart pending)" "no restart starts: $(ledger | cut -f5-8)"
+      assert_grep "records no start time" "$H/state/watchdog/actions.tsv" "the refusal names the missing start time"
+    fi
+  done
+  pass "restart: a live holder is signaled only when its lock records that process's start time"
+}
+
+test_dead_captain_restart_backs_off() {
+  local spec n held go home
+  # <restarts today> <seconds since the last restart: held> <...: restarts>
+  for spec in "1 30 70" "2 200 320" "3 800 920"; do
+    read -r n held go <<< "$spec"
+    make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    # Two minutes of quiet prove the dead holder is not mid-takeover.
+    transcript 300 "Working." "Testing." "Green."
+    while [ "$n" -gt 1 ]; do prior_restart $((20000 + n)); n=$((n - 1)); done
+    prior_restart "$held"
+    kill_holder_with_anchor
+    run_wd 0 once >/dev/null 2>&1
+    assert_equals 0 "$(ledger_rows agent-gone restart pending)" "$spec: a restart inside the backoff is held: $(ledger | cut -f5-8)"
+    assert_grep "restart backs off" "$H/data/watchdog/status.md" "$spec: the backoff is a gap"
+    run_wd $((go - held)) once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows agent-gone restart pending)" "$spec: the restart runs once the backoff passed: $(ledger | cut -f5-8)"
+    wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  done
+  # Only restarts in the last day count: two from yesterday leave the first step's 60s.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 300 "Working." "Testing." "Green."
+  prior_restart 95000
+  prior_restart 90000
+  prior_restart 100
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "restarts older than a day do not lengthen the backoff: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+
+  # A live restart whose stop failed launched nothing, so it is no restart either.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 300 "Working." "Testing." "Green."
+  home=$(cd -P "$H" && pwd -P)
+  mkdir -p "$H/state/watchdog"
+  for n in 1 2; do
+    printf '%s\tf%s\t%s\thome\tfrozen\trestart\tpending\ttoken=ab old_pid=1\n%s\tf%s\t%s\thome\tfrozen\trestart\tfailed\told session pid 1 did not stop on TERM; left running, nothing launched\n' \
+      "$((BASE - 100 * n))" "$n" "$home" "$((BASE - 100 * n + 30))" "$n" "$home" >> "$H/state/watchdog/actions.tsv"
+  done
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "failed stops do not hold the first dead-holder restart: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+
+  # With no activity source, the quiet is measured from when the holder was first seen dead.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 100 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows agent-gone restart pending)" "a dead holder with no activity source waits the quiet time: $(ledger | cut -f5-8)"
+  run_wd 130 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "a dead holder with no activity source is restarted after it: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+
+  # Dry-run passes record what they would do, and none of them is a restart.
+  make_home $'Captain session\n> ' "mode=dry-run
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 300 "Working." "Testing." "Green."
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 120 once >/dev/null 2>&1
+  run_wd 240 once >/dev/null 2>&1
+  assert_equals 3 "$(ledger_rows agent-gone restart dry-run)" "dry-run records each would-be restart: $(ledger | cut -f5-8)"
+  sed 's/^mode=dry-run$/mode=act/' "$H/config/watchdog" > "$H/config/watchdog.new" && mv "$H/config/watchdog.new" "$H/config/watchdog"
+  run_wd 260 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "the first real restart is not held by dry-run records: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  pass "agent gone: dead-holder restarts back off 1, 5, then 15 minutes after the previous restart"
+}
+
+test_spent_ladder_keeps_ringing_when_restart_does_not_run() {
+  local variant
+  for variant in escalated off; do
+    if [ "$variant" = escalated ]; then
+      make_home $'Captain session\n> ' 'max-nudges=1
+restart=on
+restart-command=/bin/false'
+      escalate_home
+    else
+      make_home $'Captain session\n> ' 'max-nudges=1
+restart=off'
+    fi
+    transcript 3000 "Working." "Testing." "Green."
+    owe_input 3000
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 1000 once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows frozen nudge pending)" "$variant: the first frozen nudge: $(ledger | cut -f5-8)"
+    run_wd 2000 once >/dev/null 2>&1
+    assert_equals 2 "$(ledger_rows frozen nudge pending)" "$variant: a spent ladder whose restart cannot run still rings: $(ledger | cut -f5-8)"
+    run_wd 2100 once >/dev/null 2>&1
+    assert_equals 2 "$(ledger_rows frozen nudge pending)" "$variant: the doorbell keeps its nudge-secs rate"
+    assert_equals 0 "$(ledger_rows frozen restart pending)" "$variant: no restart ran"
+    kill -0 "$LOCKPID" 2>/dev/null || fail "$variant: the session was stopped"
+  done
+  # A restart whose stop fails leaves the session running, so it still gets its doorbell that pass.
+  make_home $'Captain session\n> ' 'max-nudges=1
+restart=on
+restart-command=/bin/false'
+  ( trap '' TERM; exec sleep "$WD_FIXTURE_SLEEP" ) > /dev/null 2>&1 &
+  LOCKPID=$!
+  printf '%s\n' "$LOCKPID" > "$H/state/.lock"
+  anchor_lock
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock" "$H/state/.lock-session"
+  owner_heartbeat
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  run_wd 2000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows frozen restart failed)" "the stop failed: $(ledger | cut -f5-8)"
+  assert_equals 2 "$(ledger_rows frozen nudge pending)" "the session the failed stop left running is still nudged: $(ledger | cut -f5-8)"
+  kill -KILL "$LOCKPID" 2>/dev/null
+  pass "frozen ladder: an escalated or disabled restart never leaves queued wakes without a doorbell"
+}
+
+test_escalation_clears_after_a_healthy_streak() {
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 3600 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "an hour of health is not enough"
+  run_wd 7200 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "two healthy hours lift the escalation: $(cat "$H/data/watchdog/status.md")"
+  assert_equals 1 "$(ledger_rows restart-loop escalation cleared)" "the lift is recorded: $(ledger | cut -f5-8)"
+
+  # escalation-clear-secs sets the streak length.
+  make_home $'Captain session\n> ' 'interval-secs=3600
+escalation-clear-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1800 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "half the configured streak is not enough"
+  run_wd 3600 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "the configured hour lifts the escalation: $(cat "$H/data/watchdog/status.md")"
+
+  # An unhealthy pass restarts the streak.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  owe_input 2000
+  run_wd 3600 once >/dev/null 2>&1
+  rm -f "$H/state/.wake-queue"
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a pass with a symptom restarts the healthy streak: $(ledger | cut -f5-8)"
+  run_wd 10700 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "the new streak is still short"
+  run_wd 14400 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "the new streak lifts it after two hours"
+
+  # A dead owner is never healthy.
+  make_home $'Captain session\n> ' 'interval-secs=3600
+restart=off'
+  transcript 100 "Working."
+  escalate_home
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a dead owner never lifts the escalation"
+
+  # Nor is a running lock pid that is not the proven owner.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  printf '%s\nanchor_pid=1\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" > "$H/state/.lock-session"
+  # Dated before the heartbeat, so the pane endpoint stays known and only ownership is unproven.
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+  run_wd 3600 once >/dev/null 2>&1
+  assert_equals unconfirmed "$(captain_field alive)" "the stranger pid is unconfirmed"
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "an unproven owner never lifts the escalation"
+  # Nor is a live lock pid whose lock records no start time.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  printf '%s\n' "$SID" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a lock with no start time never lifts the escalation"
+  # A Codex owner proven by its session id, with no anchored lock, still lifts it.
+  local bound
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  printf 'setInterval(() => {}, 1e9);\n' > "$H/codex.js"
+  ( env CODEX_THREAD_ID="$SID" CODEX_SESSION_ID="$SID" node "$H/codex.js" "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/bound" )
+  bound=$(cat "$H/bound")
+  LOCK_PIDS="$LOCK_PIDS $bound"
+  for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$SID" && break; sleep 0.1; done
+  python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$SID" || fail "the fixture process is not bound to session $SID"
+  kill "$LOCKPID" 2>/dev/null
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals live "$(captain_field alive)" "the session-bound Codex owner reads live"
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "a Codex owner proven by its session lifts the escalation: $(ledger | cut -f5-8)"
+  # A ready PR left unlanded is a stall, not health.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  printf 'kind=ship\nbackend=tmux\nwindow=%%9%s\nterminal=term_fm-p\nyolo=on\nendpoint_task_id=fm-p\n' "$CASE_N" > "$H/state/fm-p.meta"
+  printf 'done [at=%s]: PR https://github.com/acme/repo/pull/42 checks green\n' "$((BASE - 2000))" > "$H/state/fm-p.status"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_grep "ready PRs unlanded" "$H/data/watchdog/status.md" "the PR stall is seen"
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a stalled home never lifts the escalation"
+
+  # A stretch with no pass is not a healthy one.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 11000 once >/dev/null 2>&1
+  run_wd 14600 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "an unobserved gap restarts the healthy streak"
+  run_wd 18200 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "two observed healthy hours after the gap lift it"
+
+  # A restart awaiting pickup is not healthy either.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  printf '%s\tq1\t%s\thome\tfrozen\trestart\tpending\ttoken=cd old_pid=1\n' "$((BASE + 3500))" "$(cd -P "$H" && pwd -P)" >> "$H/state/watchdog/actions.tsv"
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  run_wd 10800 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a pass awaiting a restart pickup restarts the healthy streak: $(ledger | cut -f5-8)"
+  run_wd 14400 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "two healthy hours after the pickup wait lift it"
+  pass "escalation: lifts itself after two hours of a live owner with no symptom, and only then"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -9650,6 +10100,12 @@ fi
 
 fm_test_run \
   test_dialog_detection \
+  test_dead_captain_restarts_while_escalated_and_pages \
+  test_dead_second_mate_taken_over_before_relaunch_is_left_alone \
+  test_live_holder_without_start_time_is_never_signaled \
+  test_dead_captain_restart_backs_off \
+  test_spent_ladder_keeps_ringing_when_restart_does_not_run \
+  test_escalation_clears_after_a_healthy_streak \
   test_feedback_claim_recovery_serializes_contenders \
   test_feedback_claim_recovers_legacy_owner \
   test_feedback_claim_release_preserves_another_owner \
