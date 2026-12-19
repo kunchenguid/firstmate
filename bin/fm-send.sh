@@ -257,7 +257,7 @@ fm_send_clear_after_interrupt() {  # <key>
 }
 
 fm_send_pane_closed() {
-  [ -n "$TARGET_META" ] && [ "$(fm_meta_get "$TARGET_META" pane_closed)" = 1 ]
+  [ -n "$TARGET_META" ] && fm_meta_pane_closed "$TARGET_META"
 }
 
 fm_send_refuse_closed_pane() {  # <what>

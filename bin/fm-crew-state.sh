@@ -592,7 +592,7 @@ fi
 # That pane is proven gone by the exact inventory read, not pane_readable: tmux
 # answers display-message for a missing window from another one in the session.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
-if [ "$(meta_value pane_closed)" = 1 ] \
+if fm_meta_pane_closed "$META" \
    && [ "$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")" = missing ]; then
   case "$LOG_VERB" in
     done|failed) emit "$LOG_VERB" status-log "$(status_line_note "$LOG_LINE")" ;;

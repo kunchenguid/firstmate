@@ -1647,6 +1647,10 @@ reap_task_backend_process_group() {  # <label>
     echo "warning: lsof is unavailable; cannot resolve a process-group fallback for $BACKEND task $ID" >&2
     return 0
   fi
+  if fm_meta_pane_closed "$META"; then
+    echo "warning: lsof is unavailable; the pane for $ID is already closed, so it has no tmux process group to reap" >&2
+    return 0
+  fi
   leader=$(tmux display-message -p -t "$T" '#{pane_pid}' 2>/dev/null) || leader=""
   case "$leader" in ''|*[!0-9]*)
     echo "warning: lsof is unavailable; cannot resolve the tmux pane process group for $ID" >&2
@@ -2473,7 +2477,15 @@ teardown_composer_blocks_pane_close() {
   # erroring) blocks too, defaulting to safe.
   verdict=$(fm_backend_composer_state "$BACKEND" "$T" "fm-$ID" 2>/dev/null) || return 0
   case "$verdict" in
-    empty) return 1 ;;
+    empty)
+      # Only tmux ties the verdict to the cursor row. Elsewhere it describes the
+      # bottom-most composer shape, which a dead agent can leave above a shell
+      # row holding typed text.
+      [ "$BACKEND" != tmux ] || return 1
+      cap=$(fm_backend_capture "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" "fm-$ID" 2>/dev/null) || return 0
+      fm_composer_nothing_below_selected "$cap" || return 0
+      return 1
+      ;;
     pending|pending-unproven) return 0 ;;
   esac
   # verdict is `unknown`. A real shell PS1 (user/host/cwd/branch drawn before
@@ -2600,7 +2612,7 @@ teardown_close_recorded_endpoint() {
 }
 
 teardown_close_exited_pane() {
-  local agent_state already unread
+  local agent_state unread
   if [ "$KIND" = secondmate ]; then
     echo "REFUSED: --close-pane does not apply to a secondmate; its idle pane is healthy." >&2
     return 1
@@ -2620,9 +2632,8 @@ teardown_close_exited_pane() {
     echo "REFUSED: task $ID has an unread firstmate instruction ($unread); not closing the pane until it is handled." >&2
     return 1
   fi
-  already=$(fm_meta_get "$META" pane_closed)
   agent_state=$(fm_backend_agent_state "$BACKEND" "$T" 2>/dev/null || printf 'unreadable')
-  if [ "$already" = 1 ] && [ "$agent_state" = missing ]; then
+  if fm_meta_pane_closed "$META" && [ "$agent_state" = missing ]; then
     echo "close-pane $ID complete (endpoint already gone, copy retained at $WT)"
     return 0
   fi

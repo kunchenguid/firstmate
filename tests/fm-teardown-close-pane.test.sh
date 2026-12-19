@@ -806,6 +806,143 @@ test_send_to_closed_pane_never_types_into_prefix_window() {
   pass "send to a closed pane: message recorded, typed and --key refused, neighbour untouched"
 }
 
+# make_herdr_screen_fakebin: a stateful `herdr` stub for a pane whose agent has
+# exited. `pane read` prints <case_dir>/screen, and the pane is gone once
+# `pane close` ran. The captain's focus stays on another workspace.
+make_herdr_screen_fakebin() {  # <case_dir>
+  cat > "$1/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-} ${2:-}" in
+  'status --json')
+    printf '{"client":{"version":"0.7.1","protocol":14},"server":{"running":true}}\n' ;;
+  'session list')
+    printf '{"sessions":[{"name":"default","running":true,"socket_path":"%s/herdr.sock"}]}\n' "$FM_FAKE_CASE" ;;
+  'pane get')
+    if [ -e "$FM_FAKE_CASE/closed" ]; then
+      printf '{"error":{"code":"pane_not_found"}}\n'
+    else
+      printf '{"result":{"pane":{"pane_id":"%s","tab_id":"t1","workspace_id":"ws1"}}}\n' "$3"
+    fi ;;
+  'agent get') printf '{"error":{"code":"agent_not_found"}}\n' ;;
+  'pane read') cat "$FM_FAKE_CASE/screen" ;;
+  'pane close') : > "$FM_FAKE_CASE/closed" ;;
+  'workspace list')
+    printf '{"result":{"workspaces":[{"workspace_id":"captain","active_tab_id":"ct","focused":true},{"workspace_id":"ws1","active_tab_id":"t1","focused":false}]}}\n' ;;
+  'tab list') printf '{"result":{"tabs":[{"tab_id":"ct","focused":true}]}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$1/fakebin/herdr"
+}
+
+test_herdr_leftover_composer_needs_nothing_below() {
+  local case_dir name rule='────────────────────'
+  command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (required by the herdr adapter)"; return; }
+  for name in codex-typed claude-typed codex-last claude-last; do
+    case_dir=$(make_herdr_case "herdr-leftover-$name")
+    make_herdr_screen_fakebin "$case_dir"
+    case "$name" in
+      codex-*) printf 'all done\n\n› \n' ;;
+      claude-*) printf 'all done\n\n%s\n❯ \n%s\n' "$rule" "$rule" ;;
+    esac > "$case_dir/screen"
+    case "$name" in
+      *-typed) printf '\nuser@host:~/wt$ git stash drop\n' >> "$case_dir/screen" ;;
+    esac
+    fm_write_meta "$case_dir/state/task-x1.meta" \
+      "window=default:w1:p2" "endpoint_task_id=task-x1" \
+      "worktree=$case_dir/wt" "project=$case_dir/project" \
+      "kind=ship" "mode=no-mistakes" "backend=herdr" "herdr_session=default" \
+      "herdr_workspace_id=ws1" "herdr_tab_id=t1" "herdr_pane_id=w1:p2" \
+      'pr=https://github.com/example/repo/pull/7'
+    case "$name" in
+      *-typed)
+        FM_FAKE_CASE="$case_dir" run_herdr_teardown "$case_dir" --close-pane \
+          > "$case_dir/stdout" 2> "$case_dir/stderr" \
+          && fail "$name: closed a pane holding an unsubmitted command"
+        grep -q 'pending composer' "$case_dir/stderr" \
+          || fail "$name: wrong refusal: $(cat "$case_dir/stderr")"
+        [ ! -e "$case_dir/closed" ] || fail "$name: the herdr pane was closed"
+        ;;
+      *)
+        FM_FAKE_CASE="$case_dir" run_herdr_teardown "$case_dir" --close-pane \
+          > "$case_dir/stdout" 2> "$case_dir/stderr" \
+          || fail "$name: kept a pane whose composer is empty and last: $(cat "$case_dir/stderr")"
+        [ -e "$case_dir/closed" ] || fail "$name: the herdr pane was not closed"
+        ;;
+    esac
+  done
+  pass "herdr leftover empty composer: closes when last, kept above a typed shell row"
+}
+
+# A live worker whose window name extends the closed task's: tmux resolves the
+# closed task's missing window to it.
+open_neighbour() {  # <case_dir>
+  open_shell_window "$1/wt"
+  wait_for_state "$SESSION:$WNAME" dead
+  write_ship_meta "$1" 'pr=https://github.com/example/repo/pull/7' 'harness=claude'
+  printf 'done: PR opened\n' > "$1/state/task-x1.status"
+  run_teardown "$1" --close-pane > "$1/stdout" 2> "$1/stderr" \
+    || fail "could not close the finished pane: $(cat "$1/stderr")"
+  "$REAL_TMUX" -L "$SOCKET" new-window -d -t "$SESSION:" -n "$WNAME-ui" \
+    'printf neighbour-screen; exec cat' || fail "could not open the prefix-named window"
+  sleep 0.5
+  "$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$SESSION:$WNAME" | grep -q neighbour-screen \
+    || fail "the closed target no longer resolves to the prefix-named window"
+}
+
+close_neighbour() {
+  "$REAL_TMUX" -L "$SOCKET" kill-window -t "=$SESSION:=$WNAME-ui" 2>/dev/null || true
+}
+
+test_closed_pane_readers_ignore_prefix_window() {
+  local case_dir target
+  case_dir=$(make_case peek-after-close)
+  open_neighbour "$case_dir"
+  for target in task-x1 "$SESSION:$WNAME"; do
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+    PATH="$TMP_ROOT/shim:$case_dir/fakebin:$PATH" \
+      "$ROOT/bin/fm-peek.sh" "$target" > "$case_dir/peek.out" 2> "$case_dir/peek.err" \
+      && fail "peek at closed $target reported success"
+    [ ! -s "$case_dir/peek.out" ] \
+      || fail "peek at closed $target printed another window: $(cat "$case_dir/peek.out")"
+    grep -qF 'pane for task-x1 is closed' "$case_dir/peek.err" \
+      || fail "peek did not say the pane is closed: $(cat "$case_dir/peek.err")"
+  done
+
+  echo $(($(date +%s) - 500)) > "$case_dir/state/.subsuper-stale-task-x1"
+  printf 'done: PR opened' > "$case_dir/state/.subsuper-seen-status-task-x1"
+  FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_STALE_ESCALATE_SECS=240 \
+  FM_ESCALATE_BATCH_SECS=999999 PATH="$TMP_ROOT/shim:$case_dir/fakebin:$PATH" \
+    bash -c '. "$1"; housekeeping "$2"' _ "$ROOT/bin/fm-supervise-daemon.sh" "$case_dir/state" \
+    > "$case_dir/daemon.out" 2>&1 || fail "housekeeping failed: $(cat "$case_dir/daemon.out")"
+  [ ! -e "$case_dir/state/.subsuper-stale-task-x1" ] || fail "the closed task kept its stale marker"
+  [ ! -s "$case_dir/state/.subsuper-escalations" ] \
+    || fail "the closed task raised a stale alarm: $(cat "$case_dir/state/.subsuper-escalations")"
+  close_neighbour
+  pass "closed pane beside a prefix-named window: peek refuses, housekeeping stays quiet"
+}
+
+test_landed_teardown_without_lsof_spares_prefix_window() {
+  local case_dir
+  case_dir=$(make_case no-lsof-after-close)
+  open_neighbour "$case_dir"
+  cat > "$case_dir/no-lsof.bash" <<'SH'
+command() {
+  [ "$*" != '-v lsof' ] || return 1
+  builtin command "$@"
+}
+SH
+  BASH_ENV="$case_dir/no-lsof.bash" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "landed teardown failed: $(cat "$case_dir/stderr")"
+  grep -q 'lsof is unavailable' "$case_dir/stderr" \
+    || fail "the process-group fallback was not reached: $(cat "$case_dir/stderr")"
+  "$REAL_TMUX" -L "$SOCKET" list-windows -t "$SESSION" -F '#{window_name}' | grep -Fqx "$WNAME-ui" \
+    || fail "landed teardown of a closed task killed the prefix-named worker: $(cat "$case_dir/stderr")"
+  close_neighbour
+  pass "landed teardown without lsof leaves a prefix-named worker running"
+}
+
 test_recorded_windows_skips_closed_panes() {
   local home w
   home="$TMP_ROOT/watch-skip"
@@ -847,4 +984,7 @@ test_watcher_closes_finished_pr_workers
 test_pending_steer_keeps_pane
 test_steer_after_close_is_surfaced_without_typing
 test_send_to_closed_pane_never_types_into_prefix_window
+test_herdr_leftover_composer_needs_nothing_below
+test_closed_pane_readers_ignore_prefix_window
+test_landed_teardown_without_lsof_spares_prefix_window
 test_recorded_windows_skips_closed_panes

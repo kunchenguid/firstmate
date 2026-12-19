@@ -341,6 +341,13 @@ fm_meta_get() {  # <meta-file> <key>
   grep "^$key=" "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true
 }
 
+# fm_meta_pane_closed: 0 when fm-teardown.sh --close-pane retired this task's
+# pane. Its recorded target must then never be read, typed into or signalled:
+# tmux can resolve the missing window to another worker's.
+fm_meta_pane_closed() {  # <meta-file>
+  [ "$(fm_meta_get "$1" pane_closed)" = 1 ]
+}
+
 # fm_backend_of_meta: the backend recorded in <meta-file>, defaulting to
 # `tmux` when the field is absent - the P1 compatibility contract.
 fm_backend_of_meta() {  # <meta-file>

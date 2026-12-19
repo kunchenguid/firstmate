@@ -191,6 +191,29 @@ test_stale_diagnostic_wedge_survives_busy_housekeeping() {
   pass "enriched stale wedges bypass status absorption without disturbing busy workers"
 }
 
+test_unread_steer_wake_escalates_past_seen_status() {
+  local dir state win='sess:fm-steer-w1' detail seen
+  for detail in \
+    "unread firstmate instruction: /s/steer-w1.inbox/001.msg still unhandled and the finished worker's pane is already closed; nobody will read it there" \
+    'steering-inbox ladder bookkeeping unwritable: /s/steer-w1.inbox/.ring-state cannot be written while /s/steer-w1.inbox/001.msg stays unhandled; the doorbell cannot advance toward escalation - inspect the inbox directory'; do
+    for seen in yes no; do
+      dir=$(make_supercase "steer-wake-$seen-${detail%%[ -]*}")
+      state="$dir/state"
+      fm_write_meta "$state/steer-w1.meta" "window=$win" "kind=ship" "pane_closed=1"
+      printf 'done: PR opened\n' > "$state/steer-w1.status"
+      [ "$seen" = no ] || printf 'done: PR opened' > "$state/.subsuper-seen-status-steer-w1"
+      LOG="$dir/daemon.log" FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999999 \
+        handle_wake "stale: $win ($detail)" "$state"
+      grep -qF "$detail" "$state/.subsuper-escalations" 2>/dev/null \
+        || fail "away mode dropped the wake (status seen: $seen): $detail"
+      [ "$seen" = yes ] || grep -qF 'done: PR opened' "$state/.subsuper-escalations" \
+        || fail "the steer wake swallowed an unreported done status"
+      [ ! -e "$state/.subsuper-stale-steer-w1" ] || fail "the steer wake left a wedge marker"
+    done
+  done
+  pass "unread-steer and ladder-failure wakes reach firstmate in away mode"
+}
+
 test_stale_terminal_escalates() {
   local dir state out
   dir=$(make_supercase stale-terminal)
@@ -1932,6 +1955,7 @@ test_classify_terminal_signal_escalates
 test_classify_check_and_unknown_escalate
 test_stale_transient_self_records_marker
 test_stale_diagnostic_wedge_survives_busy_housekeeping
+test_unread_steer_wake_escalates_past_seen_status
 test_stale_terminal_escalates
 test_stale_paused_classifies_pause
 test_stale_captain_held_classifies_pause

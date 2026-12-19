@@ -624,7 +624,8 @@ task_window_harness() {  # <window> <state>
 
 # stale_window_is_busy: 0 when the task is PROVABLY working through the
 # semantic busy-state contract (bin/fm-busy-lib.sh), 1 when it is not, and 2
-# when the endpoint could not be read at all. Only an exact busy verdict is
+# when the endpoint could not be read at all or its pane was retired on purpose
+# (fm_meta_pane_closed). Only an exact busy verdict is
 # working: unknown semantic state never becomes busy and never becomes a
 # silent idle, so a stale pane whose state cannot be proven surfaces.
 stale_window_is_busy() {  # <window> <state>
@@ -633,6 +634,7 @@ stale_window_is_busy() {  # <window> <state>
   harness=$(task_window_harness "$win" "$state")
   task=$(window_to_task "$win" "$state")
   label="fm-$task"
+  ! fm_meta_pane_closed "$state/$task.meta" || return 2
   tail40=$(fm_backend_capture "$backend" "$win" 40 "$label" 2>/dev/null) || return 2
   verdict=$(fm_busy_classify "$backend" "$win" "$harness" "$task" "$state" "$tail40")
   [ "${verdict%% *}" = busy ]
@@ -1230,6 +1232,11 @@ handle_wake() {  # <reason> <state>
               case "$stale_detail" in
                 idle\ *s,\ possible\ wedge,\ escalation\ *)
                   decision="escalate|${reason#stale: }" ;;
+                unread\ firstmate\ instruction*|steering-inbox\ ladder\ bookkeeping\ unwritable*)
+                  case "$decision" in
+                    escalate\|*) decision="$decision | ${reason#stale: }" ;;
+                    *) decision="escalate|${reason#stale: }" ;;
+                  esac ;;
               esac ;;
     check:*)  decision=$(classify_check "$reason") ;;
     heartbeat|heartbeat:*) decision=$(classify_heartbeat) ;;

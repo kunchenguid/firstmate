@@ -1178,6 +1178,31 @@ _fm_composer_select_cursorless() {
   [ -n "$FM_COMPOSER_SELECTED_KIND" ]
 }
 
+# fm_composer_nothing_below_selected: 0 when <screen> has a cursorless composer
+# selection and every row under it is blank or pure rule (the composer's own
+# closing border). Any other row, or no selection, is non-zero.
+fm_composer_nothing_below_selected() {  # <plain-screen>
+  local plain=$1 row line index=0 glyph
+  plain=$(printf '%s\n' "$plain" | fm_composer_strip_ansi)
+  _fm_composer_scan_screen "$plain" ''
+  _fm_composer_select_cursorless "$plain" || return 1
+  row=$((FM_COMPOSER_SELECTED_LAST + 1))
+  [ "$FM_COMPOSER_SELECTED_KIND" != box ] || row=$((row + 1))
+  while IFS= read -r line; do
+    if [ "$index" -ge "$row" ]; then
+      fm_composer_normalize_trim_var line
+      for glyph in '─' '▀' '▄' '╹'; do
+        line=${line//"$glyph"/}
+      done
+      [ -z "$line" ] || return 1
+    fi
+    index=$((index + 1))
+  done <<EOF
+$plain
+EOF
+  return 0
+}
+
 fm_composer_extract_selected_content() {  # <caps> <screen>
   local caps=$1 screen=$2 styled=0 kv plain row raw content glyph joined='' footer_re prompt_row=-1
   local leading_blank=1 placeholder_position=0 prompt_is_shell=0

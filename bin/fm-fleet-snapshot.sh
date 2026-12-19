@@ -531,7 +531,7 @@ task_json_lines() {
       fi
     else
       if [ -n "$target" ]; then
-        if [ "$(meta_value "$meta" pane_closed)" = 1 ] \
+        if fm_meta_pane_closed "$meta" \
            && [ "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null)" = missing ]; then
           endpoint_exists=false
           endpoint_closed=true

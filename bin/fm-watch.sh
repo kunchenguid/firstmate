@@ -386,7 +386,7 @@ inbox_steer_check() {  # <window> <task>
 }
 
 task_pane_closed() {  # <task>
-  [ "$(fm_meta_get "$STATE/$1.meta" pane_closed)" = 1 ]
+  fm_meta_pane_closed "$STATE/$1.meta"
 }
 
 # A deliberately closed pane is listed only while its inbox holds an unhandled

@@ -8,6 +8,8 @@
 # capture (fm-remote-secondmate-control.sh), clamped to that command's
 # 100-line cap. An unreachable host or unreadable endpoint fails loudly naming
 # the host; the local backend adapters are never asked to read a remote target.
+# A task whose finished worker's pane was closed (fm-teardown.sh --close-pane)
+# has no terminal left to show, so the peek says so and exits non-zero.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,6 +41,13 @@ if [ -n "$REMOTE_META" ] && [ -n "$(fm_meta_get "$REMOTE_META" remote_host)" ]; 
 fi
 
 T=$(fm_backend_resolve_selector "$RAW_TARGET" "$STATE")
+
+TASK_META=${REMOTE_META:-$(fm_backend_meta_for_window "$T" "$STATE" || true)}
+if [ -n "$TASK_META" ] && fm_meta_pane_closed "$TASK_META"; then
+  TASK_ID=${TASK_META##*/}
+  echo "error: the finished worker's pane for ${TASK_ID%.meta} is closed; there is no terminal to read" >&2
+  exit 1
+fi
 
 BACKEND=$(fm_backend_of_selector "$RAW_TARGET" "$T" "$STATE")
 EXPECTED_LABEL=$(fm_backend_expected_label_of_selector "$RAW_TARGET" "$STATE")
