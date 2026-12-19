@@ -28,9 +28,7 @@ fm_control_harness_supports_kind hermes scout || fail 'scout refused'
 ! fm_control_harness_supports_kind hermes primary || fail 'primary accepted'
 "$ROOT/bin/fm-supervision-instructions.sh" --harness hermes >/dev/null 2>&1
 [ "$?" = 3 ] || fail 'primary supervision refusal must exit 3 so session start does not take the lock'
-for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui' \
-  '/usr/bin/python3 -I -c import os, re, sys; from hermes_bootstrap import launch' \
-  '/usr/bin/python3 -I -I -c import sys, runpy; sys.path.insert(0, "/opt/hermes-agent"); sys._hermes_relaunched = True; exec("import os, re, sys; from hermes_bootstrap import launch")' ; do
+for args in 'node /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -m tui_gateway.entry' '/usr/bin/hermes --tui' ; do
   fm_hermes_process_matches "$args" || fail "structural identity lost: $args"
 done
 for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python3 -c tui_gateway.entry' 'node -e hermes' 'hermes-helper' \
@@ -42,19 +40,27 @@ for args in 'node /tmp/server.js /opt/hermes-agent/ui-tui/dist/entry.js' 'python
   'python3 -I -c import os, re; from hermes_bootstrap import launch' ; do
   ! fm_hermes_process_matches "$args" || fail "false identity: $args"
 done
-# Where argv boundaries are readable, the pid decides: a Hermes import clause
-# carried only by a later argument is rejected even though the flattened line
-# still contains the launcher's opening. The flattened fallback cannot see the
-# boundary, so it stays positive evidence and pid-holding callers pass the pid.
+# The `-c` arm is decided from exact argv boundaries only: a flattened line
+# cannot tell which argument carried the Hermes clause, so without boundaries the
+# payload is rejected rather than guessed. The genuine launcher shapes are driven
+# through procfs cmdlines here, and the macos provider is proven against a real
+# process below.
 argv_root="$TMP_ROOT/argv-fixture"
-mkdir -p "$argv_root/700" "$argv_root/701"
+mkdir -p "$argv_root/700" "$argv_root/701" "$argv_root/702" "$argv_root/703"
 printf 'python3\0-c\0import os, re, sys; import time; time.sleep(30)\0from hermes_bootstrap import launch\0' > "$argv_root/700/cmdline"
 printf 'python3\0-I\0-c\0import os, re, sys; from hermes_bootstrap import launch\0' > "$argv_root/701/cmdline"
+printf 'python3\0-I\0-I\0-c\0import sys, runpy; sys.path.insert(0, "/opt/hermes-agent"); sys._hermes_relaunched = True; exec("import os, re, sys; from hermes_bootstrap import launch")\0' > "$argv_root/702/cmdline"
+printf 'python3\0-I\0-c\0import os, re, sys; _token = "hermes_bootstrap"\0from hermes_bootstrap import launch\0' > "$argv_root/703/cmdline"
 if FM_PROC_ROOT_OVERRIDE="$argv_root" fm_hermes_process_matches '' 700; then
   fail 'exact argv let a later argument supply Hermes identity'
 fi
 FM_PROC_ROOT_OVERRIDE="$argv_root" fm_hermes_process_matches '' 701 \
   || fail 'exact argv lost the real bootstrap program'
+FM_PROC_ROOT_OVERRIDE="$argv_root" fm_hermes_process_matches '' 702 \
+  || fail 'exact argv lost the venv-sync relaunch wrapper opening'
+if FM_PROC_ROOT_OVERRIDE="$argv_root" fm_hermes_process_matches '' 703; then
+  fail 'a payload that only mentions hermes_bootstrap in a later argument claimed identity'
+fi
 ! fm_hermes_process_matches '' || fail 'empty args matched under set -u'
 # Use a real interpreter process so kernel-name loss and argv loss are
 # independent regressions, not expectations encoded into a fake harness.
@@ -83,6 +89,35 @@ if [ -r "/proc/$process_pid/cmdline" ]; then
   wait "$smuggled_pid" 2>/dev/null || true
 else
   nul_argv_expected=other
+fi
+# macOS is the platform this change targets and it has no procfs, so the exact
+# boundaries must come from the bundle's own KERN_PROCARGS2 reader. Prove it
+# against real processes: the genuine one-program launcher matches, and a
+# two-argument smuggle - which `ps` flattens into a byte-identical line - is
+# rejected because only the argument after `-c` may carry the Hermes clause.
+# Before the provider path this smuggle claimed Hermes identity on macOS.
+if [ "$(uname -s)" = Darwin ] && command -v python3 >/dev/null 2>&1; then
+  python3 -I -c 'import os, re, sys
+_boot = "from hermes_bootstrap import launch"
+import time; time.sleep(30)' &
+  genuine_pid=$!
+  python3 -I -c 'import os, re, sys; import time; time.sleep(30)' 'from hermes_bootstrap import launch' &
+  smuggle_pid=$!
+  for _ in $(seq 1 100); do ps -o args= -p "$genuine_pid" >/dev/null 2>&1 && ps -o args= -p "$smuggle_pid" >/dev/null 2>&1 && break; sleep 0.05; done
+  # Both launch shapes flatten to one ps line that contains the Hermes clause,
+  # so the flattened line alone cannot tell them apart.
+  genuine_flat=$(ps -o args= -p "$genuine_pid" 2>/dev/null)
+  smuggle_flat=$(ps -o args= -p "$smuggle_pid" 2>/dev/null)
+  case "$genuine_flat" in *'from hermes_bootstrap'*) ;; *) fail 'genuine launcher fixture lost its Hermes clause' ;; esac
+  case "$smuggle_flat" in *'from hermes_bootstrap'*) ;; *) fail 'smuggle fixture lost its Hermes clause' ;; esac
+  fm_hermes_process_matches "$genuine_flat" "$genuine_pid" \
+    || { kill "$genuine_pid" "$smuggle_pid" 2>/dev/null; fail 'the genuine Hermes launcher lost identity through the macos argv provider'; }
+  if fm_hermes_process_matches "$smuggle_flat" "$smuggle_pid"; then
+    kill "$genuine_pid" "$smuggle_pid" 2>/dev/null
+    fail 'a later argument supplied Hermes identity through the macos argv provider'
+  fi
+  kill "$genuine_pid" "$smuggle_pid" 2>/dev/null
+  wait "$genuine_pid" "$smuggle_pid" 2>/dev/null || true
 fi
 [ "$(fm_agent_process_classify unrelated unrelated '' "$process_pid")" = "$nul_argv_expected" ] || fail 'NUL argv identity lost when names/ps args are blind'
 # macOS re-execs the detached interpreter as the framework binary `Python`

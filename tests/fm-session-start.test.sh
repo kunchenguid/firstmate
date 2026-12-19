@@ -970,6 +970,48 @@ EOF
   pass "a hermes primary with no supervision protocol never claims the fleet lock"
 }
 
+# The intent requires session start to distinguish the renderer's "no protocol"
+# verdict (exit 3) from an ordinary render failure, so only that verdict costs
+# the lock. The keep-the-lock half - a non-3, non-0 renderer failure warns and
+# still acquires the lock - is what stops a broken renderer from stranding a
+# healthy harness read-only, so pin it: a copied toolchain whose renderer exits 4
+# must still take the lock.
+test_ordinary_renderer_failure_keeps_the_fleet_lock() {
+  local rec root home fakebin out status w tool
+  rec=$(new_world ordinary-renderer-failure)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  w=${root%/root}
+  tool="$w/tool"
+  mkdir -p "$tool"
+  cp -R "$ROOT/bin" "$tool/bin"
+  # A renderer failure that is NOT the "no supervision protocol" verdict.
+  cat > "$tool/bin/fm-supervision-instructions.sh" <<'SH'
+#!/usr/bin/env bash
+exit 4
+SH
+  chmod +x "$tool/bin/fm-supervision-instructions.sh"
+
+  status=0
+  out=$(env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+    "$tool/bin/fm-session-start.sh") || status=$?
+
+  expect_code 0 "$status" "session start must exit 0 when the renderer fails ordinarily"
+  assert_contains "$out" "lock acquired: harness pid" \
+    "an ordinary renderer failure cost the session its fleet lock"
+  assert_contains "$out" "the supervision protocol renderer failed (exit 4); keeping the fleet lock" \
+    "session start did not warn that a renderer fault kept the lock"
+  assert_not_contains "$out" "READ-ONLY SESSION" \
+    "an ordinary renderer failure forced a read-only session"
+  [ -s "$home/state/.lock" ] || fail "an ordinary renderer failure left the home without a lock"
+
+  pass "an ordinary renderer failure keeps the fleet lock instead of stranding the session read-only"
+}
+
 test_trace_context_effective_state_is_frozen_after_lock() {
   local rec root home fakebin out frozen
   rec=$(new_world trace-context-session-state)
@@ -3277,6 +3319,7 @@ test_context_digest_absent_empty_present
 test_lock_refusal_read_only_path
 test_lock_write_failure_read_only_path
 test_hermes_primary_never_claims_the_fleet_lock
+test_ordinary_renderer_failure_keeps_the_fleet_lock
 test_trace_context_effective_state_is_frozen_after_lock
 test_session_lock_concurrent_single_winner
 test_output_ordering_diagnostics_lead
