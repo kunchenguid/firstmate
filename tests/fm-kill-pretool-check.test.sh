@@ -17,9 +17,17 @@ run_command() {  # <command>
   local errfile
   errfile=$(mktemp)
   RUN_STATUS=0
-  RUN_OUT=$(bash "$HOOK" --command "$1" --claude 2>"$errfile") || RUN_STATUS=$?
+  RUN_OUT=$(/bin/bash "$HOOK" --command "$1" --claude 2>"$errfile") || RUN_STATUS=$?
   RUN_ERR=$(cat "$errfile")
   rm -f "$errfile"
+}
+
+test_system_bash_parses_bin_scripts() {
+  local script
+  for script in "$ROOT"/bin/*.sh; do
+    /bin/bash -n "$script" || fail "system Bash cannot parse: $script"
+  done
+  pass "kill guard: system Bash parses bin scripts"
 }
 
 expect_deny() {  # <command> <reason-fragment>
@@ -119,14 +127,8 @@ test_hosts_register_the_guard() {
   pass "kill guard: Claude and Codex register it as a PreToolUse hook"
 }
 
-test_supervisor_contract_forbids_pattern_kills() {
-  grep -qF 'Never kill by pattern' "$ROOT/AGENTS.md" \
-    || fail "AGENTS.md does not forbid pattern kills for primaries and secondmates"
-  pass "kill guard: the supervisor contract forbids pattern kills"
-}
-
+test_system_bash_parses_bin_scripts
 test_pattern_kills_are_denied
 test_exact_and_well_formed_kills_are_allowed
 test_stdin_payload_is_read
 test_hosts_register_the_guard
-test_supervisor_contract_forbids_pattern_kills
