@@ -8171,6 +8171,26 @@ fi
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
+WORKER_PARALLELISM=
+if [ -e "$CONFIG/worker-parallelism" ] || [ -L "$CONFIG/worker-parallelism" ]; then
+  if [ ! -f "$CONFIG/worker-parallelism" ] || [ ! -r "$CONFIG/worker-parallelism" ]; then
+    echo "error: $CONFIG/worker-parallelism is not a readable regular file" >&2
+    exit 1
+  fi
+  if [ "$(wc -c < "$CONFIG/worker-parallelism" | tr -d ' ')" != "$(LC_ALL=C tr -d '\0' < "$CONFIG/worker-parallelism" | wc -c | tr -d ' ')" ]; then
+    echo "error: $CONFIG/worker-parallelism contains NUL bytes" >&2
+    exit 1
+  fi
+  WORKER_PARALLELISM=$(awk '
+    { sub(/\r$/, ""); sub(/#.*/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, "") }
+    $0 != "" { vals[++n] = $0 }
+    END { if (n == 1 && vals[1] ~ /^[1-9][0-9]*$/) print vals[1]; else exit 1 }
+  ' "$CONFIG/worker-parallelism") || {
+    echo "error: $CONFIG/worker-parallelism must contain one positive integer" >&2
+    exit 1
+  }
+  LAUNCH="export PYTEST_XDIST_AUTO_NUM_WORKERS=\"\${PYTEST_XDIST_AUTO_NUM_WORKERS:-$WORKER_PARALLELISM}\" RAYON_NUM_THREADS=\"\${RAYON_NUM_THREADS:-$WORKER_PARALLELISM}\" UV_CONCURRENT_BUILDS=\"\${UV_CONCURRENT_BUILDS:-$WORKER_PARALLELISM}\" UV_CONCURRENT_INSTALLS=\"\${UV_CONCURRENT_INSTALLS:-$WORKER_PARALLELISM}\" OMP_NUM_THREADS=\"\${OMP_NUM_THREADS:-$WORKER_PARALLELISM}\"; $LAUNCH"
+fi
 # When the live-harness gate has exported DISABLE_AUTOUPDATER into this spawn's
 # own environment, carry it into the launch command text so Claude Code's
 # auto-updater cannot rewrite the shared binary during a live run. Embedding the
@@ -8223,6 +8243,15 @@ if [ "$BACKEND" = t3code ]; then
   fi
   if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
     T3CODE_ENV+=("LAVISH_AXI_HOST=$LAVISH_AXI_HOST")
+  fi
+  if [ -n "$WORKER_PARALLELISM" ]; then
+    T3CODE_ENV+=(
+      "PYTEST_XDIST_AUTO_NUM_WORKERS=${PYTEST_XDIST_AUTO_NUM_WORKERS:-$WORKER_PARALLELISM}"
+      "RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-$WORKER_PARALLELISM}"
+      "UV_CONCURRENT_BUILDS=${UV_CONCURRENT_BUILDS:-$WORKER_PARALLELISM}"
+      "UV_CONCURRENT_INSTALLS=${UV_CONCURRENT_INSTALLS:-$WORKER_PARALLELISM}"
+      "OMP_NUM_THREADS=${OMP_NUM_THREADS:-$WORKER_PARALLELISM}"
+    )
   fi
   if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     T3CODE_ENV+=("FM_TASK_ID=$ID" "FM_HOME=$FM_HOME")
@@ -8335,6 +8364,18 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   # $LAUNCH is what gives the wrapping `/bin/sh` itself the switch, not only the
   # agent command it runs.
   LAUNCH_ENV_PREFIX="$LAUNCH_ENV_PREFIX COMPACT_ADVISER_DISABLE=1"
+  if [ -n "$WORKER_PARALLELISM" ]; then
+    for env_name in PYTEST_XDIST_AUTO_NUM_WORKERS RAYON_NUM_THREADS UV_CONCURRENT_BUILDS UV_CONCURRENT_INSTALLS OMP_NUM_THREADS; do
+      if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
+        case $'\n'"$LAUNCH_ENV_NAMES"$'\n' in
+          *$'\n'"$env_name"$'\n'*) continue ;;
+        esac
+      fi
+      # shellcheck disable=SC2016
+      printf -v env_arg '${%s+"%s=$%s"}' "$env_name" "$env_name" "$env_name"
+      LAUNCH_ENV_PREFIX="$LAUNCH_ENV_PREFIX $env_arg"
+    done
+  fi
   if [ -n "$SPAWN_TRACEPARENT" ]; then
     # shellcheck disable=SC2016
     LAUNCH_ENV_PREFIX="$LAUNCH_ENV_PREFIX "'${TRACEPARENT+"TRACEPARENT=$TRACEPARENT"}'
