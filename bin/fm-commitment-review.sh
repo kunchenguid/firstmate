@@ -721,7 +721,7 @@ ack_epoch() {  # <task-id> <fingerprint>
   [[ "$stored" =~ ^[a-f0-9]{32}$ && "$epoch" =~ ^[0-9]+$ && -z "$extra" ]] || return 2
   if [ "$stored" = "$fingerprint" ]; then printf '%s\n' "$epoch"; else printf '0\n'; fi
 }
-record_ack() {  # <task-id> <fingerprint>; called before main ACK queue-row removal
+record_ack() {  # <task-id> <fingerprint>; called before the ACK queue-row removal
   local id=$1 fingerprint=$2 epoch file tmp
   [[ "$id" =~ ^[A-Za-z0-9._-]+$ && "$fingerprint" =~ ^[a-f0-9]{32}$ ]] || return 2
   [ ! -L "$ACK_DIR" ] && { [ ! -e "$ACK_DIR" ] || [ -d "$ACK_DIR" ]; } || return 2
