@@ -128,6 +128,7 @@ test_trailing_shell_glyph_only_rejects_continuation_prompt() {
 
 test_trailing_shell_glyph_only_rejects_themed_prompt_lines() {
   local line
+  # shellcheck disable=SC2088 # Literal prompt text; the tilde must not expand.
   for line in '➜ repo git:(main) ✗ cat >' '➜ repo echo $' 'repo ✗ echo $' \
     '~/dev ❯ echo $' '~/dev › echo $' '~/dev ⟩ echo $' '~/dev → echo $'; do
     ! fm_composer_trailing_shell_glyph_only "$line" \
@@ -138,6 +139,7 @@ test_trailing_shell_glyph_only_rejects_themed_prompt_lines() {
 
 test_trailing_shell_glyph_only_rejects_spaced_redirection() {
   local line
+  # shellcheck disable=SC2088 # Literal prompt text; the tilde must not expand.
   for line in '~/dev cat >' 'user@host ~ >'; do
     ! fm_composer_trailing_shell_glyph_only "$line" \
       || fail "a trailing '>' after whitespace '$line' must read false, read true"
