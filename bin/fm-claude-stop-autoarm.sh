@@ -462,8 +462,12 @@ autoarm_alarm_banner() {
     need_desc="$FM_SUP_SOURCES process-event source(s) registered"
   elif [ "${FM_SUP_CHECKS:-0}" -gt 0 ]; then
     need_desc="$FM_SUP_CHECKS registered custom check(s)"
-  else
+  elif [ "${FM_SUP_COMMITMENT_NEEDED:-false}" = true ]; then
+    need_desc="an active commitment needs review"
+  elif [ -f "$STATE/x-watch.check.sh" ] || [ -f "$CONFIG/x-mode.env" ]; then
     need_desc="X-mode relay polling active"
+  else
+    need_desc="supervision needs attention"
   fi
   {
     printf 'FIRSTMATE SUPERVISION IS GENUINELY DOWN: %s - the Stop-owned auto-arm exhausted its bounded retries and one failure notice, no live watcher or automatic continuation exists, and this session block budget is exhausted.\n' "$need_desc"

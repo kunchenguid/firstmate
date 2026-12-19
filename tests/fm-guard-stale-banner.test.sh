@@ -11,6 +11,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-guard-stale-banner)
+# Portable sha256: macOS ships shasum, not sha256sum.
+sha256_text() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
 
 make_guard_case() {
   local name=$1 dir home root
@@ -258,6 +260,22 @@ test_x_mode_without_live_watcher_stays_alarm() {
   out=$(run_guard_case "$dir")
   assert_contains "$out" "X-mode relay polling needs supervision" "X-mode-only need must remain guarded"
   pass "fm-guard stale banner: X-mode polling without a live watcher remains unhealthy"
+}
+
+test_commitment_only_need_names_commitment() {
+  local dir home out digest
+  dir=$(make_guard_case commitment-no-live)
+  home=$(case_home "$dir")
+  rm -f "$home/state/task.meta"
+  digest=$(printf '%s' "$home|$home/state" | sha256_text)
+  digest=${digest:0:32}
+  mkdir -p "$home/data"
+  printf '<!-- fm-commitment-intake:v2 id=commit-task home=%s request=11111111-1111-1111-1111-111111111111 digest=%064d -->\n' \
+    "$digest" 0 > "$home/data/commitments.md"
+  out=$(run_guard_case "$dir")
+  assert_contains "$out" "an active commitment needs review" "commitment-only need must be named"
+  assert_not_contains "$out" "X-mode relay polling" "commitment-only need must not be mislabeled as relay polling"
+  pass "fm-guard stale banner: an active commitment is named instead of Relay polling"
 }
 
 test_healthy_recovery_rearms_next_stale_episode() {
@@ -1039,6 +1057,7 @@ test_persistent_no_watcher_banner_names_missing_process
 test_persistent_no_watcher_episode_survives_beacon_touch
 test_fresh_beacon_without_live_watcher_stays_alarm
 test_x_mode_without_live_watcher_stays_alarm
+test_commitment_only_need_names_commitment
 test_healthy_recovery_rearms_next_stale_episode
 test_concurrent_same_episode_prints_one_full_banner
 test_home_isolation
