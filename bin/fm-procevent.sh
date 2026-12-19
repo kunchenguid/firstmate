@@ -301,7 +301,7 @@ fi
 adapter_script() { printf '%s/bin/fm-procevent-%s.sh\n' "$FM_ROOT" "$1"; }
 
 path_resolve() {  # <path>: print its canonical path, or fail when it does not exist
-  perl -MCwd=realpath -e '$p = realpath($ARGV[0]); defined($p) && -e $p or exit 1; print "$p\n"' "$1" 2>/dev/null
+  perl -MCwd=realpath -e '$p = realpath($ARGV[0]); defined($p) && -e $p or exit 1; print "$p\n"' -- "$1" 2>/dev/null
 }
 
 # A stored argv is plain text under state/, so it runs only as its record's

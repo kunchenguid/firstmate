@@ -198,6 +198,16 @@ assert_contains "$forge_err" "refused" "start reports a forged source as refused
 [ -e "$FORGE/home/state/procevent/forged-src.source" ] || fail "a refused record was deleted instead of reported"
 pass "a forged source record is refused and never executed"
 
+# A stored ARGV[0] spelled as an attached perl switch must stay a path while it
+# is checked: perl must never compile it, so its BEGIN block never runs.
+forge_record perl-switch-src quota "-e;BEGIN{open my \$f, '>', '$FORGE/perl-ran'}" poll
+forge_rc=0
+forge_err=$(pe "$FORGE/home" start perl-switch-src 2>&1) || forge_rc=$?
+[ "$forge_rc" -ne 0 ] || fail "start ran a source whose ARGV[0] is a perl switch"
+assert_contains "$forge_err" "refused" "start reports a perl-switch ARGV[0] as refused"
+[ ! -e "$FORGE/perl-ran" ] || fail "checking a stored ARGV[0] ran it as perl code"
+pass "a stored ARGV[0] spelled as a perl switch is refused and never runs"
+
 # Another installed adapter's script, a verb other than the listener, or an
 # adapter name that only matches a library file is refused at registration and
 # at start.
