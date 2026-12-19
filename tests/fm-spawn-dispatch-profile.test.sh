@@ -2317,6 +2317,63 @@ test_claude_crewmate_launch_carries_the_attribution_policy() {
   pass "a claude crewmate launch carries the attribution-off policy in its own settings"
 }
 
+# A Claude worker on firstmate's own repository would list every supervisor
+# skill on each request, so its inline settings turn off exactly the skills
+# bin/fm-worker-skills-lib.sh names; a worker on any other project gets no
+# override, because the keys are bare skill names a project may reuse.
+test_claude_worker_turns_off_supervisor_skills_only_on_firstmate_repo() {
+  local rec id out status launch settings proj wt name
+  id=profile-claude-skills-foreign-z26
+  rec=$(make_spawn_case profile-claude-skills-foreign claude "$id")
+  read_case_record "$rec"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+  status=$?
+  expect_code 0 "$status" "claude scout spawn on a foreign project should succeed"$'\n'"$out"
+  settings=$(claude_settings_json_arg "$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")")
+  printf '%s' "$settings" | jq -e '.feedbackDrafts == "off" and (has("skillOverrides") | not)' >/dev/null \
+    || fail "a foreign-project worker must not receive skill overrides: $settings"
+
+  id=profile-claude-skills-self-z27
+  rec=$(make_spawn_case profile-claude-skills-self claude "$id")
+  read_case_record "$rec"
+  proj="$CASE_DIR/firstmate-clone"
+  wt="$CASE_DIR/firstmate-wt"
+  # The spawn freshens a pooled worktree from origin's default branch, which a
+  # detached code root (a CI pull-request checkout) does not name, so the
+  # clone's origin is a bare copy whose HEAD names a branch at that commit.
+  git clone -q --bare --shared "$ROOT" "$CASE_DIR/firstmate-origin.git" 2>/dev/null \
+    || fail "could not make a firstmate origin"
+  if git --git-dir="$CASE_DIR/firstmate-origin.git" update-ref refs/heads/main "$(git -C "$ROOT" rev-parse HEAD)"; then
+    git --git-dir="$CASE_DIR/firstmate-origin.git" symbolic-ref HEAD refs/heads/main \
+      || fail "could not name the firstmate origin's default branch"
+  else
+    fail "could not name the firstmate origin's default branch"
+  fi
+  git clone -q --shared --no-checkout "$CASE_DIR/firstmate-origin.git" "$proj" 2>/dev/null || fail "could not clone the code root"
+  git -C "$proj" worktree add -q --detach "$wt" HEAD || fail "could not add a firstmate worktree"
+  out=$(run_spawn "$HOME_DIR" "$wt" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$proj" --scout)
+  status=$?
+  expect_code 0 "$status" "claude scout spawn on firstmate itself should succeed"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  settings=$(claude_settings_json_arg "$launch")
+  printf '%s' "$settings" | jq -e '.feedbackDrafts == "off" and (.skillOverrides | type) == "object"' >/dev/null \
+    || fail "a firstmate-repo worker must receive skill overrides: $settings"
+  # shellcheck source=bin/fm-worker-skills-lib.sh
+  . "$ROOT/bin/fm-worker-skills-lib.sh"
+  [ "$(printf '%s' "$settings" | jq '.skillOverrides | length')" -eq "${#FM_SUPERVISOR_ONLY_SKILLS[@]}" ] \
+    || fail "the override set must be exactly the supervisor-only list: $settings"
+  for name in "${FM_SUPERVISOR_ONLY_SKILLS[@]}"; do
+    [ -f "$ROOT/.agents/skills/$name/SKILL.md" ] || fail "supervisor-only skill $name is not a skill in this repository"
+    printf '%s' "$settings" | jq -e --arg n "$name" '.skillOverrides[$n] == "off"' >/dev/null \
+      || fail "supervisor-only skill $name is not turned off for the worker: $settings"
+  done
+  for name in firstmate-coding-guidelines diagnostic-reasoning captain-hold-lifecycle harness-adapters operational-home-layout; do
+    printf '%s' "$settings" | jq -e --arg n "$name" '.skillOverrides | has($n) | not' >/dev/null \
+      || fail "worker-needed skill $name must stay listed: $settings"
+  done
+  pass "a claude worker turns off the supervisor-only skills on firstmate's repository and nowhere else"
+}
+
 test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks() {
   local rec id out status launch
   id=profile-claude-keep-attribution-z25
@@ -3110,6 +3167,7 @@ test_claude_task_launch_carries_control_channel_authority
 test_claude_secondmate_launch_omits_task_control_channel_authority
 test_claude_long_launch_is_delivered_intact
 test_claude_crewmate_launch_carries_the_attribution_policy
+test_claude_worker_turns_off_supervisor_skills_only_on_firstmate_repo
 test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks
 test_keep_ai_trailers_reaches_secondmate_crew_launches
 test_claude_secondmate_launch_carries_the_attribution_policy
