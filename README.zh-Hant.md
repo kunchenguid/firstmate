@@ -114,7 +114,7 @@ Codex 使用 `$`，而不是 `/`。
 ## 文件
 
 - [設定](docs/configuration.md)、[遠端二副](docs/remote-secondmates.md)、[Calm](docs/calm.md)、[語音](docs/voice-relay.md)、[警示](docs/wedge-alarm.md)、[用量提醒](docs/usage-warner.md)和[活動記錄](docs/fleet-ledger.md)
-- 團隊的執行環境：預設使用 [tmux](docs/tmux-backend.md)，也支援 [Herdr](docs/herdr-backend.md)，實驗性支援 [Zellij](docs/zellij-backend.md)、[Orca](docs/orca-backend.md)、[cmux](docs/cmux-backend.md)、[Paseo](docs/paseo-backend.md)、[Rex](docs/rex-backend.md)、[T3 Code](docs/t3code-backend.md)、[tern](docs/tern-backend.md) 和 [hc](docs/hc-backend.md)
+- 團隊的執行環境：預設使用 [tmux](docs/tmux-backend.md)，也支援 [Herdr](docs/herdr-backend.md)，實驗性支援 [Zellij](docs/zellij-backend.md)、[Orca](docs/orca-backend.md)、[Paradev](docs/paradev-backend.md)、[cmux](docs/cmux-backend.md)、[Paseo](docs/paseo-backend.md)、[Rex](docs/rex-backend.md)、[T3 Code](docs/t3code-backend.md)、[tern](docs/tern-backend.md) 和 [hc](docs/hc-backend.md)
 - 維護者參考：[所有文件及其目標讀者](docs/documentation-audiences.md)
 
 ## 貢獻

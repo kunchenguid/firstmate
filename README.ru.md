@@ -114,7 +114,7 @@ Codex использует `$` вместо `/`.
 ## Документация
 
 - [Настройка](docs/configuration.md), [удалённые вторые помощники](docs/remote-secondmates.md), [Calm](docs/calm.md), [голос](docs/voice-relay.md), [оповещения](docs/wedge-alarm.md), [предупреждения об использовании](docs/usage-warner.md) и [журнал активности](docs/fleet-ledger.md)
-- Где работает команда: [tmux](docs/tmux-backend.md) по умолчанию, [Herdr](docs/herdr-backend.md) и экспериментальные [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) и [hc](docs/hc-backend.md)
+- Где работает команда: [tmux](docs/tmux-backend.md) по умолчанию, [Herdr](docs/herdr-backend.md) и экспериментальные [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [Paradev](docs/paradev-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) и [hc](docs/hc-backend.md)
 - Для сопровождающих проект: [все страницы и их аудитории](docs/documentation-audiences.md)
 
 ## Как помочь проекту
