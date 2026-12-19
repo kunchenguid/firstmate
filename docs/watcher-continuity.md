@@ -46,7 +46,7 @@ Pi treats an arm child whose process is already gone as an empty slot even while
 The actionable restoration path applies the same live-child check after readiness, so output retained by a dead child's descendant cannot satisfy successor verification.
 Pi also settles an arm child on its process exit event, not only on stdio close, so a child that dies while a descendant still holds its pipes takes the same bounded retry.
 Exit settlement counts only newline-terminated lines, so a wake line cut off at exit takes that retry instead of being delivered.
-If a complete actionable line arrives while those pipes drain after exit, it replaces the provisional failure retry and takes the ordinary actionable restoration path, so the wake is delivered once with the full line.
+If a complete actionable line arrives while those pipes drain after exit, it replaces the provisional failure retry. Pi restores continuity and routes the full line once under the [usual reminder rules](#pi-session-replacement).
 A failed follow-up never cancels continuity restoration.
 
 ### Pi session replacement
@@ -67,9 +67,15 @@ A state-scoped replacement handoff carries every actionable close whose delivery
 A handoff marker never satisfies the extension-ownership tolerance.
 So a running Pi process whose replacement did not load this extension is reported as missing, rather than borrowing stale load evidence from its predecessor.
 
-A main follow-up counts as delivered once Pi accepts it, never once the model reads it.
-The reason is that a follow-up queued while main is streaming joins the running run without a `before_agent_start`.
-The extension header owns how consumption is observed and why it only decides what a replacement replays.
+The extension header distinguishes delivery from consumption for idle and streaming sessions.
+A handoff does not guarantee a separate main prompt for each close.
+Pi skips a plain `signal:` or `stale:` reminder when the queue is known empty or one unconsumed main prompt already covers every unread sequence.
+
+Within one replacement handoff, any accepted main drain prompt with known unread sequences, including a check or heartbeat, also covers later reminders and `check: rearm-resurface` even after Pi consumes the prompt.
+This holds if some or all covered rows have been acknowledged, but not if a new sequence appears or Pi cannot determine what's unread.
+Branch handling alone never establishes main coverage.
+Independent checks, heartbeats, diagnostics and required branch fallbacks still go through.
+Skipping a prompt never acknowledges work, so a later recovery can resurface interrupted work.
 
 ### omp session replacement
 
@@ -145,7 +151,7 @@ After an actionable Pi, omp, or OpenCode child close, the adapter:
 1. Waits for the predecessor process to close.
 2. Starts and verifies one singleton successor.
 3. Confirms the handling handoff before scheduling the follow-up: Pi confirms against the restoration's own recovery token, while omp and OpenCode confirm against the current successor.
-4. Delivers the original wake.
+4. Routes the original wake, subject to [Pi’s reminder rules](#pi-session-replacement).
 
 A complete Pi reason line can be observed while the predecessor is still finishing durable cleanup.
 That line is retained for replacement handoff, but the adapter never treats that already-ready predecessor as its own successor.
