@@ -49,6 +49,13 @@
 # re-rings later; no composer verdict is delivery proof on this plane, and a
 # failed ring never fails the send.
 #
+# CLOSED PANE - when the resolved task's meta records pane_closed=1
+# (fm-teardown.sh --close-pane), nothing is ever typed at its recorded target:
+# the backend may resolve a missing window to another worker's. Inbox text is
+# still recorded and exits 0 with a notice that the pane is closed; the ring is
+# skipped and the watcher surfaces the instruction to firstmate instead.
+# Typed-plane text and --key are refused with nothing sent or recorded.
+#
 # TYPED - the LOCAL text that must reach the terminal itself: a harness-native
 # invocation (a leading "/", or a leading "$" to a codex target) must reach
 # the harness's own parser, and an explicit backend target names an endpoint,
@@ -247,6 +254,16 @@ fm_send_clear_after_interrupt() {  # <key>
     echo "error: Escape reached $T, but the $TARGET_HARNESS composer could not be cleared; it still holds the restored prompt. Clear it before sending the next message." >&2
     return 1
   fi
+}
+
+fm_send_pane_closed() {
+  [ -n "$TARGET_META" ] && [ "$(fm_meta_get "$TARGET_META" pane_closed)" = 1 ]
+}
+
+fm_send_refuse_closed_pane() {  # <what>
+  fm_send_pane_closed || return 0
+  echo "error: $1 not sent to $T: the finished worker's pane for $(fm_send_id_from_meta "$TARGET_META") is closed, so there is no terminal to type into; nothing was sent or recorded" >&2
+  return 1
 }
 
 fm_send_normalize_key() {  # <key>
@@ -611,6 +628,7 @@ if [ "${1:-}" = "--key" ]; then
       ;;
   esac
   key=$2
+  fm_send_refuse_closed_pane "key '$key'" || exit 1
   semantic_key=$(fm_send_normalize_key "$key")
   if [ "$TARGET_BACKEND" = remote ]; then
     if ! "$SCRIPT_DIR/fm-on.sh" "$TARGET_REMOTE_ID" fm-remote-secondmate-control.sh key "$TARGET_REMOTE_ID" "$key" < /dev/null; then
@@ -628,6 +646,35 @@ else
   # The pre-marker answer text, kept for the closing resolved note so the
   # durable ledger records the plain answer without marker or corr bytes.
   RESOLVE_ANSWER_TEXT=$MESSAGE
+  # Data-plane selection (see the header): text addressed to a task selector
+  # resolved through this home's metadata rides the inbox plane, unless it is
+  # a LOCAL harness-native invocation that must reach the harness's own parser
+  # - a leading "/" (slash command), or a leading "$" to a codex target (skill
+  # invocation). A remote secondmate selector always rides the inbox: its
+  # requests are marked, and a marked request reaches the harness as
+  # marker-prefixed chat rather than a parser command anyway, so no remote
+  # text has a typed plane to lose. An explicit backend target stays typed
+  # even when it happens to match local metadata: it names an endpoint, not a
+  # task, the same boundary that keeps it unmarked and outside --resolve-key.
+  # Classification reads the pre-marker text so a marked secondmate request
+  # and a plain crewmate steer classify identically. It deliberately does NOT
+  # promise that a marked parser-native secondmate request executes as a parser
+  # command: the pre-existing marker-first wire bytes are retained in stage 1.
+  INBOX_PLANE=0
+  if [ -n "$TARGET_SELECTOR" ]; then
+    if [ "$TARGET_BACKEND" = remote ]; then
+      INBOX_PLANE=1
+    else
+      case "$RESOLVE_ANSWER_TEXT" in
+        /*) ;;
+        \$*) [ "$TARGET_HARNESS" = codex ] || INBOX_PLANE=1 ;;
+        *) INBOX_PLANE=1 ;;
+      esac
+    fi
+  fi
+  if [ "$INBOX_PLANE" = 0 ]; then
+    fm_send_refuse_closed_pane "text" || exit 1
+  fi
   if [ "$MARK_FROM_FIRSTMATE" = 1 ]; then
     # Reuse an existing correlation id for recovery resends; otherwise create a
     # durable parent expectation before delivery. Transport success never
@@ -673,32 +720,6 @@ else
         || fm_pending_reply_discard_undelivered "$STATE" "$PENDING_REPLY_CORR" || true
       echo "error: failed to durably prepare pending-reply delivery for $TARGET_TASK_ID" >&2
       exit 1
-    fi
-  fi
-  # Data-plane selection (see the header): text addressed to a task selector
-  # resolved through this home's metadata rides the inbox plane, unless it is
-  # a LOCAL harness-native invocation that must reach the harness's own parser
-  # - a leading "/" (slash command), or a leading "$" to a codex target (skill
-  # invocation). A remote secondmate selector always rides the inbox: its
-  # requests are marked, and a marked request reaches the harness as
-  # marker-prefixed chat rather than a parser command anyway, so no remote
-  # text has a typed plane to lose. An explicit backend target stays typed
-  # even when it happens to match local metadata: it names an endpoint, not a
-  # task, the same boundary that keeps it unmarked and outside --resolve-key.
-  # Classification reads the pre-marker text so a marked secondmate request
-  # and a plain crewmate steer classify identically. It deliberately does NOT
-  # promise that a marked parser-native secondmate request executes as a parser
-  # command: the pre-existing marker-first wire bytes are retained in stage 1.
-  INBOX_PLANE=0
-  if [ -n "$TARGET_SELECTOR" ]; then
-    if [ "$TARGET_BACKEND" = remote ]; then
-      INBOX_PLANE=1
-    else
-      case "$RESOLVE_ANSWER_TEXT" in
-        /*) ;;
-        \$*) [ "$TARGET_HARNESS" = codex ] || INBOX_PLANE=1 ;;
-        *) INBOX_PLANE=1 ;;
-      esac
     fi
   fi
   if [ "$INBOX_PLANE" = 1 ] && [ "$TARGET_BACKEND" = remote ]; then
@@ -852,6 +873,10 @@ else
     if [ -n "$RESOLVE_KEYS" ]; then
       fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
       fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
+    fi
+    if fm_send_pane_closed; then
+      echo "fm-send: the finished worker's pane for $INBOX_TASK_ID is closed, so no doorbell was rung; the steer is durably recorded at $INBOX_RECORD and the watcher will surface it to firstmate" >&2
+      exit 0
     fi
     # Ring the doorbell, best-effort: no ring outcome changes the exit status,
     # because the watcher's re-ring ladder owns loss detection from here.

@@ -749,6 +749,63 @@ test_steer_after_close_is_surfaced_without_typing() {
   pass "steer after close: surfaced once, other window untouched, empty inbox silent"
 }
 
+send_to_task() {  # <case_dir> <args...>
+  local case_dir=$1
+  shift
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+  PATH="$TMP_ROOT/shim:$case_dir/fakebin:$PATH" \
+    "$ROOT/bin/fm-send.sh" "$@" > "$case_dir/send.out" 2> "$case_dir/send.err"
+}
+
+test_send_to_closed_pane_never_types_into_prefix_window() {
+  local case_dir neighbour="$WNAME-ui" before after status_before records pair target
+  case_dir=$(make_case send-after-close)
+  open_shell_window "$case_dir/wt"
+  wait_for_state "$SESSION:$WNAME" dead
+  write_ship_meta "$case_dir" 'pr=https://github.com/example/repo/pull/7' 'harness=claude'
+  printf 'done: PR opened\n' > "$case_dir/state/task-x1.status"
+  run_teardown "$case_dir" --close-pane > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "could not close the finished pane: $(cat "$case_dir/stderr")"
+  printf 'needs-decision [key=api]: which api\n' >> "$case_dir/state/task-x1.status"
+  status_before=$(cat "$case_dir/state/task-x1.status")
+
+  "$REAL_TMUX" -L "$SOCKET" new-window -d -t "$SESSION:" -n "$neighbour" 'exec cat' \
+    || fail "could not open the prefix-named window"
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$SESSION:$WNAME" probe \
+    || fail "the closed target no longer resolves to the prefix-named window"
+  sleep 0.5
+  before=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "=$SESSION:=$neighbour")
+  case "$before" in *probe*) ;; *) fail "the probe never reached the prefix-named window" ;; esac
+
+  for target in task-x1 "$SESSION:$WNAME"; do
+    for pair in '/compact' '--key Enter' '--key Escape'; do
+      # shellcheck disable=SC2086 # Each case is a deliberate argument list.
+      send_to_task "$case_dir" "$target" $pair && fail "'$pair' to closed $target reported success"
+      grep -qF 'is closed' "$case_dir/send.err" \
+        || fail "'$pair' to $target did not say the pane is closed: $(cat "$case_dir/send.err")"
+    done
+  done
+  send_to_task "$case_dir" task-x1 --resolve-key api '/use-rest' \
+    && fail "a typed answer to a closed pane reported success"
+  [ "$(cat "$case_dir/state/task-x1.status")" = "$status_before" ] \
+    || fail "a refused send closed a decision"
+  records=$(find "$case_dir/state" -path '*task-x1.inbox/*' -type f -name '*.msg')
+  [ -z "$records" ] || fail "a refused send left a record: $records"
+
+  send_to_task "$case_dir" task-x1 'address the review' \
+    || fail "a message to a closed task failed: $(cat "$case_dir/send.err")"
+  grep -qF 'watcher will surface it' "$case_dir/send.err" \
+    || fail "the send did not say the pane is closed: $(cat "$case_dir/send.err")"
+  records=$(grep -rlF 'address the review' "$case_dir/state/task-x1.inbox")
+  [ -n "$records" ] || fail "the message left no inbox record"
+
+  sleep 0.5
+  after=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "=$SESSION:=$neighbour")
+  "$REAL_TMUX" -L "$SOCKET" kill-window -t "=$SESSION:=$neighbour"
+  [ "$before" = "$after" ] || fail "the prefix-named window was typed into: $after"
+  pass "send to a closed pane: message recorded, typed and --key refused, neighbour untouched"
+}
+
 test_recorded_windows_skips_closed_panes() {
   local home w
   home="$TMP_ROOT/watch-skip"
@@ -789,4 +846,5 @@ test_unfinished_last_line_outranks_finish_signals
 test_watcher_closes_finished_pr_workers
 test_pending_steer_keeps_pane
 test_steer_after_close_is_surfaced_without_typing
+test_send_to_closed_pane_never_types_into_prefix_window
 test_recorded_windows_skips_closed_panes
