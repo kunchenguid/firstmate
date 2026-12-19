@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fm-test-queue.sh - a machine-wide first-in, first-out line for heavy test runs.
+# fm-test-queue.sh - a machine-wide queue for heavy test runs.
 #
 # Many workers share one machine. Without a line, each heavy test run polls the
 # load average on its own, several start at the same moment, the load spikes
@@ -12,7 +12,13 @@
 #   fm-test-queue.sh --help
 #
 # run takes the next ticket and waits until all three hold at once:
-#   - its ticket is the oldest live waiting ticket (the head of the line);
+#   - its ticket is the next eligible waiting ticket: normally the oldest live
+#     waiting ticket (the head of the line), except under fair share when
+#     <slots> is greater than 1 and a single known project already holds
+#     <slots> - 1 slots while a ticket from a different project is waiting:
+#     that project cannot take the remaining slot, and the oldest waiting
+#     ticket from another project is admitted instead. When no other project is
+#     waiting, one project may still use all <slots> slots;
 #   - fewer than <slots> tickets are being served;
 #   - the 1-minute load average is below <load ceiling>, except that one
 #     reserved slot always serves the oldest waiting ticket at any load:
@@ -29,6 +35,8 @@
 # While it waits, it prints a line to stderr whenever its position or the
 # reason it waits changes.
 # --label names the run in status output; it defaults to the command line.
+# Fair share uses the origin host and repository path, or the common Git
+# directory when no origin is available. Outside Git the project is empty.
 # --max-wait-secs bounds the wait for admission (default 1200, 20 minutes; a
 # positive whole number of seconds). A ticket still unserved once that much
 # time has passed since it was taken leaves the line, within a second after
@@ -42,7 +50,7 @@
 # that is still live under the lifetime rules below) runs at once without a second
 # ticket, so a wrapped suite that wraps its own children cannot wait on itself.
 # bin/fm-test-run.sh enters this line on its own for broad selections; its
-# header owns which selections queue and their inner-script cap per slot.
+# header owns selection, per-slot concurrency and script time limits.
 #
 # status prints the line. The first line is machine-readable, space-separated
 # key=value pairs in this fixed order:
@@ -51,7 +59,8 @@
 # (one physical line), then one line per live ticket, served tickets first:
 #   serving ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
 #   waiting position=<N> ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
-# A served ticket's age counts from the moment it was served, a waiting
+# Waiting positions follow ticket numbers even when fair share changes who
+# runs next. A served ticket's age counts from the moment it was served, a waiting
 # ticket's from the moment it took its ticket. stale counts tickets with no live
 # recorded wrapper, child, or leader group; the next run reclaims them.
 # After reading tickets, status tries to take the spool lock without waiting.
@@ -86,7 +95,7 @@
 # per-process slots, ceiling, and config-path overrides are not supported.
 # Defaults: slots=2, load_ceiling=16.
 # Optional remote_hosts is a comma-separated list of SSH aliases (for example
-# m3,hetzner). offload_threshold defaults to 8. Above that load, the head ticket
+# m3,hetzner). offload_threshold defaults to 8. Above that load, the next eligible ticket
 # with a free slot first tries those hosts in order, with noninteractive SSH.
 # offload_projects is a comma-separated list of project names, matched against
 # the last path segment of the caller checkout's origin URL without .git; it
@@ -99,7 +108,8 @@
 # queue scripts, which travel beside the snapshot rather than inside it, so a
 # failure before the suite starts never becomes a test result. Local fallback
 # follows the admission rules above.
-# Remote runs use the remote user's queue and its local load/slot policy;
+# Remote runs keep the caller's project identity for fair share and use
+# the remote user's queue and its local load/slot policy.
 # FM_TEST_QUEUE_REMOTE_DISABLE=1 prevents recursive offloading there.
 # The transport snapshots the current Git checkout (shallow HEAD, tracked and
 # nonignored untracked files, including edits and deletions) into a private
@@ -186,7 +196,7 @@
 #           probe failed. It never describes a remote host.
 #   status  - on admit; on done and leave, the status run returned to its caller
 #   reason  - on admit and done; on leave, what the last admission check that
-#           found this ticket saw: line, slots, load, or none
+#           found this ticket saw: line, slots, fair_share, load, or none
 #   task    FM_TASK_ID, or - when empty
 #   label   the run's label, cut to 200 bytes
 # Tabs, carriage returns, and newlines in task and label become spaces.
@@ -202,7 +212,8 @@
 #   - no record file: nothing is established about any run.
 # Coverage is read from the rows and the counter, with no heartbeat row:
 #   - A ticket has at most two rows: one admit or one leave, and one done after
-#     an admit. admit rows are in ticket order; done and leave rows are not.
+#     an admit. Fair share can put admit rows out of ticket order.
+#     Match rows by ticket number regardless of event order.
 #   - next holds the number the next ticket takes. Every number below it, and
 #     above the earliest recorded one, has an admit or a leave, or that ticket
 #     is unaccounted.
@@ -212,8 +223,8 @@
 #   - A row that cannot be appended is skipped without changing the run or its
 #     status, so a recorder failure shows as a missing row. A record that is
 #     not a regular file takes no row.
-#   - A repeated admit or leave number, an admit number below an earlier admit,
-#     or a recorded number at or above next (read the record first, then next)
+#   - A repeated admit or leave number or a recorded number at or above next
+#     (read the record first, then next)
 #     means the counter restarted; coverage across it is unknown. next is
 #     rewritten in place, so a reader can find it empty for a moment: read it
 #     again before using it.
@@ -493,14 +504,63 @@ lock_cleanup() {
 # --- tickets ----------------------------------------------------------------
 # Each ticket is tickets/<10-digit number>, so lexical order is line order.
 # Fields: pid, start, child_pid, child_start, pgid, caller_pid, holder_pid,
-# holder_start, siblings, enqueued, served, task, label. siblings lists
+# holder_start, siblings, enqueued, served, task, project, label. siblings lists
 # pid@start words. Readers ignore unknown fields, and a field an older queue
 # did not write is read as empty.
-T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_LABEL=""
+T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_PROJECT="" T_LABEL=""
+
+detect_project() {
+  local url name common host path
+  url=$(git config --get remote.origin.url 2>/dev/null) || url=""
+  if [ -n "$url" ]; then
+    url=${url%%[?#]*}
+    case "$url" in
+      *://*)
+        name=${url#*://}
+        host=${name%%/*}
+        path=${name#"$host"}
+        case "$url" in
+          https://*) host=${host%:443} ;;
+          ssh://*) host=${host%:22} ;;
+        esac
+        ;;
+      *:*)
+        host=${url%%:*}
+        path=${url#*:}
+        ;;
+      *) host=""; path=$url ;;
+    esac
+    host=$(printf '%s' "${host##*@}" | tr '[:upper:]' '[:lower:]')
+    [ -z "$host" ] || path=${path#/}
+    path=${path%/}
+    if [ "${host%%:*}" = github.com ]; then
+      path=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
+    fi
+    name="${host:+$host/}${path%.git}"
+    name=$(printf '%s' "$name" | tr '[:space:]' '_')
+    if [ -n "$name" ]; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  fi
+  common=$(git rev-parse --git-common-dir 2>/dev/null) || common=""
+  if [ -n "$common" ]; then
+    case "$common" in
+      /*) ;;
+      *) common="$PWD/$common" ;;
+    esac
+    common=$(CDPATH='' cd "$common" 2>/dev/null && pwd -P) || common=""
+    if [ -n "$common" ]; then
+      printf '%s' "$common" | tr '[:space:]' '_'
+      return 0
+    fi
+  fi
+  return 1
+}
 
 ticket_read() {  # <file>
   local line k v
-  T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_LABEL=""
+  T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_PROJECT="" T_LABEL=""
   [ -f "$1" ] || return 1
   while IFS= read -r line; do
     k=${line%%=*}
@@ -518,6 +578,7 @@ ticket_read() {  # <file>
       enqueued) T_ENQUEUED=$v ;;
       served) T_SERVED=$v ;;
       task) T_TASK=$v ;;
+      project) T_PROJECT=$v ;;
       label) T_LABEL=$v ;;
     esac
   done < "$1"
@@ -525,8 +586,8 @@ ticket_read() {  # <file>
 
 ticket_write() {  # <file> ; writes the T_* fields atomically
   local tmp="$1.tmp.$$"
-  (umask 077; printf 'pid=%s\nstart=%s\nchild_pid=%s\nchild_start=%s\npgid=%s\ncaller_pid=%s\nholder_pid=%s\nholder_start=%s\nsiblings=%s\nenqueued=%s\nserved=%s\ntask=%s\nlabel=%s\n' \
-    "$T_PID" "$T_START" "$T_CHILD_PID" "$T_CHILD_START" "$T_PGID" "$T_CALLER" "$T_HOLDER_PID" "$T_HOLDER_START" "$T_SIBLINGS" "$T_ENQUEUED" "$T_SERVED" "$T_TASK" "$T_LABEL" > "$tmp") &&
+  (umask 077; printf 'pid=%s\nstart=%s\nchild_pid=%s\nchild_start=%s\npgid=%s\ncaller_pid=%s\nholder_pid=%s\nholder_start=%s\nsiblings=%s\nenqueued=%s\nserved=%s\ntask=%s\nproject=%s\nlabel=%s\n' \
+    "$T_PID" "$T_START" "$T_CHILD_PID" "$T_CHILD_START" "$T_PGID" "$T_CALLER" "$T_HOLDER_PID" "$T_HOLDER_START" "$T_SIBLINGS" "$T_ENQUEUED" "$T_SERVED" "$T_TASK" "$T_PROJECT" "$T_LABEL" > "$tmp") &&
     mv -f "$tmp" "$1"
 }
 
@@ -837,7 +898,7 @@ cleanup() {
 # the number of a dead ticket still in the spool is not issued again, and a
 # lost counter skips one number above that highest ticket.
 MY_NUMBER=""
-take_ticket() {  # <label>
+take_ticket() {  # <label> <project>
   local n f last=""
   (umask 077; mkdir -p "$SPOOL" "$TICKETS") 2>/dev/null || die "cannot create $TICKETS"
   chmod 700 "$SPOOL" "$TICKETS" || die "cannot protect $SPOOL"
@@ -873,6 +934,7 @@ take_ticket() {  # <label>
   T_ENQUEUED=$(date +%s)
   T_SERVED=""
   T_TASK=${FM_TASK_ID:-}
+  T_PROJECT=${2:-}
   T_LABEL=$1
   while :; do
     f=$(printf '%s/%010d' "$TICKETS" "$n")
@@ -954,6 +1016,10 @@ alarm_sync_locked() {
 WAIT_REASON="" POSITION=0 WANT_REMOTE=0 OFFLOAD_LISTED=0 CHECK_REASON=none CHECK_LOAD=""
 admission_check() {
   local f serving=0 head="" pos=0 load=""
+  local sole_project="" sole_same=1 capped_project=""
+  local other_waiting=0 eligible_head="" my_project=""
+  local wcount=0 i=0
+  local -a waiting_files waiting_projects
   POSITION=0
   WANT_REMOTE=0
   CHECK_LOAD=""
@@ -961,20 +1027,62 @@ admission_check() {
     ticket_read "$f" || continue
     if [ -n "$T_SERVED" ]; then
       serving=$((serving + 1))
+      if [ "$serving" -eq 1 ]; then
+        sole_project=$T_PROJECT
+        [ -n "$sole_project" ] || sole_same=0
+      elif [ "$sole_same" = 1 ] && [ "$T_PROJECT" != "$sole_project" ]; then
+        sole_same=0
+      fi
     else
       pos=$((pos + 1))
       [ -n "$head" ] || head=$f
-      [ "$f" = "$MY_TICKET" ] && POSITION=$pos
+      waiting_files[wcount]=$f
+      waiting_projects[wcount]=$T_PROJECT
+      wcount=$((wcount + 1))
+      if [ "$f" = "$MY_TICKET" ]; then
+        POSITION=$pos
+        my_project=$T_PROJECT
+      fi
     fi
   done < <(ticket_files)
-  if [ "$head" != "$MY_TICKET" ]; then
+  # Fair share: when SLOTS > 1 and a free slot exists, one known project holding
+  # SLOTS - 1 slots cannot take the last slot while a ticket from a different
+  # project is waiting. The oldest waiting ticket from another project is
+  # admitted instead; when no other project waits, all slots remain available.
+  if [ "$SLOTS" -gt 1 ] && [ "$serving" -eq $((SLOTS - 1)) ] && [ "$sole_same" = 1 ] && [ -n "$sole_project" ]; then
+    i=0
+    while [ "$i" -lt "$wcount" ]; do
+      if [ "${waiting_projects[$i]}" != "$sole_project" ]; then
+        other_waiting=1
+        eligible_head=${waiting_files[$i]}
+        break
+      fi
+      i=$((i + 1))
+    done
+    if [ "$other_waiting" = 1 ]; then
+      capped_project=$sole_project
+    fi
+  fi
+  [ -n "$eligible_head" ] || eligible_head=$head
+
+  if [ "$serving" -ge "$SLOTS" ]; then
+    if [ "$head" != "$MY_TICKET" ]; then
+      WAIT_REASON="waiting behind $((POSITION - 1)) earlier ticket(s)"
+      # A check that did not find its own ticket observed no line, so the last
+      # reason it did observe stands.
+      [ "$POSITION" = 0 ] || CHECK_REASON=line
+    else
+      WAIT_REASON="all $SLOTS slot(s) busy"
+      CHECK_REASON=slots
+    fi
+  elif [ -n "$capped_project" ] && [ "$my_project" = "$capped_project" ] && [ "$POSITION" -gt 0 ]; then
+    WAIT_REASON="fair share: this project holds $serving of $SLOTS slot(s) while another project waits"
+    CHECK_REASON=fair_share
+  elif [ "$eligible_head" != "$MY_TICKET" ]; then
     WAIT_REASON="waiting behind $((POSITION - 1)) earlier ticket(s)"
     # A check that did not find its own ticket observed no line, so the last
     # reason it did observe stands.
     [ "$POSITION" = 0 ] || CHECK_REASON=line
-  elif [ "$serving" -ge "$SLOTS" ]; then
-    WAIT_REASON="all $SLOTS slot(s) busy"
-    CHECK_REASON=slots
   else
     load=$(load1) || load=""
     CHECK_LOAD=$load
@@ -1017,7 +1125,7 @@ leave_unserved() {  # <ticket number> <max wait>
 }
 
 cmd_run() {
-  local label="" n last="" remote_retry=0 now max_wait=1200 wait_started
+  local label="" n last="" remote_retry=0 now max_wait=1200 wait_started RUN_PROJECT
   while [ $# -gt 0 ]; do
     case "$1" in
       --label) [ $# -ge 2 ] || usage; label=$2; shift 2 ;;
@@ -1039,6 +1147,14 @@ cmd_run() {
     command_exec "$@"
   fi
 
+  if [ "${FM_TEST_QUEUE_REMOTE_DISABLE:-}" = 1 ] && [ "${FM_TEST_QUEUE_REMOTE_PROJECT:-}" ] &&
+    [ "$SCRIPT_DIR" -ef "${FM_HOME:-}/../queue" ]; then
+    RUN_PROJECT=$FM_TEST_QUEUE_REMOTE_PROJECT
+  else
+    RUN_PROJECT=$(detect_project) || RUN_PROJECT=""
+  fi
+  unset FM_TEST_QUEUE_REMOTE_PROJECT
+
   [ -n "$label" ] || label="$*"
   label=$(printf '%s' "$label" | tr '\n\r' '  ')
   record_text "${FM_TASK_ID:-}"
@@ -1056,7 +1172,7 @@ cmd_run() {
     OFFLOAD_LISTED=1
   fi
 
-  take_ticket "$label"
+  take_ticket "$label" "$RUN_PROJECT"
   n=$MY_NUMBER
   # The wait is timed with the shell's own clock: a failed fork cannot empty it.
   # SECONDS counts whole seconds, so a difference of max_wait can come from

@@ -82,7 +82,7 @@ new_case() {
   export FM_TEST_QUEUE_LOAD_FILE="$CASE/load"
   export FM_TEST_QUEUE_POLL=0.1
   export FM_TEST_SEAM=1
-  unset FM_TEST_QUEUE_SLOTS FM_TEST_QUEUE_LOAD_CEILING FM_TEST_QUEUE_HELD FM_TEST_QUEUE_REMOTE_DISABLE
+  unset FM_TEST_QUEUE_SLOTS FM_TEST_QUEUE_LOAD_CEILING FM_TEST_QUEUE_HELD FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS FM_TEST_QUEUE_REMOTE_DISABLE
 }
 
 q() { "$QBASH" "$QUEUE" "$@"; }
@@ -1148,7 +1148,7 @@ export HOME="${SSH_LOG%/*}/remote-home"
 mkdir -p "$HOME"
 export FM_TEST_QUEUE_DIR="${SSH_LOG%/*}/remote-spool"
 export FM_TEST_QUEUE_LOAD_FILE="${SSH_LOG%/*}/remote-load"
-unset FM_TEST_QUEUE_HELD
+unset FM_TEST_QUEUE_HELD FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS
 if [ -n "${REMOTE_UMASK:-}" ]; then umask "$REMOTE_UMASK"; fi
 # Like sshd, start the remote command as the leader of a new session.
 exec python3 -c 'import os, sys
@@ -2133,7 +2133,143 @@ test_cleanup_lock_failure_removes_its_candidate() {
   pass "fm-test-queue.sh: cleanup that cannot take a live lock removes only its own candidate"
 }
 
+start_held_project() {
+  CASE_RELEASES+=("$CASE/release-$2")
+  if [ ! -d "$CASE/$1" ]; then
+    offload_fixture_repo "$CASE/$1" "https://example.invalid/org/$1.git"
+  fi
+  ( cd "$CASE/$1" && qbg run --label "$2" -- sh -c ': > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done' _ "$CASE" "$2" ) 2>>"$CASE/stderr" &
+  HELD_PID=$!
+  track_pids "$HELD_PID"
+}
+
+test_fair_share_reserves_third_slot_when_another_project_waits() {
+  local a1 a2 a3 b1 c1
+  new_case fair-share-refusal
+  echo slots=3 > "$FM_TEST_QUEUE_DIR/config"
+
+  offload_fixture_repo "$CASE/alpha" https://github.com/Org-A/Api.git
+  offload_fixture_repo "$CASE/alpha-ssh" git@github.com:org-a/API
+  offload_fixture_repo "$CASE/alpha-url" ssh://git@GITHUB.com:22/ORG-A/api.git/
+  offload_fixture_repo "$CASE/beta" https://github.com/org-b/api.git
+
+  # Fill all 3 slots first: 2 from alpha and 1 from gamma, so both alpha's
+  # third ticket and beta's ticket are already waiting when gamma releases slot 3.
+  start_held_project alpha a1; a1=$HELD_PID
+  wait_until "a1 served" status_has '^serving .*task=[^ ]+ label=a1$'
+  start_held_project alpha-ssh a2; a2=$HELD_PID
+  wait_until "a2 served" status_has '^serving .*task=[^ ]+ label=a2$'
+  start_held_project gamma c1; c1=$HELD_PID
+  wait_until "c1 served" status_has '^serving .*task=[^ ]+ label=c1$'
+
+  # alpha's 3rd ticket arrives BEFORE beta's ticket.
+  start_held_project alpha-url a3; a3=$HELD_PID
+  wait_until "a3 waiting at position 1" status_has '^waiting position=1 .*task=[^ ]+ label=a3$'
+  start_held_project beta b1; b1=$HELD_PID
+  wait_until "b1 waiting at position 2" status_has '^waiting position=2 .*task=[^ ]+ label=b1$'
+
+  # Free slot 3: alpha already holds 2 of 3 slots and beta is waiting, so
+  # beta MUST get slot 3 while alpha's a3 stays waiting.
+  release c1
+  wait "$c1"
+  wait_until "beta admitted into third slot" status_has '^serving .*task=[^ ]+ label=b1$'
+  wait_until "beta workload started" file_exists "$CASE/started-b1"
+  assert_absent "$CASE/started-a3" "alpha took all 3 slots while beta was waiting"
+  status_has '^waiting position=1 .*task=[^ ]+ label=a3$' || fail "a3 did not stay waiting while beta held slot 3"
+
+  # Once beta finishes and no other project waits, alpha's a3 takes slot 3.
+  release b1
+  wait "$b1"
+  wait_until "a3 served after beta left" status_has '^serving .*task=[^ ]+ label=a3$'
+  wait_until "a3 workload started" file_exists "$CASE/started-a3"
+  release a1; release a2; release a3
+  wait "$a1" "$a2" "$a3"
+  line_is_empty || fail "fair-share refusal case left tickets behind"
+
+  # Also verify a fair-share refusal reason when a3 is waiting under high load
+  # while beta waits: a3 reports fair share and beta is admitted when load drops.
+  new_case fair-share-reason
+  echo slots=3 > "$FM_TEST_QUEUE_DIR/config"
+  echo 1 > "$CASE/load"
+  start_held_project alpha a1; a1=$HELD_PID
+  wait_until "reason a1 served" status_has '^serving .*task=[^ ]+ label=a1$'
+  start_held_project alpha a2; a2=$HELD_PID
+  wait_until "reason a2 served" status_has '^serving .*task=[^ ]+ label=a2$'
+  echo 20 > "$CASE/load"
+  start_held_project alpha a3; a3=$HELD_PID
+  wait_until "reason a3 waiting on load" status_has '^waiting position=1 .*task=[^ ]+ label=a3$'
+  start_held_project beta b1; b1=$HELD_PID
+  wait_until "reason b1 waiting" status_has '^waiting position=2 .*task=[^ ]+ label=b1$'
+  wait_until "a3 reports fair-share wait" grep -Fq "fair share: this project holds 2 of 3 slot(s) while another project waits" "$CASE/stderr"
+  echo 1 > "$CASE/load"
+  wait_until "reason b1 admitted ahead of a3" status_has '^serving .*task=[^ ]+ label=b1$'
+  assert_absent "$CASE/started-a3" "alpha took the third slot when load dropped while beta waited"
+  release b1; wait "$b1"
+  wait_until "reason a3 admitted once alone" status_has '^serving .*task=[^ ]+ label=a3$'
+  release a1; release a2; release a3
+  wait "$a1" "$a2" "$a3"
+  line_is_empty || fail "fair-share reason case left tickets behind"
+  pass "fm-test-queue.sh: fair share gives the third slot to a waiting project when another project holds 2 of 3"
+}
+
+test_fair_share_allows_all_slots_when_no_other_project_waits_and_detects_git_worktrees() {
+  local a1 a2 a3 b1 c1 wt2
+  new_case fair-share-all-slots
+  echo slots=3 > "$FM_TEST_QUEUE_DIR/config"
+
+  # Single project with no other project waiting uses all 3 slots.
+  start_held_project alpha a1; a1=$HELD_PID
+  start_held_project alpha a2; a2=$HELD_PID
+  start_held_project alpha a3; a3=$HELD_PID
+  wait_until "all 3 slots served for alpha" status_has ' serving=3 waiting=0 '
+  wait_until "a1 started" file_exists "$CASE/started-a1"
+  wait_until "a2 started" file_exists "$CASE/started-a2"
+  wait_until "a3 started" file_exists "$CASE/started-a3"
+  release a1; release a2; release a3
+  wait "$a1" "$a2" "$a3"
+  line_is_empty || fail "all-slots case left tickets behind"
+
+  new_case fair-share-git-detect
+  local saved_path=$PATH source_spool=$FM_TEST_QUEUE_DIR
+  mkdir -p "$CASE/fakebin" "$CASE/remote-spool"
+  fake_remote_ssh "$CASE/fakebin/ssh"
+  export SSH_LOG="$CASE/ssh.log"
+  PATH="$CASE/fakebin:$PATH"
+  printf 'slots=3\nload_ceiling=150\nremote_hosts=m3\noffload_projects=alpha\n' > "$source_spool/config"
+  echo 9 > "$CASE/load"
+  echo 1 > "$CASE/remote-load"
+  export FM_TEST_QUEUE_DIR="$CASE/remote-spool"
+  echo slots=3 > "$FM_TEST_QUEUE_DIR/config"
+  offload_fixture_repo "$CASE/main-checkout" https://example.invalid/org/alpha.git
+  wt2="$CASE/linked-checkout"
+  git -C "$CASE/main-checkout" worktree add -q -b wt-branch "$wt2" HEAD || fail "linked checkout setup failed"
+
+  FM_TEST_QUEUE_DIR=$source_spool start_held_project main-checkout ga1; a1=$HELD_PID
+  wait_until "ga1 served remotely" status_has '^serving .*task=[^ ]+ label=.*ga1$'
+  FM_TEST_QUEUE_DIR=$source_spool start_held_project linked-checkout ga2; a2=$HELD_PID
+  wait_until "linked checkout served remotely" status_has '^serving .*task=[^ ]+ label=.*ga2$'
+  start_held_project gamma gc1; c1=$HELD_PID
+  wait_until "gc1 served" status_has '^serving .*task=[^ ]+ label=gc1$'
+  FM_TEST_QUEUE_DIR=$source_spool start_held_project main-checkout ga3; a3=$HELD_PID
+  wait_until "ga3 waiting remotely" status_has '^waiting position=1 .*task=[^ ]+ label=.*ga3$'
+  start_held_project beta gb1; b1=$HELD_PID
+  wait_until "gb1 waiting" status_has '^waiting position=2 .*task=[^ ]+ label=gb1$'
+
+  release gc1; wait "$c1"
+  wait_until "beta admitted on remote host" file_exists "$CASE/started-gb1"
+  assert_absent "$CASE/started-ga3" "alpha took all remote slots while beta waited"
+  release gb1; wait "$b1"
+  wait_until "alpha admitted after beta finished" file_exists "$CASE/started-ga3"
+  release ga1; release ga2; release ga3
+  wait "$a1" "$a2" "$a3"
+  PATH=$saved_path
+  line_is_empty || fail "remote fair-share case left tickets behind"
+  pass "fm-test-queue.sh: one project uses all slots alone and offloaded worktrees share admission"
+}
+
 test_help_and_usage
+test_fair_share_reserves_third_slot_when_another_project_waits
+test_fair_share_allows_all_slots_when_no_other_project_waits_and_detects_git_worktrees
 test_status_and_cleanup_with_busy_lock
 test_status_recovers_one_dead_lock
 test_lock_prepare_failure_leaves_no_candidate
