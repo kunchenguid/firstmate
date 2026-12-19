@@ -298,8 +298,12 @@ block_stop() {
       printf '●  %s process-event source(s) registered, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_SOURCES" "$FM_SUP_BEACON_DESC"
     elif [ "$FM_SUP_CHECKS" -gt 0 ]; then
       printf '●  %s registered custom check(s), but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_CHECKS" "$FM_SUP_BEACON_DESC"
-    else
+    elif [ "$FM_SUP_COMMITMENT_NEEDED" = true ]; then
+      printf '●  an active commitment needs review, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_BEACON_DESC"
+    elif [ -f "$STATE/x-watch.check.sh" ] || [ "$x_mode" -eq 1 ]; then
       printf '●  X-mode relay polling needs supervision, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_BEACON_DESC"
+    else
+      printf '●  supervision needs attention, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_BEACON_DESC"
     fi
     if [ "$CLAUDE_MODE" -eq 1 ]; then
       printf '●  The Stop-owned auto-arm did not claim this home either, so recovery is NOT already under way.\n'
@@ -574,8 +578,12 @@ if [ "$terminal_status" -eq 0 ]; then
     NEED_DESC="$FM_SUP_SOURCES process-event source(s) registered"
   elif [ "$FM_SUP_CHECKS" -gt 0 ]; then
     NEED_DESC="$FM_SUP_CHECKS registered custom check(s)"
-  else
+  elif [ "${FM_SUP_COMMITMENT_NEEDED:-false}" = true ]; then
+    NEED_DESC="an active commitment needs review"
+  elif [ -f "$STATE/x-watch.check.sh" ] || [ -f "$CONFIG/x-mode.env" ]; then
     NEED_DESC="X-mode relay polling active"
+  else
+    NEED_DESC="supervision needs attention"
   fi
   printf '{"systemMessage":"FIRSTMATE SUPERVISION IS GENUINELY DOWN: %s, the Stop-owned auto-arm exhausted its bounded retries and one failure notice, no watcher or automatic continuation exists, and the block budget is exhausted. Keep this session attended and diagnose the automatic Stop-hook and watcher startup before relying on unattended supervision."}\n' "$NEED_DESC"
   exit 0

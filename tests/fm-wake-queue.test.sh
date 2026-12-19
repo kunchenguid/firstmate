@@ -1732,6 +1732,38 @@ test_branch_ack_commits_secondmate_stall_receipts() {
   pass "a branch-actor acknowledgement commits secondmate stall receipts for exactly its granted rows"
 }
 
+test_branch_ack_records_commitment_review_receipt() {
+  local dir state fingerprint sequence generation receipt stored epoch
+  dir=$(make_case branch-commitment-review-ack)
+  state="$dir/state"
+  fingerprint=0123456789abcdef0123456789abcdef
+  append_wake "$state" check "commitment-review:$fingerprint" \
+    "commitment review due: task=task-a priority=2 - inspect current native activity and task evidence before continuing authorized work" \
+    || fail "could not seed the commitment review publication"
+
+  FM_STATE_OVERRIDE="$state" "$GRANT" activate "$$" branch-review \
+    || fail "branch owner activation failed"
+  FM_STATE_OVERRIDE="$state" "$GRANT" publish branch-review 1 \
+    || fail "branch grant publication failed"
+
+  FM_STATE_OVERRIDE="$state" FM_SUPERVISION_ACTOR=branch "$DRAIN" > "$dir/branch.out" 2> "$dir/branch.err" \
+    || fail "branch drain failed: $(cat "$dir/branch.err")"
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$dir/branch.err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$dir/branch.err")
+  [ -n "$sequence" ] && [ -n "$generation" ] || fail "branch drain omitted its acknowledgement boundary"
+  FM_STATE_OVERRIDE="$state" FM_SUPERVISION_ACTOR=branch "$DRAIN" \
+    --ack-through "$sequence" --recovery-generation "$generation" \
+    || fail "branch acknowledgement failed"
+
+  [ ! -s "$state/.wake-queue" ] || fail "branch acknowledgement left its review row queued"
+  receipt="$state/.commitment-review-acks/task-a"
+  [ -f "$receipt" ] || fail "branch acknowledgement did not record the commitment review receipt"
+  IFS=$'\t' read -r stored epoch < "$receipt" || fail "could not read the commitment review receipt"
+  [ "$stored" = "$fingerprint" ] || fail "branch acknowledgement recorded the wrong review fingerprint"
+  case "$epoch" in ''|*[!0-9]*) fail "branch acknowledgement recorded a non-numeric receipt epoch" ;; esac
+  pass "a branch-actor acknowledgement records the commitment review receipt for its granted row"
+}
+
 # The pending-warning condition and what a drain can actually present must name
 # the same rows. A row reserved by a live branch grant is invisible to a main
 # drain by design, so counting it as "queued for main" told main to run a drain
@@ -4043,6 +4075,7 @@ test_branch_actor_scoped_ack_never_swallows_a_main_owned_row
 test_branch_actor_keeps_its_grant_when_ps_cannot_inspect_the_host
 test_main_drain_excludes_rows_already_granted_to_branch
 test_branch_ack_commits_secondmate_stall_receipts
+test_branch_ack_records_commitment_review_receipt
 test_main_is_never_told_to_drain_rows_only_the_branch_owns
 test_presented_rows_await_acknowledgement_not_a_drain
 test_new_session_after_unacked_presentation_gets_the_drain_warning
