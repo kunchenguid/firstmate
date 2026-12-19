@@ -180,9 +180,13 @@ run_repeated_rearm_case() {
   fm_test_track_watcher_state "$home/state"
   fm_test_track_procevent_home "$home" "$claims"
   install_pi_watch_extension_fixture "$repo"
+  # A stored argv runs only as its installed adapter's listener, so the idle
+  # source registers through a fixture code root whose other commands are the
+  # real Lavish adapter, and every runner call in this case uses that root.
+  fm_test_procevent_listener_adapter "$dir/stub-root" lavish "$ROOT/bin/fm-procevent-lavish.sh"
   cat > "$repo/bin/fm-watch-arm.sh" <<SH
 #!/usr/bin/env bash
-export FM_ROOT_OVERRIDE="$ROOT"
+export FM_ROOT_OVERRIDE="$dir/stub-root"
 export PATH="$fakebin:\$PATH"
 exec "$ROOT/bin/fm-watch-arm.sh" "\$@"
 SH
@@ -193,12 +197,13 @@ while [ "$SECONDS" -lt 180 ]; do sleep 0.1; done
 exit 1
 SH
   chmod +x "$dir/idle-source.sh"
-  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+  FM_ROOT_OVERRIDE="$dir/stub-root" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_PROCEVENT_CLAIM_ROOT="$claims" \
-    "$ROOT/bin/fm-procevent.sh" register lavish idle -- "$dir/idle-source.sh" \
+    "$ROOT/bin/fm-procevent.sh" register lavish idle -- \
+    "$dir/stub-root/bin/fm-procevent-lavish.sh" poll "$dir/idle-source.sh" \
     >/dev/null || fail "could not register idle source"
   out=$(
-    TEST_MODE="$mode" PRODUCTION_ROOT="$ROOT" \
+    TEST_MODE="$mode" PRODUCTION_ROOT="$ROOT" ADAPTER_ROOT="$dir/stub-root" \
       PLUGIN="$repo/.pi/extensions/fm-primary-pi-watch.ts" \
       FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_STATE_OVERRIDE="$home/state" \
       FM_PROCEVENT_CLAIM_ROOT="$claims" \
@@ -232,7 +237,7 @@ async function waitFor(predicate, description) {
   throw new Error(`timed out: ${description}; prompts=${prompts.join(" || ")}; marker=${read(".watcher-down")}`);
 }
 async function command(script, ...args) {
-  return exec("bash", [`${root}/bin/${script}`, ...args], { env: { ...process.env, FM_ROOT_OVERRIDE: root } });
+  return exec("bash", [`${root}/bin/${script}`, ...args], { env: { ...process.env, FM_ROOT_OVERRIDE: process.env.ADAPTER_ROOT } });
 }
 function capture(seq) {
   mkdirSync(`${state}/procevent-inbox`, { recursive: true });

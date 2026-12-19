@@ -1739,7 +1739,7 @@ test_secondmate_teardown_sweeps_process_events_before_removal() {
     printf 'domain\n' > "$subhome/.fm-secondmate-home"
     cp -R "$ROOT/bin/." "$subhome/bin/"
     FM_HOME="$subhome" FM_STATE_OVERRIDE="$subhome/state" FM_PROCEVENT_CLAIM_ROOT="$claims" \
-      "$subhome/bin/fm-procevent.sh" register lavish source -- "$(command -v true)" >/dev/null \
+      "$subhome/bin/fm-procevent.sh" register lavish source -- "$subhome/bin/fm-procevent-lavish.sh" poll >/dev/null \
       || fail "could not register the retiring home's source"
     cp "$subhome/state/procevent/source.source" "$source_before"
     cp "$source_before" "$control/procevent/source.source"
