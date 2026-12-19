@@ -198,6 +198,29 @@ test_predicate_commitment_probe_is_short_circuited() {
   pass "fm_supervision_status: the commitment probe runs only when no other need source decides"
 }
 
+test_predicate_commitment_probe_is_memoized() {
+  local dir="$TMP_ROOT/pred-commitment-memo" state="$TMP_ROOT/pred-commitment-memo/state" count="$TMP_ROOT/pred-commitment-memo/probes"
+  mkdir -p "$dir/bin" "$state" "$dir/data"
+  cp "$ROOT/bin/fm-supervision-lib.sh" "$dir/bin/fm-supervision-lib.sh"
+  cat > "$dir/bin/fm-commitment-review.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'probe\n' >> "${FM_TEST_PROBE_LOG:?}"
+exit 0
+SH
+  chmod +x "$dir/bin/fm-commitment-review.sh"
+  FM_TEST_PROBE_LOG="$count" bash -c '
+    . "$1/bin/fm-supervision-lib.sh"
+    SECONDS=100
+    fm_supervision_needed "$2" || exit 1
+    fm_supervision_needed "$2" || exit 1
+    [ "$(wc -l < "$3")" -eq 1 ] || exit 1
+    SECONDS=200
+    fm_supervision_needed "$2" || exit 1
+    [ "$(wc -l < "$3")" -eq 2 ] || exit 1
+  ' _ "$dir" "$state" "$count" || fail "repeated predicate calls did not reuse one bounded commitment probe"
+  pass "fm_supervision_status: repeated predicate calls reuse one bounded commitment probe"
+}
+
 # --- HOOK: bin/fm-turnend-guard.sh ------------------------------------------
 #
 # Each scenario gets its own directory carrying a copy of the two guard scripts
@@ -2714,6 +2737,7 @@ test_predicate_unregistered_check_needs_nothing
 test_predicate_task_pr_poll_is_not_a_custom_check
 test_predicate_relay_shim_is_not_a_custom_check
 test_predicate_commitment_probe_is_short_circuited
+test_predicate_commitment_probe_is_memoized
 test_hook_silent_when_no_work_in_flight
 test_hook_blocks_when_fresh_beacon_has_no_live_lock
 test_hook_blocks_source_only_home

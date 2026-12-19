@@ -1479,7 +1479,7 @@ intake() {
           if [ "$result" -eq 5 ]; then
             if rm -f "$ACCEPTANCE"; then result=3; else result=2; fi
           fi
-          if [ "$status" -eq 0 ]; then
+          if [ "$status" -eq 0 ] && [ "$result" -ne 2 ]; then
             printf '<!-- fm-commitment-cancel:v1 id=%s home=%s -->\n' "$id" "$home_digest" >> "$LEDGER" || result=2
           fi
           status=$result

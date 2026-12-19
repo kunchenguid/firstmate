@@ -266,7 +266,7 @@ enroll_state="$enroll_home/state"
 manual_config="$fixture/enroll-manual-config"
 mkdir -p "$enroll_home/data" "$enroll_state" "$enroll_home/config" "$manual_config"
 enroll_backlog="$enroll_home/data/backlog.md"
-for id in enroll-task enroll-manual enroll-race; do
+for id in enroll-task enroll-manual enroll-race enroll-flaky; do
   TASKS_AXI_BACKEND=markdown tasks-axi add "$id" "Native $id" --priority 2 \
     --body $'Owner: Numa\nFinish line: Enroll with evidence\nNext action: Continue authorized work' \
     --file "$enroll_backlog" >/dev/null || fail "enroll native add $id"
@@ -293,6 +293,18 @@ fi
 exec "$FM_TEST_REAL_AXI" "$@"
 SH
 chmod +x "$race_dir/tasks-axi"
+flaky_dir="$fixture/enroll-flaky-bin"
+mkdir -p "$flaky_dir"
+cat > "$flaky_dir/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = show ] && [ "${2:-}" = enroll-flaky ] \
+    && grep -q 'fm-commitment-intake:v2 id=enroll-flaky ' "$FM_TEST_FLAKY_LEDGER"; then
+  printf 'backend temporarily unavailable\n' >&2
+  exit 1
+fi
+exec "$FM_TEST_REAL_AXI" "$@"
+SH
+chmod +x "$flaky_dir/tasks-axi"
 cat > "$fixture/owner-enroll.sh" <<SH
 #!/usr/bin/env bash
 set -eu
@@ -320,6 +332,16 @@ bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-task $enroll_reque
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
 digest=\$(bash "$root/bin/fm-commitment-review.sh" show-target enroll-task | sha | cut -d' ' -f1)
 bash "$root/bin/fm-commitment-review.sh" validate-intake enroll-task $enroll_request "\$digest"
+flaky_request=55555555-5555-4555-8555-555555555555
+flaky_rc=0
+PATH="$flaky_dir:\$PATH" FM_TEST_FLAKY_LEDGER="$enroll_home/data/commitments.md" FM_TEST_REAL_AXI="$real_axi" \\
+  bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-flaky "\$flaky_request" >/dev/null 2>&1 || flaky_rc=\$?
+[ "\$flaky_rc" -eq 2 ] || exit 1
+[ -e "$enroll_state/.commitment-intake-acceptance" ] || exit 1
+! grep -F 'fm-commitment-cancel:v1 id=enroll-flaky ' "$enroll_home/data/commitments.md" || exit 1
+bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-flaky "\$flaky_request"
+[ ! -e "$enroll_state/.commitment-intake-acceptance" ] || exit 1
+[ "\$(grep -Fc 'fm-commitment-intake:v2 id=enroll-flaky ' "$enroll_home/data/commitments.md")" -eq 1 ] || exit 1
 gone_request=44444444-4444-4444-4444-444444444444
 gone_digest=\$(printf '%064d' 0)
 printf '<!-- fm-commitment-intake:v2 id=enroll-gone home=%s request=%s digest=%s -->\n' "$enroll_hash" "\$gone_request" "\$gone_digest" >> "$enroll_home/data/commitments.md"
