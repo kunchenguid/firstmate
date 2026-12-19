@@ -105,8 +105,8 @@ fm_agent_process_classify_name() {  # <path> [argv0] -> agent|shell|other
 #            path, whichever the launcher used (empty when unknown).
 #   <args>   the flattened command line, read only for the node-bundle
 #            harnesses whose identity sits in argv[1] (bin/fm-gemini-lib.sh).
-#   [pid]    when given, lets the Gemini rule read argv boundaries from the
-#            live process instead of the flattened line.
+#   [pid]    when given, lets the Gemini and Hermes rules read argv boundaries
+#            from the live process instead of the flattened line.
 fm_agent_process_classify() {  # <name> <argv0> <args> [pid] -> agent|shell|other
   local name=${1:-} argv0=${2:-} args=${3:-} pid=${4:-} by_name by_argv0
   by_name=$(fm_agent_process_classify_name "$name" "$argv0")

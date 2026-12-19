@@ -26,8 +26,13 @@
 # ORDERING, and why LOCK now runs before BOOTSTRAP (the old AGENTS.md order
 # was bootstrap-then-lock):
 #
-#   1. lock          - acquire the per-home session lock FIRST, before any
-#                       mutating step runs.
+#   1. lock          - confirm a supervision protocol exists for the detected
+#                       harness, then acquire the per-home session lock FIRST,
+#                       before any mutating step runs. A renderer verdict of
+#                       "no protocol" (exit 3) takes no lock and leaves the
+#                       session read-only; any other renderer failure keeps
+#                       the lock and warns, because stranding a supported
+#                       harness over a broken renderer is worse.
 #   1b. home role    - the resolved firstmate-repository role line
 #                      (bin/fm-role.sh report), purely local, no network.
 #   2. bootstrap      - home-local stale Herdr projection cleanup runs only
@@ -712,8 +717,28 @@ fi
 # --- 1. lock -----------------------------------------------------------
 stage lock
 subsection "LOCK"
-LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
-LOCK_RC=$?
+# A harness with no supervision protocol must never claim the fleet lock: the
+# lock is this session's claim that it is running supervision, and the renderer
+# is what says how. Hermes 0.23 exposed the hole - identity and the lock were
+# restored while its seat was still unshipped, so a live session acquired the
+# lock, printed `error: hermes is a crewmate/scout adapter only`, and then ended
+# with no operating block at all. Refusing the lock keeps that state impossible.
+# Only the renderer's own "no protocol for this harness" verdict (exit 3) may
+# cost the session its lock. Any other renderer failure is a fault in supported
+# machinery: the session keeps its lock and the digest names the fault, because
+# stranding a healthy harness over a broken renderer is the worse failure.
+"$SCRIPT_DIR/fm-supervision-instructions.sh" --harness "$PRIMARY_HARNESS" --read-only 1 >/dev/null 2>&1
+PROTOCOL_RC=$?
+if [ "$PROTOCOL_RC" = 3 ]; then
+  LOCK_OUT="error: harness '$PRIMARY_HARNESS' has no supervision protocol; this session does not take the fleet lock"
+  LOCK_RC=1
+else
+  if [ "$PROTOCOL_RC" -ne 0 ]; then
+    printf 'warning: the supervision protocol renderer failed (exit %s); keeping the fleet lock\n' "$PROTOCOL_RC"
+  fi
+  LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
+  LOCK_RC=$?
+fi
 printf '%s\n' "$LOCK_OUT"
 READ_ONLY=0
 if [ "$LOCK_RC" -ne 0 ]; then

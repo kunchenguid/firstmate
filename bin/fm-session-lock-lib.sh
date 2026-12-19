@@ -29,14 +29,19 @@ _FM_SESSION_LOCK_LIB_DIR=${BASH_SOURCE[0]%/*}
 . "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-omp-process-lib.sh"
 # shellcheck source=bin/fm-agy-process-lib.sh
 . "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-agy-process-lib.sh"
+# shellcheck source=bin/fm-hermes-process-lib.sh
+. "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-hermes-process-lib.sh"
 unset _FM_SESSION_LOCK_LIB_DIR
 
-# Known harness command names; extend when a new adapter is verified. omp and
-# agy are anchored exactly like pi: their process names are the bare words `omp`
-# (verified, omp 18.1.11) and `agy` or `antigravity`, and a substring match would
-# claim ompd, comp, or unrelated antigravity commands.
+# Known harness command names; extend when a new adapter is verified and its
+# process name is safe to match by name. omp and agy are anchored exactly like
+# pi: their process names are the bare words `omp` (verified, omp 18.1.11) and
+# `agy` or `antigravity`, and a substring match would claim ompd, comp, or
+# unrelated antigravity commands.
 # agy's sandbox-init `exe` name is owned by bin/fm-agy-process-lib.sh.
 # omp's own daemon workers share that name and are excluded by fm_omp_daemon_worker below.
+# hermes is verified but deliberately absent: `hermes` is also the standard
+# install directory (~/.hermes), so the structural matcher below owns its verdict.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$'
 
 # True when full argument string $1 is one of omp's daemon worker processes
@@ -160,6 +165,8 @@ fm_ps_ppid() {  # <pid> -> parent pid
 # True when the process described by command name $1 and full argument string $2
 # is a verified harness. Optional $3 is the structured argv[0] (FM_PROC_ARGV0),
 # which survives spaces in an install path that the flattened $2 splits.
+# Optional $4 is the pid, which lets an owner that reads exact argv boundaries
+# decide identity without trusting the flattened line.
 # Sets FM_HARNESS_IS_CLAUDE for the ancestry walk.
 #
 # An omp daemon worker never matches (fm_omp_daemon_worker), whatever its name.
@@ -175,14 +182,17 @@ fm_ps_ppid() {  # <pid> -> parent pid
 #      name and ignores argv[0] entirely, so a version-named Claude Code binary
 #      is identified by its install path on macOS and by argv[0] on Linux.
 #   3. a bare interpreter (node, python) running a harness script path.
-#   4. Cursor's own structural identity, owned by bin/fm-cursor-lib.sh.
-#   5. omp's structural identity, owned by bin/fm-omp-process-lib.sh, which
+#   4. Hermes's own structural identity, owned by bin/fm-hermes-process-lib.sh,
+#      which accepts a bare `hermes` executable, a TUI script path, an exact
+#      `-m` module, or the 0.23 `-c` bootstrap payload.
+#   5. Cursor's own structural identity, owned by bin/fm-cursor-lib.sh.
+#   6. omp's structural identity, owned by bin/fm-omp-process-lib.sh, which
 #      also covers the bun-package install whose process name is `bun`.
-#   6. agy's structural identity, owned by bin/fm-agy-process-lib.sh, which
+#   7. agy's structural identity, owned by bin/fm-agy-process-lib.sh, which
 #      covers the `antigravity` and sandbox-init `exe` process names.
 FM_HARNESS_IS_CLAUDE=0
-fm_harness_process_matches() {  # <comm> <args> [argv0]
-  local comm=$1 args=$2 real_argv0=${3:-} base argv0 name
+fm_harness_process_matches() {  # <comm> <args> [argv0] [pid]
+  local comm=$1 args=$2 real_argv0=${3:-} pid=${4:-} base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   fm_omp_daemon_worker "$args" && return 1
   base=$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')
@@ -204,6 +214,14 @@ fm_harness_process_matches() {  # <comm> <args> [argv0]
       fi
       ;;
   esac
+  # Hermes: its own owner decides, because a name test is unsafe here - `hermes`
+  # is the standard install directory (~/.hermes), so any Python or Node process
+  # whose argv merely carries such a path would claim the anchor and outrank the
+  # real session. The structural rule accepts a bare `hermes` executable, a TUI
+  # script path, an exact `-m` module, or the 0.23 `-c` bootstrap payload. The
+  # pid lets that rule read exact argv boundaries where the platform exposes
+  # them, so a Hermes import clause carried only by a later argument is rejected.
+  fm_hermes_process_matches "$args" "$pid" && return 0
   # Cursor: its own owner decides, from Cursor's name or versioned install tree
   # in the command path or argv[0]. Without this a Cursor primary can never
   # locate its own harness in the ancestry, so every session start refuses the
@@ -689,7 +707,7 @@ fm_harness_ancestry_pids() {
     # belongs to whichever omp launched that shared worker, not to the session
     # that asked for this command (see fm_omp_daemon_worker).
     fm_omp_daemon_worker "$FM_PROC_ARGS" && break
-    if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
+    if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "$pid"; then
       if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
         fm_agy_sandbox_session_pid "$pid"
         printed=1
@@ -728,7 +746,7 @@ fm_harness_ancestry_under_omp_worker() {
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     fm_proc_info "$pid" || return 1
     fm_omp_daemon_worker "$FM_PROC_ARGS" && return 0
-    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" && return 1
+    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "$pid" && return 1
     pid=$FM_PROC_PPID
     case "$pid" in '' | *[!0-9]*) return 1 ;; esac
     [ "$pid" -ge 1 ] || return 1
@@ -857,7 +875,7 @@ fm_session_lock_pid_verdict() {
 fm_harness_pid_alive() {
   fm_session_lock_pid_verdict "$1"
   [ "$FM_SESSION_LOCK_PID_VERDICT" = readable ] || return 1
-  fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"
+  fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "$1"
 }
 
 # Liveness and identity of a session-lock pid for readers outside this file:
@@ -914,7 +932,7 @@ fm_session_lock_pid_blocks_reclaim() {
     dead) return 1 ;;
     unreadable) return 0 ;;
     unknown) return 1 ;;
-    readable) fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" ;;
+    readable) fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "$1" ;;
   esac
 }
 
@@ -960,7 +978,7 @@ fm_session_lock_trusted_session_id() {  # [<ancestry-pids>]
     case "$pid" in
       "$claude_pid")
         fm_proc_info "$pid" || return 1
-        fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || return 1
+        fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "$pid" || return 1
         ;;
       "$FM_WIN_PID_PREFIX$claude_pid")
         fm_harness_pid_alive "$pid" || return 1
@@ -1166,7 +1184,7 @@ fm_session_lock_inspect() {  # <state>
       FM_LOCK_INSPECT_LIVE_HARNESS=false
       ;;
     readable)
-      if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
+      if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" "$pid"; then
         # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.
         FM_LOCK_INSPECT_STATE=held
         # shellcheck disable=SC2034 # Output globals, read by lock status and inbox ready.

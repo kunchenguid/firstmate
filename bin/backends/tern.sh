@@ -652,7 +652,7 @@ fm_backend_tern_classify_submit_state() {  # <raw-state> -> busy|idle|unknown
 #   none           no foreground process is reported
 #   unreadable     the read failed
 fm_backend_tern_foreground_class() {  # <session-id> <block-id>
-  local info fields name argv0 args nonopt
+  local info fields name argv0 args nonopt pid
   info=$(fm_backend_tern_cli process "$1/$2" --json 2>/dev/null) || { printf 'unreadable'; return 0; }
   fields=$(printf '%s' "$info" | jq -r '
     def one: split("\n") | join(" ");
@@ -666,15 +666,17 @@ fm_backend_tern_foreground_class() {  # <session-id> <block-id>
             (reduce ($argv[1:][] | select(type == "string")) as $a ({skip: false, n: 0};
                if .skip then .skip = false
                elif ($a | startswith("-")) then .skip = ($a == "--rcfile" or $a == "--init-file")
-               else .n += 1 end) | .n | tostring)
+               else .n += 1 end) | .n | tostring),
+            (($f.pid // "") | tostring | one)
           ] | join("\u001f")
       end' 2>/dev/null) || { printf 'unreadable'; return 0; }
   [ -n "$fields" ] || { printf 'unreadable'; return 0; }
   [ "$fields" != none ] || { printf 'none'; return 0; }
-  IFS=$'\037' read -r name argv0 args nonopt <<EOF
+  IFS=$'\037' read -r name argv0 args nonopt pid <<EOF
 $fields
 EOF
-  case "$(fm_agent_process_classify "$name" "$argv0" "$args")" in
+  case "$pid" in ''|*[!0-9]*) pid='' ;; esac
+  case "$(fm_agent_process_classify "$name" "$argv0" "$args" "$pid")" in
     agent) printf 'agent' ;;
     shell)
       if [ "$nonopt" = 0 ]; then
