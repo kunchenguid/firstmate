@@ -1310,6 +1310,7 @@ tests/fm-failover-live-e2e.test.sh 5000
 tests/fm-failover-relaunch.test.sh 30000
 tests/fm-failover.test.sh 295000
 tests/fm-fmd.test.sh 5000
+tests/fm-fmd-shadow.test.sh 10000
 tests/fm-goal-digest.test.sh 45000
 tests/fm-handoff-close.test.sh 30000
 tests/fm-handoff-prompt-cap.test.sh 5000
@@ -2372,6 +2373,13 @@ families_for_changed_path() {
     docs/fm-test-portable-shards.md|docs/fm-test-isolation-proof.md|\
     docs/fm-test-isolation-proof.json)
       printf '%s\n' pure-contract-unit
+      ;;
+    fmd/*)
+      # No suite builds the crate; these hold bash to the fixtures and rules
+      # fmd mirrors, and check fmd itself where a binary exists.
+      printf '%s\n' "__script__:fm-fmd.test.sh"
+      printf '%s\n' "__script__:fm-fmd-shadow.test.sh"
+      printf '%s\n' "__script__:fm-parser-properties.test.sh"
       ;;
     .github/*|.gitattributes|.tasks.toml|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|\
     docs/configuration.md|docs/supervision-protocols/*)

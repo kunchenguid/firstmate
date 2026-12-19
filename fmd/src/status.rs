@@ -3,7 +3,8 @@
 //! The bash library remains the reference implementation.
 //! This module mirrors only its pure text rules: stamp stripping for head
 //! location, verb extraction, the well-formed `[at=...]` epoch, decision
-//! keys, notes, and the whole-file open-decisions fold.
+//! keys, notes, the event and captain-relevance tests, and the whole-file
+//! open-decisions fold.
 
 fn env_or(name: &str, default: &str) -> String {
     match std::env::var(name) {
@@ -22,8 +23,29 @@ pub fn held_verb() -> String {
     env_or("FM_CLASSIFY_CAPTAIN_HELD_VERB", "captain-held")
 }
 
-fn paused_verb() -> String {
+/// Declared-wait verb. Mirrors `${FM_CLASSIFY_PAUSED_VERB:-paused}`.
+pub fn paused_verb() -> String {
     env_or("FM_CLASSIFY_PAUSED_VERB", "paused")
+}
+
+/// The default `FM_CLASSIFY_CAPTAIN_RE_DEFAULT` alternatives, lowercase
+/// because bash matches them case-insensitively.
+const CAPTAIN_TOKENS: [&str; 8] = [
+    "done:",
+    "needs-decision:",
+    "blocked:",
+    "failed:",
+    "pr ready",
+    "checks green",
+    "ready in branch",
+    "merged",
+];
+
+/// A custom `FM_CAPTAIN_RE` is a regular expression, which fmd cannot
+/// evaluate without a dependency. Commands that need the event or
+/// relevance rule refuse to run while it is set instead of guessing.
+pub fn captain_re_is_custom() -> bool {
+    std::env::var_os("FM_CAPTAIN_RE").is_some()
 }
 
 /// Reserved key prefixes, split on whitespace like the unquoted bash list.
@@ -39,7 +61,7 @@ fn reserved_prefixes() -> Vec<String> {
 }
 
 /// POSIX `[:space:]` in the C locale.
-fn is_space(c: char) -> bool {
+pub fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
 }
 
@@ -268,29 +290,150 @@ pub fn open_decisions(lines: &[String], kind: &str) -> Vec<OpenDecision> {
     open
 }
 
-/// Last recognized status event, skipping blanks and continuation prose.
-/// A line counts when its verb is a recognized status verb and the
-/// unstamped line carries the colon that ends the declaration head.
-/// Bash `last_status_line` also surfaces unrecognized declaration
-/// prefixes as events; fmd's readers only need recognized events.
-pub fn last_event(lines: &[String]) -> Option<String> {
-    let recognized = [
-        "working".to_string(),
-        "needs-decision".to_string(),
-        "blocked".to_string(),
-        "done".to_string(),
-        "failed".to_string(),
-        "note".to_string(),
-        paused_verb(),
-        resolve_verb(),
-        held_verb(),
-    ];
-    lines
-        .iter()
-        .rev()
-        .find(|l| {
-            !l.trim().is_empty() && unstamped(l).contains(':') && recognized.contains(&verb(l))
+/// Prefixes `status_own_open_decisions` leaves out, on top of the reserved
+/// ones: decisions a supervisor library or a relay raised about the task.
+const NOT_OWN_PREFIXES: [&str; 3] = [
+    "remote-reply-continuity-",
+    "captain-hold-",
+    "human-step-",
+];
+
+/// Prefixes `status_worker_open_wait_verb` leaves out, on top of the
+/// reserved ones. A worker's own `human-step-` key stays in.
+const NOT_WORKER_PREFIXES: [&str; 2] = ["remote-reply-continuity-", "captain-hold-"];
+
+/// Mirrors `_fm_open_decisions_without`.
+fn open_without(open: &[OpenDecision], extra: &[&str]) -> Vec<OpenDecision> {
+    let reserved = reserved_prefixes();
+    open.iter()
+        .filter(|d| {
+            !reserved.iter().any(|p| d.key.starts_with(p.as_str()))
+                && !extra.iter().any(|p| d.key.starts_with(*p))
         })
+        .cloned()
+        .collect()
+}
+
+/// Mirrors `status_own_open_decisions`.
+pub fn own_open(open: &[OpenDecision]) -> Vec<OpenDecision> {
+    open_without(open, &NOT_OWN_PREFIXES)
+}
+
+/// Mirrors `status_worker_open_wait_verb`: the verb of the newest event when
+/// it is a worker-written `blocked` or `needs-decision` that is still open.
+pub fn worker_open_wait(last: &str, open: &[OpenDecision]) -> Option<String> {
+    let v = verb(last);
+    if v != "blocked" && v != "needs-decision" {
+        return None;
+    }
+    let key = decision_key(last, "default")?;
+    open_without(open, &NOT_WORKER_PREFIXES)
+        .iter()
+        .any(|d| d.key == key && d.verb == v)
+        .then_some(v)
+}
+
+/// Mirrors `_fm_status_verb_recognized`.
+fn verb_recognized(v: &str) -> bool {
+    matches!(
+        v,
+        "working" | "needs-decision" | "blocked" | "done" | "failed" | "note"
+    ) || v == paused_verb()
+        || v == resolve_verb()
+        || v == held_verb()
+}
+
+/// Mirrors `_fm_status_corr_attempt`.
+fn is_corr_attempt(word: &str) -> bool {
+    word == "corr" || word.starts_with("corr=")
+}
+
+/// Mirrors `status_prefix_unrecognized`: a declaration prefix that did not
+/// parse as a recognized verb, such as `parked:` or a bad correlation token.
+pub fn prefix_unrecognized(line: &str) -> bool {
+    let u = unstamped(line);
+    let Some((_, after)) = u.split_once(':') else {
+        return false;
+    };
+    if !after.is_empty() && !after.starts_with(is_space) {
+        return false;
+    }
+    let v = verb(&u);
+    if v.is_empty() || verb_recognized(&v) {
+        return false;
+    }
+    let mut words = v.split(is_space).filter(|w| !w.is_empty());
+    let first = words.next().unwrap_or("");
+    let rest: Vec<&str> = words.collect();
+    if rest.is_empty() {
+        return first.starts_with(char::is_lowercase)
+            && first.chars().all(|c| c == '-' || c.is_lowercase());
+    }
+    let tail = if is_corr_attempt(first) {
+        if !verb_recognized(rest[0]) {
+            return false;
+        }
+        &rest[1..]
+    } else {
+        if !verb_recognized(first) {
+            return false;
+        }
+        &rest[..]
+    };
+    tail.iter().all(|w| is_corr_attempt(w))
+}
+
+/// Mirrors `_fm_status_line_is_event` with the default captain pattern.
+pub fn is_event(line: &str) -> bool {
+    if line.contains(':') && verb_recognized(&verb(line)) {
+        return true;
+    }
+    if prefix_unrecognized(line) {
+        return true;
+    }
+    let u = unstamped(line).to_ascii_lowercase();
+    let head = u.trim_start_matches(is_space);
+    CAPTAIN_TOKENS.iter().any(|t| head.starts_with(t))
+}
+
+/// Mirrors `status_is_captain_relevant` with the default captain pattern.
+/// Bash names `resolved` and `captain-held` literally here, so their verb
+/// overrides deliberately do not apply.
+pub fn is_captain_relevant(line: &str) -> bool {
+    if line.is_empty() {
+        return false;
+    }
+    let v = verb(line);
+    if matches!(v.as_str(), "working" | "resolved" | "captain-held") || v == paused_verb() {
+        return false;
+    }
+    if prefix_unrecognized(line) || is_terminal(line) {
+        return true;
+    }
+    let u = unstamped(line).to_ascii_lowercase();
+    CAPTAIN_TOKENS.iter().any(|t| u.contains(t))
+}
+
+/// Mirrors `status_is_terminal_verb`.
+pub fn is_terminal(line: &str) -> bool {
+    matches!(
+        verb(line).as_str(),
+        "done" | "needs-decision" | "blocked" | "failed"
+    )
+}
+
+/// True for a line bash's event scan skips as blank.
+pub fn is_blank(line: &str) -> bool {
+    line.chars().all(is_space)
+}
+
+/// Mirrors `last_status_line`: the latest event, or the last nonblank line
+/// when the file holds no event at all.
+pub fn last_event(lines: &[String]) -> Option<String> {
+    let nonblank = || lines.iter().rev().filter(|l| !is_blank(l));
+    nonblank()
+        .find(|l| is_event(l))
+        .or_else(|| nonblank().next())
         .cloned()
 }
 
@@ -366,6 +509,71 @@ mod tests {
             last_event(&lines(src)).as_deref(),
             Some("paused [at=1]: waiting on ci")
         );
+    }
+
+    #[test]
+    fn last_event_counts_unrecognized_prefixes_and_legacy_lines() {
+        let pick = |s: &str| last_event(&lines(s)).unwrap_or_default();
+        assert_eq!(pick("working: a\nparked: b\n"), "parked: b");
+        assert_eq!(
+            pick("working: a\n  PR Ready for review\n"),
+            "  PR Ready for review"
+        );
+        assert_eq!(pick("working: a\nReason: b\n"), "working: a");
+        assert_eq!(
+            pick("working: a\nhttps://example.invalid/1\n"),
+            "working: a"
+        );
+        assert_eq!(pick("only prose\n \t\n"), "only prose");
+        assert_eq!(pick("\n"), "");
+    }
+
+    #[test]
+    fn unrecognized_prefix_shapes() {
+        assert!(prefix_unrecognized("parked: x"));
+        assert!(prefix_unrecognized("blocked corr=x [key=a]: y"));
+        assert!(prefix_unrecognized("corr=x blocked: y"));
+        assert!(prefix_unrecognized("parked [at=10:30]: y"));
+        assert!(!prefix_unrecognized("parked"));
+        assert!(!prefix_unrecognized("parked:x"));
+        assert!(!prefix_unrecognized("e.g.: x"));
+        assert!(!prefix_unrecognized("Parked: x"));
+        assert!(!prefix_unrecognized("working on it: x"));
+        assert!(!prefix_unrecognized("blocked: x"));
+    }
+
+    #[test]
+    fn relevance_is_verb_aware() {
+        assert!(!is_captain_relevant("working: rebased onto merged #76"));
+        assert!(!is_captain_relevant("paused: until checks green"));
+        assert!(is_captain_relevant("note: checks green"));
+        assert!(!is_captain_relevant("note: nothing yet"));
+        assert!(is_captain_relevant("blocked [at=10:30]: x"));
+        assert!(is_captain_relevant("parked: x"));
+        assert!(is_captain_relevant("it was MERGED today"));
+        assert!(!is_captain_relevant(""));
+    }
+
+    #[test]
+    fn own_and_worker_wait_key_filters() {
+        let src = "blocked [key=captain-hold-a]: x\n\
+                   blocked [key=human-step-b]: y\n\
+                   needs-decision [key=c]: z\n";
+        let open = open_decisions(&lines(src), "ship");
+        let own: Vec<String> = own_open(&open).into_iter().map(|d| d.key).collect();
+        assert_eq!(own, ["c"]);
+        let wait = |l: &str| worker_open_wait(l, &open);
+        assert_eq!(
+            wait("needs-decision [key=c]: z").as_deref(),
+            Some("needs-decision")
+        );
+        assert_eq!(
+            wait("blocked [key=human-step-b]: y").as_deref(),
+            Some("blocked")
+        );
+        assert_eq!(wait("blocked [key=captain-hold-a]: x"), None);
+        assert_eq!(wait("blocked [key=c]: z"), None);
+        assert_eq!(wait("working: z"), None);
     }
 
     #[test]

@@ -23,14 +23,19 @@ pub fn read_meta(path: &Path) -> BTreeMap<String, String> {
     out
 }
 
+/// One line's text. NUL bytes are dropped, as bash `read` drops them.
+/// Invalid UTF-8 becomes U+FFFD, the one byte-level difference from bash.
+pub fn line_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace('\0', "")
+}
+
 /// Lines split on LF only, like bash `read -r`: a CR stays in the line,
 /// and a final line without a newline still counts.
 pub fn read_lines(path: &Path) -> Vec<String> {
     let Ok(bytes) = fs::read(path) else {
         return Vec::new();
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let mut lines: Vec<String> = bytes.split(|b| *b == b'\n').map(line_text).collect();
     if lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }

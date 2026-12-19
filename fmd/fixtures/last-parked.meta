@@ -1,0 +1,5 @@
+kind=scout
+remote_host=first.example
+remote_host=lab.example
+spawn_gen=1
+spawn_gen=1795115339-2

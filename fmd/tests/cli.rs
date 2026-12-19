@@ -19,6 +19,8 @@ fn run_env(args: &[&str], env: &[(&str, &str)]) -> String {
         .env_remove("FM_CLASSIFY_RESOLVE_VERB")
         .env_remove("FM_CLASSIFY_CAPTAIN_HELD_VERB")
         .env_remove("FM_CLASSIFY_RESERVED_KEY_PREFIXES")
+        .env_remove("FM_CLASSIFY_PAUSED_VERB")
+        .env_remove("FM_CAPTAIN_RE")
         .env_remove("FM_CONFIG_OVERRIDE")
         .envs(env.iter().copied())
         .output()
@@ -127,4 +129,48 @@ fn mode_defaults_legacy() {
     let out = run(&["mode", "--home", &dir.to_string_lossy()]);
     assert_eq!(out.trim(), "legacy");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `answers.tsv` is what the bash functions say about these fixtures;
+/// tests/fm-fmd-shadow.test.sh proves that side.
+#[test]
+fn answers_match_the_bash_golden() {
+    let expected = std::fs::read_to_string(fixture("answers.tsv")).unwrap();
+    let got = run(&["answers", "--state", &fixture("")]);
+    let pairs = got.lines().zip(expected.lines());
+    for (g, e) in pairs {
+        assert_eq!(g, e);
+    }
+    assert_eq!(got.lines().count(), expected.lines().count());
+}
+
+#[test]
+fn custom_captain_re_is_refused_not_guessed() {
+    let out = Command::new(env!("CARGO_BIN_EXE_fmd"))
+        .args(["answers", "--state", &fixture("")])
+        .env("FM_CAPTAIN_RE", "done:")
+        .output()
+        .expect("run fmd");
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("FM_CAPTAIN_RE"), "{err}");
+}
+
+#[test]
+fn shadow_and_soak_reject_unknown_or_bad_options() {
+    for args in [
+        &["shadow", "--out", "x", "--speed", "9"][..],
+        &["shadow", "--out"],
+        &["shadow"],
+        &["shadow", "--out", "x", "--cpu-pct", "0"],
+        &["soak", "--out", "x"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fmd"))
+            .args(args)
+            .env_remove("FM_CAPTAIN_RE")
+            .output()
+            .expect("run fmd");
+        assert!(!out.status.success(), "{args:?}");
+    }
 }

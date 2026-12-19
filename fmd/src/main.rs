@@ -1,15 +1,21 @@
 //! fmd - opt-in Firstmate supervision sidecar (Rust, std only).
 //!
-//! Read-only state readers with parity tests against bin/fm-classify-lib.sh.
-//! Bash remains the default and the fallback (`supervision=legacy`).
-//! An event-driven daemon, admission checks, and compiled hot paths are
-//! possible later work; see fmd/README.md.
+//! State readers, comparable answers, an event core, and a watch-only
+//! shadow, with parity tests against bin/fm-classify-lib.sh.
+//! Bash remains the default and the fallback (`supervision=legacy`), and no
+//! command writes to a home it reads; see fmd/README.md.
 
+mod answers;
+mod events;
+mod shadow;
+mod soak;
 mod state;
 mod status;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 fn usage() -> &'static str {
     "fmd - opt-in Firstmate supervision sidecar\n\
@@ -22,6 +28,15 @@ fn usage() -> &'static str {
      \x20 fmd snapshot --home <FM_HOME> [--state <dir>]\n\
      \x20 fmd check --home <FM_HOME> [--state <dir>]\n\
      \x20 fmd beat --home <FM_HOME> [--state <dir>]\n\
+     \x20 fmd answers --home <FM_HOME> [--state <dir>]\n\
+     \x20 fmd shadow --home <FM_HOME> [--state <dir>] --out <dir>\n\
+     \x20     [--duration <s>] [--interval <s>] [--cpu-pct <n>] [--max-frames <n>]\n\
+     \x20 fmd soak --scenario <file> --out <dir> [--interval-ms <n>]\n\
+     \n\
+     shadow only watches a home whose config/supervision says shadow, writes\n\
+     only under --out, and exits 3 when it breaks its CPU budget. Start it with\n\
+     bin/fm-fmd-shadow.sh run, which adds nice and the memory limit.\n\
+     soak works on a throwaway home it creates under --out.\n\
      \n\
      Home resolves from --home, then $FM_HOME, then the current directory.\n\
      State resolves from --state, then $FM_STATE_OVERRIDE, then <home>/state.\n\
@@ -60,6 +75,110 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         .or_else(|| std::env::var_os("FM_STATE_OVERRIDE").map(PathBuf::from))
         .unwrap_or_else(|| home.join("state"));
     Ok(Args { rest, home, state })
+}
+
+/// Options of one command as `--name value` pairs, all of them known.
+struct Opts<'a> {
+    pairs: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> Opts<'a> {
+    fn parse(rest: &'a [String], known: &[&str]) -> Result<Opts<'a>, String> {
+        let mut pairs = Vec::new();
+        for pair in rest.chunks(2) {
+            let name = pair[0].as_str();
+            if !known.contains(&name) {
+                return Err(format!("unknown argument {name}"));
+            }
+            let value = pair.get(1).ok_or(format!("{name} needs a value"))?;
+            pairs.push((name, value.as_str()));
+        }
+        Ok(Opts { pairs })
+    }
+
+    fn get(&self, name: &str) -> Option<&'a str> {
+        self.pairs
+            .iter()
+            .rev()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| *v)
+    }
+
+    fn path(&self, name: &str) -> Result<PathBuf, String> {
+        match self.get(name) {
+            Some(v) if !v.is_empty() => Ok(PathBuf::from(v)),
+            _ => Err(format!("{name} is required")),
+        }
+    }
+
+    fn number(&self, name: &str, default: u64, max: u64) -> Result<u64, String> {
+        let Some(text) = self.get(name) else {
+            return Ok(default);
+        };
+        match text.parse() {
+            Ok(n) if (1..=max).contains(&n) => Ok(n),
+            _ => Err(format!("{name} must be a whole number from 1 to {max}")),
+        }
+    }
+}
+
+fn cmd_shadow(args: &Args) -> Result<ExitCode, String> {
+    let opts = Opts::parse(
+        &args.rest,
+        &[
+            "--out",
+            "--duration",
+            "--interval",
+            "--cpu-pct",
+            "--max-frames",
+        ],
+    )?;
+    let mib = 1024 * 1024;
+    let cfg = shadow::Config {
+        home: args.home.clone(),
+        state: args.state.clone(),
+        out: opts.path("--out")?,
+        duration: Duration::from_secs(opts.number("--duration", 3600, 86_400)?),
+        interval: Duration::from_secs(opts.number("--interval", 5, 3600)?),
+        cpu_pct: opts.number("--cpu-pct", 1, 100)?,
+        max_frames: opts.number("--max-frames", 5000, 100_000)?,
+        limits: events::Limits {
+            max_tasks: 256,
+            max_read: mib / 4,
+            max_status: mib,
+            max_meta: mib / 16,
+        },
+    };
+    Ok(if shadow::run(&cfg)? {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    })
+}
+
+fn cmd_soak(args: &Args) -> Result<ExitCode, String> {
+    let opts = Opts::parse(&args.rest, &["--scenario", "--out", "--interval-ms"])?;
+    let interval = Duration::from_millis(opts.number("--interval-ms", 200, 60_000)?);
+    let steps = soak::run(&opts.path("--scenario")?, &opts.path("--out")?, interval)?;
+    println!("fmd-soak: steps={steps}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The event and relevance rules depend on `FM_CAPTAIN_RE`.
+fn refuse_custom_captain_re(command: &str) -> Result<(), String> {
+    if status::captain_re_is_custom() {
+        return Err(format!(
+            "{command} cannot evaluate a custom FM_CAPTAIN_RE; unset it or stay on bash"
+        ));
+    }
+    Ok(())
+}
+
+fn report(result: Result<ExitCode, String>) -> ExitCode {
+    result.unwrap_or_else(|e| {
+        eprintln!("fmd: {e}");
+        ExitCode::FAILURE
+    })
 }
 
 fn print_snapshot(state_dir: &Path) {
@@ -120,7 +239,24 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if matches!(
+        command.as_str(),
+        "last-event" | "snapshot" | "answers" | "shadow" | "soak"
+    ) {
+        if let Err(e) = refuse_custom_captain_re(&command) {
+            return report(Err(e));
+        }
+    }
     match command.as_str() {
+        "answers" => {
+            if !args.state.is_dir() {
+                return report(Err(format!("no state dir {}", args.state.display())));
+            }
+            print!("{}", answers::render(&args.state, &BTreeSet::new()));
+            ExitCode::SUCCESS
+        }
+        "shadow" => report(cmd_shadow(&args)),
+        "soak" => report(cmd_soak(&args)),
         "mode" => {
             println!("{}", state::supervision_mode(&args.home));
             ExitCode::SUCCESS

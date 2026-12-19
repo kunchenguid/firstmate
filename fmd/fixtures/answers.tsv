@@ -1,0 +1,147 @@
+#fmd-answers	v1
+empty-kind	records	meta=file,status=file
+empty-kind	owner	local
+empty-kind	generation	-
+empty-kind	kind	ship
+empty-kind	own_open	-
+empty-kind	last_verb	done
+empty-kind	elig.terminal	yes
+empty-kind	elig.captain	yes
+empty-kind	elig.decision	no
+empty-kind	elig.worker_wait	-
+empty-kind	last_at	200
+last-human-step	records	meta=none,status=file
+last-human-step	owner	unknown
+last-human-step	generation	unknown
+last-human-step	kind	unknown
+last-human-step	own_open	-
+last-human-step	open.captain-hold-x	needs-decision relayed
+last-human-step	open.human-step-otp	blocked sign in
+last-human-step	last_verb	blocked
+last-human-step	elig.terminal	yes
+last-human-step	elig.captain	yes
+last-human-step	elig.decision	yes
+last-human-step	elig.worker_wait	blocked
+last-human-step	last_at	8
+last-legacy	records	meta=file,status=file
+last-legacy	owner	local
+last-legacy	generation	-
+last-legacy	kind	secondmate
+last-legacy	own_open	-
+last-legacy	last_verb	PR Ready for review
+last-legacy	elig.terminal	no
+last-legacy	elig.captain	yes
+last-legacy	elig.decision	no
+last-legacy	elig.worker_wait	-
+last-legacy	last_at	-
+last-parked	records	meta=file,status=file
+last-parked	owner	remote:lab.example
+last-parked	generation	1795115339-2
+last-parked	kind	scout
+last-parked	own_open	a
+last-parked	open.a	blocked tab\there and back\\slash & more
+last-parked	last_verb	parked
+last-parked	elig.terminal	no
+last-parked	elig.captain	yes
+last-parked	elig.decision	no
+last-parked	elig.worker_wait	-
+last-parked	last_at	-
+last-prose	records	meta=none,status=file
+last-prose	owner	unknown
+last-prose	generation	unknown
+last-prose	kind	unknown
+last-prose	own_open	-
+last-prose	last_verb	only prose here
+last-prose	elig.terminal	no
+last-prose	elig.captain	no
+last-prose	elig.decision	no
+last-prose	elig.worker_wait	-
+last-prose	last_at	-
+meta-only	records	meta=file,status=none
+meta-only	owner	local
+meta-only	generation	9
+meta-only	kind	ship
+meta-only	own_open	-
+meta-only	last_verb	-
+meta-only	elig.terminal	no
+meta-only	elig.captain	no
+meta-only	elig.decision	no
+meta-only	elig.worker_wait	-
+meta-only	last_at	-
+open-decisions	records	meta=file,status=file
+open-decisions	owner	local
+open-decisions	generation	-
+open-decisions	kind	ship
+open-decisions	own_open	creds,note-head
+open-decisions	open.creds	blocked credential missing
+open-decisions	open.note-head	needs-decision choose the note form
+open-decisions	open.pending-reply-y	blocked pending-reply-missed: task=demo pending-reply-id=y
+open-decisions	last_verb	blocked
+open-decisions	elig.terminal	yes
+open-decisions	elig.captain	yes
+open-decisions	elig.decision	yes
+open-decisions	elig.worker_wait	-
+open-decisions	last_at	160
+overrides	records	meta=file,status=file
+overrides	owner	local
+overrides	generation	-
+overrides	kind	ship
+overrides	own_open	a,b,own-x
+overrides	open.a	blocked one
+overrides	open.b	blocked two
+overrides	open.own-x	blocked plain prose cannot claim a reserved key
+overrides	last_verb	blocked
+overrides	elig.terminal	yes
+overrides	elig.captain	yes
+overrides	elig.decision	no
+overrides	elig.worker_wait	-
+overrides	last_at	6
+parity-edges	records	meta=file,status=file
+parity-edges	owner	local
+parity-edges	generation	-
+parity-edges	kind	ship
+parity-edges	own_open	corr-a,corr-c,colonless,crlf
+parity-edges	open.corr-a	needs-decision open me
+parity-edges	open.corr-c	needs-decision a bare corr word is prose
+parity-edges	open.colonless	blocked blocked [key=colonless]
+parity-edges	open.crlf	blocked note keeps its CR\r
+parity-edges	last_verb	blocked
+parity-edges	elig.terminal	yes
+parity-edges	elig.captain	yes
+parity-edges	elig.decision	yes
+parity-edges	elig.worker_wait	blocked
+parity-edges	last_at	4
+symlink-meta	records	meta=link,status=file
+symlink-meta	owner	local
+symlink-meta	generation	-
+symlink-meta	kind	unknown
+symlink-meta	own_open	stuck
+symlink-meta	open.stuck	blocked a symlinked meta reads as unknown
+symlink-meta	last_verb	done
+symlink-meta	elig.terminal	yes
+symlink-meta	elig.captain	yes
+symlink-meta	elig.decision	no
+symlink-meta	elig.worker_wait	-
+symlink-meta	last_at	200
+symlink-status	records	meta=none,status=link
+symlink-status	owner	unknown
+symlink-status	generation	unknown
+symlink-status	kind	unknown
+symlink-status	own_open	-
+symlink-status	last_verb	blocked
+symlink-status	elig.terminal	yes
+symlink-status	elig.captain	yes
+symlink-status	elig.decision	no
+symlink-status	elig.worker_wait	-
+symlink-status	last_at	160
+terminal	records	meta=file,status=file
+terminal	owner	local
+terminal	generation	-
+terminal	kind	ship
+terminal	own_open	-
+terminal	last_verb	done
+terminal	elig.terminal	yes
+terminal	elig.captain	yes
+terminal	elig.decision	no
+terminal	elig.worker_wait	-
+terminal	last_at	200

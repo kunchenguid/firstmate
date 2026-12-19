@@ -462,7 +462,7 @@ Removing it stops further retries and leaves the current watcher for the ordinar
 The optional home-local `config/supervision` file holds one line: `legacy`, `shadow`, or `fmd`.
 It selects whether the opt-in fmd Rust sidecar participates in supervision for this home.
 A missing file or any other value means `legacy`, so the bash watcher stays the default and the fallback.
-In `shadow`, bash stays authoritative and fmd output may be compared against it.
+In `shadow`, bash stays authoritative and an operator may run the watch-only, budgeted fmd shadow by hand to compare its answers with bash.
 In `fmd`, a bash caller may defer only when `bin/fm-fmd-seam.sh` also finds a usable fmd binary.
 `bin/fm-fmd-seam.sh` owns the reader contract for bash, and [fmd/README.md](../fmd/README.md) owns the sidecar build and its contract check.
 

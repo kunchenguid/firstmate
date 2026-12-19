@@ -8,7 +8,8 @@
 #      fm-spawn.sh) carries at most one fmd seam line.
 #   2. fmd's open-decisions output matches bin/fm-classify-lib.sh's
 #      status_open_decisions on every fixture under fmd/fixtures/, once
-#      with the default verbs and once with the FM_CLASSIFY_* overrides.
+#      with the default verbs and once with the FM_CLASSIFY_* overrides,
+#      and so does every `fmd answers` field (bin/fm-fmd-shadow.sh parity).
 #   3. `fmd check` passes on a fixture home built from those fixtures.
 #
 # Usage: bin/fm-fmd-check.sh [--home <FM_HOME>] [--build]
@@ -35,7 +36,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --home) [ $# -ge 2 ] || { printf 'fm-fmd-check: --home needs a value\n' >&2; exit 2; }; HOME_ARG=$2; shift 2 ;;
     --build) BUILD=1; shift ;;
-    --help|-h) sed -n '2,27p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --help|-h) sed -n '2,28p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) printf 'fm-fmd-check: unknown argument %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -104,6 +105,17 @@ for status_file in "$ROOT"/fmd/fixtures/*.status; do
   meta_file=${status_file%.status}.meta
   [ -f "$meta_file" ] && [ ! -L "$meta_file" ] && cp "$meta_file" "$tmp/home/state/${base%.status}.meta"
 done
+
+answers_parity() { # <label> [VAR=value...]
+  local label=$1 out
+  shift
+  out=$(env -u FM_CAPTAIN_RE "$@" "$SCRIPT_DIR/fm-fmd-shadow.sh" parity --state "$ROOT/fmd/fixtures" 2>&1) && return 0
+  printf 'fm-fmd-check: FAIL answers (%s)\n%s\n' "$label" "$out" >&2
+  return 1
+}
+answers_parity defaults || fail=1
+answers_parity overrides FM_CLASSIFY_RESOLVE_VERB=answered FM_CLASSIFY_CAPTAIN_HELD_VERB=parked \
+  FM_CLASSIFY_RESERVED_KEY_PREFIXES=own- || fail=1
 
 # 3. Fixture-home check.
 if ! check_out=$("$bin_path" check --home "$tmp/home" 2>&1); then
