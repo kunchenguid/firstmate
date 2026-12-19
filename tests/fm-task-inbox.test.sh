@@ -920,6 +920,43 @@ test_ladder_writes_ignore_vanished_inbox() {
   pass "inbox: ladder bookkeeping ignores a concurrently removed inbox"
 }
 
+# A sandboxed worker can write its own inbox, so it can plant a symlink at any
+# bookkeeping name the host later writes. Every host write must replace the
+# planted link, never write through it into the file or directory it names.
+test_host_writes_never_follow_planted_symlinks() {
+  local state dir rec victim victim_dir mark
+  state="$TMP_ROOT/planted/state"; mkdir -p "$state"
+  victim="$TMP_ROOT/planted/victim"
+  victim_dir="$TMP_ROOT/planted/victim-dir"
+  printf 'host secret\n' > "$victim"
+  mkdir -p "$victim_dir"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "steer") || fail "write failed"
+  dir="$state/t1.inbox"
+  for mark in .busy-state .ring-state .escalated .retry-ring; do
+    ln -s "$victim" "$dir/$mark"
+  done
+  inbox_lib "$state" fm_task_inbox_record_busy "$state" t1 "$rec" >/dev/null \
+    || fail "busy bookkeeping failed over a planted symlink"
+  inbox_lib "$state" fm_task_inbox_record_ring "$state" t1 "$rec" \
+    || fail "ring bookkeeping failed over a planted symlink"
+  inbox_lib "$state" fm_task_inbox_record_escalated "$state" t1 "$rec" \
+    || fail "escalation bookkeeping failed over a planted symlink"
+  inbox_lib "$state" fm_task_inbox_mark_retry "$state" t1 "$rec" \
+    || fail "retry bookkeeping failed over a planted symlink"
+  [ "$(cat "$victim")" = "host secret" ] || fail "a host write followed a planted symlink into its target: $(cat "$victim")"
+  for mark in .busy-state .ring-state .escalated .retry-ring; do
+    [ -f "$dir/$mark" ] && [ ! -L "$dir/$mark" ] || fail "$mark should be replaced by a regular file, not written through"
+    [ "$(cut -f1 "$dir/$mark")" = "${rec##*/}" ] || fail "$mark lost its bookkeeping: $(cat "$dir/$mark")"
+  done
+  rm -f "$dir/.ring-state"
+  ln -s "$victim_dir" "$dir/.ring-state"
+  inbox_lib "$state" fm_task_inbox_record_ring "$state" t1 "$rec" \
+    || fail "ring bookkeeping failed over a planted directory symlink"
+  [ -z "$(ls -A "$victim_dir")" ] || fail "a host write moved a file into a planted directory symlink: $(ls -A "$victim_dir")"
+  [ -f "$dir/.ring-state" ] && [ ! -L "$dir/.ring-state" ] || fail "a planted directory symlink should be replaced"
+  pass "inbox: host bookkeeping writes replace a planted symlink and never follow it"
+}
+
 test_fire_and_forget_records_never_enter_the_ladder() {
   local state fire tracked action
   state="$TMP_ROOT/fire-and-forget/state"; mkdir -p "$state"
@@ -1685,6 +1722,7 @@ test_handled_mv_dedups_by_sequence
 test_concurrent_writers_never_clobber
 test_writer_retries_after_a_vanished_lock_collision
 test_ladder_writes_ignore_vanished_inbox
+test_host_writes_never_follow_planted_symlinks
 test_fire_and_forget_records_never_enter_the_ladder
 test_fire_and_forget_retry_is_owed_once
 test_fire_and_forget_retry_is_quiet_without_the_flag

@@ -30,10 +30,13 @@
 # event beyond FM_SANDBOX_RELAY_RATE (20) applies in one wall-clock second
 # (flood, one line per pass with its count), and an event whose apply
 # fm-busy-event.sh refuses (stale incarnation). One pass takes at most
-# FM_SANDBOX_RELAY_PASS (64) spool entries; the rest wait for the next poll, so
-# a flooded spool costs the host a bounded amount of work per poll. A dropped
-# directory is removed only when empty: a worker-made tree is never walked here
-# and waits for teardown or the next relaunch, which remove the whole spool.
+# FM_SANDBOX_RELAY_PASS (64) spool entries; the rest wait for the next poll. The
+# spool is read as a stream that stops after that many entries, so a flooded
+# spool costs the host a bounded amount of work per poll and is never expanded
+# whole. Edges apply in write order within a pass; a spool holding more entries
+# than one pass takes is seen in directory order. A dropped directory is removed
+# only when empty: a worker-made tree is never walked here and waits for
+# teardown or the next relaunch, which remove the whole spool.
 #
 # Usage:
 #   fm-sandbox-relay.sh run  --state DIR --id ID --gen GEN --events DIR [--interval SECS]
@@ -181,24 +184,40 @@ relay_take() {
   esac
 }
 
-# relay_pass: take at most MAX_PASS spool entries.
+# relay_list: print, NUL-separated, the spool entries one pass takes. A perl
+# readdir loop stops after MAX_PASS entries, so a flooded spool is never
+# expanded whole the way a glob or find(1) would list it before the budget.
+# Event names come first, sorted (zero-padded sequence names sort in write
+# order), then each half-written temporary (dot-prefixed, never read) that
+# outlived a crashed writer by a minute; a younger one still spends budget.
+relay_list() {
+  perl -e '
+    my ($dir, $max) = @ARGV;
+    opendir(my $d, $dir) or exit 0;
+    my (@events, @stale);
+    my $n = 0;
+    while ($n < $max && defined(my $e = readdir $d)) {
+      next if $e eq "." || $e eq "..";
+      $n++;
+      if ($e !~ /^\./) { push @events, $e; next; }
+      my @st = lstat "$dir/$e" or next;
+      push @stale, $e if time() - $st[9] > 60;
+    }
+    print map { "$dir/$_\0" } sort(@events), @stale;
+  ' "$EVENTS" "$MAX_PASS"
+}
+
+# relay_pass: take what relay_list hands out, so the spool stays bounded.
 relay_pass() {
-  local f n=0
+  local f
   [ -d "$INFLIGHT" ] || return 0
   flooded=0
-  # Names sort in write order (zero-padded sequence), so edges apply in order.
-  for f in "$EVENTS"/*; do
-    [ "$n" -lt "$MAX_PASS" ] || break
-    [ -e "$f" ] || [ -L "$f" ] || continue
-    n=$((n + 1))
-    relay_take "$f"
-  done
-  # A half-written temporary (dot-prefixed, never read) that outlives a crashed
-  # writer is swept from what is left of the budget, so the spool stays bounded.
-  while [ "$n" -lt "$MAX_PASS" ] && IFS= read -r -d '' f; do
-    n=$((n + 1))
-    relay_take "$f" ''
-  done < <(find "$EVENTS" -mindepth 1 -maxdepth 1 -name '.*' -mmin +1 -print0 2>/dev/null)
+  while IFS= read -r -d '' f; do
+    case "${f##*/}" in
+    .*) relay_take "$f" '' ;;
+    *) relay_take "$f" ;;
+    esac
+  done < <(relay_list)
   [ "$flooded" -eq 0 ] || log_drop flood "$flooded"
 }
 

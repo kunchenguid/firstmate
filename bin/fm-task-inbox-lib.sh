@@ -34,6 +34,15 @@
 #   <task>.inbox/.retry-ring   name of a fire-and-forget record still owed its
 #                              one retry ring (fm_task_inbox_mark_retry)
 #
+# Every host write into an inbox goes through _fm_task_inbox_put: a sandboxed
+# worker can write its own inbox (bin/fm-spawn.sh binds it read-write), so a
+# `>` redirect, a temp file inside the inbox, or an `mv` onto an inbox name
+# would follow a symlink the worker planted there and write or move wherever it
+# points. The bytes are staged in a fresh temp file beside the inbox in state/,
+# which the worker cannot write, then rename(2) moves them into place: rename
+# replaces a planted symlink instead of following it and fails on a planted
+# directory. The idempotent enqueue's comparison files live beside the inbox too.
+#
 # Record format (fm_task_inbox_write / fm_task_inbox_body):
 #   schema=fm-task-inbox.v1
 #   at=<utc timestamp>
@@ -137,10 +146,23 @@ fm_task_inbox_busy_max() {
   printf '%s' "$m"
 }
 
+# _fm_task_inbox_put: atomically replace <inbox-dir>/<name> with <bytes>
+# without following anything planted at that name (see the header).
+_fm_task_inbox_put() {  # <inbox-dir> <name> <bytes>
+  local dir=$1 tmp
+  tmp=$(mktemp "${dir%/*}/.${dir##*/}-write.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s' "$3" > "$tmp" 2>/dev/null &&
+    perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$dir/$2" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 # Persist before returning "<count> <since-epoch>", so a fresh watcher continues
 # the same bounded wait. A removed or acknowledged record is a quiet no-op.
 fm_task_inbox_record_busy() {  # <state-dir> <task-id> <record-path>
-  local dir base previous count since now
+  local dir base previous count since now line
   dir=$(fm_task_inbox_dir "$1" "$2")
   base=${3##*/}
   { IFS=$(printf '\t') read -r previous count since < "$dir/.busy-state"; } 2>/dev/null || true
@@ -154,7 +176,8 @@ fm_task_inbox_record_busy() {  # <state-dir> <task-id> <record-path>
   fi
   since=$((10#$since))
   count=$((count + 1))
-  if ! { printf '%s\t%s\t%s\n' "$base" "$count" "$since" > "$dir/.busy-state"; } 2>/dev/null; then
+  printf -v line '%s\t%s\t%s\n' "$base" "$count" "$since"
+  if ! _fm_task_inbox_put "$dir" .busy-state "$line"; then
     [ -f "$3" ] || { printf '0 0'; return 0; }
     return 1
   fi
@@ -218,28 +241,24 @@ fm_task_inbox_lock_acquire() {  # <lock-path>
   done
 }
 
-# Write one record into the next sequence slot: temp-write, then atomic
-# rename. Prints the record path. Caller must hold .seq.lock.
+# Write one record into the next sequence slot through _fm_task_inbox_put, so a
+# record is whole or absent. Prints the record path. Caller must hold .seq.lock.
 _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode]
-  local dir=$1 text=$2 delivery_mode=${3:-} seq tmp rec status=0
+  local dir=$1 text=$2 delivery_mode=${3:-} seq rec bytes
   seq=$(fm_task_inbox_next_seq "$dir")
   rec="$dir/$seq.msg"
-  tmp=$(mktemp "$dir/.staging.XXXXXX") || return 1
-  {
-    printf 'schema=%s\n' "$FM_TASK_INBOX_SCHEMA"
-    printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    case "$text" in
-      *$'\n') : ;;
-      *) printf 'body-terminator=1\n' ;;
-    esac
-    [ "$delivery_mode" != fire-and-forget ] || printf 'delivery=fire-and-forget\n'
-    printf -- '--\n'
-    case "$text" in
-      *$'\n') printf '%s' "$text" ;;
-      *) printf '%s\n' "$text" ;;
-    esac
-  } > "$tmp" && mv "$tmp" "$rec" || status=1
-  [ "$status" -eq 0 ] || { rm -f "$tmp"; return 1; }
+  printf -v bytes 'schema=%s\nat=%s\n' "$FM_TASK_INBOX_SCHEMA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  case "$text" in
+    *$'\n') : ;;
+    *) bytes+=$'body-terminator=1\n' ;;
+  esac
+  [ "$delivery_mode" != fire-and-forget ] || bytes+=$'delivery=fire-and-forget\n'
+  bytes+=$'--\n'"$text"
+  case "$text" in
+    *$'\n') : ;;
+    *) bytes+=$'\n' ;;
+  esac
+  _fm_task_inbox_put "$dir" "$seq.msg" "$bytes" || return 1
   printf '%s' "$rec"
 }
 
@@ -275,7 +294,7 @@ fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mod
   mkdir -p "$dir/handled" || return 1
   lock="$dir/.seq.lock"
   fm_task_inbox_lock_acquire "$lock" || return 1
-  if want=$(mktemp "$dir/.dedup.XXXXXX") && have=$(mktemp "$dir/.dedup.XXXXXX"); then
+  if want=$(mktemp "${dir%/*}/.${dir##*/}-dedup.XXXXXX") && have=$(mktemp "${dir%/*}/.${dir##*/}-dedup.XXXXXX"); then
     if printf '%s' "$text" > "$want"; then
       # One grep per directory replaces per-record parsing of unrelated history.
       # Header/other-line hits are harmless: mode and exact body still decide.
@@ -523,7 +542,7 @@ fm_task_inbox_oldest_unhandled() {  # <state-dir> <task-id>
 fm_task_inbox_mark_retry() {  # <state-dir> <task-id> <record-path>
   local dir
   dir=$(fm_task_inbox_dir "$1" "$2")
-  { printf '%s\n' "${3##*/}" > "$dir/.retry-ring"; } 2>/dev/null
+  _fm_task_inbox_put "$dir" .retry-ring "${3##*/}"$'\n'
 }
 
 # Spend the retry mark after its ring, only while it still names that record:
@@ -620,7 +639,7 @@ EOF
   [ "$rec_base" = "$base" ] || count=0
   case "$count" in ''|*[!0-9]*) count=0 ;; esac
   [ -d "$dir" ] || return 0
-  if ! { printf '%s\t%s\t%s\n' "$base" "$((count + 1))" "$(date +%s)" > "$dir/.ring-state"; } 2>/dev/null; then
+  if ! _fm_task_inbox_put "$dir" .ring-state "$base"$'\t'"$((count + 1))"$'\t'"$(date +%s)"$'\n'; then
     [ -d "$dir" ] || return 0
     return 1
   fi
@@ -634,7 +653,7 @@ fm_task_inbox_record_escalated() {  # <state-dir> <task-id> <record-path>
   local dir
   dir=$(fm_task_inbox_dir "$1" "$2")
   [ -d "$dir" ] || return 0
-  if ! { printf '%s\n' "${3##*/}" > "$dir/.escalated"; } 2>/dev/null; then
+  if ! _fm_task_inbox_put "$dir" .escalated "${3##*/}"$'\n'; then
     [ -d "$dir" ] || return 0
     return 1
   fi

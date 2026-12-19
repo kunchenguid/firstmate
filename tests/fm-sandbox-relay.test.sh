@@ -11,7 +11,8 @@
 #   3. A malformed, schema-violating, oversize, non-regular, or flooded event is
 #      dropped and leaves the record unchanged; the spool never accumulates.
 #   3b. One pass takes at most FM_SANDBOX_RELAY_PASS entries and leaves the rest
-#      for the next poll, logs a flood once per pass, and never walks a tree.
+#      for the next poll, logs a flood once per pass, and never walks a tree;
+#      its directory read stops at that budget, so a flood is never listed whole.
 #   4. `run` applies edges until the events directory disappears (teardown).
 # Hermetic over temp dirs; no sandbox wrapper and no agent is invoked.
 set -u
@@ -206,8 +207,6 @@ test_flood_is_bounded() {
   [ "$applied_edges" -ge 1 ] || fail "the first edges of a flood must still apply"
   left=$(find "$e" -mindepth 1 | wc -l | tr -d ' ')
   [ "$left" = 190 ] || fail "one pass must take exactly the 10-entry budget and leave 190 for the next poll, left $left"
-  [ -e "$e/0000000000001-1-000011.json" ] && [ ! -e "$e/0000000000001-1-000010.json" ] \
-    || fail "a pass must take the oldest entries first"
   [ "$(grep -c 'reason=flood' "$state/relay-f1.sbx/relay.log")" = 1 ] || fail "a pass must log its flood drops as one line"
   grep -q "reason=flood count=$((10 - applied_edges))" "$state/relay-f1.sbx/relay.log" \
     || fail "the flood line must count every rate-capped drop of the pass: $(cat "$state/relay-f1.sbx/relay.log")"
@@ -216,6 +215,44 @@ test_flood_is_bounded() {
   done
   spool_empty "$state" relay-f1 || fail "later polls must drain the spool"
   pass "relay: a flood costs one bounded pass per poll, is logged once per pass, and the spool drains"
+}
+
+# A flooded spool must cost a bounded read, not a listing of every entry. A
+# perl module loaded through PERL5OPT counts each readdir the relay's lister
+# makes; the count must stay within the pass budget (plus `.` and `..`) on a
+# spool a hundred times larger, and must be nonzero so the case cannot pass
+# without observing the read at all.
+test_flood_read_stops_at_the_budget() {
+  local c state gen e i reads left
+  c=$(new_case flood-read relay-r1)
+  state=${c% *}
+  gen=${c#* }
+  e="$state/relay-r1.sbx/events"
+  for i in $(seq 1 1000); do
+    : >"$e/$(printf '0000000000001-1-%06d' "$i").json"
+  done
+  mkdir -p "$TMP_ROOT/flood-read/pm"
+  cat >"$TMP_ROOT/flood-read/pm/FmCountReaddir.pm" <<'EOF'
+package FmCountReaddir;
+BEGIN {
+  *CORE::GLOBAL::readdir = sub (*) {
+    my $log;
+    if (open($log, '>>', $ENV{FM_TEST_READDIR_LOG})) { print $log "1\n"; close $log; }
+    return CORE::readdir($_[0]);
+  };
+}
+1;
+EOF
+  : >"$TMP_ROOT/flood-read/readdir.log"
+  relay_once "$state" relay-r1 "$gen" FM_SANDBOX_RELAY_PASS=10 \
+    FM_TEST_READDIR_LOG="$TMP_ROOT/flood-read/readdir.log" \
+    PERL5LIB="$TMP_ROOT/flood-read/pm" PERL5OPT=-MFmCountReaddir || fail "relay pass failed"
+  reads=$(wc -l <"$TMP_ROOT/flood-read/readdir.log" | tr -d ' ')
+  [ "$reads" -ge 10 ] || fail "the instrumented lister saw only $reads directory reads; the case observed nothing"
+  [ "$reads" -le 12 ] || fail "a 10-entry pass read $reads directory entries of a 1000-entry spool"
+  left=$(find "$e" -mindepth 1 | wc -l | tr -d ' ')
+  [ "$left" = 990 ] || fail "the bounded read must still take the full 10-entry budget, left $left"
+  pass "relay: a flooded spool is read only up to the pass budget, never listed whole"
 }
 
 test_run_applies_edges_and_ends_with_the_spool() {
@@ -298,6 +335,7 @@ test_bad_events_are_dropped_without_a_state_change
 test_symlink_is_dropped_and_never_followed
 test_entry_swapped_after_the_check_cannot_block_the_relay
 test_flood_is_bounded
+test_flood_read_stops_at_the_budget
 test_run_applies_edges_and_ends_with_the_spool
 test_run_ends_when_the_task_is_rearmed
 test_term_applies_the_final_edge_before_exit
