@@ -360,6 +360,9 @@ fm_busy_lines_match() {  # [harness]
 # literal and no entry is ever exposed to pathname expansion.
 FM_COMPOSER_AGENT_PROMPT_GLYPHS=$(printf '%s\n' '❯' '›' '⟩' '→')
 FM_COMPOSER_SHELL_PROMPT_GLYPHS=$(printf '%s\n' '>' '$' '%' '#')
+# THEME glyphs are drawn by shell prompt themes (oh-my-zsh and similar). They
+# only ever disqualify an empty-prompt proof; they never anchor a composer.
+FM_COMPOSER_THEME_PROMPT_GLYPHS=$(printf '%s\n' '➜' '✗')
 
 # The ONE fleet-wide idle-placeholder set: composer text a harness renders in
 # an EMPTY composer that a plain capture cannot tell from typed text. Grok's
@@ -477,15 +480,22 @@ EOF
 # two or more occurrences means typed text follows the real prompt and reads
 # false.
 #
-# A bare `>` with NOTHING else on the line is still not proof, even as the
-# sole occurrence: bash/zsh/dash all default PS2 (the secondary prompt shown
-# mid multiline input - an unclosed quote, heredoc, or paren) to exactly
-# `> ` with no host/path/branch prefix, which trims to the same lone `>` a
-# real idle PS1 would never draw on its own. A `>` preceded by other prompt
-# content (`user@host:~>`) is unambiguous and still accepted (Greptile P1:
-# task fm-close-exited-panes review).
+# That count only means something when the sole glyph is the prompt's own. A
+# themed prompt may draw none of the shell glyphs (`➜ repo ✗`, `~/dev ❯`), so a
+# typed one would be the only occurrence. Any agent or theme glyph on the line
+# therefore reads false, and so does a trailing `>` preceded by whitespace,
+# the shape of a typed redirection (`cat >`). An idle prompt that itself ends
+# in ` >` is refused too; keeping that pane open is the accepted cost.
+#
+# A continuation prompt (PS2, shown mid multiline input - an unclosed quote,
+# heredoc, or paren) is not proof either: the command above it is still
+# pending. bash and dash default PS2 to `> `, which trims to a lone `>`. zsh
+# defaults it to `%_> `, the open parser states followed by `>` (`quote>`,
+# `cmdsubst heredoc>`). Both read false. A `>` preceded by other prompt content
+# (`user@host:~>`) is still accepted (task fm-close-exited-panes review).
 fm_composer_trailing_shell_glyph_only() {  # <line>
   local __fmtg_trimmed=$1 __fmtg_glyph __fmtg_matched='' __fmtg_class __fmtg_count
+  local __fmtg_zsh_state='(for|while|repeat|select|until|if|then|else|elif|elif-then|math|cond|cmdor|cmdand|pipe|errpipe|foreach|case|function|subsh|cursh|array|quote|dquote|bquote|cmdsubst|mathsubst|heredoc|heredocd|brace|braceparam|always)'
   fm_composer_normalize_trim_var __fmtg_trimmed
   [ -n "$__fmtg_trimmed" ] || return 1
   while IFS= read -r __fmtg_glyph; do
@@ -497,7 +507,19 @@ fm_composer_trailing_shell_glyph_only() {  # <line>
 $FM_COMPOSER_SHELL_PROMPT_GLYPHS
 EOF
   [ -n "$__fmtg_matched" ] || return 1
-  [ "$__fmtg_matched" = '>' ] && [ "$__fmtg_trimmed" = '>' ] && return 1
+  while IFS= read -r __fmtg_glyph; do
+    [ -n "$__fmtg_glyph" ] || continue
+    case "$__fmtg_trimmed" in
+      *"$__fmtg_glyph"*) return 1 ;;
+    esac
+  done <<EOF
+$FM_COMPOSER_AGENT_PROMPT_GLYPHS
+$FM_COMPOSER_THEME_PROMPT_GLYPHS
+EOF
+  case "$__fmtg_trimmed" in
+    '>'|*[[:space:]]'>') return 1 ;;
+  esac
+  [[ $__fmtg_trimmed =~ ^$__fmtg_zsh_state([[:space:]]+$__fmtg_zsh_state)*'>'$ ]] && return 1
   __fmtg_class=$(printf '%s' "$FM_COMPOSER_SHELL_PROMPT_GLYPHS" | tr -d '\n')
   __fmtg_count=$(printf '%s' "$__fmtg_trimmed" | tr -dc "$__fmtg_class" | wc -c)
   [ "$__fmtg_count" -eq 1 ]

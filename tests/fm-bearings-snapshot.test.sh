@@ -1118,6 +1118,45 @@ test_section_caps_and_expansion_flags() {
   pass "all fleet-sized sections are capped with counted opt-in expansion"
 }
 
+test_closed_pane_is_not_an_unhealthy_endpoint() {
+  local home mate fakebin json canonical id
+  home=$(make_home closed-pane)
+  mate="$TMP_ROOT/closed-pane-mate"
+  make_valid_secondmate_home crew "$mate"
+  append_secondmate_registry "$home" crew "$mate"
+  cat > "$mate/data/backlog.md" <<'EOF'
+## In flight
+- [ ] dead-closed - Closed child (repo: sample) (kind: ship) (since 2026-07-11)
+- [ ] dead-lost - Lost child (repo: sample) (kind: ship) (since 2026-07-11)
+
+## Queued
+
+## Done
+EOF
+  for id in dead-closed dead-lost; do
+    mkdir -p "$home/projects/$id" "$mate/projects/$id"
+    fm_write_meta "$home/state/$id.meta" \
+      "window=firstmate:fm-$id" "worktree=$home/projects/$id" "project=sample" \
+      "harness=codex" "kind=ship" "mode=no-mistakes"
+    fm_write_meta "$mate/state/$id.meta" \
+      "window=firstmate:fm-$id" "worktree=$mate/projects/$id" "project=sample" \
+      "harness=codex" "kind=ship" "mode=no-mistakes"
+  done
+  printf 'pane_closed=1\n' >> "$home/state/dead-closed.meta"
+  printf 'pane_closed=1\n' >> "$mate/state/dead-closed.meta"
+  fakebin=$(make_fakebin "$home")
+  canonical=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-fleet-snapshot.sh" --json)
+  printf '%s' "$canonical" | jq -e '
+    [.tasks[] | select(.id | startswith("dead-")) | {(.id): .endpoint.status}] | add
+    == {"dead-closed":"closed","dead-lost":"absent"}
+  ' >/dev/null || fail "snapshot did not separate a closed endpoint from a missing one: $canonical"
+  json=$(run "$home" "$fakebin" --json --all-unhealthy)
+  printf '%s' "$json" | jq -e '
+    [.unhealthy_endpoints[].id] | sort == ["crew/dead-lost","dead-lost"]
+  ' >/dev/null || fail "unhealthy endpoints must list missing panes and omit closed ones: $json"
+  pass "a deliberately closed pane is not an unhealthy endpoint, a missing one still is"
+}
+
 test_pr_repository_cap_and_expansion() {
   local home fakebin json expanded
   home=$(make_home repo-caps); write_large_fixture "$home" 5
@@ -1978,6 +2017,7 @@ test_include_prs_is_the_only_fetch_path
 test_partial_github_failure_degrades
 test_perl_fallback_bounds_github_call
 test_section_caps_and_expansion_flags
+test_closed_pane_is_not_an_unhealthy_endpoint
 test_collapsed_captain_call_deferral_and_landed
 test_pr_repository_cap_and_expansion
 test_per_repository_pr_cap_is_disclosed

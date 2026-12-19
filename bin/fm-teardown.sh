@@ -2455,7 +2455,9 @@ teardown_task_finished_for_pane_close() {
 #   Trailing blanks are trimmed, so width-1 counts too, and length is taken
 #   in bytes, which never undercounts a row's columns, so the check errs
 #   toward keeping the pane. A wrap whose row ends in several typed blanks
-#   still reads short and is not caught.
+#   still reads short and is not caught. Neither is an unsubmitted multi-line
+#   paste whose last row ends in a lone prompt glyph (`total $`): that row
+#   does start a line and carries no prompt to tell it apart.
 teardown_last_line_if_start() {  # <capture> <width> <history-rows> <bound>
   local LC_ALL=C row line last='' prior='' prior_seen=0 above='' above_seen=0
   while IFS= read -r row; do

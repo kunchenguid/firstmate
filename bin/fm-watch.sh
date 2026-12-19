@@ -394,8 +394,8 @@ recorded_windows() {
 # config/inbox-* opt-in for say/ask.
 close_exited_panes_enabled() {
   case "${FM_CLOSE_EXITED_PANES:-}" in
-    1|true|yes) return 0 ;;
-    0|false|no) return 1 ;;
+    1) return 0 ;;
+    0) return 1 ;;
   esac
   [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/close-exited-panes" ]
 }

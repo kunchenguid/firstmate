@@ -70,7 +70,8 @@ test_bare_shell_prompt_with_command_is_not_empty() {
 
 test_trailing_shell_glyph_only_matches_a_real_ps1_prompt() {
   local prompt
-  for prompt in 'user@host:~$' 'user@host:~ %' 'root@host:/etc #' 'C:\Users\me>'; do
+  for prompt in 'user@host:~$' 'user@host:~ %' 'host dir %' 'root@host:/etc #' \
+    'user@host:~>' 'quotes>' 'user@host quote>' 'C:\Users\me>'; do
     fm_composer_trailing_shell_glyph_only "$prompt" \
       || fail "a real PS1 prompt '$prompt' ending in a bare glyph must read true, did not"
   done
@@ -109,20 +110,39 @@ test_trailing_shell_glyph_only_rejects_blank_or_glyphless() {
   pass "fm_composer_trailing_shell_glyph_only: blank or glyph-less input is false"
 }
 
-test_trailing_shell_glyph_only_rejects_bare_continuation_prompt() {
+test_trailing_shell_glyph_only_rejects_continuation_prompt() {
   local line
-  # bash/zsh/dash all default PS2 (the secondary prompt shown mid an
-  # incomplete multiline command - unclosed quote, heredoc, or paren) to
-  # exactly `> `, which trims to a lone `>` indistinguishable from a real
-  # idle PS1 that happens to draw nothing before its own glyph. Trusting
-  # that shape as proof of an empty prompt would let pane-close cleanup
-  # discard a still-pending multiline command. Greptile P1: task
+  # PS2 (the secondary prompt shown mid an incomplete multiline command -
+  # unclosed quote, heredoc, or paren) defaults to `> ` in bash and dash, and
+  # to `%_> ` in zsh, which names the open parser states before the `>`.
+  # Trusting either shape as proof of an empty prompt would let pane-close
+  # cleanup discard a still-pending multiline command. Task
   # fm-close-exited-panes review.
-  for line in '>' '  >  '; do
+  for line in '>' '  >  ' 'quote> ' 'dquote>' 'heredoc>' 'for>' \
+    'cmdsubst heredoc>' 'while then elif-then>'; do
     ! fm_composer_trailing_shell_glyph_only "$line" \
-      || fail "a bare continuation prompt '$line' must read false, read true"
+      || fail "a continuation prompt '$line' must read false, read true"
   done
-  pass "fm_composer_trailing_shell_glyph_only: a bare continuation prompt is false"
+  pass "fm_composer_trailing_shell_glyph_only: a continuation prompt is false"
+}
+
+test_trailing_shell_glyph_only_rejects_themed_prompt_lines() {
+  local line
+  for line in '➜ repo git:(main) ✗ cat >' '➜ repo echo $' 'repo ✗ echo $' \
+    '~/dev ❯ echo $' '~/dev › echo $' '~/dev ⟩ echo $' '~/dev → echo $'; do
+    ! fm_composer_trailing_shell_glyph_only "$line" \
+      || fail "a glyph typed after a themed prompt '$line' must read false, read true"
+  done
+  pass "fm_composer_trailing_shell_glyph_only: a glyph typed after a themed prompt is false"
+}
+
+test_trailing_shell_glyph_only_rejects_spaced_redirection() {
+  local line
+  for line in '~/dev cat >' 'user@host ~ >'; do
+    ! fm_composer_trailing_shell_glyph_only "$line" \
+      || fail "a trailing '>' after whitespace '$line' must read false, read true"
+  done
+  pass "fm_composer_trailing_shell_glyph_only: a trailing '>' after whitespace is false"
 }
 
 # --- Preserved: shell glyph inside a composer box is the harness prompt ------
@@ -673,7 +693,9 @@ test_trailing_shell_glyph_only_matches_a_real_ps1_prompt
 test_trailing_shell_glyph_only_rejects_typed_content
 test_trailing_shell_glyph_only_rejects_typed_content_ending_in_a_glyph
 test_trailing_shell_glyph_only_rejects_blank_or_glyphless
-test_trailing_shell_glyph_only_rejects_bare_continuation_prompt
+test_trailing_shell_glyph_only_rejects_continuation_prompt
+test_trailing_shell_glyph_only_rejects_themed_prompt_lines
+test_trailing_shell_glyph_only_rejects_spaced_redirection
 test_bordered_shell_glyph_is_empty
 test_agent_glyphs_are_empty_bordered_and_bare
 test_empty_content_is_empty

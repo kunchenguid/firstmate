@@ -487,6 +487,35 @@ test_wrapped_idle_prompt_closes_pane() {
   pass "idle prompt wider than the pane: pane closed, copy retained"
 }
 
+test_zsh_continuation_prompt_keeps_pane() {
+  local case_dir rc zsh_bin
+  zsh_bin=$(command -v zsh) || { echo "skip: zsh not found (continuation prompt case)"; return; }
+  case_dir=$(make_case zsh-continuation)
+  kill_task_window
+  "$REAL_TMUX" -L "$SOCKET" new-window -d -t "$SESSION:" -n "$WNAME" -c "$case_dir/wt" \
+    "exec $(printf '%q' "$zsh_bin") -f" \
+    || fail "could not create the zsh window"
+  wait_for_state "$SESSION:$WNAME" dead
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$SESSION:$WNAME" -l "echo 'foo"
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$SESSION:$WNAME" Enter
+  wait_for_pane_text 'quote>'
+  write_ship_meta "$case_dir" \
+    'pr=https://github.com/example/repo/pull/7'
+  : > "$case_dir/treehouse.log"
+
+  set +e
+  run_teardown "$case_dir" --close-pane > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] \
+    || fail "close-pane closed a zsh pane holding an unfinished multi-line command: $(cat "$case_dir/stdout")"
+  grep -q 'pending composer' "$case_dir/stderr" \
+    || fail "zsh continuation refusal did not name pending composer text: $(cat "$case_dir/stderr")"
+  window_exists || fail "zsh pane with an unfinished multi-line command was closed"
+  kill_task_window
+  pass "zsh continuation prompt: pane kept"
+}
+
 test_unfinished_exit_keeps_pane() {
   local case_dir rc
   case_dir=$(make_case unfinished)
@@ -565,6 +594,7 @@ test_unsubmitted_typed_text_keeps_pane
 test_wrapped_unsubmitted_glyph_keeps_pane
 test_wrapped_past_capture_bound_keeps_pane
 test_wrapped_idle_prompt_closes_pane
+test_zsh_continuation_prompt_keeps_pane
 test_herdr_unknown_composer_keeps_pane
 test_live_agent_keeps_pane
 test_unfinished_exit_keeps_pane

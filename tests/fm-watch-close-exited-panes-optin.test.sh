@@ -66,7 +66,19 @@ test_env_override_forces_off_even_with_config() {
   pass "close_exited_panes_enabled: FM_CLOSE_EXITED_PANES=0 overrides an existing config file"
 }
 
+test_unrecognized_env_value_does_not_enable() {
+  local home rc value
+  home="$TMP_ROOT/env-other"
+  mkdir -p "$home/state" "$home/config"
+  for value in true yes on 2 11; do
+    rc=$(gate_result "$home" FM_CLOSE_EXITED_PANES="$value")
+    [ "$rc" -eq 1 ] || fail "FM_CLOSE_EXITED_PANES=$value must not enable automatic close, got rc=$rc"
+  done
+  pass "close_exited_panes_enabled: only FM_CLOSE_EXITED_PANES=1 enables it"
+}
+
 test_disabled_by_default
+test_unrecognized_env_value_does_not_enable
 test_enabled_by_config_file_presence
 test_enabled_by_env_override
 test_env_override_forces_off_even_with_config
