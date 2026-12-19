@@ -28,6 +28,7 @@ for arg in "$@"; do
   if [ "$prev" = "-t" ]; then target=$arg; fi
   prev=$arg
 done
+case "$target" in *gone-*) exit 1 ;; esac
 case "${1:-}" in
   list-windows)
     sed -n 's/^window=[^:]*://p' "${FM_HOME:?}"/state/*.meta
@@ -624,6 +625,26 @@ test_view_renders_dead_secondmate_agent_status() {
   pass "fleet view renders secondmate agent liveness"
 }
 
+test_view_distinguishes_closed_from_missing_endpoint() {
+  local home fakebin view id
+  home=$(make_home closed-endpoint)
+  for id in gone-closed gone-lost; do
+    mkdir -p "$home/projects/$id"
+    fm_write_meta "$home/state/$id.meta" \
+      "window=firstmate:fm-$id" "worktree=$home/projects/$id" "project=alpha" \
+      "harness=claude" "kind=scout" "mode=scout"
+    printf 'done: report written\n' > "$home/state/$id.status"
+  done
+  printf 'pane_closed=1\n' >> "$home/state/gone-closed.meta"
+  fakebin=$(make_fakebin "$home")
+  view=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
+  assert_contains "$view" "| gone-closed | done / status-log | scout | alpha | tmux | closed |" \
+    "view should show a deliberately closed finished worker as done and closed"
+  assert_contains "$view" "| gone-lost | unknown / none | scout | alpha | tmux | absent |" \
+    "view should still show a missing endpoint as unknown and absent"
+  pass "fleet view separates a deliberately closed endpoint from a missing one"
+}
+
 # A still-open decision must survive a LATER, UNRELATED terminal event on the same
 # append-only stream. This is the fmdev masking bug: last-event-wins read the trailing
 # `done` and reported pending_decision=false while a needs-decision was still open. The
@@ -814,3 +835,4 @@ test_scout_reports_include_teardown_reports
 test_backlog_tasks_axi_forms_and_overrides
 test_view_renders_snapshot
 test_view_renders_dead_secondmate_agent_status
+test_view_distinguishes_closed_from_missing_endpoint

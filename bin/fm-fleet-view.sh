@@ -31,7 +31,8 @@ SNAPSHOT=$("$SCRIPT_DIR/fm-fleet-snapshot.sh" --json) || exit $?
 printf '%s\n' "$SNAPSHOT" | jq -r '
   def dash($v): if $v == null or $v == "" then "-" else $v end;
   def endpoint_exists($t):
-    if $t.endpoint.exists == null then "unknown"
+    if $t.endpoint.status == "closed" then "closed"
+    elif $t.endpoint.exists == null then "unknown"
     elif $t.endpoint.exists then "present"
     else "absent" end;
   def endpoint_of($t):

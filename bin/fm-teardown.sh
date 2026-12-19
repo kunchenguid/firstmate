@@ -2457,7 +2457,9 @@ teardown_task_finished_for_pane_close() {
 #   toward keeping the pane. A wrap whose row ends in several typed blanks
 #   still reads short and is not caught. Neither is an unsubmitted multi-line
 #   paste whose last row ends in a lone prompt glyph (`total $`): that row
-#   does start a line and carries no prompt to tell it apart.
+#   does start a line and carries no prompt to tell it apart. Nor is a typed
+#   `$`, `%` or `#` after a prompt that draws no glyph, or only glyphs missing
+#   from bin/fm-composer-lib.sh's lists: it can read as the prompt's own.
 teardown_last_line_if_start() {  # <capture> <width> <history-rows> <bound>
   local LC_ALL=C row line last='' prior='' prior_seen=0 above='' above_seen=0
   while IFS= read -r row; do

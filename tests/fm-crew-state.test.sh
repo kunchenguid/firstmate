@@ -1047,6 +1047,63 @@ test_dead_window_ignores_stale_status_log() {
   pass "dead window ignores stale status log"
 }
 
+test_deliberately_closed_pane_reports_terminal_log() {
+  reset_fakes
+  local d out verb
+  d=$(new_case closed-pane)
+  make_repo_on_branch "$d/wt" fm/feat-closed
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-closed.meta" \
+    "window=fm:fm-feat-closed" "worktree=$d/wt" "kind=ship" "pane_closed=1"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_TMUX_MISSING=1
+  for verb in "done" failed; do
+    printf 'working: building\n%s: final outcome\n' "$verb" > "$d/state/feat-closed.status"
+    out=$(run_crew_state "$d" feat-closed)
+    assert_contains "$out" "state: $verb · source: status-log · final outcome" \
+      "a deliberately closed pane keeps its terminal $verb state"
+  done
+  pass "deliberately closed pane reports its terminal status-log outcome"
+}
+
+test_deliberately_closed_pane_does_not_revive_unfinished_log() {
+  reset_fakes
+  local d out verb
+  d=$(new_case closed-pane-unfinished)
+  make_repo_on_branch "$d/wt" fm/feat-closed-open
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-closed-open.meta" \
+    "window=fm:fm-feat-closed-open" "worktree=$d/wt" "kind=ship" "pane_closed=1"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_TMUX_MISSING=1
+  for verb in working blocked needs-decision paused; do
+    printf 'done: earlier outcome\n%s: old event\n' "$verb" > "$d/state/feat-closed-open.status"
+    out=$(run_crew_state "$d" feat-closed-open)
+    assert_contains "$out" "state: unknown · source: none" \
+      "a closed pane must not revive an old $verb line"
+  done
+  pass "deliberately closed pane does not revive an unfinished status line"
+}
+
+test_closed_marker_is_inert_while_target_exists() {
+  reset_fakes
+  local d out
+  d=$(new_case closed-marker-live)
+  make_repo_on_branch "$d/wt" fm/feat-marker
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-marker.meta" \
+    "window=fm:fm-feat-marker" "worktree=$d/wt" "kind=ship" "harness=claude" "pane_closed=1"
+  printf 'done: old completion event\n' > "$d/state/feat-marker.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  out=$(run_crew_state "$d" feat-marker)
+  assert_contains "$out" "state: unknown · source: pane" \
+    "pane_closed=1 must not bypass the busy check while the target exists"
+  pass "pane_closed=1 changes nothing while the target still exists"
+}
+
 # A closed/unreadable pane must NOT mask an authoritative run-step: judge by the
 # run-step, not the shell. The common case is a finished crew whose agent has
 # exited and closed its window (the normal gap between completion and teardown) -
@@ -1444,6 +1501,9 @@ test_no_run_idle_pane_paused
 test_no_run_idle_pane_custom_paused_verb
 test_no_run_idle_secondmate_resolved_event_not_state
 test_dead_window_ignores_stale_status_log
+test_deliberately_closed_pane_reports_terminal_log
+test_deliberately_closed_pane_does_not_revive_unfinished_log
+test_closed_marker_is_inert_while_target_exists
 test_dead_window_still_reports_terminal_run_step
 test_dead_window_still_reports_active_run_step
 test_no_timeout_uses_perl_bound
