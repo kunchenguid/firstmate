@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
-"""fm-procinfo.py - ps-free process facts for bin/fm-session-lock-lib.sh.
+"""fm-procinfo.py - ps-free process facts for bin/fm-session-lock-lib.sh and
+exact argv boundaries for bin/fm-hermes-process-lib.sh.
 
-Prints one line: <ppid>TAB<comm>TAB<args> for the pid given as argv[1],
-using only sysctl(3) - the same kernel state `ps` reads, just without
-executing /bin/ps. It exists because an EDR-style policy can deny the
-ps binary's exec outright (even `ps -V`), and a session lock whose
+Plain mode prints one line: <ppid>TAB<comm>TAB<args> for the pid given as
+argv[1], using only sysctl(3) - the same kernel state `ps` reads, just
+without executing /bin/ps. It exists because an EDR-style policy can deny
+the ps binary's exec outright (even `ps -V`), and a session lock whose
 identity walk needs ps can then never be acquired at all.
 
-Identity keeps ps's exact shape on macOS: comm is argv[0] and args is
-the full argv joined with spaces, both taken from the kernel's per-
+`--argv-nul <pid>` instead writes that pid's argv as NUL-separated raw
+elements, for a caller that must keep argument boundaries: a matcher
+reading a Hermes `-c` bootstrap payload has to know which argument
+carried the clause, and macOS has no procfs while `ps` flattens argv.
+The bytes match the procfs cmdline the same matcher reads on Linux, so
+one process gets one verdict per field.
+
+Plain-mode identity keeps ps's exact shape on macOS: comm is argv[0] and
+args is the full argv joined with spaces, both taken from the kernel's per-
 process argv region - the same region ps itself reports. That is a
 correctness requirement, not a preference: the session lock compares a
 process's identity across routes, and any process ps calls a verified
@@ -25,6 +33,7 @@ its declared length yields no identity rather than a partial one. No
 pid, no verification, no output - exit 1.
 
 Usage: fm-procinfo.py <pid>
+       fm-procinfo.py --argv-nul <pid>
 """
 import ctypes
 import ctypes.util

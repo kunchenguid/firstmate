@@ -10,6 +10,11 @@
 # "{<harness>,...} " render only for the listed harnesses), and Grok's arm
 # command becomes the host; on a home that does not run it the output is
 # unchanged.
+#
+# Exit codes are part of the contract: 3 means the detected harness has no
+# primary supervision protocol at all, which bin/fm-session-start.sh reads as
+# "this session must not take the fleet lock"; any other nonzero status is an
+# ordinary rendering failure that must not cost a supported harness its lock.
 set -eu
 
 # Template replacements must stay literal on Bash 5.2+ and stock macOS Bash.
