@@ -29,9 +29,9 @@ test_grant_cleanup_is_bounded_under_contention() {
   printf '%s\n' "$$" > "$home/state/.wake-queue.lock/pid"
   for action in release deactivate; do
     if [ "$action" = release ]; then
-      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" release generation &
+      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" release generation --cleanup &
     else
-      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" deactivate "$$" generation &
+      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" deactivate "$$" generation --cleanup &
     fi
     pid=$!
     if ! wait_until 150 grant_process_exited "$pid"; then
@@ -50,6 +50,31 @@ test_grant_cleanup_is_bounded_under_contention() {
       || fail "issue 9200: $action changed the lock holder"
   done
   pass "grant cleanup stops under contention without changing another owner's state"
+}
+
+test_mid_run_release_waits_for_the_lock() {
+  local home pid rc
+  home=$(make_home grant-midrun attended)
+  FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" activate "$$" generation \
+    || fail "issue 9200: could not activate grant"
+  printf '1\n' > "$home/state/.branch-eligible-rows"
+  mkdir "$home/state/.wake-queue.lock"
+  printf '%s\n' "$$" > "$home/state/.wake-queue.lock/pid"
+  FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" release generation &
+  pid=$!
+  sleep 3
+  kill -0 "$pid" 2>/dev/null || fail "issue 9200: mid-run release gave up while the lock was held"
+  rm -rf "$home/state/.wake-queue.lock"
+  if ! wait_until 100 grant_process_exited "$pid"; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "issue 9200: mid-run release did not finish after the lock was freed"
+  fi
+  rc=0
+  wait "$pid" || rc=$?
+  [ "$rc" -eq 0 ] || fail "issue 9200: mid-run release failed after the lock was freed"
+  [ ! -e "$home/state/.branch-eligible-rows" ] || fail "issue 9200: mid-run release left the grant rows"
+  pass "mid-run grant release keeps waiting for the queue lock"
 }
 
 test_handback_diagnostic_headers() {
@@ -969,6 +994,7 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
 
 fm_test_run \
   test_grant_cleanup_is_bounded_under_contention \
+  test_mid_run_release_waits_for_the_lock \
   test_handback_diagnostic_headers \
   test_park_exit_probe_uses_half_second_child_sleeps \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
