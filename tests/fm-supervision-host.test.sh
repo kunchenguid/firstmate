@@ -41,7 +41,7 @@ test_grant_cleanup_is_bounded_under_contention() {
     fi
     rc=0
     wait "$pid" || rc=$?
-    [ "$rc" -ne 0 ] || fail "issue 9200: $action succeeded without the lock"
+    [ "$rc" -eq 1 ] || fail "issue 9200: $action exited $rc, not the lock-acquire failure status 1"
     cmp -s "$home/owner.before" "$home/state/.branch-eligible-owner" \
       || fail "issue 9200: $action changed the owner"
     [ "$(cat "$home/state/.branch-eligible-rows")" = 1 ] \
@@ -50,6 +50,37 @@ test_grant_cleanup_is_bounded_under_contention() {
       || fail "issue 9200: $action changed the lock holder"
   done
   pass "grant cleanup stops under contention without changing another owner's state"
+}
+
+test_host_exits_on_term_while_the_queue_lock_is_held() {
+  local home host_pid holder start elapsed
+  home=$(make_home term-held-lock attended)
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "issue 9200: the host never started a watcher cycle"
+  append_status "$home" 'step one'
+  wait_until 250 handled_at_least "$home" 1 \
+    || fail "issue 9200: the wake was not handled on the engine"
+  host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+  [ -n "$host_pid" ] || fail "issue 9200: no recorded host"
+  sleep 300 &
+  holder=$!
+  wait_until 100 mkdir "$home/state/.wake-queue.lock" 2>/dev/null \
+    || fail "issue 9200: could not take the queue lock"
+  printf '%s\n' "$holder" > "$home/state/.wake-queue.lock/pid"
+  start=$SECONDS
+  kill -TERM "$host_pid"
+  if ! wait_until_deadline 8 host_exited "$home"; then
+    kill "$holder" 2>/dev/null || true
+    rm -rf "$home/state/.wake-queue.lock"
+    fail "issue 9200: the host stayed alive on TERM while a live process held the queue lock"
+  fi
+  elapsed=$((SECONDS - start))
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -rf "$home/state/.wake-queue.lock"
+  [ "$elapsed" -le 7 ] || fail "issue 9200: host exit took ${elapsed}s under a held queue lock"
+  stop_home_processes "$home"
+  pass "host exits within the capped cleanup waits when TERM arrives under a held queue lock"
 }
 
 test_mid_run_release_waits_for_the_lock() {
@@ -994,6 +1025,7 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
 
 fm_test_run \
   test_grant_cleanup_is_bounded_under_contention \
+  test_host_exits_on_term_while_the_queue_lock_is_held \
   test_mid_run_release_waits_for_the_lock \
   test_handback_diagnostic_headers \
   test_park_exit_probe_uses_half_second_child_sleeps \
