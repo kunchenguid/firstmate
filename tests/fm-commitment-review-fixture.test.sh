@@ -38,12 +38,14 @@ printf '<!-- fm-commitment-intake:v2 id=vanished home=%s request=11111111-1111-1
 printf '#!/usr/bin/env bash\nprintf "state: working · source: run-step · fixture activity\\n"\n' > "$fixture/crew-state"
 chmod +x "$fixture/crew-state"
 export FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CREW_STATE_BIN="$fixture/crew-state" TASKS_AXI_BACKEND=markdown
-expect_unknown_scan() {
-  local scan_status=0
+expect_scan() {  # <status>
+  local expected=$1 scan_status=0
   bash bin/fm-commitment-review.sh scan >/dev/null || scan_status=$?
-  [ "$scan_status" -eq 2 ] || fail 'scan with one unreadable native row did not report failure'
+  [ "$scan_status" -eq "$expected" ] || fail "scan exited $scan_status, expected $expected"
 }
-expect_unknown_scan
+expect_scan 0
+grep -Fxq 'native_failure=0' "$home/state/.commitment-review" \
+  || fail 'a vanished enrollment was recorded as a native read failure'
 grep -F 'task=settled ' "$home/state/.wake-queue" >/dev/null || fail 'due row was not published'
 bash -c '. bin/fm-wake-lib.sh; fm_wake_append check unrelated-key "unrelated row"' || fail 'unrelated queue row'
 unrelated=$(grep -F $'\tcheck\tunrelated-key\t' "$home/state/.wake-queue")
@@ -52,7 +54,7 @@ TASKS_AXI_BACKEND=markdown tasks-axi start settled --file "$backlog" >/dev/null 
 TASKS_AXI_BACKEND=markdown tasks-axi 'done' settled --file "$backlog" >/dev/null || fail 'native done'
 bash bin/fm-commitment-review.sh ready > "$fixture/settled-ready" || fail 'ready'
 ! grep -F 'task=settled ' "$fixture/settled-ready" >/dev/null || fail 'ready selected a done task'
-expect_unknown_scan
+expect_scan 0
 ! grep -F 'task=settled ' "$home/state/.wake-queue" >/dev/null || fail 'done task kept its pending row'
 grep -Fx "$unrelated" "$home/state/.wake-queue" >/dev/null || fail 'retiring a done task removed an unrelated row'
 [ -f "$home/state/settled.meta" ] || fail 'review retired a done task metadata file'
@@ -82,7 +84,7 @@ generation=${ack##*--recovery-generation }
 bash bin/fm-wake-drain.sh --ack-through "$seq" --recovery-generation "$generation" > "$fixture/ack" 2>&1 || fail 'ACK'
 [ ! -s "$home/state/.wake-queue" ] || fail 'ACK left a pending row'
 fm_touch_epoch "$(( $(date +%s) - 181 ))" "$home/state/.commitment-review"
-expect_unknown_scan
+expect_scan 0
 [ ! -s "$home/state/.wake-queue" ] || fail 'unchanged unknown rows were re-queued'
 grep -E '^notified=(unreadable|urgent):[a-f0-9]{32}:[0-9]+$' "$home/state/.commitment-review" > "$fixture/receipts" || fail 'notification receipts missing'
 [ "$(wc -l < "$fixture/receipts")" -eq 2 ] || fail 'expected one receipt per notified commitment'
@@ -90,7 +92,7 @@ grep -E '^notified=(unreadable|urgent):[a-f0-9]{32}:[0-9]+$' "$home/state/.commi
 # rewritten from the current enrollment set, not from stale previous lines.
 printf '<!-- fm-commitment-cancel:v1 id=urgent home=%s -->\n' "$digest" >> "$home/data/commitments.md"
 fm_touch_epoch "$(( $(date +%s) - 181 ))" "$home/state/.commitment-review"
-expect_unknown_scan
+expect_scan 0
 ! grep -F 'notified=urgent:' "$home/state/.commitment-review" >/dev/null || fail 'a retired enrollment kept its notification receipt'
 grep -F 'notified=unreadable:' "$home/state/.commitment-review" >/dev/null || fail 'pruning removed an active enrollment receipt'
 # --- owner path: a Pi- and an OMP-named primary session authenticates --------

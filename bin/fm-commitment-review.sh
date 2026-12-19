@@ -263,6 +263,12 @@ forget_cadence() {  # <task-id>: an ineligible commitment restarts at the fast c
   [ -e "$file" ] || [ -L "$file" ] || return 0
   rm -f -- "$file"
 }
+retire_review() {  # <task-id>: a settled or vanished native row keeps no pending review
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  remove_review_wakes_locked "$1" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  forget_cadence "$1"
+}
 log_decision() {  # <id> <ts> <iso> <tier> <evidence> <previous> <next> <fired> <cap>
   local line
   line=$(printf 'ts=%s iso=%s id=%s tier=%s evidence=%s previous=%s next=%s fired=%s cap=%s' \
@@ -745,8 +751,15 @@ clear_ack() {  # <task-id>
 REVIEW_REPO=
 REVIEW_BODY=
 review_row() {
-  local id=$1 out=${2-} state held blocked priority created blocked_by body deadline='' due=9999999999 eligible=0 fingerprint=-
-  if [ "$#" -eq 1 ]; then out=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || return 2; fi
+  local id=$1 out=${2-} state held blocked priority created blocked_by body deadline='' due=9999999999 eligible=0 fingerprint=- read_status=0
+  if [ "$#" -eq 1 ]; then
+    out=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$id" --full 2>&1) || read_status=$?
+    if [ "$read_status" -ne 0 ]; then
+      FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_probe "$DATA" "$id" >/dev/null 2>&1 || true
+      [ "$FM_BACKLOG_ROW_RESULT" != not_found ] || return 3
+      return 2
+    fi
+  fi
   state=$(printf '%s\n' "$out" | sed -n 's/^  state: *//p' | head -1)
   held=$(printf '%s\n' "$out" | sed -n 's/^  held: *//p' | head -1)
   blocked=$(printf '%s\n' "$out" | sed -n 's/^  blocked: *//p' | head -1)
@@ -802,7 +815,7 @@ scan() {
   local ids id row priority fingerprint snapshot key payload observations='' previous='' receipt pending='' rank now scan_ids historical_ids
   local previous_receipt acknowledged_at needs_followup due_scan=0 marker_mtime receipt_id receipt_fingerprint
   local eligible created due blocked_by blocker blockers='' count candidate remaining='' state held blocked marker_age_value due_at active_native=0 native_read_failure=0
-  local cursor='' progress_snapshot progress_cursor progress_active progress_failure progress_ids progress_extra progress_tmp ids_digest processed=0 partial=0 skipping=0
+  local cursor='' progress_snapshot progress_cursor progress_active progress_failure progress_ids progress_extra progress_tmp ids_digest processed=0 partial=0 skipping=0 row_status=0
   local repo_head artifacts_snapshot artifacts_paths artifacts_contents action_snapshot spawn_snapshot prev_interval next_interval tier evidence
   local struct_changed anchor_base interval_for_due decision_iso day still_seconds cap_flag fired_flag base_dir row_tmp decision_next cap_notices=''
   mkdir -p "$STATE" && [ ! -L "$STATE" ] || return 1
@@ -884,11 +897,18 @@ scan() {
     processed=$((processed + 1))
     cursor=$id
     row_tmp=$(mktemp "$STATE/.commitment-review-row.XXXXXX") || return 1
-    if review_row "$id" > "$row_tmp"; then
+    row_status=0
+    review_row "$id" > "$row_tmp" || row_status=$?
+    if [ "$row_status" -eq 0 ]; then
       row=$(cat "$row_tmp")
-      rm -f "$row_tmp"
-    else
-      rm -f "$row_tmp"
+    fi
+    rm -f "$row_tmp"
+    if [ "$row_status" -eq 3 ]; then
+      set_observation "$id" ''
+      retire_review "$id" || return 1
+      continue
+    fi
+    if [ "$row_status" -ne 0 ]; then
       active_native=1
       native_read_failure=1
       continue
@@ -896,10 +916,7 @@ scan() {
     IFS=$'\t' read -r eligible priority fingerprint created due blocked_by state held blocked <<< "$row"
     set_observation "$id" ''
     if [ "$state" = 'done' ]; then
-      fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-      remove_review_wakes_locked "$id" || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; return 1; }
-      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-      forget_cadence "$id" || return 1
+      retire_review "$id" || return 1
       continue
     fi
     active_native=1
