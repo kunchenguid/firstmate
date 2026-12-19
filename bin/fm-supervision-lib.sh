@@ -39,7 +39,8 @@ fm_sup_stat_mtime() {
 #                         registered event source (a source is a wait on an
 #                         external process, not a task, so it has no metadata),
 #                         a registered custom check, or an active native
-#                         commitment whose latest scan has not proved it done
+#                         commitment whose latest scan has not proved it
+#                         done or absent
 #   FM_SUP_COMMITMENT_NEEDED
 #                         true/false - the commitment probe's own result when
 #                         it is the deciding source: no in-flight work, X-mode

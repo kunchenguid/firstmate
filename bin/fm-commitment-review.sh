@@ -28,9 +28,9 @@
 # `needed` is the supervision-need predicate: it exits 0 while an enrollment
 # may still need review and 1 only when there is no enrollment, the backlog is
 # manual, or a full scan on a trackable backend proved every bound native task
-# done with the native snapshot unchanged, no scan resumable, and the marker
-# recording active=0. An unreadable ledger, snapshot, or marker stays
-# conservative at 0.
+# done or absent with the native snapshot unchanged, no scan resumable, and
+# the marker recording active=0. An unreadable ledger, snapshot, or marker
+# stays conservative at 0.
 # tests/fm-commitment-followup.test.sh exercises those scan decisions.
 # `accept-intake` is the supported enrollment command for this home's owner:
 # it proves the caller owns the session lock exactly as intake/cancel do,
@@ -689,8 +689,9 @@ needed() {
   fm_backlog_backend_manual "$CONFIG" && return 1
   ids=$(enrolled_ids) || return 0
   [ -n "$ids" ] || return 1
-  # A full scan can prove all bound native tasks done. Any changed native or
-  # status evidence invalidates that proof, keeping supervision conservative.
+  # A full scan can prove all bound native tasks done or absent. Any changed
+  # native or status evidence invalidates that proof, keeping supervision
+  # conservative.
   snapshot=$(quick_evidence "$ids") || return 0
   if [[ "$snapshot" != *:untracked ]] && [ ! -e "$PROGRESS" ] && [ ! -L "$PROGRESS" ] && marker_matches "$snapshot" && grep -Fxq 'active=0' "$MARKER"; then return 1; fi
   return 0
