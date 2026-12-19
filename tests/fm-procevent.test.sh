@@ -1620,6 +1620,148 @@ assert_contains "$(wake_payloads "$HANSWER")" "procevent lavish $answer_id 1" \
   || fail "a real board answer was recorded handled without ever being handled"
 pass "a board close carrying the captain's real answer is still announced"
 
+# --- end-user-aligned regression: a disconnected board keeps listening -------
+# The captain's report: a board answer submitted after a browser reconnect sat
+# queued in Lavish and never reached the worker. The poll had returned
+# `browser_disconnected` first, which the adapter classifies as a silent
+# reconnect wait; without a `relisten` command the runner treated that silent
+# capture as the end of the round, stopped listening in the same process, and
+# left the board registered but unwatched. The adapter now answers the runner's
+# relisten seam so the same owned listener waits for the reconnect and later
+# feedback as the next sequence.
+if ! "$ROOT/bin/fm-procevent-lavish.sh" relisten >/dev/null 2>&1; then
+  fail "the Lavish adapter refused the runner's relisten command"
+fi
+if "$ROOT/bin/fm-procevent-lavish.sh" relisten extra >/dev/null 2>&1; then
+  fail "the Lavish relisten command accepted an extra argument"
+fi
+
+HDISC="$TMP_ROOT/hdisc"; new_home "$HDISC"
+DISC_ROOT="$TMP_ROOT/lavish-disc-root"
+mkdir -p "$DISC_ROOT"
+export DISC_ROOT
+DISC_BIN=$(fm_fakebin "$TMP_ROOT/lavish-disc-stub")
+cat > "$DISC_BIN/lavish-axi" <<'SH'
+#!/usr/bin/env bash
+# Stand-in for `lavish-axi poll <file>` on a board that disconnects before the
+# captain's answer: poll 1 blocks until ready1 then returns browser_disconnected,
+# poll 2 blocks until ready2 then returns the captain's choice as feedback.
+[ "${1-}" != --version ] || { printf '0.1.79\n'; exit 0; }
+n=$(cat "$DISC_ROOT/count" 2>/dev/null || echo 0)
+n=$((n + 1))
+printf '%s\n' "$n" > "$DISC_ROOT/count"
+case "$n" in
+  1)
+    while [ ! -e "$DISC_ROOT/ready1" ]; do sleep 0.02; done
+    printf 'session:\n  file: /disc.html\n  status: browser_disconnected\n'
+    ;;
+  2)
+    while [ ! -e "$DISC_ROOT/ready2" ]; do sleep 0.02; done
+    printf 'session:\n  file: /disc.html\n  status: feedback\n  session_ended: false\n  ended_by: user\nprompts[1]{tag,text,prompt}:\n  "choice","Option A","Context data: {\\"schema\\":\\"fm-bearings-answer.v1\\",\\"question\\":\\"android-preview\\",\\"selection\\":\\"a\\",\\"note\\":\\"\\"}"\n'
+    ;;
+esac
+SH
+chmod +x "$DISC_BIN/lavish-axi"
+DISC_ART="$DISC_ROOT/board.html"
+printf '<h1>disconnect board</h1>\n' > "$DISC_ART"
+lavish_session "$DISC_ART"
+disc_id=$("$ROOT/bin/fm-procevent-lavish.sh" source-id "$DISC_ART")
+fm_test_track_procevent_home "$HDISC"
+new_task_endpoint "$HDISC" worker-8
+PATH="$DISC_BIN:$PATH" FM_HOME="$HDISC" \
+  "$ROOT/bin/fm-procevent-lavish.sh" arm "$DISC_ART" --for worker-8 >/dev/null
+for _ in $(seq 1 100); do
+  [ "$(cat "$DISC_ROOT/count" 2>/dev/null || true)" = 1 ] && break
+  sleep 0.05
+done
+[ "$(cat "$DISC_ROOT/count" 2>/dev/null || true)" = 1 ] \
+  || fail "the task-owned board never started its first poll"
+claim_pid=$(sed -n '2p' "$FM_PROCEVENT_CLAIM_ROOT/$disc_id.claim" 2>/dev/null || true)
+[ -n "$claim_pid" ] || fail "the task-owned board had no owned claim while listening"
+touch "$DISC_ROOT/ready1"
+for _ in $(seq 1 100); do
+  [ "$(cat "$DISC_ROOT/count" 2>/dev/null || true)" = 2 ] && break
+  sleep 0.05
+done
+[ "$(cat "$DISC_ROOT/count" 2>/dev/null || true)" = 2 ] \
+  || fail "the listener stopped after a silent browser_disconnected capture"
+[ "$(sed -n '2p' "$FM_PROCEVENT_CLAIM_ROOT/$disc_id.claim" 2>/dev/null || true)" = "$claim_pid" ] \
+  || fail "the disconnect listener lost its claim generation"
+[ -e "$HDISC/state/procevent/$disc_id.source" ] \
+  || fail "the task-owned board lost its registration after a disconnect"
+list_out=$(FM_HOME="$HDISC" "$ROOT/bin/fm-procevent.sh" list)
+assert_contains "$list_out" "task:worker-8/listening" \
+  "the disconnect left the task-owned board unwatched"
+[ -e "$HDISC/state/procevent-inbox/$disc_id.1.handled" ] \
+  || fail "the silent disconnect was not recorded handled"
+[ ! -e "$HDISC/state/worker-8.inbox/001.msg" ] \
+  || fail "a silent disconnect wrote to the task inbox"
+[ -z "$(wake_payloads "$HDISC")" ] \
+  || fail "a silent disconnect woke firstmate: $(wake_payloads "$HDISC")"
+touch "$DISC_ROOT/ready2"
+wait_for "$HDISC/state/worker-8.inbox/001.msg" 200 \
+  || fail "the answer after the reconnect did not reach the task inbox"
+[ -e "$HDISC/state/procevent-inbox/$disc_id.2.result" ] \
+  || fail "the answer after the reconnect was not captured as the next sequence"
+assert_grep 'Option A' "$HDISC/state/procevent-inbox/$disc_id.2.result" \
+  "the captured next sequence is not the captain's choice"
+assert_contains "$(cat "$HDISC/state/worker-8.inbox/001.msg")" "$disc_id.2.result" \
+  "the reconnected answer did not reach the task as the new sequence"
+[ "$(count_results "$HDISC" "$disc_id")" = 2 ] \
+  || fail "the disconnect plus answer produced $(count_results "$HDISC" "$disc_id") captured results instead of two"
+[ -z "$(wake_payloads "$HDISC")" ] \
+  || fail "a task-owned answer after reconnect woke firstmate: $(wake_payloads "$HDISC")"
+
+# A reconnect that ends in a terminal session-ended result still retires the
+# source through the runner's ordinary terminal path, not through relisten.
+HDISCT="$TMP_ROOT/hdisct"; new_home "$HDISCT"
+DISCT_ROOT="$TMP_ROOT/lavish-disct-root"
+mkdir -p "$DISCT_ROOT"
+export DISCT_ROOT
+DISCT_BIN=$(fm_fakebin "$TMP_ROOT/lavish-disct-stub")
+cat > "$DISCT_BIN/lavish-axi" <<'SH'
+#!/usr/bin/env bash
+[ "${1-}" != --version ] || { printf '0.1.79\n'; exit 0; }
+n=$(cat "$DISCT_ROOT/count" 2>/dev/null || echo 0)
+n=$((n + 1))
+printf '%s\n' "$n" > "$DISCT_ROOT/count"
+case "$n" in
+  1) printf 'session:\n  file: /disct.html\n  status: browser_disconnected\n' ;;
+  2) printf 'session:\n  file: /disct.html\n  status: feedback\n  session_ended: true\n  ended_by: user\nfeedback[1]{text}:\n  ship it\n' ;;
+esac
+SH
+chmod +x "$DISCT_BIN/lavish-axi"
+DISCT_ART="$DISCT_ROOT/board.html"
+printf '<h1>disconnect terminal board</h1>\n' > "$DISCT_ART"
+lavish_session "$DISCT_ART"
+disct_id=$("$ROOT/bin/fm-procevent-lavish.sh" source-id "$DISCT_ART")
+fm_test_track_procevent_home "$HDISCT"
+PATH="$DISCT_BIN:$PATH" FM_HOME="$HDISCT" \
+  "$ROOT/bin/fm-procevent-lavish.sh" arm "$DISCT_ART" >/dev/null
+for _ in $(seq 1 100); do
+  [ -e "$HDISCT/state/procevent-inbox/$disct_id.2.result" ] && break
+  sleep 0.05
+done
+[ -e "$HDISCT/state/procevent-inbox/$disct_id.2.result" ] \
+  || fail "the terminal feedback after a disconnect was never captured"
+wait_for "$HDISCT/state/.wake-queue" 100 \
+  || fail "the terminal feedback after a disconnect produced no wake"
+assert_contains "$(wake_payloads "$HDISCT")" "procevent lavish $disct_id 2" \
+  "the post-reconnect terminal feedback was not announced as sequence 2"
+for _ in $(seq 1 100); do
+  [ -e "$HDISCT/state/procevent/$disct_id.source" ] || break
+  sleep 0.05
+done
+assert_absent "$HDISCT/state/procevent/$disct_id.source" \
+  "a terminal session-ended result after a disconnect did not retire the source"
+for _ in $(seq 1 100); do
+  [ -e "$FM_PROCEVENT_CLAIM_ROOT/$disct_id.claim" ] || break
+  sleep 0.05
+done
+assert_absent "$FM_PROCEVENT_CLAIM_ROOT/$disct_id.claim" \
+  "a terminal session-ended result after a disconnect did not release the claim"
+pass "a disconnected Lavish board keeps listening on the same claim until the later answer arrives"
+
 # --- end-user-aligned regression: a transient poll interruption is not news ---
 # The dogfood defect: a live board listener can answer with exactly
 #     error: Lavish Editor poll response was interrupted
