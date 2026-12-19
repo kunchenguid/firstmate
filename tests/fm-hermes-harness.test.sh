@@ -88,7 +88,14 @@ if [ -r "/proc/$process_pid/cmdline" ]; then
   kill "$smuggled_pid" 2>/dev/null
   wait "$smuggled_pid" 2>/dev/null || true
 else
-  nul_argv_expected=other
+  # No procfs. macOS still resolves exact argv through the bundle's
+  # KERN_PROCARGS2 reader, so the same blind-names classification holds there
+  # whenever python3 is available; without it, fail closed to other.
+  if [ "$(uname -s)" = Darwin ] && command -v python3 >/dev/null 2>&1; then
+    nul_argv_expected=agent
+  else
+    nul_argv_expected=other
+  fi
 fi
 # macOS is the platform this change targets and it has no procfs, so the exact
 # boundaries must come from the bundle's own KERN_PROCARGS2 reader. Prove it
@@ -112,7 +119,18 @@ import time; time.sleep(30)' &
   case "$smuggle_flat" in *'from hermes_bootstrap'*) ;; *) fail 'smuggle fixture lost its Hermes clause' ;; esac
   fm_hermes_process_matches "$genuine_flat" "$genuine_pid" \
     || { kill "$genuine_pid" "$smuggle_pid" 2>/dev/null; fail 'the genuine Hermes launcher lost identity through the macos argv provider'; }
-  if fm_hermes_process_matches "$smuggle_flat" "$smuggle_pid"; then
+  # The consumers that hold only a pid (the tmux foreground-pid loop, Rex's
+  # process-kind classifier) and those that pass the line with its pid must both
+  # resolve a genuine launcher on macOS; a pid-less line carries no boundaries
+  # and stays rejected so a later argument can never confer identity.
+  fm_hermes_process_matches '' "$genuine_pid" \
+    || { kill "$genuine_pid" "$smuggle_pid" 2>/dev/null; fail 'a genuine Hermes launcher lost identity through a pid-only lookup on macos'; }
+  if fm_hermes_process_matches "$genuine_flat"; then
+    kill "$genuine_pid" "$smuggle_pid" 2>/dev/null
+    fail 'a pid-less flattened line carried Hermes identity without argv boundaries'
+  fi
+  if fm_hermes_process_matches "$smuggle_flat" "$smuggle_pid" \
+    || fm_hermes_process_matches '' "$smuggle_pid"; then
     kill "$genuine_pid" "$smuggle_pid" 2>/dev/null
     fail 'a later argument supplied Hermes identity through the macos argv provider'
   fi
@@ -128,6 +146,61 @@ fi
 kill "$process_pid"
 wait "$process_pid" 2>/dev/null || true
 pass 'worker-only capability and anchored process identity'
+
+# The tmux liveness probe's flattened-argument fallback must hand each line's
+# pid to the Hermes matcher so a 0.23 `-c` launch is decided from exact argv on
+# a platform without procfs. Stub the provider to distinguish the genuine
+# one-program launch (matches) from a two-argument smuggle (rejected) and drive
+# the real adapter end to end: passing no pid would leave the matcher with a
+# flattened line and no boundaries, which fails closed to ambiguous.
+tmux_probe="$TMP_ROOT/tmux-probe"
+mkdir -p "$tmux_probe/fakebin"
+cat > "$tmux_probe/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows) printf 'win\n'; exit 0 ;;
+  display-message)
+    for a in "$@"; do
+      case "$a" in
+        *pane_tty*) printf '/dev/ttys999\n'; exit 0 ;;
+        *pane_current_command*) printf 'python3\n'; exit 0 ;;
+      esac
+    done
+    exit 0 ;;
+esac
+exit 0
+SH
+cat > "$tmux_probe/fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"-t ttys999"*) printf '555 555 555 python3\n'; exit 0 ;;
+  *"-o args="*) printf 'python3 -I -c import os, re, sys; import time; time.sleep(30) from hermes_bootstrap import launch\n'; exit 0 ;;
+  *"-o comm="*) printf 'python3\n'; exit 0 ;;
+  *"-o pgid= -p 555"*) printf '555\n'; exit 0 ;;
+esac
+exit 1
+SH
+chmod +x "$tmux_probe/fakebin/tmux" "$tmux_probe/fakebin/ps"
+tmux_state() {  # <good|bad>
+  # shellcheck disable=SC2016  # child shell expands $0 and $1
+  env -u FM_PROC_ROOT_OVERRIDE PATH="$tmux_probe/fakebin:$PATH" FM_TEST_ARGV="$1" \
+    bash -c '
+      . "$0/bin/fm-backend.sh"
+      fm_backend_source tmux
+      fm_backend_tmux_foreground_pids() { :; }
+      fm_hermes_exact_argv_nul() {
+        case "$1:${FM_TEST_ARGV:-good}" in
+          555:good) printf "python3\0-I\0-c\0import os, re, sys; from hermes_bootstrap import launch\0" ;;
+          555:bad) printf "python3\0-I\0-c\0import os, re, sys; import time; time.sleep(30)\0from hermes_bootstrap import launch\0" ;;
+          *) return 1 ;;
+        esac
+      }
+      fm_backend_agent_state tmux sess:win
+    ' "$ROOT"
+}
+[ "$(tmux_state good)" = alive ] || fail 'tmux liveness: the flattened-args fallback lost a genuine Hermes 0.23 launcher (pid not threaded to the matcher)'
+[ "$(tmux_state bad)" = ambiguous ] || fail 'tmux liveness: a later argument supplied Hermes identity through the flattened-args fallback'
+pass 'tmux liveness: flattened args hand the pid through so exact argv decides a Hermes 0.23 launch'
 
 mkdir -p "$TMP_ROOT/bin" "$TMP_ROOT/profile"
 cat > "$TMP_ROOT/bin/hermes" <<'SH'

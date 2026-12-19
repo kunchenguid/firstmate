@@ -27,10 +27,15 @@ _FM_HERMES_PROCESS_LIB_DIR=${BASH_SOURCE[0]%/*}
 # platform and caller cannot supply boundaries. This is the macOS counterpart of
 # the procfs cmdline the matcher reads directly on Linux; both routes report the
 # same fact (the kernel's per-process argv region), which is what keeps one
-# process from getting two identity verdicts. The provider is consulted only
-# where a `-c` program must be told apart from a later argument, so it never runs
-# for the ordinary name, module, or script arms. A caller that pins a proc root
-# owns its argv entirely, so the real provider is never reached there.
+# process from getting two identity verdicts. The provider runs when a caller
+# supplies a pid and procfs is absent: for an interpreter `-c` line, where the
+# flattened form cannot separate the payload from a later argument, and for a
+# pid-only lookup with no flattened line at all (the tmux foreground-pid loop and
+# Rex's process-kind classifier), where there is nothing else to read. An
+# ordinary flattened line that is not an interpreter `-c` launch is decided from
+# the line itself, so the provider is not spawned for every process in a walk. A
+# caller that pins a proc root owns its argv entirely, so the real provider is
+# never reached there.
 fm_hermes_exact_argv_nul() {  # <pid>
   local pid=$1
   [ -n "$pid" ] || return 1
@@ -71,12 +76,15 @@ fm_hermes_process_matches() {  # <args> [pid]
     while IFS= read -r -d '' word; do words+=("$word"); done < "$proc_root/$pid/cmdline"
   else
     read -r -a words <<< "$args"
-    # A flattened line cannot separate the argument after `-c` from a later one.
-    # When this line looks like an interpreter `-c` launch and exact argv is
-    # obtainable, re-read it so only the argument after `-c` decides. Empty args
-    # never enter the `-c` arm, so they are not re-read: with no line there is no
-    # clause to misattribute.
-    if [ -n "$pid" ] && fm_hermes_argv_needs_boundaries ${words[@]+"${words[@]}"}; then
+    # A flattened line cannot separate the argument after `-c` from a later one,
+    # and a pid-only caller (the tmux foreground-pid loop, Rex's process-kind
+    # classifier) supplies no line at all. Where the caller supplied a pid and
+    # procfs is absent, re-read exact argv through the provider so the argument
+    # after `-c` alone decides. Ordinary flattened lines that are not an
+    # interpreter `-c` launch are decided from the line itself, so the provider
+    # is not spawned for every process in a walk.
+    if [ -n "$pid" ] \
+      && { [ "${#words[@]}" -eq 0 ] || fm_hermes_argv_needs_boundaries ${words[@]+"${words[@]}"}; }; then
       words=()
       while IFS= read -r -d '' word; do words+=("$word"); done < <(fm_hermes_exact_argv_nul "$pid")
       [ "${#words[@]}" -gt 0 ] && exact=1
