@@ -2,8 +2,8 @@
 # Run the native commitment review lifecycle independently of any watcher:
 # an unavailable native read still publishes due rows and exits 2, a settled
 # task retires its pending row while an unrelated queue row survives, and
-# `ready` reports urgent work in priority order while naming unreadable and
-# vanished enrollments as unknown rather than silently dropping them.
+# `ready` reports urgent work in priority order while naming unreadable
+# enrollments as unknown and skipping vanished ones.
 set -eu
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root=$PWD
@@ -73,7 +73,7 @@ PATH="$fixture/fakebin:$PATH" FM_TEST_REAL_AXI="$real_axi" bash bin/fm-commitmen
 grep -F 'task=urgent priority=0 ' "$fixture/selected" >/dev/null || fail 'ready dropped urgent work'
 grep -F 'deadline=2030-01-01T00:00:00Z' "$fixture/selected" >/dev/null || fail 'ready did not render the deadline as readable UTC time'
 grep -F 'task=unreadable native evidence unavailable' "$fixture/selected" >/dev/null || fail 'ready hid an unreadable enrollment'
-grep -F 'task=vanished native evidence unavailable' "$fixture/selected" >/dev/null || fail 'ready hid a vanished enrollment'
+! grep -F 'task=vanished ' "$fixture/selected" >/dev/null || fail 'ready reported a vanished enrollment as unknown'
 PATH="$fixture/fakebin:$PATH" FM_TEST_REAL_AXI="$real_axi" bash bin/fm-wake-drain.sh > "$fixture/drained" 2> "$fixture/drain-errors" || fail 'drain'
 grep -F 'task=urgent priority=0 ' "$fixture/drained" >/dev/null || fail 'drain did not project commitment next work'
 grep -F 'COMMITMENT NATIVE READ UNKNOWN:' "$fixture/drained" >/dev/null || fail 'drain hid the unknown native reads'
@@ -266,7 +266,7 @@ enroll_state="$enroll_home/state"
 manual_config="$fixture/enroll-manual-config"
 mkdir -p "$enroll_home/data" "$enroll_state" "$enroll_home/config" "$manual_config"
 enroll_backlog="$enroll_home/data/backlog.md"
-for id in enroll-task enroll-manual; do
+for id in enroll-task enroll-manual enroll-race; do
   TASKS_AXI_BACKEND=markdown tasks-axi add "$id" "Native $id" --priority 2 \
     --body $'Owner: Numa\nFinish line: Enroll with evidence\nNext action: Continue authorized work' \
     --file "$enroll_backlog" >/dev/null || fail "enroll native add $id"
@@ -274,6 +274,25 @@ done
 printf '# Commitment bindings\n\n' > "$enroll_home/data/commitments.md"
 printf 'manual\n' > "$manual_config/backlog-backend"
 enroll_request=22222222-2222-4222-8222-222222222222
+enroll_hash=$(printf '%s' "$enroll_home|$enroll_state" | sha256_text)
+enroll_hash=${enroll_hash:0:32}
+race_dir="$fixture/enroll-race-bin"
+mkdir -p "$race_dir"
+cat > "$race_dir/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = show ] && [ "${2:-}" = enroll-race ]; then
+  if [ -e "$FM_TEST_RACE_GONE" ]; then
+    printf 'code: NOT_FOUND\n' >&2
+    exit 1
+  fi
+  case " $* " in
+    *" --full "*) ;;
+    *) : > "$FM_TEST_RACE_GONE" ;;
+  esac
+fi
+exec "$FM_TEST_REAL_AXI" "$@"
+SH
+chmod +x "$race_dir/tasks-axi"
 cat > "$fixture/owner-enroll.sh" <<SH
 #!/usr/bin/env bash
 set -eu
@@ -301,6 +320,18 @@ bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-task $enroll_reque
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
 digest=\$(bash "$root/bin/fm-commitment-review.sh" show-target enroll-task | sha | cut -d' ' -f1)
 bash "$root/bin/fm-commitment-review.sh" validate-intake enroll-task $enroll_request "\$digest"
+gone_request=44444444-4444-4444-4444-444444444444
+gone_digest=\$(printf '%064d' 0)
+printf '<!-- fm-commitment-intake:v2 id=enroll-gone home=%s request=%s digest=%s -->\n' "$enroll_hash" "\$gone_request" "\$gone_digest" >> "$enroll_home/data/commitments.md"
+gone_rc=0
+bash "$root/bin/fm-commitment-review.sh" validate-intake enroll-gone "\$gone_request" "\$gone_digest" || gone_rc=\$?
+[ "\$gone_rc" -eq 3 ] || exit 1
+race_request=33333333-3333-4333-8333-333333333333
+race_rc=0
+PATH="$race_dir:\$PATH" FM_TEST_RACE_GONE="$fixture/race-gone" FM_TEST_REAL_AXI="$real_axi" \\
+  bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-race "\$race_request" >/dev/null 2>&1 || race_rc=\$?
+[ "\$race_rc" -eq 3 ] || exit 1
+[ ! -e "$enroll_state/.commitment-intake-acceptance" ] || exit 1
 if FM_CONFIG_OVERRIDE="$manual_config" bash "$root/bin/fm-commitment-review.sh" accept-intake enroll-manual; then
   exit 1
 fi

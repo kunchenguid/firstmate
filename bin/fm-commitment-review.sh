@@ -1161,12 +1161,15 @@ scan() {
   [ "$native_read_failure" -eq 0 ] || return 2
 }
 ready() {
-  local ids id row eligible priority fingerprint created due blocked_by blocker blockers='' rank count candidate pending='' fields state uncertain='' deadline_display
+  local ids id row row_status=0 eligible priority fingerprint created due blocked_by blocker blockers='' rank count candidate pending='' fields state uncertain='' deadline_display
   fm_backlog_backend_manual "$CONFIG" && return 0
   ids=$(enrolled_ids) || return $?
   while IFS= read -r id; do
     [ -n "$id" ] || continue
-    if ! row=$(review_row "$id"); then
+    row_status=0
+    row=$(review_row "$id") || row_status=$?
+    if [ "$row_status" -ne 0 ]; then
+      [ "$row_status" -eq 3 ] && continue
       uncertain="${uncertain:+$uncertain$'\n'}task=$id native evidence unavailable; investigate without acting"
       continue
     fi
@@ -1367,7 +1370,11 @@ show_target() {
 }
 intake_task_eligible() {
   local row eligibility status
-  row=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$1" --full 2>&1) || return 2
+  row=$(FM_TASKS_AXI_TIMEOUT=3 FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_show "$DATA" "$1" --full 2>&1) || {
+    FM_BACKLOG_ROW_TIMEOUT_SECS=3 fm_backlog_row_probe "$DATA" "$1" >/dev/null 2>&1 || true
+    [ "$FM_BACKLOG_ROW_RESULT" != not_found ] || return 5
+    return 2
+  }
   eligibility=$(review_row "$1" "$row") || return 2
   [ "${eligibility%%$'\t'*}" = 1 ] || return 3
   task_fields "$1" "$row" >/dev/null && return 0
@@ -1401,6 +1408,7 @@ intake() {
   else
     status=$?
     if [ "$status" -eq 3 ]; then refuse; fi
+    if [ "$status" -eq 5 ]; then revoke "$expected" || return 2; return 3; fi
     return "$status"
   fi
   home_digest=$(home_hash) || return 2
@@ -1444,6 +1452,9 @@ intake() {
         :
       else
         status=$?
+        if [ "$status" -eq 5 ]; then
+          if rm -f "$ACCEPTANCE"; then status=3; else status=2; fi
+        fi
       fi
     fi
     if [ "$status" -eq 0 ]; then
@@ -1464,6 +1475,9 @@ intake() {
           rm -f "$ACCEPTANCE" || status=2
         else
           result=$?
+          if [ "$result" -eq 5 ]; then
+            if rm -f "$ACCEPTANCE"; then result=3; else result=2; fi
+          fi
           if [ "$status" -eq 0 ]; then
             printf '<!-- fm-commitment-cancel:v1 id=%s home=%s -->\n' "$id" "$home_digest" >> "$LEDGER" || result=2
           fi
@@ -1555,6 +1569,7 @@ validate_intake() {
         :
       else
         status=$?
+        [ "$status" -ne 5 ] || status=3
       fi
     fi
   fi
