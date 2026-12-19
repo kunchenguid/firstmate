@@ -101,8 +101,8 @@ wait_summary_cycles() {  # <home> <pid> <count> [limit-ticks]
   done
 }
 
-assert_summary_idle_launches() {  # <jitter|failure|busy|loaded-idle|loaded-status>
-  local mode=$1 home runs hook interval jitter wanted i=0 first_beat last_beat gaps epoch
+assert_summary_idle_launches() {  # <jitter|failure|busy|busy-paced|busy-inherit|loaded-idle|loaded-status>
+  local mode=$1 home runs hook interval jitter wanted i=0 first_beat last_beat gaps epoch busy_launches=0
   home=$TMP_ROOT/scheduler-$mode
   runs=$home/refresh-starts
   hook=$home/refresh-boundary.sh
@@ -123,7 +123,7 @@ fm_test_refresh_boundary() {
   case "$0" in
     */fm-watch.sh)
       case "$FM_TEST_SUMMARY_MODE" in
-        loaded-*)
+        loaded-*|busy-inherit|busy-paced)
           export FM_WATCH_NOW
           read -r FM_WATCH_NOW < "$FM_HOME/clock"
           trap 'read -r FM_WATCH_NOW < "$FM_HOME/clock"' DEBUG
@@ -135,7 +135,9 @@ fm_test_refresh_boundary() {
         epoch=${FM_WATCH_NOW:-$(date +%s)}
         printf '%s\n' "$epoch" >> "$FM_TEST_SUMMARY_RUNS"
         [ "$FM_TEST_SUMMARY_MODE" != failure ] || exit 1
-        [ "$FM_TEST_SUMMARY_MODE" != busy ] || [ ! -e "$FM_HOME/busy" ] || exit 75
+        case "$FM_TEST_SUMMARY_MODE" in
+          busy|busy-paced|busy-inherit) [ ! -e "$FM_HOME/busy" ] || exit 75 ;;
+        esac
         jq --argjson epoch "$epoch" '.generated_epoch=$epoch' \
           "$FM_HOME/seed-summary.json" > "$FM_HOME/state/home-summary.next" || exit 1
         mv "$FM_HOME/state/home-summary.next" "$FM_HOME/state/home-summary.json"
@@ -156,8 +158,18 @@ SH
   interval=30 jitter=25 wanted=2
   [ "$mode" != failure ] || { interval=6; jitter=0; wanted=3; }
   [ "$mode" != busy ] || { interval=999; jitter=0; wanted=4; : > "$home/busy"; }
+  [ "$mode" != busy-paced ] || { interval=8; jitter=0; wanted=4; : > "$home/busy"; }
+  if [ "$mode" = busy-inherit ]; then
+    interval=60 jitter=0 wanted=1
+    : > "$home/busy"
+  fi
   epoch=$(date +%s)
   set_summary_clock "$home" "$epoch"
+  # A previous watcher generation recorded its sixth consecutive busy exit at
+  # the controlled clock's epoch: the next retry is owed only after 16 seconds
+  # (one poll doubled four times, under the 60-second interval). The clock
+  # stays frozen until the test moves it, so slow polls cannot end the hold.
+  [ "$mode" != busy-inherit ] || printf '6 %s\n' "$epoch" > "$home/state/.home-summary-busy"
   printf '10 0.00 0.00\n' > "$home/load"
   case "$mode" in
     loaded-*)
@@ -255,6 +267,69 @@ SH
       done
       [ -e "$home/state/home-summary.json" ] || fail "the summary never published once the other snapshot finished"
       ;;
+    busy-inherit)
+      wait_summary_cycles "$home" "$WATCH_PID" 6 \
+        || fail "the inheriting busy watcher stopped completing polls"
+      busy_launches=$(wc -l < "$runs" | tr -d ' ')
+      [ "$busy_launches" -eq 0 ] \
+        || fail "a watcher that inherited a busy streak launched at once: $busy_launches launches in 6 polls"
+      rm -f "$home/busy"
+      set_summary_clock "$home" "$((epoch + 15))"
+      wait_summary_cycles "$home" "$WATCH_PID" 2 \
+        || fail "the inheriting busy watcher stopped completing polls before its owed retry"
+      assert_equals 0 "$(wc -l < "$runs" | tr -d ' ')" \
+        "the inherited busy hold ended before its 16-second retry"
+      set_summary_clock "$home" "$((epoch + 16))"
+      i=0
+      while [ ! -e "$home/state/home-summary.json" ] && [ "$i" -lt 400 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ -e "$home/state/home-summary.json" ] \
+        || fail "the inherited busy retry never published once the other snapshot finished"
+      i=0
+      while [ -e "$home/state/.home-summary-busy" ] && [ "$i" -lt 100 ]; do
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ ! -e "$home/state/.home-summary-busy" ] \
+        || fail "a published summary did not end the recorded busy streak"
+      ;;
+    busy-paced)
+      i=0
+      while [ ! -s "$runs" ] && [ "$i" -lt 300 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ -s "$runs" ] || fail "the paced busy summary never made its first launch"
+      # Every launch in these polls exits 75, as when another collection holds
+      # the home for a long time. The controlled clock moves one second per
+      # completed poll, so slow fixture polls on a loaded host cannot let the
+      # paced waits expire early.
+      for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        wait_summary_cycles "$home" "$WATCH_PID" 1 \
+          || fail "the paced busy summary watcher stopped completing polls"
+        set_summary_clock "$home" "$((epoch + i))"
+      done
+      busy_launches=$(wc -l < "$runs" | tr -d ' ')
+      rm -f "$home/busy"
+      # A busy launch still in flight is reaped at this time and holds the
+      # next retry for at most the 8-second interval; then move past that hold.
+      set_summary_clock "$home" "$((epoch + 30))"
+      wait_summary_cycles "$home" "$WATCH_PID" 2 \
+        || fail "the paced busy summary watcher stopped completing polls once the other snapshot finished"
+      set_summary_clock "$home" "$((epoch + 60))"
+      i=0
+      while [ ! -e "$home/state/home-summary.json" ] && [ "$i" -lt 300 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ -e "$home/state/home-summary.json" ] \
+        || fail "a paced busy summary did not publish within the summary interval once the other snapshot finished"
+      ;;
     *)
       i=0
       while [ "$(wc -l < "$runs" | tr -d ' ')" -lt "$wanted" ] && [ "$i" -lt 700 ]; do
@@ -275,6 +350,12 @@ SH
     [ ! -e "$home/state/home-summary.json" ] || fail "a failed summary refresh published a ledger"
     [ -z "$(awk 'NR>1 && $1-prev < 5 { print $1-prev } { prev=$1 }' "$runs")" ] \
       || fail "failed refreshes retried before the six-second idle gap: $gaps"
+  elif [ "$mode" = busy-paced ]; then
+    # Retrying at every poll would launch about 13 times in these 12 polls;
+    # the paced retries (the next poll, then waits of 1, 2, 4 ... seconds,
+    # capped at the 8-second interval) launch about 5 times.
+    [ "$busy_launches" -ge 3 ] && [ "$busy_launches" -le 8 ] \
+      || fail "consecutive busy summary exits were not paced: $busy_launches launches in 12 polls ($gaps)"
   elif [ "$mode" = jitter ]; then
     # Seed 42 shortens the first 30-second interval. The minimum allows one
     # clock-boundary second; a per-poll launch or absent jitter fails here.
@@ -391,6 +472,73 @@ SH
   [ "$(cat "$home/state/.home-summary-refresh.backoff")" = "$(printf 'failures=2\nnext=2090')" ] \
     || fail "a direct failure did not advance backoff exactly once"
   pass "every lock-held deadline records bounded backoff before admission resumes"
+}
+
+# A worker whose stop outlasts the timer's grace (its failure record stalls,
+# as on a heavily loaded host) is KILLed before it records its backoff. The
+# parent records it instead, so the next trigger does not start another full
+# attempt at once, and a worker that did record is never counted twice.
+test_killed_deadline_records_backoff() {
+  local code home lib attempts hook expected actual stall want
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  code="$TMP_ROOT/killed-deadline-code"
+  hook="$TMP_ROOT/killed-deadline-hook.sh"
+  mkdir -p "$code/bin"
+  ln -s "$WRITER" "$code/bin/fm-home-summary-refresh.sh"
+  for lib in fm-timeout-lib.sh fm-clock-lib.sh fm-wake-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh; do
+    ln -s "$ROOT/bin/$lib" "$code/bin/$lib"
+  done
+  cat > "$code/bin/fm-fleet-snapshot.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'attempt\n' >> "$FM_TEST_ATTEMPTS"
+exec sleep 120
+SH
+  chmod +x "$code/bin/fm-fleet-snapshot.sh"
+  cat > "$hook" <<'SH'
+mv() {
+  if [ "${HOME_SUMMARY_MODE:-}" = worker ] && [ -n "${FM_TEST_STALL_BACKOFF:-}" ]; then
+    case "${@: -1}" in */.home-summary-refresh.backoff) : > "$FM_TEST_STALL_BACKOFF"; sleep 60 ;; esac
+  fi
+  command mv "$@"
+}
+SH
+  # expired: the worker stalls as in stalled, and the previous backoff fell due
+  # in the very second this attempt started, so its KILLed deadline is a second
+  # failure in the streak.
+  for stall in stalled clean expired; do
+    home="$TMP_ROOT/killed-deadline-$stall"
+    attempts="$home/attempts"
+    mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+    : > "$attempts"
+    want=$(printf 'failures=1\nnext=1030')
+    if [ "$stall" = expired ]; then
+      printf 'failures=1\nnext=1000\n' > "$home/state/.home-summary-refresh.backoff"
+      want=$(printf 'failures=2\nnext=1060')
+    fi
+    set --
+    [ "$stall" = clean ] || set -- "$home/backoff-stalled"
+    BASH_ENV="$hook" FM_TEST_STALL_BACKOFF="${1:-}" FM_TEST_ATTEMPTS="$attempts" \
+      FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_HOME_SUMMARY_TIMEOUT=3 \
+      FM_TEST_SEAM=1 FM_NOW=1000 \
+      fm_run_timed 30 "$code/bin/fm-home-summary-refresh.sh" --best-effort \
+      2> "$home/refresh.err" || fail "a $stall deadline changed the best-effort caller result"
+    [ "$stall" = clean ] || [ -e "$home/backoff-stalled" ] \
+      || fail "the stalled worker never reached its backoff record"
+    actual=$(cat "$home/state/.home-summary-refresh.backoff" 2>/dev/null)
+    if [ "$actual" != "$want" ]; then
+      printf 'backoff after a %s deadline: <%s>\n' "$stall" "$actual" >&2
+      cat "$home/refresh.err" "$home/state/.home-summary-refresh.log" >&2
+      fail "a $stall deadline did not record exactly one more failure"
+    fi
+    expected=$(wc -l < "$attempts" | tr -d ' ')
+    FM_TEST_ATTEMPTS="$attempts" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+      FM_HOME_SUMMARY_TIMEOUT=3 FM_TEST_SEAM=1 FM_NOW=1001 \
+      "$code/bin/fm-home-summary-refresh.sh" --best-effort \
+      || fail "the retry after a $stall deadline changed the caller result"
+    [ "$(wc -l < "$attempts" | tr -d ' ')" -eq "$expected" ] \
+      || fail "a $stall deadline let the next trigger restart the producer at once"
+  done
+  pass "a refresh KILLed at its deadline still backs off, and is never counted twice"
 }
 
 test_refresh_without_external_timer() {
@@ -732,6 +880,16 @@ test_busy_summary_refresh_retries_next_poll() {
   pass "a summary launch skipped behind another snapshot retries at the next poll"
 }
 
+test_busy_summary_retries_are_paced() {
+  assert_summary_idle_launches busy-paced
+  pass "consecutive busy summary launches back off up to the summary interval and publish once free"
+}
+
+test_busy_summary_pacing_survives_watcher_relaunch() {
+  assert_summary_idle_launches busy-inherit
+  pass "a relaunched watcher keeps its predecessor's busy summary pacing and clears it on publication"
+}
+
 test_summary_idle_pacing_follows_load() {
   assert_summary_idle_launches loaded-idle
   pass "summary idle refreshes slow above load 200 and resume ordinary pacing below it"
@@ -1037,6 +1195,7 @@ pass "live watcher cadence bounds publication staleness without signals"
 test_summary_jitter_shortens_idle_launches
 test_failed_summary_refresh_waits_for_idle
 test_locked_deadlines_record_backoff
+test_killed_deadline_records_backoff
 test_refresh_without_external_timer
 test_parent_cancellation
 test_worker_termination_status
@@ -1045,6 +1204,8 @@ test_busy_worker_removes_temporaries_under_lock
 test_summary_idle_pacing_follows_load
 test_summary_status_pacing_follows_load
 test_busy_summary_refresh_retries_next_poll
+test_busy_summary_retries_are_paced
+test_busy_summary_pacing_survives_watcher_relaunch
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false
