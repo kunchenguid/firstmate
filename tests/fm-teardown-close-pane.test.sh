@@ -319,11 +319,8 @@ test_herdr_unknown_composer_keeps_pane() {
 test_live_agent_keeps_pane() {
   local case_dir rc
   case_dir=$(make_case live-agent)
-  cat > "$case_dir/claude" <<'SH'
-#!/bin/bash
-read -r _
-SH
-  chmod +x "$case_dir/claude"
+  # A symlinked binary, not a script: macOS reports a script as its interpreter.
+  ln -s /bin/bash "$case_dir/claude"
   open_agent_window "$case_dir/wt" "$case_dir/claude"
   wait_for_state "$SESSION:$WNAME" alive
   write_ship_meta "$case_dir" \
