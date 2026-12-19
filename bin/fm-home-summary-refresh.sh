@@ -9,10 +9,14 @@
 # classifier contract, and includes both the existing generated timestamp and
 # generated_epoch for freshness arithmetic.
 #
-# Publication is atomic: the producer writes and validates a unique mode-0600
+# Publication is atomic: the producer writes and validates a fresh mode-0600
 # temporary file on the state directory's filesystem, then renames it over the
 # ledger. After a failed, interrupted, or killed refresh, the ledger path holds
 # either the prior complete document or the new complete document, never torn output.
+# That file and the producer's diagnostic file have one fixed name each per home
+# (state/.home-summary.json.tmp and state/.home-summary-error.tmp), recreated
+# under the refresh lock by every attempt, so an attempt KILLed before its own
+# cleanup leaves at most that pair behind and never one more per attempt.
 # A home-local refresh lock serializes concurrent triggers so an older in-flight
 # summary cannot overwrite one computed after a later status change. The shared
 # timeout owner gives acquisition and publication FM_HOME_SUMMARY_TIMEOUT
@@ -75,6 +79,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 LEDGER="$STATE/home-summary.json"
+LEDGER_TMP="$STATE/.home-summary.json.tmp"
+PRODUCER_ERR_TMP="$STATE/.home-summary-error.tmp"
 BACKOFF_FILE="$STATE/.home-summary-refresh.backoff"
 BACKOFF_BASE=30
 BACKOFF_MAX=1800
@@ -250,20 +256,31 @@ home_summary_fail() {
   return 1
 }
 
+# Create the publication and producer-diagnostic temporaries afresh as empty
+# mode-0600 files. They have one fixed name each per home and are created only
+# under the publication lock, so the pair a KILLed attempt leaves behind is
+# replaced by the next attempt instead of accumulating. Removing first gives
+# each attempt new inodes, so output still arriving from a stopped attempt's
+# producer lands in the unlinked files, and the exclusive create refuses
+# anything that reappeared at either path meanwhile. One removal and one
+# subshell cover both files, the same two processes the two mktemp calls cost.
+home_summary_temps_create() {
+  rm -f -- "$LEDGER_TMP" "$PRODUCER_ERR_TMP" 2>/dev/null || return 1
+  (umask 077; set -C; : > "$LEDGER_TMP" && : > "$PRODUCER_ERR_TMP") 2>/dev/null
+}
+
 home_summary_refresh_once() {
   local producer_rc producer_error validation_rc remaining flight_wait
   if ! mkdir -p "$STATE" 2>/dev/null; then
     home_summary_fail "state directory is unavailable: $STATE"
     return 1
   fi
-  HOME_SUMMARY_TMP=$(umask 077; mktemp "$STATE/.home-summary.json.XXXXXX") || {
-    home_summary_fail "could not create an atomic publication file in $STATE"
+  home_summary_temps_create || {
+    home_summary_fail "could not create the atomic publication and producer diagnostic files in $STATE"
     return 1
   }
-  HOME_SUMMARY_ERR_TMP=$(umask 077; mktemp "$STATE/.home-summary-error.XXXXXX") || {
-    home_summary_fail "could not create a producer diagnostic file in $STATE"
-    return 1
-  }
+  HOME_SUMMARY_TMP=$LEDGER_TMP
+  HOME_SUMMARY_ERR_TMP=$PRODUCER_ERR_TMP
 
   home_summary_stage producer
   remaining=$((HOME_SUMMARY_TIMEOUT - SECONDS))
@@ -582,6 +599,11 @@ else
 fi
 [ "$refresh_rc" -ne 124 ] || exit 124
 if [ "$refresh_rc" -eq 75 ]; then
+  # The temporaries have fixed names, so remove them while this worker still
+  # holds the lock: once it is released they may already be the next holder's.
+  rm -f -- "$LEDGER_TMP" "$PRODUCER_ERR_TMP" 2>/dev/null || true
+  HOME_SUMMARY_TMP=
+  HOME_SUMMARY_ERR_TMP=
   fm_lock_release "$REFRESH_LOCK" || true
   HOME_SUMMARY_LOCK_HELD=0
   [ "$HOME_SUMMARY_IF_IDLE" -eq 0 ] || exit 75

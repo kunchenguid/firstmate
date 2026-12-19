@@ -314,9 +314,10 @@ fm_test_stall() {
   [ "${HOME_SUMMARY_LOCK_HELD:-0}" -eq 1 ] || return 0
   [ ! -e "$FM_TEST_STALLED" ] || return 0
   case "$FM_TEST_STALL_AT:$1" in
-    mkdir:mkdir|rm:rm|chmod:chmod) ;;
-    ledger-temp:mktemp) case "$2" in */.home-summary.json.*) ;; *) return 0 ;; esac ;;
-    error-temp:mktemp) case "$2" in */.home-summary-error.*) ;; *) return 0 ;; esac ;;
+    mkdir:mkdir|chmod:chmod) ;;
+    # The diagnostic file's removal after the producer, not a temporary's creation.
+    rm:rm) [ -n "${HOME_SUMMARY_ERR_TMP:-}" ] || return 0 ;;
+    temps:rm) case " $* " in *"/.home-summary.json.tmp "*) ;; *) return 0 ;; esac ;;
     replace:mv) case "${@: -1}" in */home-summary.json) ;; *) return 0 ;; esac ;;
     stage:printf) [ "${3:-}" = producer ] || return 0 ;;
     log:printf) [ -n "${HOME_SUMMARY_ERROR:-}" ] || return 0 ;;
@@ -333,7 +334,7 @@ mv() { fm_test_stall mv "$@"; command mv "$@"; }
 printf() { fm_test_stall printf "$@"; builtin printf "$@"; }
 SH
   . "$ROOT/bin/fm-timeout-lib.sh"
-  for operation in stage mkdir ledger-temp error-temp rm chmod replace log; do
+  for operation in stage mkdir temps rm chmod replace log; do
     home="$TMP_ROOT/locked-deadline-$operation"
     attempts="$home/attempts"
     mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
@@ -485,6 +486,117 @@ SH
       && fail "terminated worker leaked its stage file"
   done
   pass "real Bash worker TERM preserves direct status and best-effort diagnostics"
+}
+
+# A worker that never runs its EXIT trap (KILLed after the timer's grace, or by
+# a supervisor's tree stop) must not strand one more pair of publication
+# temporaries in state/ per attempt: the next attempt reuses them, and a
+# publication leaves none behind.
+test_killed_worker_temporaries_stay_bounded() {
+  local code home lib attempt worker i leaked
+  code="$TMP_ROOT/killed-worker-code"
+  home="$TMP_ROOT/killed-worker-home"
+  mkdir -p "$code/bin" "$home/state" "$home/data" "$home/config" "$home/projects"
+  ln -s "$WRITER" "$code/bin/fm-home-summary-refresh.sh"
+  for lib in fm-timeout-lib.sh fm-clock-lib.sh fm-wake-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh; do
+    ln -s "$ROOT/bin/$lib" "$code/bin/$lib"
+  done
+  cat > "$code/bin/fm-fleet-snapshot.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "${FM_TEST_PRODUCER:-}" = hang ]; then
+  printf '%s\n' "$$" > "$FM_TEST_PRODUCER_MARKER"
+  exec sleep 120
+fi
+cat "$FM_TEST_SUMMARY"
+SH
+  chmod +x "$code/bin/fm-fleet-snapshot.sh"
+  jq -n --arg home "$home" '{
+    schema:"fm-secondmate-home-summary.v1", hold_classifier_schema:"fm-captain-hold-buckets.v1",
+    home:$home, generated:"2026-08-28T10:00:00Z", generated_epoch:1787911200,
+    valid:true, state:"no_active_work", invalidity:{}, active_children:[], decisions_open:[],
+    holds:[], queued:[], landed:[], endpoints:[], counts:{}, omitted:[]
+  }' > "$home/summary.json"
+  for attempt in 1 2 3; do
+    rm -f "$home/producer.pid"
+    FM_TEST_PRODUCER=hang FM_TEST_PRODUCER_MARKER="$home/producer.pid" \
+      FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_HOME_SUMMARY_TIMEOUT=60 \
+      "$code/bin/fm-home-summary-refresh.sh" >/dev/null 2>&1 &
+    SLOW_WRITER_PID=$!
+    i=0
+    while [ ! -s "$home/producer.pid" ] && [ "$i" -lt 400 ]; do
+      kill -0 "$SLOW_WRITER_PID" 2>/dev/null || break
+      sleep 0.05
+      i=$((i + 1))
+    done
+    [ -s "$home/producer.pid" ] || fail "killed-worker attempt $attempt never reached its producer"
+    SLOW_NM_PID=$(cat "$home/producer.pid")
+    worker=$(cat "$home/state/.home-summary-refresh.lock/pid")
+    kill -KILL "$worker" || fail "could not KILL the lock-owning worker"
+    wait "$SLOW_WRITER_PID" >/dev/null 2>&1 || true
+    SLOW_WRITER_PID=
+    kill -KILL "$SLOW_NM_PID" >/dev/null 2>&1 || true
+    SLOW_NM_PID=
+  done
+  leaked=$(find "$home/state" -maxdepth 1 \( -name '.home-summary.json.*' -o -name '.home-summary-error.*' \) | wc -l | tr -d ' ')
+  if [ "$leaked" -gt 2 ]; then
+    ls -A "$home/state" >&2
+    fail "three KILLed refresh workers left $leaked publication temporaries in state/"
+  fi
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_TEST_SUMMARY="$home/summary.json" \
+    "$code/bin/fm-home-summary-refresh.sh" || fail "a refresh after KILLed workers did not publish"
+  cmp -s "$home/summary.json" "$home/state/home-summary.json" \
+    || fail "a refresh after KILLed workers published an incomplete document"
+  [ "$(stat -c %a "$home/state/home-summary.json" 2>/dev/null || stat -f %Lp "$home/state/home-summary.json")" = 600 ] \
+    || fail "a refresh after KILLed workers published a ledger that is not mode 0600"
+  leaked=$(find "$home/state" -maxdepth 1 \( -name '.home-summary.json.*' -o -name '.home-summary-error.*' \) | wc -l | tr -d ' ')
+  if [ "$leaked" -ne 0 ]; then
+    ls -A "$home/state" >&2
+    fail "a publication after KILLed workers left $leaked publication temporaries in state/"
+  fi
+  pass "KILLed refresh workers leave a bounded set of temporaries that the next publication clears"
+}
+
+# The temporaries have fixed names, so a worker may only remove them while it
+# holds the refresh lock: after release they can already be the next holder's.
+# A busy producer (exit 75) is the path that releases the lock early.
+test_busy_worker_removes_temporaries_under_lock() {
+  local code home lib hook
+  code="$TMP_ROOT/busy-temps-code"
+  home="$TMP_ROOT/busy-temps-home"
+  hook="$TMP_ROOT/busy-temps-hook.sh"
+  mkdir -p "$code/bin" "$home/state" "$home/data" "$home/config" "$home/projects"
+  ln -s "$WRITER" "$code/bin/fm-home-summary-refresh.sh"
+  for lib in fm-timeout-lib.sh fm-clock-lib.sh fm-wake-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh; do
+    ln -s "$ROOT/bin/$lib" "$code/bin/$lib"
+  done
+  printf '#!/usr/bin/env bash\nexit 75\n' > "$code/bin/fm-fleet-snapshot.sh"
+  chmod +x "$code/bin/fm-fleet-snapshot.sh"
+  cat > "$hook" <<'SH'
+rm() {
+  if [ "${HOME_SUMMARY_MODE:-}" = worker ]; then
+    case " $* " in
+      *"/.home-summary.json.tmp "*|*"/.home-summary-error.tmp "*)
+        if [ "$(cat "$FM_HOME/state/.home-summary-refresh.lock/pid" 2>/dev/null)" = "$$" ]; then
+          builtin printf 'held\n' >> "$FM_TEST_REMOVALS"
+        else
+          builtin printf 'released\n' >> "$FM_TEST_REMOVALS"
+        fi ;;
+    esac
+  fi
+  command rm "$@"
+}
+SH
+  : > "$home/removals"
+  BASH_ENV="$hook" FM_TEST_REMOVALS="$home/removals" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$code/bin/fm-home-summary-refresh.sh" --best-effort \
+    || fail "a busy producer changed the best-effort caller result"
+  grep -q held "$home/removals" || fail "a busy worker never removed its temporaries under the lock"
+  if grep -q released "$home/removals"; then
+    fail "a busy worker removed the fixed temporaries after releasing the refresh lock"
+  fi
+  [ -z "$(find "$home/state" -maxdepth 1 \( -name '.home-summary.json.*' -o -name '.home-summary-error.*' \))" ] \
+    || fail "a busy worker left its temporaries behind"
+  pass "a busy worker removes its fixed temporaries before it releases the refresh lock"
 }
 
 test_parent_cancellation() {
@@ -928,6 +1040,8 @@ test_locked_deadlines_record_backoff
 test_refresh_without_external_timer
 test_parent_cancellation
 test_worker_termination_status
+test_killed_worker_temporaries_stay_bounded
+test_busy_worker_removes_temporaries_under_lock
 test_summary_idle_pacing_follows_load
 test_summary_status_pacing_follows_load
 test_busy_summary_refresh_retries_next_poll
