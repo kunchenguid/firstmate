@@ -1051,7 +1051,16 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 }
 
 fm_backend_meta_for_window() {  # <target> <state-dir>
-  local target=$1 state=$2 meta line window terminal thread
+  local __fbmw_meta=''
+  fm_backend_meta_for_window_into __fbmw_meta "$@" || return 1
+  printf '%s' "$__fbmw_meta"
+}
+
+# fm_backend_meta_for_window_into <out-var> <target> <state-dir>: the same
+# metadata path assigned to <out-var> (empty and status 1 when none matches).
+fm_backend_meta_for_window_into() {  # <out-var> <target> <state-dir>
+  local __fbmw_out=$1 target=$2 state=$3 meta line window terminal thread
+  printf -v "$__fbmw_out" '%s' ''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     window=''
@@ -1068,7 +1077,7 @@ fm_backend_meta_for_window() {  # <target> <state-dir>
     fi
     [ -n "$terminal" ] || terminal=$thread
     { [ -n "$window" ] && [ "$window" = "$target" ]; } || { [ -n "$terminal" ] && [ "$terminal" = "$target" ]; } || continue
-    printf '%s' "$meta"
+    printf -v "$__fbmw_out" '%s' "$meta"
     return 0
   done
   return 1

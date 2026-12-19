@@ -220,7 +220,13 @@ fm_task_inbox_clear_busy() {  # <state-dir> <task-id>
 }
 
 fm_task_inbox_dir() {  # <state-dir> <task-id>
-  printf '%s/%s.inbox' "$1" "$2"
+  local dir
+  fm_task_inbox_dir_into dir "$1" "$2"
+  printf '%s' "$dir"
+}
+
+fm_task_inbox_dir_into() {  # <out-var> <state-dir> <task-id>
+  printf -v "$1" '%s/%s.inbox' "$2" "$3"
 }
 
 fm_task_inbox_handled_dir() {  # <state-dir> <task-id>
@@ -929,19 +935,28 @@ fm_task_inbox_is_fire_and_forget() {  # <record-path>
 
 # Oldest escalation-tracked unhandled record, or fail when none is due.
 fm_task_inbox_oldest_unhandled() {  # <state-dir> <task-id>
-  local dir best='' best_n=0 f n
-  dir=$(fm_task_inbox_dir "$1" "$2")
-  for f in "$dir"/*.msg; do
-    [ -e "$f" ] || continue
-    fm_task_inbox_is_fire_and_forget "$f" && continue
-    n=$(fm_task_inbox_seq_of "${f##*/}") || continue
-    if [ -z "$best" ] || [ "$n" -lt "$best_n" ]; then
-      best=$f
-      best_n=$n
+  local oldest
+  fm_task_inbox_oldest_unhandled_into oldest "$1" "$2" || return 1
+  printf '%s' "$oldest"
+}
+
+# fm_task_inbox_oldest_unhandled_into <out-var> <state-dir> <task-id>: the
+# record fm_task_inbox_oldest_unhandled prints, assigned instead; an empty
+# inbox assigns nothing and returns 1 without forking.
+fm_task_inbox_oldest_unhandled_into() {
+  local __ftou_dir __ftou_best='' __ftou_best_n=0 __ftou_f __ftou_n
+  fm_task_inbox_dir_into __ftou_dir "$2" "$3"
+  for __ftou_f in "$__ftou_dir"/*.msg; do
+    [ -e "$__ftou_f" ] || continue
+    fm_task_inbox_is_fire_and_forget "$__ftou_f" && continue
+    __ftou_n=$(fm_task_inbox_seq_of "${__ftou_f##*/}") || continue
+    if [ -z "$__ftou_best" ] || [ "$__ftou_n" -lt "$__ftou_best_n" ]; then
+      __ftou_best=$__ftou_f
+      __ftou_best_n=$__ftou_n
     fi
   done
-  [ -n "$best" ] || return 1
-  printf '%s' "$best"
+  [ -n "$__ftou_best" ] || return 1
+  printf -v "$1" '%s' "$__ftou_best"
 }
 
 # Every unhandled record name in <inbox-dir>, fire-and-forget included, one
@@ -1012,69 +1027,87 @@ fm_task_inbox_clear_retry() {  # <state-dir> <task-id> <record-path>
 # An empty inbox also resets the ladder bookkeeping so the next message starts
 # a fresh ladder.
 fm_task_inbox_due_action() {  # <state-dir> <task-id>
-  local dir oldest base now grace max ladder rec_base count last age bound
-  dir=$(fm_task_inbox_dir "$1" "$2")
-  if ! oldest=$(fm_task_inbox_oldest_unhandled "$1" "$2"); then
-    rm -f "$dir/.ring-state" "$dir/.escalated" "$dir/.age-escalated" "$dir/.busy-state" "$dir/.recover-state" 2>/dev/null || true
+  local action
+  fm_task_inbox_due_action_into action "$1" "$2"
+  printf '%s' "$action"
+}
+
+# fm_task_inbox_due_action_into <out-var> <state-dir> <task-id>: the action
+# fm_task_inbox_due_action prints, assigned instead, so the per-poll check of a
+# quiet inbox forks nothing.
+fm_task_inbox_due_action_into() {
+  local __ftda_out=$1 __ftda_dir __ftda_oldest __ftda_base __ftda_now __ftda_grace __ftda_max __ftda_ladder
+  local __ftda_rec_base __ftda_count __ftda_last __ftda_age __ftda_bound __ftda_mark
+  shift
+  fm_task_inbox_dir_into __ftda_dir "$1" "$2"
+  if ! fm_task_inbox_oldest_unhandled_into __ftda_oldest "$1" "$2"; then
+    # Only an existing mark needs the remove, so a quiet inbox forks nothing here.
+    for __ftda_mark in .ring-state .escalated .age-escalated .busy-state .recover-state; do
+      if [ -e "$__ftda_dir/$__ftda_mark" ] || [ -L "$__ftda_dir/$__ftda_mark" ]; then
+        rm -f "$__ftda_dir/.ring-state" "$__ftda_dir/.escalated" "$__ftda_dir/.age-escalated" \
+          "$__ftda_dir/.busy-state" "$__ftda_dir/.recover-state" 2>/dev/null || true
+        break
+      fi
+    done
     # The one retry ring exists only while config/wait-no-turns is present.
     # Absent, a mark is left untouched and the inbox stays quiet, as before.
     if [ -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/wait-no-turns" ]; then
-      base=$(cat "$dir/.retry-ring" 2>/dev/null || true)
-      if ! fm_task_inbox_seq_of "$base" >/dev/null || [ ! -f "$dir/$base" ]; then
-        rm -f "$dir/.retry-ring" 2>/dev/null || true
-      elif [ "$(fm_path_age "$dir/.retry-ring")" -ge "$(fm_task_inbox_grace_secs)" ]; then
-        printf 'retry %s' "$dir/$base"
+      __ftda_base=$(cat "$__ftda_dir/.retry-ring" 2>/dev/null || true)
+      if ! fm_task_inbox_seq_of "$__ftda_base" >/dev/null || [ ! -f "$__ftda_dir/$__ftda_base" ]; then
+        rm -f "$__ftda_dir/.retry-ring" 2>/dev/null || true
+      elif [ "$(fm_path_age "$__ftda_dir/.retry-ring")" -ge "$(fm_task_inbox_grace_secs)" ]; then
+        printf -v "$__ftda_out" 'retry %s' "$__ftda_dir/$__ftda_base"
         return 0
       fi
     fi
-    printf 'quiet'
+    printf -v "$__ftda_out" '%s' quiet
     return 0
   fi
   # An escalated record stays with recovery; the ladder moves to the next one,
   # so a stuck record never silences the records behind it.
-  oldest=$(fm_task_inbox_next_unescalated "$dir")
-  if [ -z "$oldest" ]; then
-    printf 'quiet'
+  __ftda_oldest=$(fm_task_inbox_next_unescalated "$__ftda_dir")
+  if [ -z "$__ftda_oldest" ]; then
+    printf -v "$__ftda_out" '%s' quiet
     return 0
   fi
-  base=${oldest##*/}
+  __ftda_base=${__ftda_oldest##*/}
   if [ "$(fm_meta_get "$1/$2.meta" kind)" = secondmate ] \
-    && ! grep -Fqx -- "$base" "$dir/.age-escalated" 2>/dev/null; then
-    age=$(fm_path_age "$oldest")
-    bound=$(fm_task_inbox_secondmate_escalate_secs)
-    if [ "$age" -ge "$bound" ]; then
-      printf 'escalate-age %s %s' "$oldest" "$age"
+    && ! grep -Fqx -- "$__ftda_base" "$__ftda_dir/.age-escalated" 2>/dev/null; then
+    __ftda_age=$(fm_path_age "$__ftda_oldest")
+    __ftda_bound=$(fm_task_inbox_secondmate_escalate_secs)
+    if [ "$__ftda_age" -ge "$__ftda_bound" ]; then
+      printf -v "$__ftda_out" 'escalate-age %s %s' "$__ftda_oldest" "$__ftda_age"
       return 0
     fi
   fi
-  grace=$(fm_task_inbox_grace_secs)
-  if [ "$(fm_path_age "$oldest")" -lt "$grace" ]; then
-    printf 'quiet'
+  __ftda_grace=$(fm_task_inbox_grace_secs)
+  if [ "$(fm_path_age "$__ftda_oldest")" -lt "$__ftda_grace" ]; then
+    printf -v "$__ftda_out" '%s' quiet
     return 0
   fi
-  count=0
-  last=0
-  ladder=$(cat "$dir/.ring-state" 2>/dev/null || true)
-  IFS=$(printf '\t') read -r rec_base count last <<EOF
-$ladder
+  __ftda_count=0
+  __ftda_last=0
+  __ftda_ladder=$(cat "$__ftda_dir/.ring-state" 2>/dev/null || true)
+  IFS=$(printf '\t') read -r __ftda_rec_base __ftda_count __ftda_last <<EOF
+$__ftda_ladder
 EOF
-  if [ -n "$rec_base" ] && [ "$rec_base" != "$base" ]; then
-    count=0
-    last=0
+  if [ -n "$__ftda_rec_base" ] && [ "$__ftda_rec_base" != "$__ftda_base" ]; then
+    __ftda_count=0
+    __ftda_last=0
   fi
-  case "$count" in ''|*[!0-9]*) count=0 ;; esac
-  case "$last" in ''|*[!0-9]*) last=0 ;; esac
-  max=$(fm_task_inbox_ring_max)
-  if [ "$count" -ge "$max" ]; then
-    printf 'escalate %s %s' "$oldest" "$count"
+  case "$__ftda_count" in ''|*[!0-9]*) __ftda_count=0 ;; esac
+  case "$__ftda_last" in ''|*[!0-9]*) __ftda_last=0 ;; esac
+  __ftda_max=$(fm_task_inbox_ring_max)
+  if [ "$__ftda_count" -ge "$__ftda_max" ]; then
+    printf -v "$__ftda_out" 'escalate %s %s' "$__ftda_oldest" "$__ftda_count"
     return 0
   fi
-  now=$(date +%s)
-  if [ "$((now - last))" -lt "$grace" ]; then
-    printf 'quiet'
+  __ftda_now=$(date +%s)
+  if [ "$((__ftda_now - __ftda_last))" -lt "$__ftda_grace" ]; then
+    printf -v "$__ftda_out" '%s' quiet
     return 0
   fi
-  printf 'ring %s' "$oldest"
+  printf -v "$__ftda_out" 'ring %s' "$__ftda_oldest"
 }
 
 # Advance the ladder after a delivery attempt. A failed ring or a composer-
@@ -1085,12 +1118,12 @@ EOF
 # the caller must surface the unwritable ladder while the record remains
 # unhandled.
 fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path>
-  local dir base ladder rec_base count last
+  local dir base ladder rec_base count
   dir=$(fm_task_inbox_dir "$1" "$2")
   base=${3##*/}
   count=0
   ladder=$(cat "$dir/.ring-state" 2>/dev/null || true)
-  IFS=$(printf '\t') read -r rec_base count last <<EOF
+  IFS=$(printf '\t') read -r rec_base count _ <<EOF
 $ladder
 EOF
   [ "$rec_base" = "$base" ] || count=0
@@ -1107,10 +1140,10 @@ FM_TASK_INBOX_RECOVER_MAX=2
 # Recovery slots already claimed for <record-path> in worker generation
 # <spawn-gen>; a different record or generation has claimed none.
 _fm_task_inbox_recover_count() {  # <state-dir> <task-id> <record-path> <spawn-gen>
-  local gen=$4 state rec_base count last rec_gen
+  local gen=$4 state rec_base count rec_gen
   case "$gen" in *[!A-Za-z0-9._:-]*) gen=invalid ;; esac
   state=$(cat "$(fm_task_inbox_dir "$1" "$2")/.recover-state" 2>/dev/null || true)
-  IFS=$(printf '\t') read -r rec_base count last rec_gen <<EOF
+  IFS=$(printf '\t') read -r rec_base count _ rec_gen <<EOF
 $state
 EOF
   { [ "$rec_base" = "${3##*/}" ] && [ "$rec_gen" = "$gen" ]; } || count=0

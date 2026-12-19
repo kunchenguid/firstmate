@@ -14,6 +14,27 @@ set -u
 # shellcheck source=tests/watch-triage-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/watch-triage-helpers.sh"
 
+# Each watcher cycle here is a whole bin/fm-watch.sh process, and on a loaded
+# host one cycle can outlast the helpers' standard 100-poll (10s) budget, so a
+# healthy watcher was reaped before it decided. As in fm-watch-triage.test.sh,
+# every exit wait of at least that budget gets FM_TEST_WAIT_POLLS polls instead
+# (default 1200, 120s); each wait still returns the moment the watcher exits.
+FM_PAUSE_WAIT_FLOOR=${FM_TEST_WAIT_POLLS:-1200}
+case "$FM_PAUSE_WAIT_FLOOR" in
+  ''|*[!0-9]*)
+    printf 'not ok - FM_TEST_WAIT_POLLS must be a whole number of polls, got %s\n' "'$FM_PAUSE_WAIT_FLOOR'" >&2
+    exit 1
+    ;;
+esac
+eval "fm_pause_base_wait_for_exit() $(declare -f wait_for_exit | tail -n +2)"
+wait_for_exit() {  # <pid> [polls]
+  local polls=${2:-50}
+  if [ "$polls" -ge 100 ] && [ "$polls" -lt "$FM_PAUSE_WAIT_FLOOR" ]; then
+    polls=$FM_PAUSE_WAIT_FLOOR
+  fi
+  fm_pause_base_wait_for_exit "$1" "$polls"
+}
+
 TMP_ROOT=$(fm_test_tmproot fm-watch-triage-pause-tests)
 mkdir -p "$TMP_ROOT/crew-state-bin"
 FM_CREW_STATE_BIN=$(make_fake_crew_state "$TMP_ROOT/crew-state-bin")

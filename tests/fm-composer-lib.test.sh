@@ -2595,3 +2595,55 @@ test_composer_taller_than_the_capture_window_never_reads_empty() {
 }
 
 test_composer_taller_than_the_capture_window_never_reads_empty
+
+# The watcher reads each pane's dialog verdict through the assigning form, which
+# skips a recorded structure's parse when the screen lacks its literal text.
+# Every recorded screen, its rejected variants, and the same screens in ANSI
+# styling must get the dialog name the recorded contract names, or a miss, from
+# both the assigning and the printing form, and a miss must clear a stale value.
+test_assigning_dialog_form_matches_the_printing_form() {
+  local fix="$ROOT/tests/fixtures/permission-prompt" esc=$'\033' screen styled variant want got rc want_rc i n=0
+  local exit_name='Claude background-task exit picker' grok_name='Grok weekly-limit choice'
+  local signin_name='Codex sign-in picker' daemon_name='Codex background-server settings picker'
+  local yes_no='yes-no confirmation prompt'
+  local -a screens=() wants=()
+  screens+=("$(exit_picker_screen)"); wants+=("$exit_name")
+  screens+=("$(quoted_exit_picker_screen)"); wants+=('')
+  screens+=("$(grok_weekly_limit_screen)"); wants+=("$grok_name")
+  screens+=("$(grok_weekly_limit_screen)  │  Ctrl+r:retry"); wants+=('')
+  screens+=("$(grok_weekly_limit_screen | grep -v 'Try Again')"); wants+=('')
+  screens+=("$(cat "$fix/codex-0.172.0-sign-in.txt")"); wants+=("$signin_name")
+  screens+=("$(cat "$fix/codex-0.172.0-daemon-settings.txt")"); wants+=("$daemon_name")
+  screens+=("$(printf '%s\n' "$(cat "$fix/codex-0.172.0-sign-in.txt")" '' '› Ask Codex to do anything')"); wants+=('')
+  screens+=('Background work is running'); wants+=('')
+  screens+=($'building\nProceed? [y/N]\n'); wants+=("$yes_no")
+  screens+=($'building\nProceed? [Y/n] \n'); wants+=("$yes_no")
+  screens+=($'building\nContinue (y/n)?\n'); wants+=("$yes_no")
+  screens+=($'building\nIs this ok [yes/no]:\n'); wants+=("$yes_no")
+  screens+=($'building\nAre you sure you want to continue connecting (yes/no/[fingerprint])? \n'); wants+=("$yes_no")
+  screens+=($'building\nPress y|Y for Yes, any other key for No : \n'); wants+=("$yes_no")
+  screens+=($'building\nProceed? [y/N] y\n'); wants+=('')
+  screens+=($'building\nEnter your password:\n'); wants+=('')
+  screens+=($'Proceed? [y/N]\n> \n'); wants+=('')
+  screens+=('plain transcript with no dialog'); wants+=('')
+  for ((i = 0; i < ${#screens[@]}; i++)); do
+    screen=${screens[i]}
+    want=${wants[i]}
+    if [ -n "$want" ]; then want_rc=0; else want_rc=1; fi
+    # Styling between words splits each literal phrase in the raw screen.
+    styled=$(printf '%s\n' "$screen" | sed "s/ /${esc}[0m /g; s/^/${esc}[1m/; s/\$/${esc}[0m/")
+    for variant in "$screen" "$styled"; do
+      got=stale
+      fm_composer_blocking_dialog_into got "$variant"; rc=$?
+      [ "$rc" -eq "$want_rc" ] && [ "$got" = "$want" ] \
+        || fail "assigning form gave '$got' (rc $rc), expected '$want' (rc $want_rc), for: $variant"
+      got=$(fm_composer_blocking_dialog "$variant"); rc=$?
+      [ "$rc" -eq "$want_rc" ] && [ "$got" = "$want" ] \
+        || fail "printing form gave '$got' (rc $rc), expected '$want' (rc $want_rc), for: $variant"
+      n=$((n + 1))
+    done
+  done
+  pass "both dialog forms give the recorded verdict on $n recorded, rejected, and styled screens"
+}
+
+test_assigning_dialog_form_matches_the_printing_form

@@ -297,6 +297,44 @@ SH
   pass "status_line_note and status_line_at_epoch assign exactly what \$(...) captures, into any caller name"
 }
 
+test_window_meta_readers_match_command_substitution() {
+  local script="$TMP_ROOT/window-meta.sh" state="$TMP_ROOT/window-meta-state"
+  mkdir -p "$state"
+  # A repeated key whose last value is empty must default exactly as the
+  # replaced $(grep '^key=' meta | cut -d= -f2-) did, since $(...) strips the
+  # trailing newlines those empty values leave behind.
+  printf 'window=s:w1\nkind=ship\nkind=\nbackend=herdr\nbackend=\nharness=codex\nharness=\n' > "$state/a.meta"
+  printf 'window=s:w2\nkind=\nkind=\nbackend=\nbackend=\nharness=\nharness=\n' > "$state/b.meta"
+  printf 'window=s:w3\nkind=secondmate\nbackend=orca\nharness=claude\n' > "$state/c.meta"
+  printf 'window=s:w4\n' > "$state/d.meta"
+  printf 'window=s:w5\nkind=\nkind=scout\nkind=\nbackend=tmux\nbackend=\nbackend=\n' > "$state/e.meta"
+  cat > "$script" <<'SH'
+. "$1/bin/fm-watch.sh"
+STATE=$2
+reference() {  # <key> <window> <default>: the replaced command-substitution read
+  local meta value
+  meta=$(fm_backend_meta_for_window "$2" "$STATE" 2>/dev/null || true)
+  if [ -z "$meta" ]; then printf '%s' "${4-$3}"; return 0; fi
+  value=$(grep "^$1=" "$meta" | cut -d= -f2- || true)
+  printf '%s' "${value:-$3}"
+}
+for w in s:w1 s:w2 s:w3 s:w4 s:w5 s:none; do
+  window_kind_into got "$w"; want=$(reference kind "$w" ship unknown)
+  [ "$got" = "$want" ] || printf 'kind %q: helper %q, pipeline %q\n' "$w" "$got" "$want"
+  window_backend_into got "$w"; want=$(reference backend "$w" tmux)
+  [ "$got" = "$want" ] || printf 'backend %q: helper %q, pipeline %q\n' "$w" "$got" "$want"
+  window_harness_into got "$w"; want=$(reference harness "$w" '')
+  [ "$got" = "$want" ] || printf 'harness %q: helper %q, pipeline %q\n' "$w" "$got" "$want"
+  got=$(window_harness "$w")
+  [ "$got" = "$want" ] || printf 'window_harness %q: %q, pipeline %q\n' "$w" "$got" "$want"
+done
+window_kind_into got s:w1; [ "$got" = ship ] || printf 'kind s:w1 should default to ship, got %q\n' "$got"
+window_backend_into got s:w2; [ "$got" = tmux ] || printf 'backend s:w2 should default to tmux, got %q\n' "$got"
+SH
+  run_everywhere "window meta readers" "$script" "$state"
+  pass "window kind/backend/harness readers match \$(grep|cut) on repeated keys with empty last values"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
 else
@@ -308,5 +346,6 @@ else
     test_window_to_task_matches_the_meta_pipeline \
     test_classify_stat_helpers_read_the_kernel_name_once \
     test_meta_out_variables_preserve_last_key_values \
-    test_status_line_out_variables_match_command_substitution
+    test_status_line_out_variables_match_command_substitution \
+    test_window_meta_readers_match_command_substitution
 fi

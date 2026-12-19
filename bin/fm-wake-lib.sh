@@ -650,19 +650,49 @@ fm_lock_role() {
 }
 
 fm_lock_abs_path() {
-  local path=$1 dir base
-  fm_dirname_to dir "$path"
-  fm_basename_to base "$path"
-  dir=$(cd "$dir" 2>/dev/null && pwd -P) || return 1
-  printf '%s/%s\n' "$dir" "$base"
+  local abs
+  fm_lock_abs_path_into abs "$1" || return 1
+  printf '%s\n' "$abs"
+}
+
+# The last directory fm_lock_abs_path_into resolved, as given and resolved.
+_FM_LOCK_ABS_DIR_GIVEN=
+_FM_LOCK_ABS_DIR_REAL=
+
+# fm_lock_abs_path_into <out-var> <path>: <path> with its directory resolved
+# to a physical absolute path, as fm_lock_abs_path prints it. A lock user takes
+# its locks in one state directory, so the resolution is kept and reused while
+# the given directory still names the same directory as the kept physical path.
+fm_lock_abs_path_into() {
+  local __flap_dir __flap_base
+  fm_dirname_to __flap_dir "$2"
+  fm_basename_to __flap_base "$2"
+  if [ "$__flap_dir" != "$_FM_LOCK_ABS_DIR_GIVEN" ] || [ -z "$_FM_LOCK_ABS_DIR_REAL" ] \
+    || [ ! -d "$__flap_dir" ] || [ ! "$__flap_dir" -ef "$_FM_LOCK_ABS_DIR_REAL" ]; then
+    _FM_LOCK_ABS_DIR_GIVEN=
+    _FM_LOCK_ABS_DIR_REAL=$(cd "$__flap_dir" 2>/dev/null && pwd -P) || {
+      _FM_LOCK_ABS_DIR_REAL=
+      return 1
+    }
+    _FM_LOCK_ABS_DIR_GIVEN=$__flap_dir
+  fi
+  printf -v "$1" '%s/%s' "$_FM_LOCK_ABS_DIR_REAL" "$__flap_base"
+}
+
+# fm_lock_owner_template_into <out-var> <lockdir>: the mktemp template of a
+# staging owner directory for <lockdir>.
+fm_lock_owner_template_into() {
+  local __flot_abs
+  fm_lock_abs_path_into __flot_abs "$2" || return 1
+  printf -v "$1" '%s' "${__flot_abs}.owner.${FM_LOCK_OWNER_SCOPE:+$FM_LOCK_OWNER_SCOPE.}XXXXXX"
 }
 
 fm_lock_owner_dir() {
-  local lockdir=$1 lock_abs
-  lock_abs=$(fm_lock_abs_path "$lockdir") || return 1
+  local template
+  fm_lock_owner_template_into template "$1" || return 1
   # An opted-in caller can recover its own staging directories even when a
   # signal interrupts this command substitution before it returns the path.
-  mktemp -d "${lock_abs}.owner.${FM_LOCK_OWNER_SCOPE:+$FM_LOCK_OWNER_SCOPE.}XXXXXX" 2>/dev/null
+  mktemp -d "$template" 2>/dev/null
 }
 
 # The acquiring process's own fm_pid_start_time, probed once per pid: a
@@ -726,12 +756,23 @@ _fm_lock_record_matches() {
 }
 
 fm_lock_link_owner() {
-  local lockdir=$1 owner
-  owner=$(readlink "$lockdir" 2>/dev/null) || return 1
-  [ -n "$owner" ] || return 1
-  case "$owner" in
-    /*) printf '%s\n' "$owner" ;;
-    *) printf '%s/%s\n' "$(dirname "$lockdir")" "$owner" ;;
+  local owner
+  fm_lock_link_owner_into owner "$1" || return 1
+  printf '%s\n' "$owner"
+}
+
+# fm_lock_link_owner_into <out-var> <lockdir>: the owner directory the lock
+# link names, as fm_lock_link_owner prints it, with readlink the only fork.
+fm_lock_link_owner_into() {
+  local __flloi_owner __flloi_dir
+  __flloi_owner=$(readlink "$2" 2>/dev/null) || return 1
+  [ -n "$__flloi_owner" ] || return 1
+  case "$__flloi_owner" in
+    /*) printf -v "$1" '%s' "$__flloi_owner" ;;
+    *)
+      fm_dirname_to __flloi_dir "$2"
+      printf -v "$1" '%s/%s' "$__flloi_dir" "$__flloi_owner"
+      ;;
   esac
 }
 
@@ -751,7 +792,7 @@ fm_lock_owner_path_is_owned() {  # <lockdir> <ownerdir>
       return 0
       ;;
   esac
-  lock_abs=$(fm_lock_abs_path "$lockdir" 2>/dev/null) || return 1
+  fm_lock_abs_path_into lock_abs "$lockdir" 2>/dev/null || return 1
   case "$ownerdir" in
     "$lock_abs".owner.?*)
       suffix=${ownerdir#"$lock_abs".owner.}
@@ -855,12 +896,16 @@ fm_lock_wait_pending_mutation() {
 }
 
 fm_lock_try_create() {
-  local lockdir=$1 allowed_steal_owner=${2:-} ownerdir
+  local lockdir=$1 allowed_steal_owner=${2:-} ownerdir template
   FM_LOCK_OWNER_DIR=
   if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
     return 1
   fi
-  ownerdir=$(fm_lock_owner_dir "$lockdir") || return 1
+  # fm_lock_owner_dir's directory, made here so mktemp is the only fork. An
+  # opted-in caller can recover its own staging directories even when a signal
+  # interrupts this command substitution before it returns the path.
+  fm_lock_owner_template_into template "$lockdir" || return 1
+  ownerdir=$(mktemp -d "$template" 2>/dev/null) || return 1
   if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
     fm_lock_discard_owner "$ownerdir"
     return 1
@@ -888,7 +933,7 @@ fm_lock_remove_path() {
   local lockdir=$1 ownerdir
   case "$lockdir" in ''|*/) return 1 ;; esac
   if [ -L "$lockdir" ]; then
-    ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
+    fm_lock_link_owner_into ownerdir "$lockdir" 2>/dev/null || ownerdir=''
     fm_lock_owner_path_is_owned "$lockdir" "$ownerdir" && [ ! -L "$ownerdir" ] || return 1
     rm -f -- "$lockdir" 2>/dev/null || return 1
     fm_lock_discard_owner "$ownerdir"
@@ -2040,7 +2085,7 @@ fm_lock_release() {
   case "$lockdir" in ''|*/) return 0 ;; esac
   fm_current_pid current || return 1
   if [ -L "$lockdir" ]; then
-    ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
+    fm_lock_link_owner_into ownerdir "$lockdir" 2>/dev/null || ownerdir=''
     [ -n "$ownerdir" ] || return 0
     fm_lock_owner_path_is_owned "$lockdir" "$ownerdir" && [ -d "$ownerdir" ] && [ ! -L "$ownerdir" ] || return 0
     IFS= read -r pid < "$ownerdir/pid" 2>/dev/null || pid=''
@@ -3004,6 +3049,14 @@ fm_wake_clean_field() {
   LC_ALL=C tr '\t\r\n' '   '
 }
 
+# fm_wake_clean_field_into <out-var> <text>: what
+# `$(printf '%s' <text> | fm_wake_clean_field)` assigns, without the pipeline:
+# each tab, carriage return, and newline becomes one space.
+fm_wake_clean_field_into() {
+  local __fwcf_ws=$'\t\r\n'
+  printf -v "$1" '%s' "${2//[$__fwcf_ws]/ }"
+}
+
 fm_wake_append() {
   local status=0
   _fm_wake_ensure_state_dir "$STATE" || return 1
@@ -3044,8 +3097,8 @@ fm_wake_append_locked() {
   esac
   _fm_wake_ensure_state_dir "$STATE" || return 1
 
-  clean_key=$(printf '%s' "$key" | fm_wake_clean_field)
-  clean_payload=$(printf '%s' "$payload" | fm_wake_clean_field)
+  fm_wake_clean_field_into clean_key "$key"
+  fm_wake_clean_field_into clean_payload "$payload"
   epoch=$(date +%s)
   seq_file="$STATE/.wake-queue.seq"
   recovery_marker="$STATE/.watcher-down"
@@ -3053,7 +3106,7 @@ fm_wake_append_locked() {
 
   _fm_recovery_marker_publish "$recovery_marker" downtime "" append "$guard" "$@" || status=$?
   if [ "$status" -eq 0 ]; then
-    seq=$(cat "$seq_file" 2>/dev/null || echo 0)
+    fm_read_file_into seq "$seq_file" || seq=0
     case "$seq" in
       ''|*[!0-9]*) seq=0 ;;
     esac
@@ -3451,10 +3504,32 @@ fm_wake_signal_sig() {  # <file> -> reported-state signature
   esac
 }
 
+# fm_wake_signal_sig_into <out-var> <file>: the signature fm_wake_signal_sig
+# prints, without the command-substitution fork for a status file.
+fm_wake_signal_sig_into() {
+  case "$2" in
+    *.status)
+      _fm_wake_require_classify || { printf -v "$1" '%s' ''; return 1; }
+      status_observed_signature_into "$1" "$2"
+      ;;
+    *)
+      local __fm_wss_sig
+      __fm_wss_sig=$(fm_wake_signal_sig "$2") || { printf -v "$1" '%s' ''; return 1; }
+      printf -v "$1" '%s' "$__fm_wss_sig"
+      ;;
+  esac
+}
+
 fm_wake_signal_seen_path() {  # <state> <file>
-  local task
-  fm_basename_to task "$2"
-  printf '%s/.seen-%s' "$1" "${task//./_}"
+  local __fm_wsp_path
+  fm_wake_signal_seen_path_into __fm_wsp_path "$1" "$2"
+  printf '%s' "$__fm_wsp_path"
+}
+
+fm_wake_signal_seen_path_into() {  # <out-var> <state> <file>
+  local __fm_wsp_task
+  fm_basename_to __fm_wsp_task "$3"
+  printf -v "$1" '%s/.seen-%s' "$2" "${__fm_wsp_task//./_}"
 }
 
 # The byte size recorded in <file>'s seen marker, or 0 when no marker exists, it
@@ -3487,11 +3562,13 @@ fm_wake_signal_seen_size() {  # <state> <file>
 # This predicate never consults the owned-append ledger, which is what makes it
 # the safe gate for a captain-facing surface: a line must never be withheld from
 # presentation merely because this home is the writer that appended it.
-fm_wake_signal_reported_current() {  # <state> <file>
+# An optional third argument is <file>'s signature as the caller just read it,
+# so a scan that already holds it does not read it a second time.
+fm_wake_signal_reported_current() {  # <state> <file> [<signature>]
   local sig marker
-  sig=$(fm_wake_signal_sig "$2") || return 1
+  if [ "$#" -ge 3 ]; then sig=$3; else fm_wake_signal_sig_into sig "$2" || return 1; fi
   [ -n "$sig" ] || return 1
-  marker=$(fm_wake_signal_seen_path "$1" "$2")
+  fm_wake_signal_seen_path_into marker "$1" "$2"
   case "$2" in
     *.status)
       _fm_wake_require_classify || return 1
@@ -3510,9 +3587,9 @@ fm_wake_signal_reported_current() {  # <state> <file>
 # This is the wake-scan predicate and answers only "should this wake the home?".
 # Presentation asks the different question and uses
 # fm_wake_signal_reported_current.
-fm_wake_signal_seen_current() {  # <state> <file>
+fm_wake_signal_seen_current() {  # <state> <file> [<signature>]
   local classified size
-  fm_wake_signal_reported_current "$1" "$2" && return 0
+  fm_wake_signal_reported_current "$@" && return 0
   case "$2" in *.status) ;; *) return 1 ;; esac
   _fm_wake_require_classify || return 1
   classified=$(fm_wake_signal_seen_size "$1" "$2")

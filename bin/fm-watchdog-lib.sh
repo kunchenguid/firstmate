@@ -669,6 +669,14 @@ fm_wd_pane_dialog() {  # <screen> [<harness>]
     printf 'feedback\n'
     return 0
   fi
+  # Without an escape sequence or carriage return the stripped rows are the
+  # screen itself, so a screen holding none of the footer's phrases cannot end
+  # in one (FM_WD_PICKER_FOOTER_RE): skip the row reads.
+  case "$1" in
+    *$'\033'*|*$'\r'*) ;;
+    *'Enter to '*|*'Esc to '*|*'↑/↓ to '*|*'Tab:next answer'*) ;;
+    *) return 1 ;;
+  esac
   tail=$(_fm_wd_tail_rows "$1" 14)
   # A picker: its last non-blank row is the recorded footer and a selected
   # row sits above it. Claude Code 2.1.316's folder-trust picker has no

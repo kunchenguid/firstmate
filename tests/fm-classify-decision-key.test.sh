@@ -648,3 +648,73 @@ test_human_step_key_is_not_an_own_decision_but_still_bounds_the_wait() {
 }
 
 test_human_step_key_is_not_an_own_decision_but_still_bounds_the_wait
+
+# The watcher reads each task's latest event and declared wait every poll
+# through the assigning forms, which scan a log within the read window in the
+# calling shell. They must give the printing reads' exact answers on either
+# side of the window, without a trailing newline, and with no file at all.
+test_assigning_status_reads_match_the_printing_reads() {
+  local dir="$TMP_ROOT/assigning-reads" f n size printed got want i
+  mkdir -p "$dir"
+  status_log() {  # <file> <prose-lines-before> <line...>
+    local out=$1 pad=$2 k=0
+    shift 2
+    : > "$out"
+    while [ "$k" -lt "$pad" ]; do
+      printf 'working: step %s\n  continuation prose %s\n' "$k" "$k" >> "$out"
+      k=$((k + 2))
+    done
+    [ "$#" -eq 0 ] || printf '%s\n' "$@" >> "$out"
+  }
+  check_wait() {  # <file> <expected-line> <label>
+    printed=$(status_declared_wait_line "$1")
+    got=stale
+    status_declared_wait_line_into got "$1"
+    [ "$printed" = "$2" ] || fail "$3: declared wait printed '$printed', expected '$2'"
+    [ "$got" = "$2" ] || fail "$3: declared wait assigned '$got', expected '$2'"
+  }
+  for size in 0 1 198 199 200 201 202 450; do
+    f="$dir/log-$size"
+    status_log "$f" "$size" 'blocked [key=ci]: waiting on the runner' '  more prose about it' ''
+    for n in 0 1 2 3; do
+      case "$n" in
+        1) printf 'done: shipped\n' >> "$f" ;;
+        2) printf '   \n  trailing continuation without a newline' >> "$f" ;;
+        3) : > "$f"; [ "$size" -eq 0 ] || status_log "$f" "$size" ;;
+      esac
+      want=$(last_status_line "$f")
+      got=stale
+      last_status_line_into got "$f"
+      [ "$got" = "$want" ] || fail "latest event of a $size-line log (variant $n) assigned '$got', printed '$want'"
+    done
+  done
+  got=stale
+  last_status_line_into got "$dir/absent"
+  [ -z "$got" ] && [ -z "$(last_status_line "$dir/absent")" ] || fail "an absent log must read empty, got '$got'"
+  for size in 0 150 450; do
+    f="$dir/wait-$size"
+    status_log "$f" "$size" 'paused [key=deploy]: until the window opens'
+    check_wait "$f" 'paused [key=deploy]: until the window opens' "pause latest ($size)"
+    printf 'resolved [key=review]: answered\n' >> "$f"
+    check_wait "$f" 'paused [key=deploy]: until the window opens' "other-key resolution ($size)"
+    printf 'resolved [key=deploy]: window open\n' >> "$f"
+    check_wait "$f" '' "own-key resolution ($size)"
+    status_log "$f" "$size" 'paused: waiting on vendor' 'resolved: answered'
+    check_wait "$f" '' "keyless resolution ($size)"
+    status_log "$f" "$size" 'paused [key=deploy]: until the window opens' 'working: resumed'
+    check_wait "$f" '' "later event ($size)"
+  done
+  f="$dir/wait-wide"
+  status_log "$f" 0 'paused [key=deploy]: until the window opens'
+  i=0
+  while [ "$i" -lt 230 ]; do
+    printf 'resolved [key=review-%s]: answered\n' "$i" >> "$f"
+    i=$((i + 1))
+  done
+  check_wait "$f" 'paused [key=deploy]: until the window opens' "pause behind a full window of resolutions"
+  check_wait "$dir/absent" '' "absent log"
+  unset -f status_log check_wait
+  pass "the assigning latest-event and declared-wait reads match the printing reads across the read window"
+}
+
+test_assigning_status_reads_match_the_printing_reads

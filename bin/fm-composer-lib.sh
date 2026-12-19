@@ -2894,66 +2894,98 @@ EOF
 # Recorded 2026-10-05 on Claude Code 2.1.289: /exit while a background shell
 # is still running opens this picker, and its selected row is Exit and stop tasks.
 fm_composer_blocking_dialog() {  # <screen> -> dialog name
-  local screen=${1-}
-  [ -n "$screen" ] || return 1
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*Background work is running[ \t\r]*$/ { heading = 1 }
-    heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { selected = 1 }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Claude background-task exit picker'
-    return 0
+  local name
+  fm_composer_blocking_dialog_into name "${1-}" || return 1
+  printf '%s' "$name"
+}
+
+# fm_composer_blocking_dialog_into <out-var> <screen>: the same verdict and
+# name, assigned rather than printed. Every recorded dialog below is matched in
+# ONE awk pass over the ANSI-stripped screen, in the order listed; the verdict
+# for the last screen read is kept, so the several per-poll readers of one
+# capture share a single pass. Each recorded structure needs literal text that
+# the stripped screen must hold (_fm_composer_dialog_text_present), so a screen
+# holding none of it skips the pass; the pass itself is unchanged.
+_FM_COMPOSER_DIALOG_MEMO_SCREEN=
+_FM_COMPOSER_DIALOG_MEMO_NAME=
+_FM_COMPOSER_DIALOG_MEMO_SET=0
+fm_composer_blocking_dialog_into() {
+  local __fcbd_out=$1 __fcbd_screen=${2-} __fcbd_name='' __fcbd_plain
+  printf -v "$__fcbd_out" '%s' ''
+  [ -n "$__fcbd_screen" ] || return 1
+  if [ "$_FM_COMPOSER_DIALOG_MEMO_SET" = 1 ] && [ "$__fcbd_screen" = "$_FM_COMPOSER_DIALOG_MEMO_SCREEN" ]; then
+    __fcbd_name=$_FM_COMPOSER_DIALOG_MEMO_NAME
+  else
+    case "$__fcbd_screen" in
+      *$'\033'*) __fcbd_plain=$(printf '%s\n' "$__fcbd_screen" | fm_composer_strip_ansi) ;;
+      *) __fcbd_plain=$__fcbd_screen ;;
+    esac
+    if _fm_composer_dialog_text_present "$__fcbd_plain"; then
+      __fcbd_name=$(LC_ALL=C awk "$_FM_COMPOSER_YES_NO_AWK$_FM_COMPOSER_DIALOG_AWK" <<< "$__fcbd_plain")
+    fi
+    _FM_COMPOSER_DIALOG_MEMO_SCREEN=$__fcbd_screen
+    _FM_COMPOSER_DIALOG_MEMO_NAME=$__fcbd_name
+    _FM_COMPOSER_DIALOG_MEMO_SET=1
   fi
-  # Recorded 2026-10-19 on Grok 4.7 over Herdr: a prompt sent at 0% weekly
-  # quota opens this left-barred choice, whose first row is Buy more credits.
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*┃[ \t]+You hit your weekly limit\.[ \t\r]*$/ { heading = 1 }
-    heading && /^[ \t]*┃[ \t]+1 \(○\) Buy more credits([ \t]|$)/ { selected = 1 }
-    selected && /^[ \t]*┃[ \t]+2 \(○\) Try Again([ \t]|$)/ { retry = 1 }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(retry && last ~ /^[ \t]*Tab:next answer[ \t]+│[ \t]+Esc:scrollback[ \t]+│[ \t]+Shift\+x:dismiss([ \t]+│[ \t]+Ctrl\+e:expand thinking)?[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Grok weekly-limit choice'
-    return 0
-  fi
-  # Recorded 2026-11-25 on Codex CLI 0.172.0 with an empty Codex home: the
-  # first-run picker, whose Enter starts a ChatGPT sign-in. Its heading
-  # wording has changed between releases, so the first option and the footer
-  # are the proof; the cursor may sit on any numbered row.
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*((>|›)[ \t]+)?1\. Sign in with ChatGPT[ \t\r]*$/ { first = 1; more = 0; cursor = 0 }
-    first && /^[ \t]*((>|›)[ \t]+)?[2-9]\. [^ \t]/ { more = 1 }
-    first && /^[ \t]*(>|›)[ \t]+[1-9]\. / { cursor++ }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(first && more && cursor == 1 && last ~ /^[ \t]*Press [Ee]nter to continue[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Codex sign-in picker'
-    return 0
-  fi
-  # Recorded 2026-11-25 on Codex CLI 0.172.0: a session launched with a
-  # feature flag the shared background server does not run with, such as
-  # --disable hooks, opens this picker. It has no footer, so its third option
-  # is the last row. Enter answers it, and its second option restarts a server
-  # that other Codex clients share.
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*Background server has incompatible feature settings[ \t\r]*$/ { heading = 1; step = 0; cursor = 0 }
-    heading && step == 0 && /^[ \t]*((>|›)[ \t]+)?1\. Run without daemon this time[ \t\r]*$/ { step = 1 }
-    heading && step == 1 && /^[ \t]*((>|›)[ \t]+)?2\. Restart with these settings( \(recommended\))?[ \t\r]*$/ { step = 2 }
-    heading && step == 2 && /^[ \t]*((>|›)[ \t]+)?3\. Cancel[ \t\r]*$/ { step = 3 }
-    heading && /^[ \t]*(>|›)[ \t]+[1-3]\. / { cursor++ }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(step == 3 && cursor == 1 && last ~ /^[ \t]*((>|›)[ \t]+)?3\. Cancel[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Codex background-server settings picker'
-    return 0
-  fi
-  if fm_composer_yes_no_prompt "$screen"; then
-    printf '%s' 'yes-no confirmation prompt'
-    return 0
-  fi
+  [ -n "$__fcbd_name" ] || return 1
+  printf -v "$__fcbd_out" '%s' "$__fcbd_name"
+}
+
+# 0 when the ANSI-stripped <screen> holds literal text that some recorded
+# dialog below requires: a dialog heading or first option, or the yes/no row,
+# which lowercased holds `y/n`, `s/n` (yes/no), or `for yes`.
+_fm_composer_dialog_text_present() {  # <screen>
+  case "$1" in
+    *'Background work is running'*|*'You hit your weekly limit.'*) return 0 ;;
+    *'Sign in with ChatGPT'*|*'Background server has incompatible feature settings'*) return 0 ;;
+    *[yYsS]/[nN]*|*[Ff][Oo][Rr]' '[Yy][Ee][Ss]*) return 0 ;;
+  esac
   return 1
 }
+
+# The recorded dialogs, one state set each, read in a single pass:
+# Recorded 2026-10-05 on Claude Code 2.1.289: /exit while a background shell
+# is still running opens this picker, and its selected row is Exit and stop tasks.
+# Recorded 2026-10-19 on Grok 4.7 over Herdr: a prompt sent at 0% weekly
+# quota opens this left-barred choice, whose first row is Buy more credits.
+# Recorded 2026-11-25 on Codex CLI 0.172.0 with an empty Codex home: the
+# first-run picker, whose Enter starts a ChatGPT sign-in. Its heading
+# wording has changed between releases, so the first option and the footer
+# are the proof; the cursor may sit on any numbered row.
+# Recorded 2026-11-25 on Codex CLI 0.172.0: a session launched with a
+# feature flag the shared background server does not run with, such as
+# --disable hooks, opens this picker. It has no footer, so its third option
+# is the last row. Enter answers it, and its second option restarts a server
+# that other Codex clients share.
+# A terminal yes/no confirmation is last (fm_composer_yes_no_prompt).
+# shellcheck disable=SC2016 # An awk program: awk expands its own fields.
+_FM_COMPOSER_DIALOG_AWK='
+  /^[ \t]*Background work is running[ \t\r]*$/ { c_heading = 1 }
+  c_heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { c_selected = 1 }
+
+  /^[ \t]*┃[ \t]+You hit your weekly limit\.[ \t\r]*$/ { g_heading = 1 }
+  g_heading && /^[ \t]*┃[ \t]+1 \(○\) Buy more credits([ \t]|$)/ { g_selected = 1 }
+  g_selected && /^[ \t]*┃[ \t]+2 \(○\) Try Again([ \t]|$)/ { g_retry = 1 }
+
+  /^[ \t]*((>|›)[ \t]+)?1\. Sign in with ChatGPT[ \t\r]*$/ { s_first = 1; s_more = 0; s_cursor = 0 }
+  s_first && /^[ \t]*((>|›)[ \t]+)?[2-9]\. [^ \t]/ { s_more = 1 }
+  s_first && /^[ \t]*(>|›)[ \t]+[1-9]\. / { s_cursor++ }
+
+  /^[ \t]*Background server has incompatible feature settings[ \t\r]*$/ { b_heading = 1; b_step = 0; b_cursor = 0 }
+  b_heading && b_step == 0 && /^[ \t]*((>|›)[ \t]+)?1\. Run without daemon this time[ \t\r]*$/ { b_step = 1 }
+  b_heading && b_step == 1 && /^[ \t]*((>|›)[ \t]+)?2\. Restart with these settings( \(recommended\))?[ \t\r]*$/ { b_step = 2 }
+  b_heading && b_step == 2 && /^[ \t]*((>|›)[ \t]+)?3\. Cancel[ \t\r]*$/ { b_step = 3 }
+  b_heading && /^[ \t]*(>|›)[ \t]+[1-3]\. / { b_cursor++ }
+
+  /[^ \t\r]/ { last = $0 }
+  END {
+    if (c_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) { printf "%s", "Claude background-task exit picker"; exit 0 }
+    if (g_retry && last ~ /^[ \t]*Tab:next answer[ \t]+│[ \t]+Esc:scrollback[ \t]+│[ \t]+Shift\+x:dismiss([ \t]+│[ \t]+Ctrl\+e:expand thinking)?[ \t\r]*$/) { printf "%s", "Grok weekly-limit choice"; exit 0 }
+    if (s_first && s_more && s_cursor == 1 && last ~ /^[ \t]*Press [Ee]nter to continue[ \t\r]*$/) { printf "%s", "Codex sign-in picker"; exit 0 }
+    if (b_step == 3 && b_cursor == 1 && last ~ /^[ \t]*((>|›)[ \t]+)?3\. Cancel[ \t\r]*$/) { printf "%s", "Codex background-server settings picker"; exit 0 }
+    if (fm_yes_no_row(last)) { printf "%s", "yes-no confirmation prompt"; exit 0 }
+    exit 1
+  }'
 
 # fm_composer_yes_no_prompt: 0 when the last non-blank row of the screen ends
 # in a terminal yes/no confirmation: [y/N], (y/n), [yes/no], (yes/no) in any
@@ -2962,19 +2994,22 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
 # after it. A harness draws its footer or composer as the last row, so only a
 # pane that a plain command line holds can match. Any typed line answers such
 # a prompt, and a single-key prompt takes the first character.
-# This function is the one owner of that row; bin/fm-hung-ladder.sh and
+# This function is the one owner of that row (the awk function below, which
+# the blocking-dialog pass also calls); bin/fm-hung-ladder.sh and
 # bin/fm-permission-prompt.sh read it from here.
+_FM_COMPOSER_YES_NO_AWK='
+  function fm_yes_no_row(last,    row) {
+    sub(/[ \t\r]+$/, "", last)
+    row = tolower(last)
+    if (row ~ /(\[|\()(y|yes)\/(n|no)(\/\[fingerprint\])?(\]|\))[ \t]*[?:]?$/) return 1
+    if (row ~ /press y\|y for yes, any other key for no[ \t]*[?:]?$/) return 1
+    return 0
+  }'
 fm_composer_yes_no_prompt() {  # <screen>
   [ -n "${1-}" ] || return 1
-  printf '%s\n' "$1" | fm_composer_strip_ansi | LC_ALL=C awk '
+  printf '%s\n' "$1" | fm_composer_strip_ansi | LC_ALL=C awk "$_FM_COMPOSER_YES_NO_AWK"'
     /[^ \t\r]/ { last = $0 }
-    END {
-      sub(/[ \t\r]+$/, "", last)
-      row = tolower(last)
-      if (row ~ /(\[|\()(y|yes)\/(n|no)(\/\[fingerprint\])?(\]|\))[ \t]*[?:]?$/) exit 0
-      if (row ~ /press y\|y for yes, any other key for no[ \t]*[?:]?$/) exit 0
-      exit 1
-    }'
+    END { exit !fm_yes_no_row(last) }'
 }
 
 # A command substitution drops a shell variable, and every composer read runs
