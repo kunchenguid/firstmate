@@ -34,7 +34,7 @@ test_installer_runs_npm_ci_on_the_committed_lockfile() {
   rc=0
   PATH="$fakebin:$PATH" NPM_ARGV="$argv" "$INSTALLER" "$dest" >"$tmp/out" 2>"$tmp/err" || rc=$?
   [ "$rc" -eq 0 ] || fail "installer exited $rc"$'\n'"$(cat "$tmp/err")"
-  grep -q '^ci --prefix ' "$argv" || fail "installer did not run npm ci --prefix"$'\n'"$(cat "$argv")"
+  grep -qx 'ci' "$argv" || fail "installer did not run npm ci"$'\n'"$(cat "$argv")"
   grep -q 'install -g' "$argv" && fail "installer ran an unpinned global install"$'\n'"$(cat "$argv")"
   cmp -s "$LOCKFILE" "$dest/package-lock.json" \
     || fail "installer did not give npm ci the committed lockfile"

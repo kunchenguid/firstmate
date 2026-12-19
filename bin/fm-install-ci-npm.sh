@@ -29,4 +29,4 @@ command -v npm >/dev/null 2>&1 || die "npm is required"
 
 mkdir -p "$DESTINATION"
 cp "$SOURCE/package.json" "$SOURCE/package-lock.json" "$DESTINATION/"
-npm ci --prefix "$DESTINATION"
+(cd "$DESTINATION" && npm ci)
