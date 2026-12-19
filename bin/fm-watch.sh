@@ -402,9 +402,10 @@ close_exited_panes_enabled() {
 
 # Close a finished ship/scout pane whose agent has actually exited, without
 # landing the copy. Cheap local gates avoid calling teardown on every poll:
-# unfinished crash husks stay visible for recovery. Teardown owns the close.
+# unfinished crash husks stay visible for recovery (fm-classify-lib.sh's
+# task_finished_for_pane_close owns that rule). Teardown owns the close.
 close_finished_exited_pane() {  # <window> <task>
-  local win=$1 task=$2 meta kind last agent_state data_dir report
+  local win=$1 task=$2 meta kind agent_state
   [ -n "$task" ] || return 1
   meta="$STATE/$task.meta"
   [ -f "$meta" ] || return 1
@@ -414,19 +415,8 @@ close_finished_exited_pane() {  # <window> <task>
     ship|scout) ;;
     *) return 1 ;;
   esac
-  data_dir="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
-  report="$data_dir/$task/report.md"
-  last=$(last_status_line "$STATE/$task.status")
-  if [ -z "$(fm_meta_get "$meta" pr)" ]; then
-    case "$last" in
-      done:*|failed:*) ;;
-      *)
-        if [ "$kind" != scout ] || [ ! -f "$report" ] || [ -L "$report" ]; then
-          return 1
-        fi
-        ;;
-    esac
-  fi
+  task_finished_for_pane_close "$kind" "$(fm_meta_get "$meta" pr)" \
+    "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$task/report.md" "$STATE/$task.status" || return 1
   agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null || printf 'unreadable')
   case "$agent_state" in
     dead|missing) ;;

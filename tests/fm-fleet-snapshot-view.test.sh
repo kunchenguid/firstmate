@@ -31,7 +31,7 @@ done
 case "$target" in *gone-*) exit 1 ;; esac
 case "${1:-}" in
   list-windows)
-    sed -n 's/^window=[^:]*://p' "${FM_HOME:?}"/state/*.meta
+    sed -n '/gone-/d; s/^window=[^:]*://p' "${FM_HOME:?}"/state/*.meta
     ;;
   display-message)
     case "$*" in

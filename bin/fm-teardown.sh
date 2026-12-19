@@ -65,10 +65,11 @@
 #   --close-pane is ordinary finished-worker cleanup, not landing and not discard.
 #     It closes a ship or scout backend pane only when the recovery-grade
 #     classifier reports the agent gone (dead, or already missing), the task is
-#     finished (a recorded pr=, a scout report, or a done:/failed: status), and
-#     the composer is not pending. It never returns the isolated copy, never
-#     removes task records, and never discards unlanded work. A live agent, an
-#     idle live agent, a pending composer or one that cannot be proven empty
+#     finished (a recorded pr=, a scout report, or a done:/failed: status, and
+#     the last status line is not an explicit working:, blocked:,
+#     needs-decision: or paused:), and the composer is not pending. It never
+#     returns the isolated copy, never removes task records, and never discards
+#     unlanded work. A live agent, an idle live agent, a pending composer or one that cannot be proven empty
 #     (only tmux exposes the pane geometry that proof needs), a secondmate, an
 #     unverified backend (zellij, orca, cmux), or a Herdr pane that is the
 #     captain's active tab is refused and the pane is kept. After a confirmed
@@ -2419,31 +2420,6 @@ $session	$lock_path"
   return 1
 }
 
-teardown_status_is_terminal_outcome() {
-  local last
-  last=$(tail -n 1 "$STATE/$ID.status" 2>/dev/null || true)
-  case "$last" in
-    done:*|failed:*) return 0 ;;
-  esac
-  return 1
-}
-
-# A pane close is ordinary finished-worker cleanup, never a substitute for
-# landed teardown. Crash husks without a finish signal stay so recovery can
-# still see them.
-teardown_task_finished_for_pane_close() {
-  case "$KIND" in
-    secondmate) return 1 ;;
-    scout)
-      if [ -f "$DATA/$ID/report.md" ] && [ ! -L "$DATA/$ID/report.md" ]; then
-        return 0
-      fi
-      ;;
-  esac
-  [ -n "$PR_URL" ] && return 0
-  teardown_status_is_terminal_outcome
-}
-
 # teardown_last_line_if_start: print <capture>'s bottom-most non-blank line,
 # trimmed, only when it provably starts a line. Non-zero when it may instead
 # continue a command wrapped from above:
@@ -2633,7 +2609,7 @@ teardown_close_exited_pane() {
       return 1
       ;;
   esac
-  if ! teardown_task_finished_for_pane_close; then
+  if ! task_finished_for_pane_close "$KIND" "$PR_URL" "$DATA/$ID/report.md" "$STATE/$ID.status"; then
     echo "REFUSED: task $ID is not a finished ship or scout; keeping the pane so an unfinished exit can still be recovered." >&2
     return 1
   fi

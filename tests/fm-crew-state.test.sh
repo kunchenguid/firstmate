@@ -86,6 +86,8 @@ case "${1:-}" in
   display-message)
     [ "${FM_FAKE_TMUX_MISSING:-0}" = 1 ] && exit 1
     printf '%%1\n' ;;
+  list-windows)
+    printf '%s\n' "${FM_FAKE_TMUX_WINDOWS:-seed}" ;;
   capture-pane)
     [ "${FM_FAKE_TMUX_MISSING:-0}" = 1 ] && exit 1
     if [ "${FM_FAKE_BUSY:-0}" = 1 ]; then printf 'work in progress\n%s\n' "${FM_FAKE_BUSY_TEXT:-esc to interrupt}"
@@ -1098,7 +1100,7 @@ test_closed_marker_is_inert_while_target_exists() {
   printf 'done: old completion event\n' > "$d/state/feat-marker.status"
   FM_FAKE_AXI_STATUS=""
   FM_FAKE_RUNS_LIST=""
-  out=$(run_crew_state "$d" feat-marker)
+  out=$(FM_FAKE_TMUX_WINDOWS=fm-feat-marker run_crew_state "$d" feat-marker)
   assert_contains "$out" "state: unknown · source: pane" \
     "pane_closed=1 must not bypass the busy check while the target exists"
   pass "pane_closed=1 changes nothing while the target still exists"

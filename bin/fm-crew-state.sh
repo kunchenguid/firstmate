@@ -589,15 +589,17 @@ fi
 # status log as the current state. A pane retired by fm-teardown.sh --close-pane
 # (pane_closed=1) is gone on purpose after the agent exited, so a terminal last
 # line cannot have gone stale and is reported; any other last line stays unknown.
+# That pane is proven gone by the exact inventory read, not pane_readable: tmux
+# answers display-message for a missing window from another one in the session.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
-if ! pane_readable "$BACKEND_TARGET"; then
-  if [ "$(meta_value pane_closed)" = 1 ]; then
-    case "$LOG_VERB" in
-      done|failed) emit "$LOG_VERB" status-log "$(status_line_note "$LOG_LINE")" ;;
-    esac
-  fi
+if [ "$(meta_value pane_closed)" = 1 ] \
+   && [ "$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")" = missing ]; then
+  case "$LOG_VERB" in
+    done|failed) emit "$LOG_VERB" status-log "$(status_line_note "$LOG_LINE")" ;;
+  esac
   emit unknown none "backend target gone: $BACKEND_TARGET"
 fi
+pane_readable "$BACKEND_TARGET" || emit unknown none "backend target gone: $BACKEND_TARGET"
 
 # Secondmates idle on their own watcher (idle pane = healthy), so the busy
 # state is not meaningful for them; read their state from the status log only.

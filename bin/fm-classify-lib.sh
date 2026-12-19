@@ -171,6 +171,34 @@ status_is_paused_or_captain_held() {  # <status-line>
   status_is_paused "$line" || status_is_captain_held "$line"
 }
 
+# 0 if a status line's leading verb explicitly says the work is not finished:
+# working, needs-decision, blocked, or the pause verb.
+status_is_unfinished() {  # <status-line>
+  status_is_paused "$1" && return 0
+  case "$(status_line_verb "$1")" in
+    working|needs-decision|blocked) return 0 ;;
+  esac
+  return 1
+}
+
+# The one finish rule for closing an exited ship or scout pane, shared by the
+# watcher's cheap gate and fm-teardown.sh --close-pane. The finish signals are a
+# recorded PR, a scout report, or a done:/failed: last status line. An explicit
+# unfinished last line outranks them: a worker that crashed during follow-up
+# work on an open PR or a written report stays visible for recovery, as does a
+# crash husk with no finish signal at all.
+task_finished_for_pane_close() {  # <kind> <pr-url> <report-path> <status-file>
+  local kind=$1 pr=$2 report=$3 last
+  last=$(last_status_line "$4")
+  status_is_unfinished "$last" && return 1
+  [ -n "$pr" ] && return 0
+  [ "$kind" = scout ] && [ -f "$report" ] && [ ! -L "$report" ] && return 0
+  case "$last" in
+    done:*|failed:*) return 0 ;;
+  esac
+  return 1
+}
+
 # --- durable keyed decisions ------------------------------------------------
 #
 # The status stream is an append-only EVENT log. Reading it last-event-wins

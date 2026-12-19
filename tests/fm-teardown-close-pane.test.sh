@@ -564,6 +564,96 @@ test_teardown_after_close_still_returns_copy() {
   pass "teardown after merge still returns the copy"
 }
 
+# Real tmux answers a pane probe for a missing window from another window in the
+# same session, so the seed window here is what makes this case meaningful.
+test_closed_pane_reads_done_and_closed_beside_open_windows() {
+  local case_dir out snapshot
+  command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (closed endpoint readers)"; return; }
+  case_dir=$(make_case closed-readers)
+  open_shell_window "$case_dir/wt"
+  wait_for_state "$SESSION:$WNAME" dead
+  write_ship_meta "$case_dir" "harness=claude" \
+    'pr=https://github.com/example/repo/pull/7'
+  printf 'done: PR opened\n' > "$case_dir/state/task-x1.status"
+  run_teardown "$case_dir" --close-pane > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "close-pane refused a finished worker: $(cat "$case_dir/stderr")"
+  "$REAL_TMUX" -L "$SOCKET" list-windows -t "$SESSION" -F '#{window_name}' | grep -Fqx seed \
+    || fail "the other window must still be open for this case"
+
+  out=$(PATH="$TMP_ROOT/shim:$case_dir/fakebin:$PATH" FM_HOME="$case_dir" \
+    FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-crew-state.sh" task-x1)
+  assert_contains "$out" "state: done · source: status-log · PR opened" \
+    "a closed finished worker must keep its done state"
+  snapshot=$(PATH="$TMP_ROOT/shim:$case_dir/fakebin:$PATH" FM_HOME="$case_dir" \
+    FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-fleet-snapshot.sh" --json)
+  printf '%s' "$snapshot" | jq -e '
+    .tasks[] | select(.id == "task-x1")
+    | .endpoint.exists == false and .endpoint.status == "closed" and .current_state.state == "done"
+  ' >/dev/null || fail "snapshot did not report the closed endpoint: $snapshot"
+  pass "closed pane beside open windows: crew state stays done, endpoint reads closed"
+}
+
+watcher_close() {  # <case_dir>
+  FM_TREEHOUSE_LOG="$1/treehouse.log" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$1" \
+  FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" \
+  FM_CLASSIFY_PAUSED_VERB=onhold \
+  PATH="$TMP_ROOT/shim:$1/fakebin:$PATH" bash -c '
+    SCRIPT_DIR="$1"
+    STATE="$2"
+    # shellcheck source=/dev/null
+    . "$SCRIPT_DIR/fm-watch.sh"
+    close_finished_exited_pane "$3" task-x1
+  ' _ "$ROOT/bin" "$1/state" "$SESSION:$WNAME"
+}
+
+test_unfinished_last_line_outranks_finish_signals() {
+  local case_dir signal line
+  case_dir=$(make_case unfinished-follow-up)
+  open_shell_window "$case_dir/wt"
+  wait_for_state "$SESSION:$WNAME" dead
+  mkdir -p "$case_dir/data/task-x1"
+  for signal in pr report; do
+    if [ "$signal" = pr ]; then
+      write_ship_meta "$case_dir" 'pr=https://github.com/example/repo/pull/7'
+    else
+      write_ship_meta "$case_dir"
+      sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/scout.meta"
+      mv "$case_dir/scout.meta" "$case_dir/state/task-x1.meta"
+      printf '# Report\n' > "$case_dir/data/task-x1/report.md"
+    fi
+    for line in 'working: fixing review comments' 'blocked [key=ci]: no access' \
+      'needs-decision: pick one' 'onhold: waiting on upstream'; do
+      printf 'done: first pass\n%s\n' "$line" > "$case_dir/state/task-x1.status"
+      FM_CLASSIFY_PAUSED_VERB=onhold run_teardown "$case_dir" --close-pane \
+        > "$case_dir/stdout" 2> "$case_dir/stderr" \
+        && fail "close-pane closed a worker with $signal whose last line is '$line'"
+      grep -q 'not a finished ship or scout' "$case_dir/stderr" \
+        || fail "refusal for '$line' did not say the task is unfinished: $(cat "$case_dir/stderr")"
+      watcher_close "$case_dir" \
+        && fail "watcher closed a worker with $signal whose last line is '$line'"
+      window_exists || fail "pane was closed despite '$line'"
+    done
+  done
+  kill_task_window
+  pass "unfinished last status line: pane kept despite a PR or scout report"
+}
+
+test_watcher_closes_finished_pr_workers() {
+  local case_dir status
+  case_dir=$(make_case watcher-finished)
+  for status in 'done: PR opened' ''; do
+    open_shell_window "$case_dir/wt"
+    wait_for_state "$SESSION:$WNAME" dead
+    write_ship_meta "$case_dir" 'pr=https://github.com/example/repo/pull/7'
+    rm -f "$case_dir/state/task-x1.status"
+    [ -z "$status" ] || printf 'working: building\n%s\n' "$status" > "$case_dir/state/task-x1.status"
+    watcher_close "$case_dir" || fail "watcher kept a finished PR worker (status '${status:-none}')"
+    window_exists && fail "finished pane still open (status '${status:-none}')"
+  done
+  pass "watcher closes an exited PR worker with a done or absent status"
+}
+
 test_recorded_windows_skips_closed_panes() {
   local home w
   home="$TMP_ROOT/watch-skip"
@@ -599,4 +689,7 @@ test_herdr_unknown_composer_keeps_pane
 test_live_agent_keeps_pane
 test_unfinished_exit_keeps_pane
 test_teardown_after_close_still_returns_copy
+test_closed_pane_reads_done_and_closed_beside_open_windows
+test_unfinished_last_line_outranks_finish_signals
+test_watcher_closes_finished_pr_workers
 test_recorded_windows_skips_closed_panes
