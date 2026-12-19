@@ -62,7 +62,7 @@ Read the result with `bin/fm-merge-review.sh findings <PR url> --head <full-sha>
   File the follow-up as its own backlog item first, then record it with `bin/fm-merge-review.sh followup`; the review does not approve before that record exists.
 - `dropped` or `resolved`: every seat found it unsupported or already fixed, and nothing more is owed.
 - `open`: a seat holds it as a regression or the seats do not all call it an edge case, and no tie-break council deferred it or it is a security, destructive, or data-loss finding, which never defers.
-  Send the worker one fix round that names the open finding ids.
+  Send the worker one fix round that names the open finding ids, following `validation-supervision`'s root-cause fix-round rule.
 - `pending` or `unruled`: a seat or the tie-break council has not ruled, and no receipt at that head says BLOCK, so dispatch the review again at that head.
 
 A watchdog ruling, a follow-up record, or a rerun never clears an open finding or a BLOCK receipt; only a new head that every seat rules on does.
@@ -75,7 +75,7 @@ The steps below are for every other review.
    That script's header owns the command, and [`docs/watchdog.md`](../../../docs/watchdog.md) owns the council contract.
 4. Apply only a ruled outcome.
    For `PROCEED A`, file the follow-up as its own backlog item first, then send the worker the decision that leaves the finding unfixed.
-   For `PROCEED B`, send the worker one more fix round.
+   For `PROCEED B`, send the worker one more fix round under `validation-supervision`'s root-cause fix-round rule.
 5. Any other outcome - no ruling, held, refused, failed, or a dry run - holds the finding for the captain once, with the council record as the evidence, while other work continues.
    It is an ordinary held decision and adds no page of its own.
    A `busy` result is not an outcome: that council is already running, so call again for its recorded result.

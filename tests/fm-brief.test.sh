@@ -2198,6 +2198,57 @@ test_crewmate_scaffolds_forbid_shared_git_config_and_database_changes() {
   pass "fm-brief.sh: every crewmate scaffold forbids changing shared git config and shared databases"
 }
 
+test_ship_and_scout_briefs_carry_review_loop_rules() {
+  local home id brief variant
+  home="$TMP_ROOT/review-loop-home"
+  mkdir -p "$home/data"
+  for variant in default manual gerrit direct local; do
+    id="brief-rloop-$variant"
+    case "$variant" in
+      default) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode no-mistakes >/dev/null 2>&1 ;;
+      manual) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode no-mistakes --pr manual >/dev/null 2>&1 ;;
+      gerrit) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode no-mistakes --forge gerrit >/dev/null 2>&1 ;;
+      direct) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode direct-PR >/dev/null 2>&1 ;;
+      local) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode local-only >/dev/null 2>&1 ;;
+    esac
+    brief="$home/data/$id/brief.md"
+    assert_present "$brief" "$variant brief was not scaffolded"
+    assert_grep 'When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.' "$brief" \
+      "$variant ship brief must carry the root-cause fix-round rule"
+    case "$variant" in
+      default|manual|gerrit)
+        # shellcheck disable=SC2016 # literal backticks in rendered Markdown
+        assert_grep 'Pass `--instructions` (or `--instructions-file`) with that fix call telling the fixer to name each finding'\''s root cause before fixing' "$brief" \
+          "$variant no-mistakes brief must carry --instructions root-cause guidance"
+        ;;
+      *)
+        # shellcheck disable=SC2016 # literal backticks in rendered Markdown
+        assert_no_grep 'Pass `--instructions` (or `--instructions-file`) with that fix call' "$brief" \
+          "$variant non-no-mistakes brief must not carry no-mistakes --instructions guidance"
+        ;;
+    esac
+  done
+
+  id="brief-rloop-scout"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --scout >/dev/null 2>&1
+  brief="$home/data/$id/brief.md"
+  assert_present "$brief" "scout brief was not scaffolded"
+  assert_grep 'When reviewing code and a finding has a theme, search the whole change for every instance of that theme and report all of them in the same round rather than flagging one instance at a time.' "$brief" \
+    "scout brief must carry the same-theme reviewer reporting rule"
+  assert_no_grep 'When addressing review findings in a fix round' "$brief" \
+    "scout brief must not carry the ship-only fix-round rule"
+
+  FM_SECONDMATE_CHARTER='Supervise the alpha domain.' \
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-rloop-mate --secondmate alpha >/dev/null 2>&1 \
+    || fail "fm-brief.sh --secondmate exited non-zero"
+  assert_no_grep 'When addressing review findings in a fix round' "$home/data/brief-rloop-mate/brief.md" \
+    "secondmate charter must not carry the ship fix-round rule"
+  assert_no_grep 'When reviewing code and a finding has a theme' "$home/data/brief-rloop-mate/brief.md" \
+    "secondmate charter must not carry the scout reviewer rule"
+
+  pass "fm-brief.sh: ship briefs carry the root-cause fix-round rule and scout briefs carry the same-theme reviewer rule"
+}
+
 test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
@@ -2250,3 +2301,4 @@ test_queue_command_quotes_foreign_firstmate_path
 test_crewmate_scaffolds_name_a_runnable_ledger_next
 test_crewmate_scaffolds_forbid_shared_git_config_and_database_changes
 test_crewmate_scaffolds_escalate_human_only_steps
+test_ship_and_scout_briefs_carry_review_loop_rules

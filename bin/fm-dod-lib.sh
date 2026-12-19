@@ -97,6 +97,11 @@
 # monitoring on a draft through the same reading bin/fm-pr-merge.sh uses.
 # The rendered split-diagnosis contract lives in fm_dod_split_original_block
 # below; tests/fm-dod-lib.test.sh covers its delivery-shape scope.
+# The rendered ship fix-round rule lives in fm_dod_fix_round_block below and is
+# shared across every ship delivery mode (both fresh briefs and promoted scouts)
+# so every fix round addresses all instances of a finding's root cause in one
+# round and lists them in its round report; fm_nm_driving_block reinforces the
+# same rule through `--instructions` on no-mistakes fix-gate responses.
 # This file is the one owner of the no-mistakes `--intent` contract: only the
 # brief's `## Captain's intent` subsection plus later captain words, never
 # `## Firstmate spec` and never the worker's own tradeoffs.
@@ -502,6 +507,7 @@ This replaces the no-mistakes skill's advice to enrich \`--intent\` with decisio
 Do carry into \`--intent\` every decision the captain already made on this task, in the captain's words as firstmate relayed them - a later clarification, or the captain's answer to an earlier ask-user finding - so the reviewer does not raise again what the captain settled; a decision made by firstmate or by you is still not captain intent.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
 At a fix gate, answer every finding the gate shows in one \`no-mistakes axi respond --action fix --findings <ids to fix> --ignore <ids to decline>\` call, so one fix round covers them all instead of one finding per round.
+Pass \`--instructions\` (or \`--instructions-file\`) with that fix call telling the fixer to name each finding's root cause before fixing, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in its round report.
 When the gate also holds ask-user findings, escalate them first with your choice for the gate's other findings in the snapshot's \`other:\` line; firstmate's decision then returns one exact response command that covers every finding, and you run it as that one round.
 Once a run has pushed this branch, its head with every pipeline fix commit is the base for follow-up work: commit on top of it, never rebase, amend, squash, reset, or force-push it, and collect every follow-up fix you know of into commits before you start one run for all of them, not one run per fix.
 The one exception is a captain-ordered supersession that firstmate steers you through, which replaces the obsolete work from its pre-invalidation base under that steer.
@@ -545,6 +551,14 @@ There is no pull request, no \`gh-axi\` call, and no forge CI result to report: 
 EOF
 }
 
+# Single owner of the ship fix-round rule, rendered into every ship Definition
+# of done so fresh briefs (bin/fm-brief.sh) and promoted scouts
+# (bin/fm-promote.sh) carry the same contract across every delivery mode.
+fm_dod_fix_round_block() {
+  printf '%s\n' \
+    'When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.'
+}
+
 # Single owner of the PR-based split-diagnosis instructions.
 fm_dod_split_original_block() {  # [manual]
   cat <<'EOF'
@@ -580,6 +594,9 @@ Ship branch: $branch
 This project's pull-request text is written by hand: the pipeline's \`pr\` step would rewrite the title and body you write on every validated push, so **no-mistakes runs here as a validation pass that pushes the branch**, and you then open the PR yourself.
 Pass \`--skip pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else: \`review\`, \`test\`, \`document\`, \`lint\`, and \`push\` still run, and \`ci\` has no pipeline-opened PR to watch.
 The task is complete only when committed on your branch.
+EOF
+  fm_dod_fix_round_block
+  cat <<EOF
 $(fm_nm_self_start_block 'validates and pushes the branch, so the run owns the push; that line is not a request to push from this copy.')
 ${nm_base}
 EOF
@@ -636,6 +653,9 @@ Ship branch: $branch
 This task ships **direct-PR** to a Gerrit review server: you publish the change yourself, without the no-mistakes pipeline.
 Gerrit has no pull requests, so there is nothing to open; publishing creates the change.
 The task is complete only when committed on your branch.
+EOF
+      fm_dod_fix_round_block
+      cat <<EOF
 When it is implemented and committed, publish it.
 EOF
       fm_gerrit_publish_block
@@ -652,6 +672,9 @@ This project's review server is Gerrit: it has no pull requests and no forge CI 
 Pass \`--skip push,pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else: \`review\`, \`test\`, \`document\`, and \`lint\` are the whole point of the run.
 Those three are the only steps that reach a forge, and skipping them is a supported outcome, not a degraded one.
 The task is complete only when committed on your branch.
+EOF
+      fm_dod_fix_round_block
+      cat <<EOF
 $(fm_nm_self_start_block 'validates the branch; that line is not a request to publish.')
 
 EOF
@@ -683,6 +706,7 @@ Ship branch: $branch
 This task ships **direct-PR** through an external review tool: the tool uploads a snapshot of your local commits itself, so you never push a branch to publish, and there is no pull request to open.
 The task is complete only when committed on your branch.
 EOF
+      fm_dod_fix_round_block
       if [ -n "$FM_REVIEW_BACKUP_REMOTE" ]; then
         printf '%s\n' "Before uploading, push a durable copy to the backup remote as your first rule names; your done is accepted only when that copy holds your HEAD."
       fi
@@ -710,6 +734,9 @@ Delivery contract: mode=direct-PR$contract_forge$contract_consent
 Ship branch: $branch
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch.
+EOF
+      fm_dod_fix_round_block
+      cat <<EOF
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
@@ -729,6 +756,9 @@ Delivery contract: mode=local-only
 Ship branch: $branch
 This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch \`$branch\`. Do NOT push, do NOT open a PR, do NOT merge.
+EOF
+      fm_dod_fix_round_block
+      cat <<EOF
 A \`done:\` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.
 Keep your branch a clean fast-forward onto the current default branch - if \`main\` has advanced, rebase onto it so the eventual merge stays a fast-forward.
 When it is implemented and committed, append \`done [at=<epoch>]: ready in branch $branch\` to the status file and stop.
@@ -747,6 +777,9 @@ EOF
 Delivery contract: mode=no-mistakes$contract_forge$contract_consent
 Ship branch: $branch
 The task is complete only when committed on your branch.
+EOF
+      fm_dod_fix_round_block
+      cat <<EOF
 $(fm_nm_self_start_block 'validates and ships a PR, so the run owns the push; that line is not a request to push from this copy.')
 ${nm_base}
 EOF

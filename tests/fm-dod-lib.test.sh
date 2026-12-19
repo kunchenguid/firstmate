@@ -669,10 +669,62 @@ test_external_review_done_with_backup_needs_the_copy() {
   pass "external review done with a backup: refused until HEAD is under refs/remotes/backup/backup/, then accepted"
 }
 
+test_ship_dod_carries_root_cause_fix_round_rule() {
+  local spec mode forge out home id meta promote_out status
+  for spec in no-mistakes:none no-mistakes:forgejo no-mistakes:gerrit direct-PR:none direct-PR:forgejo direct-PR:gerrit direct-PR:external local-only:none; do
+    mode=${spec%%:*}
+    forge=${spec#*:}
+    out="$TMP_ROOT/dod-fix-round-$mode-$forge.md"
+    CONFIG=$EXT_CFG fm_dod_block "$mode" dod-fix-task fm/dod-fix-task "$forge" > "$out" \
+      || fail "$spec: DoD did not render"
+    assert_grep 'name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.' "$out" \
+      "$spec: DoD lacks the root-cause fix-round rule"
+    if [ "$mode" = no-mistakes ]; then
+      # shellcheck disable=SC2016 # literal backticks in rendered Markdown
+      assert_grep 'Pass `--instructions` (or `--instructions-file`) with that fix call telling the fixer to name each finding'\''s root cause before fixing, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in its round report.' "$out" \
+        "$spec: no-mistakes DoD lacks --instructions fix-round guidance"
+    else
+      # shellcheck disable=SC2016 # literal backticks in rendered Markdown
+      assert_no_grep 'Pass `--instructions` (or `--instructions-file`) with that fix call' "$out" \
+        "$spec: non-no-mistakes DoD must not emit no-mistakes --instructions guidance"
+    fi
+  done
+
+  out="$TMP_ROOT/dod-fix-round-manual.md"
+  fm_dod_block no-mistakes dod-fix-task fm/dod-fix-task none '' '' manual > "$out" \
+    || fail "pr=manual: DoD did not render"
+  assert_grep 'name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.' "$out" \
+    "pr=manual: DoD lacks the root-cause fix-round rule"
+  # shellcheck disable=SC2016 # literal backticks in rendered Markdown
+  assert_grep 'Pass `--instructions` (or `--instructions-file`) with that fix call telling the fixer to name each finding'\''s root cause before fixing' "$out" \
+    "pr=manual: DoD lacks --instructions fix-round guidance"
+
+  home="$TMP_ROOT/promote-fix-round-home"
+  id="promote-fix-round"
+  meta="$home/state/$id.meta"
+  mkdir -p "$home/state" "$home/data/$id"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\n' "$id" > "$meta"
+  cat > "$home/data/$id/brief.md" <<'EOF'
+# Task
+## Captain's intent
+Fix the review loop bug.
+
+## Firstmate spec
+Reproduce it first.
+EOF
+  promote_out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-promote.sh" "$id" --mode direct-PR --yolo off 2>&1)
+  status=$?
+  expect_code 0 "$status" "promoting a scout should succeed"$'\n'"$promote_out"
+  assert_grep 'name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.' "$home/data/$id/ship-instructions.md" \
+    "promoted scout ship-instructions.md lacks the root-cause fix-round rule"
+  pass "every ship DoD and promoted scout carries the root-cause fix-round rule"
+}
+
 test_external_forge_is_direct_pr_only
 test_external_rule_one_forbids_every_task_push
 test_external_dod_renders_the_adapter
 test_pr_based_dod_carries_split_original_rule
+test_ship_dod_carries_root_cause_fix_round_rule
 test_external_review_done_without_backup_is_accepted_on_the_url
 test_external_review_done_with_backup_needs_the_copy
 

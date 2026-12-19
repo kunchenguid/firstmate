@@ -1318,6 +1318,58 @@ test_stop_reviewers_skips_a_mismatched_recorded_identity() {
   pass "interrupted cleanup skips children whose live identity no longer matches the ledger"
 }
 
+test_prompt_requires_reporting_all_same_theme_instances_in_one_round() {
+  local rc=0 store prompt
+  make_case same-theme-prompt "${TWO_SEATS[@]}"
+  echo block > "$STUB/claude.mode"
+  printf '%s\n' 'FINDING NEW | BLOCKING | none | feature.txt:1 | The reader breaks on the first line.' > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "same-theme prompt round 1: run did not block"
+  store=$(store_dir)
+  prompt="$store/prompt.$(sed -n 's/^prompt_sha256=//p' "$store/anthropic.claude.claude-test-1.receipt").md"
+  assert_grep 'When a finding has a theme or recurring root cause, search the whole change for every instance of that theme and report all of them in this same round rather than flagging one instance at a time.' "$prompt" \
+    "same-theme prompt round 1: stored prompt lacks the same-theme reporting rule"
+
+  printf 'round 2 content\n' > "$REPO/feature.txt"
+  git -C "$REPO" add feature.txt
+  git -C "$REPO" commit -q -m 'round 2 fix'
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  rm -f "$STUB/claude.mode" "$STUB/claude.extra"
+  printf '%s\n' 'FINDING F1 | RESOLVED | none | feature.txt:1 | Fixed across the whole change.' > "$STUB/claude.extra"
+  printf '%s\n' 'FINDING F1 | RESOLVED | none | feature.txt:1 | Confirmed fixed.' > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "same-theme prompt round 2: run did not approve ($(cat "$CASE/stderr"))"
+  store=$(store_dir)
+  prompt="$store/prompt.$(sed -n 's/^prompt_sha256=//p' "$store/anthropic.claude.claude-test-1.receipt").md"
+  assert_grep 'When a finding has a theme or recurring root cause, search the whole change for every instance of that theme and report all of them in this same round rather than flagging one instance at a time.' "$prompt" \
+    "same-theme prompt round 2: stored prompt lacks the same-theme reporting rule"
+  pass "standard merge-review prompts require reporting all same-theme instances in one round"
+}
+
+test_converge_prompts_require_reporting_all_same_theme_instances_in_one_round() {
+  local rc=0
+  converge_skip 'converge: same-theme prompts' && return 0
+  converge_case converge-same-theme
+  echo block > "$STUB/claude.mode"
+  printf '%s\n' "$FINDING_P1" > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge same-theme full: run did not block ($(cat "$CASE/stderr"))"
+  assert_grep 'When a finding has a theme or recurring root cause, search the whole change for every instance of that theme and report all of them in this same round rather than flagging one instance at a time.' "$STUB/claude.prompt" \
+    "converge same-theme full: prompt lacks the whole-change same-theme reporting rule"
+
+  run_review respond "$PR_URL" --finding F1 --response fixed || fail "converge same-theme: respond fixed failed"
+  converge_next_head 'fix all instances'
+  rm -f "$STUB/claude.mode" "$STUB/claude.extra"
+  echo addressed > "$STUB/claude.close"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge same-theme closure: run did not approve ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep 'When a finding has a theme or recurring root cause, search the reviewed delta and the behavior it affects for every instance of that theme and report all of them in this same round rather than flagging one instance at a time.' "$STUB/claude.prompt" \
+    "converge same-theme closure: prompt lacks the delta same-theme reporting rule"
+  pass "converging merge-review full and closure prompts require reporting all same-theme instances in one round"
+}
+
 test_intent_reaches_the_prompt_the_receipt_binds() {
   local store prompt
   make_case intent "${TWO_SEATS[@]}"
@@ -5796,6 +5848,8 @@ fm_test_run \
   test_stale_spare_approval_is_dropped_before_the_run_starts \
   test_stale_block_at_another_base_is_not_replaced \
   test_intent_reaches_the_prompt_the_receipt_binds \
+  test_prompt_requires_reporting_all_same_theme_instances_in_one_round \
+  test_converge_prompts_require_reporting_all_same_theme_instances_in_one_round \
   test_verify_finding_refuses_a_tests_link_or_a_case_collision \
   test_verify_finding_permission_changes_outside_tests_are_outside_writes \
   test_verify_finding_removes_a_locked_fixture_directory \
