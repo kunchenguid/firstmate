@@ -24,7 +24,7 @@ marker="$FM_HOME/state/.commitment-review"
 real_axi=${FM_TEST_REAL_AXI:-$(command -v tasks-axi)} || fail 'tasks-axi unavailable'
 cat > "$fixture/bin/date" <<'SH'
 #!/usr/bin/env bash
-if [ "$#" -eq 1 ] && [ "$1" = +%s ]; then printf '%s\n' "$FM_TEST_EPOCH"; else exec /usr/bin/date "$@"; fi
+if [ "$#" -eq 1 ] && [ "$1" = +%s ]; then printf '%s\n' "$FM_TEST_EPOCH"; else exec /bin/date "$@"; fi
 SH
 cat > "$fixture/bin/tasks-axi" <<'SH'
 #!/usr/bin/env bash
@@ -36,7 +36,7 @@ chmod +x "$fixture/bin/date" "$fixture/bin/tasks-axi"
 export FM_TEST_REAL_AXI="$real_axi" FM_TEST_ACTIONS="$fixture/actions" FM_TEST_SHOWS="$fixture/shows"
 export PATH="$fixture/bin:$PATH"
 if [ "${1:-}" = --portability-fixture ]; then
-  FM_TEST_EPOCH=$(/usr/bin/date +%s)
+  FM_TEST_EPOCH=$(/bin/date +%s)
   export FM_TEST_EPOCH
   : > "$FM_TEST_ACTIONS"
   : > "$FM_TEST_SHOWS"
@@ -98,7 +98,7 @@ SH
   printf 'ok - portable ordered ledger replay and timed scan child\n'
   exit 0
 fi
-base=$(( $(/usr/bin/date +%s) - 2 ))
+base=$(( $(/bin/date +%s) - 2 ))
 export FM_TEST_EPOCH=$base
 "$real_axi" add followup 'unfinished work' --body $'Owner: Numa\nFinish line: Deliver with evidence\nNext action: Continue authorized work' --file "$backlog" >/dev/null || fail 'native add'
 home_hash=$(printf '%s' "$FM_HOME|$FM_STATE_OVERRIDE" | sha256_text)

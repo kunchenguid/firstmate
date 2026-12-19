@@ -3806,6 +3806,7 @@ watcher_stop_signals() {
 
 run_check_capture() {
   local pgid rc=0
+  FM_CHECK_STATUS=1
   fm_check_output_cleanup
   FM_CHECK_RESULT=
   FM_CHECK_CUT=

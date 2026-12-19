@@ -31,11 +31,11 @@ export FM_COMMITMENT_DISCORD_SENDER="$fixture/fake-discord.mjs"
 export FM_COMMITMENT_NODE_BIN="$fixture/fake-node"
 discord_log="$fixture/discord.log"
 real_axi=$(command -v tasks-axi) || fail 'tasks-axi unavailable'
-base=$(( $(/usr/bin/date +%s) - 20 ))
+base=$(( $(/bin/date +%s) - 20 ))
 export FM_TEST_EPOCH=$base
 cat > "$fixture/bin/date" <<'SH'
 #!/usr/bin/env bash
-if [ "$#" -eq 1 ] && [ "$1" = +%s ]; then printf '%s\n' "$FM_TEST_EPOCH"; else exec /usr/bin/date "$@"; fi
+if [ "$#" -eq 1 ] && [ "$1" = +%s ]; then printf '%s\n' "$FM_TEST_EPOCH"; else exec /bin/date "$@"; fi
 SH
 cat > "$fixture/fake-node" <<'SH'
 #!/usr/bin/env bash
