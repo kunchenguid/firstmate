@@ -44,7 +44,9 @@
 # Re-ring ladder (fm_task_inbox_due_action): an unhandled message older than
 # FM_TASK_INBOX_GRACE_SECS is due one delivery attempt per grace period; an
 # attempt may ring or be skipped to protect proven pending composer text. After
-# FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it escalates. The
+# FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it escalates. A task
+# whose pane was deliberately closed (pane_closed=1) has no doorbell to ring, so
+# bin/fm-watch.sh escalates it on the first due action instead. The
 # caller owns the busy check (a busy pane just waits - the record is durable and
 # the worker reaches a turn boundary) and the wake emission; this library owns
 # only the schedule. If attempt bookkeeping cannot be persisted while the record
