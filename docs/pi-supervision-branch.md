@@ -177,7 +177,7 @@ An explicit queue inside the extension is what keeps them serialized (see "Off-t
 
 Every accepted path that cannot reach a working branch rejects its settlement to the watcher.
 The watcher retains delivery ownership and routes the wake to main as a follow-up, which counts as delivered once Pi accepts it.
-A broken branch declines later offers, so they take that path directly.
+A broken branch declines later offers. Unlike a rejected settlement, a declined offer leaves main delivery subject to [Pi’s reminder rules](watcher-continuity.md#pi-session-replacement).
 
 After wake rows are claimed, a branch prompt counts as handled only when `fm_branch_report` appends a durable outcome before that prompt settles.
 A settled provider error, or a settled prompt with no report, releases the grant and rejects delivery ownership back to the watcher.
