@@ -1007,18 +1007,51 @@ fm_busy_rovo_tail_busy() {
 }
 
 # fm_busy_agy_tail_busy: the AGY-only temporary rendered-tail fallback.
-# Consumes the tail on stdin; 0 when AGY's verified busy signature matches:
-# the `esc to cancel` token in the status row the TUI pins to the bottom of
-# the pane while a turn runs (verified live on agy 1.2.0; the idle status row
-# shows `? for shortcuts` instead). The `Generating...` spinner word that
-# renders beside it is deliberately NOT matched: it is a free-floating output
-# line, so ordinary worker output echoing the word would classify an idle
-# worker as busy. agy exposes no hook surface, so this fallback is the only
-# pane-side source; it is never armed as a semantic writer
-# (fm_busy_sources_for_harness trusts nothing for agy).
+# Consumes the tail on stdin and returns 0 for either signal in the bottom
+# 12 non-blank lines:
+#   - The `esc to cancel` token anywhere in the window. AGY 1.2.0 rendered
+#     it in the pinned status row during a live foreground turn.
+#   - `? for shortcuts · <N> task(s) · /tasks` with N >= 1 on the last non-blank
+#     line, paired with a timestamped task row (`● [HH:MM:SS] ... · running`)
+#     before the detected composer, if present.
+# Only the pinned footer supplies the count, and only a task row's final
+# status supplies `running`, so quoted counts and completed tasks with
+# `running` in their titles cannot keep a worker busy.
+# Locate the composer in the full capture so a long draft cannot hide its
+# opening prompt by pushing it outside the 12-line window. With only a closing
+# divider visible, require a bare prompt immediately above it before trusting
+# earlier rows, since those rows could belong to a clipped draft.
+# The `Generating...` spinner is free-floating output that ordinary worker
+# output can echo. AGY has no semantic worker busy-state writer, so this
+# signature serves only as a rendered-tail fallback.
 fm_busy_agy_tail_busy() {
-  grep -v '^[[:space:]]*$' | tail -12 \
-    | grep -qiE 'esc[[:space:]]+to[[:space:]]+cancel'
+  local capture tail12
+  capture=$(sed '/^[[:space:]]*$/d')
+  tail12=$(printf '%s\n' "$capture" | tail -12)
+  if printf '%s\n' "$tail12" | grep -qiE 'esc[[:space:]]+to[[:space:]]+cancel'; then
+    return 0
+  fi
+  printf '%s\n' "$tail12" | tail -n 1 \
+    | grep -qE '^[[:blank:]]*\? for shortcuts[[:blank:]]+·[[:blank:]]+[1-9][0-9]*[[:blank:]]+task\(s\)[[:blank:]]+·[[:blank:]]+/tasks([[:blank:]]|$)' \
+    && printf '%s\n' "$capture" \
+    | LC_ALL=C awk '
+        { rows[NR] = $0 }
+        END {
+          divider = "^(─)+[[:blank:]]*$"
+          for (composer = NR - 1; composer > 1; composer--) {
+            if (rows[composer] ~ /^>([[:blank:]]|$)/ && rows[composer - 1] ~ divider) break
+          }
+          if (composer <= 1) {
+            composer = NR
+            if (rows[NR - 1] ~ divider) {
+              if (rows[NR - 2] !~ /^>[[:blank:]]*$/) exit
+              composer = NR - 2
+            }
+          }
+          for (i = (NR > 12 ? NR - 11 : 1); i < composer; i++) print rows[i]
+        }
+      ' \
+    | grep -qE '^[[:blank:]]*●[[:blank:]]+\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][[:blank:]]+.*[[:blank:]]+·[[:blank:]]+running[[:space:]]*$'
 }
 
 # --- launch-prompt signatures (fm_busy_launch_prompt_parked) ----------------
