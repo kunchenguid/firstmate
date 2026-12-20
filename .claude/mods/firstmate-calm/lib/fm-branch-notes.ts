@@ -76,7 +76,7 @@ export function parseOutcomeMarker(text: string | undefined): number {
 /** Pi's transcript line for one row, on one line; a silent row has none. */
 export function outcomeNoteLine(row: OutcomeRow): string | undefined {
   if (row.silent) return undefined;
-  const summary = row.summary.replace(/\s*\n\s*/g, " ");
+  const summary = row.summary.replace(/\s*\n\s*/g, " ").replace(/[\x00-\x1f\x7f]/g, " ");
   if (row.verdict === "notice") return `${BRANCH_NOTE_ANCHOR} ${summary}`;
   return row.verdict === "captain"
     ? `${BRANCH_NOTE_ANCHOR} [seq ${row.seq}] ${row.task}: ${summary}`
