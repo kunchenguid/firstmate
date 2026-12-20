@@ -238,13 +238,13 @@ alloc_toon_keep_fields() {
         tonumber
       end;
     def model_pools_count($k):
-      if . == "modelPools[0]:" or . == "modelPools: []" then 0
+      if . == "modelPools[0]:" then 0
       else
         capture("^modelPools\\[(?<count>[1-9][0-9]*)\\]\\{provider," + key_col($k) + "scope,models,observed\\}:$").count |
         tonumber
       end;
     def model_pools_header($k):
-      . == "modelPools[0]:" or . == "modelPools: []" or
+      . == "modelPools[0]:" or
       test("^modelPools\\[[1-9][0-9]*\\]\\{provider," + key_col($k) + "scope,models,observed\\}:$");
     def attention_entries($k):
       map(decoded_row | keyed_row($k) + {

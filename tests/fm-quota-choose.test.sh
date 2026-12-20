@@ -850,7 +850,7 @@ done
 ok "short, under-fielded, or unknown TOON sections fail closed"
 
 snap="$LAB/check-pools.toon"
-for field in 'claude,all_models' 'droid,droid_core'; do
+for field in 'claude,all_models' 'droid,other_models'; do
   sed "s/^  $field,.*/  $field,\"unterminated,2026-11-11/" "$MODELPOOLS_TOON" > "$snap"
   if err=$(call_choose --snapshot "$snap" --candidate claude:default 2>&1); then
     fail "unterminated field after $field dispatched"
