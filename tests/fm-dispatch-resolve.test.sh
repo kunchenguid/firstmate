@@ -2421,6 +2421,20 @@ assert_contains "$out" '  status: clear' "an answered candidate without a quota 
 assert_contains "$out" "  profile: --harness 'agy' --model 'Gemini 3.8 Flash (High)'" "a missing quota row does not skip the answered candidate"
 pass "rule selector: an answered candidate with no quota row is still selected"
 
+jq '.rules[3].use |= map(if .model == "claude-sonnet-5-5" then . + {floor: {scope: "model:missing-floor", min_percent: 50}} else . end)' "$FLEX_RULES" > "$TMP_ROOT/floored-sonnet-rules.json"
+printf '%s\n' '{"answer": "sonnet"}' > "$SEL_ANSWER_FILE"
+cp "$TMP_ROOT/floored-sonnet-rules.json" "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+expect_code 0 "$code" "a floored unranked match still resolves"
+assert_contains "$out" '  status: clear' "the floored match does not block the run"
+assert_contains "$out" 'selector: fake-selector -> sonnet; every candidate matching that answer declares a floor its quota data cannot verify; treated as unmatched; fell back to the existing selection' "the floored-unverifiable match is disclosed as unmatched"
+assert_not_contains "$out" "  profile: --harness 'claude' --model 'claude-sonnet-5-5'" "the floored-unverifiable candidate is not chosen"
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the fallback is the existing spendPriority argmax"
+pass "rule selector: an unranked match that declares a floor is treated as unmatched and falls back"
+printf '%s\n' '{"answer": "gemini"}' > "$SEL_ANSWER_FILE"
+
 jq '.preferred_provider = "claude" | del(.rules[3].use[2])' "$FLEX_RULES" > "$RULES"
 reset_log
 write_response "$RESPONSE" rule_4 0.9
