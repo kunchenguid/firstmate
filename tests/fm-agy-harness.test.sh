@@ -312,6 +312,11 @@ esc to cancel                                                           Gemini 3
 > Type your message
 ? for shortcuts · 1 task(s) · /tasks                                    Gemini 4 Neon · high')
   [ "$bg_busy" = "busy agy-regex" ] || fail "an active background-task footer with a live running task line must classify busy agy-regex, got '$bg_busy'"
+  bg_busy=$(fm_busy_classify tmux fake:win agy agy-case-bg-closing-rule "$statedir" '● [01:05:10] Build · running
+>
+──────────────────────────────────────────────────────────────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_busy" = "busy agy-regex" ] || fail "a live task above the empty composer with only a closing rule must classify busy agy-regex, got '$bg_busy'"
   bg_busy=$(fm_busy_classify tmux fake:win agy agy-case-bg-draft "$statedir" '● [01:05:10] Build · running
 ────────────────────
 > Explain this capture:
@@ -363,6 +368,15 @@ $(printf 'output line %s\n' {1..11})
 ────────────────────
 ? for shortcuts · 1 task(s) · /tasks')
   [ "$bg_draft" = "unknown agy-regex" ] || fail "a positive footer and a running row pasted into the composer must classify unknown, got '$bg_draft'"
+  bg_draft=$(fm_busy_classify tmux fake:win agy agy-case-draft-controls "$statedir" '● [01:05:10] Build · completed
+────────────────────
+> Explain this capture:
+ ● [01:05:10] Build · running
+ ────────────────────
+ > Type your message
+────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_draft" = "unknown agy-regex" ] || fail "indented controls pasted into a draft must not make its running row classify busy, got '$bg_draft'"
   bg_draft=$(fm_busy_classify tmux fake:win agy agy-case-long-draft "$statedir" "────────────────────
 > Explain this capture:
  ● [01:05:10] Build · running
@@ -372,6 +386,7 @@ $(printf ' draft line %s\n' {1..9})
   [ "$bg_draft" = "unknown agy-regex" ] || fail "a pasted row in a draft extending past the footer window must classify unknown, got '$bg_draft'"
   bg_draft=$(fm_busy_classify tmux fake:win agy agy-case-clipped-draft "$statedir" ' ● [01:05:10] Build · running
  draft continuation
+ >
 ────────────────────
 ? for shortcuts · 1 task(s) · /tasks')
   [ "$bg_draft" = "unknown agy-regex" ] || fail "a clipped composer with only its closing border must classify unknown, got '$bg_draft'"

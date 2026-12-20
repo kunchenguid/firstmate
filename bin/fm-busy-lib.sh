@@ -1032,13 +1032,16 @@ fm_busy_agy_tail_busy() {
     | LC_ALL=C awk '
         { rows[NR] = $0 }
         END {
-          divider = "^[[:blank:]]*(─)+[[:blank:]]*$"
+          divider = "^(─)+[[:blank:]]*$"
           for (composer = NR - 1; composer > 1; composer--) {
-            if (rows[composer] ~ /^[[:blank:]]*>([[:blank:]]|$)/ && rows[composer - 1] ~ divider) break
+            if (rows[composer] ~ /^>([[:blank:]]|$)/ && rows[composer - 1] ~ divider) break
           }
           if (composer <= 1) {
-            if (rows[NR - 1] ~ divider) exit
             composer = NR
+            if (rows[NR - 1] ~ divider) {
+              if (rows[NR - 2] !~ /^>[[:blank:]]*$/) exit
+              composer = NR - 2
+            }
           }
           for (i = (NR > 12 ? NR - 11 : 1); i < composer; i++) print rows[i]
         }
