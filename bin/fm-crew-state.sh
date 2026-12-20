@@ -361,6 +361,20 @@ emit_ship_status_done() {  # [extra-detail]
   emit blocked status-log "$reason"
 }
 
+readiness_worktree_clean() {  # <worktree>
+  local wt=$1 status index_modes
+  status=$(git -C "$wt" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null) || return 1
+  [ -z "$status" ] || return 1
+  index_modes=$(git -C "$wt" ls-files --format='%(objectmode)' 2>/dev/null) || return 1
+  case "$index_modes" in
+    *160000*)
+      status=$(git -C "$wt" submodule foreach --quiet --recursive \
+        'git status --porcelain --untracked-files=all --ignore-submodules=none' 2>/dev/null) &&
+        [ -z "$status" ] ;;
+    *) return 0 ;;
+  esac
+}
+
 map_log_state() {  # <line>
   if status_is_paused "$1"; then
     echo paused
@@ -1654,8 +1668,7 @@ if [ "$KIND" != secondmate ]; then
         if { [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
           || { [ "$BUSY_VERDICT" = "unknown agy-regex" ] && [ "$MODE" = local-only ]; }; } \
           && fm_dod_should_gate_ship_done "$KIND" "$MODE" "$LOG_LINE"; then
-          if ! WORKTREE_STATUS=$(git -C "$WT" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null) \
-            || [ -n "$WORKTREE_STATUS" ] \
+          if ! readiness_worktree_clean "$WT" \
             || ! LIVE_LOG_LINE=$(awk 'NF { l = $0 } END { print l }' "$STATE/$ID.status" 2>/dev/null) \
             || [ "$LIVE_LOG_LINE" != "$LOG_LINE" ]; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"

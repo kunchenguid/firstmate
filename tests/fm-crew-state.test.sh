@@ -2917,6 +2917,43 @@ test_agy_done_refuses_hidden_submodule_work() {
   pass "AGY done refuses hidden submodule work and accepts a clean submodule"
 }
 
+test_agy_done_requires_clean_readable_nested_submodules() {
+  reset_fakes
+  local d out index
+  d=$(agy_local_only_case agy-nested agynested)
+  fm_git_init_commit "$d/inner-origin" \
+    && fm_git_init_commit "$d/outer-origin" \
+    && git -C "$d/outer-origin" -c protocol.file.allow=always submodule add -q "$d/inner-origin" inner \
+    && git -C "$d/outer-origin" commit -qm 'add inner' \
+    && git -C "$d/wt" -c protocol.file.allow=always submodule add -q "$d/outer-origin" outer \
+    && git -C "$d/wt" commit -qm 'add outer' \
+    && git -C "$d/wt" -c protocol.file.allow=always submodule update --init --recursive -q \
+    && git -C "$d/wt/outer" config submodule.inner.ignore all \
+    || fail "could not create the nested submodule fixture"
+  printf 'done: ready in branch fm/agynested\n' > "$d/state/agynested.status"
+  printf 'resumed work\n' > "$d/wt/outer/inner/new.txt"
+  out=$(run_crew_state "$d" agynested)
+  assert_contains "$out" "state: unknown" "hidden work in a nested submodule must block readiness"
+  assert_contains "$out" "work resumed after done" "nested work must trigger the clean-tree guard"
+  ! grep -q '^local_done_head=' "$d/state/agynested.meta" \
+    || fail "nested submodule work must not latch a head"
+  unlink "$d/wt/outer/inner/new.txt"
+
+  index=$(git -C "$d/wt/outer/inner" rev-parse --path-format=absolute --git-path index)
+  mv "$index" "$index.saved" || fail "could not save the nested index"
+  printf 'broken\n' > "$index"
+  out=$(run_crew_state "$d" agynested)
+  assert_contains "$out" "state: unknown" "an unreadable nested index must block readiness"
+  assert_contains "$out" "work resumed after done" "a failed nested status must trigger the clean-tree guard"
+  ! grep -q '^local_done_head=' "$d/state/agynested.meta" \
+    || fail "an unreadable nested index must not latch a head"
+
+  mv "$index.saved" "$index" || fail "could not restore the nested index"
+  out=$(run_crew_state "$d" agynested)
+  assert_contains "$out" "state: done" "clean readable nested submodules must allow readiness"
+  pass "AGY done requires clean readable nested submodules"
+}
+
 test_agy_publishing_done_stays_unknown() {
   reset_fakes
   local d mode out note
@@ -7260,6 +7297,7 @@ test_agy_unproven_done_latches_nothing
 test_agy_done_requires_live_log_and_readable_index
 test_agy_done_refuses_hidden_untracked_work
 test_agy_done_refuses_hidden_submodule_work
+test_agy_done_requires_clean_readable_nested_submodules
 test_agy_publishing_done_stays_unknown
 test_agy_busy_pane_reads_working_over_done
 test_other_unclassified_harnesses_keep_unknown_done
