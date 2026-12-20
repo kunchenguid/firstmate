@@ -211,10 +211,9 @@
 #      proven historical head, or kind=scout): fall back to the recorded
 #      backend's pane busy state, then the resolved status declaration
 #      when its verb maps to a recognized run-state. Decision-only events such as
-#      `resolved` never become current state or detail. With config/done-head-latch
-#      set, a Codex pane, which is unverified by design, stays unknown except
-#      that a ship `done:` the named-head gate accepts reads done from the
-#      status log and latches a local-only head.
+#      `resolved` never become current state or detail. For the opt-in
+#      exception to an idle verdict, see docs/configuration.md "Codex and AGY
+#      done head latch".
 #   5. Missing meta or torn-down worktree: report unknown · none. If no run is
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
 #      than trusting a stale status log. On tmux, herdr, and rex, which own a
@@ -225,10 +224,9 @@
 #      classified by step 4. Backends with no classifier keep reading a failed
 #      capture as gone. The fallback's own comment owns the per-verdict rules.
 #
-# Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch, which
-# runs only for a Codex pane when config/done-head-latch is set. Always
-# exits 0 on a successful read regardless of state; exit 2 only on a usage
-# error (no id).
+# Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch. Always
+# exits 0 on a successful read regardless of state; exit 2 on a usage error
+# (no id).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -344,9 +342,8 @@ fi
 # a crew with no active run and an idle pane that declared a known external wait
 # reports `paused` distinctly, so a supervisor reading this sees a declared pause
 # and its reason rather than a wedge-suspect idle.
-# A ship `done:` is not current-state done while bin/fm-dod-lib.sh refuses the
-# named-head reachability gate: that claim is blocked so a disposable copy is
-# not treated as finished-and-safe.
+# A ship `done:` reaching this log path reads blocked if the mode-specific
+# named-head gate in bin/fm-dod-lib.sh refuses it.
 # This read never refreshes remote-tracking refs: a fetch bounded at 30 seconds
 # per remote does not fit a caller's per-task bound (bin/fm-fleet-snapshot.sh
 # defaults to 10 seconds) and would repeat on every read. bin/fm-pr-check.sh,
@@ -360,6 +357,20 @@ emit_ship_status_done() {  # [extra-detail]
     emit "done" status-log "$(status_line_note "$LOG_LINE")${extra:+${SEP}$extra}"
   fi
   emit blocked status-log "$reason"
+}
+
+readiness_worktree_clean() {  # <worktree>
+  local wt=$1 status index_modes
+  status=$(git -C "$wt" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null) || return 1
+  [ -z "$status" ] || return 1
+  index_modes=$(git -C "$wt" ls-files --format='%(objectmode)' 2>/dev/null) || return 1
+  case "$index_modes" in
+    *160000*)
+      status=$(git -C "$wt" submodule foreach --quiet --recursive \
+        'git status --porcelain --untracked-files=all --ignore-submodules=none' 2>/dev/null) &&
+        [ -z "$status" ] ;;
+    *) return 0 ;;
+  esac
 }
 
 map_log_state() {  # <line>
@@ -1629,9 +1640,9 @@ fi
 
 # Secondmates idle on their own watcher (idle pane = healthy), so the busy
 # state is not meaningful for them; read their state from the status log only.
-# Only an exact busy verdict reports working here, and only an exact idle
-# verdict permits the status-log fallback below. Missing, malformed, stale, or
-# unverified semantic state remains unknown.
+# Only an exact busy verdict reports working here. The general status-log
+# fallback requires an exact idle verdict. The done-head latch is the opt-in
+# exception for specific unverified panes.
 if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   case "${BUSY_VERDICT%% *}" in
@@ -1641,21 +1652,20 @@ if [ "$KIND" != secondmate ]; then
       # Opt-in (config/done-head-latch, docs/configuration.md): without it the
       # unknown pane verdict stops here, exactly as before.
       if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then
-        # Codex is unclassified by design (bin/fm-busy-lib.sh's Codex
-        # negotiation), so its pane can never read idle. A ship done: needs no
-        # pane verdict: the named-head gate proves it on its own and latches a
-        # local-only head. Only a claim that gate proves reads done, naming the
-        # unverified pane; any other line keeps the unknown pane reading.
-        # The pane cannot show a worker that resumed after done:, so the claim
-        # is judged only while the worktree is clean and the done: line is
-        # still the log's last line; otherwise nothing is gated or latched.
-        if [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
-          && fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
-          if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
-            || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
+        # AGY's rendered-tail classifier can prove busy, but an absent marker
+        # cannot prove idle. Check the live log even when the caller supplied
+        # a snapshot, since an unverified pane cannot establish whether the
+        # worker resumed.
+        MODE=$(meta_value mode)
+        if { [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
+          || { [ "$BUSY_VERDICT" = "unknown agy-regex" ] && [ "$MODE" = local-only ]; }; } \
+          && fm_dod_should_gate_ship_done "$KIND" "$MODE" "$LOG_LINE"; then
+          if ! readiness_worktree_clean "$WT" \
+            || ! LIVE_LOG_LINE=$(awk 'NF { l = $0 } END { print l }' "$STATE/$ID.status" 2>/dev/null) \
+            || [ "$LIVE_LOG_LINE" != "$LOG_LINE" ]; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
           fi
-          if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" \
+          if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$MODE" "$WT" "$(meta_value project)" \
             "$LOG_LINE" "$STATE" "$ID" "$META" '' "${FM_CREW_STATE_PINNED_META_COPY:-}"); then
             emit "done" status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
           fi

@@ -875,16 +875,27 @@ With it present, the watcher's native push path checks that a surviving task rec
 A live task's window still alarms.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
-## Codex done head latch (config/done-head-latch)
+## Codex and AGY done head latch (config/done-head-latch)
 
-The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.
-It is off by default: with the file absent, a Codex pane, which is unverified by design, keeps reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
-With it present, when the pane verdict is `unknown codex-unverified` and the worker's current status line is a ship `done:`, the reading runs the same named-head gate an idle pane runs: an accepted claim reads done from the status log, names the unverified pane, and latches a local-only lane's landing head, while a refused claim stays unknown and carries the refusal reason.
-Because the Codex pane cannot show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
-A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
-The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
-Every other line, an unreadable endpoint, and every other harness are unchanged.
+The optional, gitignored `config/done-head-latch` presence flag is off by default and lets certain ship `done:` declarations reach the named-head gate when the pane cannot establish idle.
+With the flag present, the fallback applies to `unknown codex-unverified` and to `unknown agy-regex` on local-only tasks.
+An AGY pane with a busy marker still reads `working`, and AGY publishing modes with an `unknown agy-regex` verdict still read `unknown`.
+An accepted claim reads `done` from the status log and includes the unverified pane verdict in its detail.
+A refused claim reads `unknown` and carries the refusal reason.
+The fallback requires Git status to succeed and report no changes in the worker worktree and every initialized submodule, with untracked-file and submodule-ignore settings overridden.
+The `done:` declaration must also match the last nonblank line of the live task status log, including during a fleet snapshot.
+If either check fails, the pane reads unknown with the reason `work resumed after done` and the fallback records no head.
+The fallback cannot distinguish a worker that has resumed thinking without touching files or writing a status line.
+An endpoint classified as unreachable exits before the fallback runs.
+The [local-only readiness rules](#local-only-readiness) apply both to the fallback and to the status-log path after an idle verdict.
 The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Local-only readiness
+
+For a recorded local-only task, the named-head gate requires the worker worktree's HEAD to match the exact tip of the recorded ship branch in the project checkout, using `fm/<task-id>` for records without a branch.
+The gate uses that branch for proof and skips forge and PR evidence.
+The first accepted head is recorded for landing and later reads cannot replace it, so revised work requires a new task and approval record.
+The [crew-state regressions](../tests/fm-crew-state.test.sh) cover fallback admission, wrong-branch refusal, and landing the recorded head.
 
 ## Process-event publish once (config/procevent-publish-once)
 
