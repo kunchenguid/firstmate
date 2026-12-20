@@ -849,6 +849,49 @@ for malformed_toon in \
 done
 ok "short, under-fielded, or unknown TOON sections fail closed"
 
+snap="$LAB/check-pools.toon"
+for field in 'claude,all_models' 'droid,droid_core'; do
+  sed "s/^  $field,.*/  $field,\"unterminated,2026-11-11/" "$MODELPOOLS_TOON" > "$snap"
+  if err=$(call_choose --snapshot "$snap" --candidate claude:default 2>&1); then
+    fail "unterminated field after $field dispatched"
+  fi
+  [ "$err" = "error: invalid quota-axi snapshot" ] || fail "unterminated field after $field returned $err"
+done
+
+pools5='modelPools[1]{provider,scope,models,observed}:
+  droid,core,glm,2026-11-11'
+pools6='modelPools[1]{provider,accountKey,scope,models,observed}:
+  droid,work,core,glm,2026-11-11'
+counted5='attention[1]{provider,scope,kind,detail,remedy}:
+  droid,core,unknown,missing,retry'
+counted6='attention[1]{provider,accountKey,scope,kind,detail,remedy}:
+  droid,work,core,unknown,missing,retry'
+inline5='attention: [{"provider":"droid","scope":"core","kind":"unknown","detail":"missing","remedy":"retry"}]'
+inline6='attention: [{"provider":"droid","accountKey":"work","scope":"core","kind":"unknown","detail":"missing","remedy":"retry"}]'
+for pools in "$pools5" "$pools6"; do
+  for attention in "$counted5" "$counted6" "$inline5" "$inline6" 'attention[0]:' 'attention: []'; do
+    printf '%s\n' 'bin: quota-axi' 'generatedAt: "2030-01-01T00:00:00Z"' 'quota[0]:' \
+      "$pools" 'exhaustion[0]:' "$attention" > "$snap"
+    if out=$(call_choose --snapshot "$snap" --candidate claude:default 2>&1); then
+      fail "zero quota dispatched: $out"
+    fi
+    case "$pools|$attention" in
+      "$pools5|$counted6"|"$pools5|$inline6"|"$pools6|$counted5"|"$pools6|$inline5")
+        [ "$out" = "error: invalid quota-axi snapshot" ] || fail "mixed schemas returned $out"
+        ;;
+      *)
+        [ "$out" = "none" ] || fail "matching schemas returned $out"
+        schema=5
+        [ "$pools" != "$pools6" ] || schema=6
+        (. "$BIN/fm-quota-axi-lib.sh" && fm_quota_toon_to_json < "$snap") |
+          jq -e --argjson schema "$schema" '.schemaVersion == $schema' >/dev/null ||
+          fail "zero quota lost schema $schema for $attention"
+        ;;
+    esac
+  done
+done
+ok "TOON rejects unterminated rows and preserves zero-quota pool schemas"
+
 [ "$(wc -l < "$CALLS" | tr -d '[:space:]')" = 1 ] || fail "helper took an additional quota snapshot"
 ok "helper reuses the captured quota snapshot"
 

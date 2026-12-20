@@ -2394,6 +2394,43 @@ TOON
   assert_contains "$out" "action=stay" "a short TOON modelPools section stays"
   assert_not_contains "$out" "action=switch" "a short TOON modelPools section never switches"
   pass "a TOON modelPools section switches like JSON and a short one stays malformed"
+
+  local snap="$TMP_ROOT/toon-modelpools/check.toon" field pools5 pools6 counted5 counted6 inline5 inline6 pools attention
+  for field in 'claude,all_models' 'droid,droid_core'; do
+    sed "s/^  $field,.*/  $field,\"unterminated,2026-11-11/" "$TMP_ROOT/toon-modelpools/snap.toon" > "$snap"
+    out=$(run_rec "$home" --snapshot "$snap") || fail "quoted row: $out"
+    assert_contains "$out" "why=malformed" "unterminated field after $field"
+    assert_not_contains "$out" "action=switch" "unterminated field after $field"
+  done
+
+  pools5='modelPools[1]{provider,scope,models,observed}:
+  droid,core,glm,2026-11-11'
+  pools6='modelPools[1]{provider,accountKey,scope,models,observed}:
+  droid,work,core,glm,2026-11-11'
+  counted5='attention[1]{provider,scope,kind,detail,remedy}:
+  droid,core,unknown,missing,retry'
+  counted6='attention[1]{provider,accountKey,scope,kind,detail,remedy}:
+  droid,work,core,unknown,missing,retry'
+  inline5='attention: [{"provider":"droid","scope":"core","kind":"unknown","detail":"missing","remedy":"retry"}]'
+  inline6='attention: [{"provider":"droid","accountKey":"work","scope":"core","kind":"unknown","detail":"missing","remedy":"retry"}]'
+  for pools in "$pools5" "$pools6"; do
+    for attention in "$counted5" "$counted6" "$inline5" "$inline6" 'attention[0]:' 'attention: []'; do
+      printf '%s\n' 'bin: quota-axi' 'generatedAt: "2030-01-01T00:00:00Z"' 'quota[0]:' \
+        "$pools" 'exhaustion[0]:' "$attention" > "$snap"
+      out=$(run_rec "$home" --snapshot "$snap") || fail "zero quota: $out"
+      assert_contains "$out" "action=stay" "zero quota stays"
+      assert_not_contains "$out" "action=switch" "zero quota cannot switch"
+      case "$pools|$attention" in
+        "$pools5|$counted6"|"$pools5|$inline6"|"$pools6|$counted5"|"$pools6|$inline5")
+          assert_contains "$out" "why=malformed" "conflicting pool and attention schemas"
+          ;;
+        *)
+          assert_not_contains "$out" "why=malformed" "matching pool and attention schemas"
+          ;;
+      esac
+    done
+  done
+  pass "TOON rejects unterminated rows and preserves zero-quota pool schemas"
 }
 
 assert_codex_family_blocks() {  # <id> <client-h> <client-m> <target-h> <target-m>

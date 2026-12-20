@@ -374,8 +374,8 @@ fm_quota_toon_to_json() {
     def valid_rows($field_count):
       all(.[];
         startswith("  ") and
-        ((decoded_row | length) == $field_count) and
-        all(decoded_row[]; length > 0)
+        ([decoded_row] | length == 1 and
+          (.[0] | length == $field_count and all(.[]; length > 0)))
       );
     # Schema 6 TOON adds accountKey right after provider in every block; $k is
     # that column offset (0 or 1) and keyed_row folds it into the record.
@@ -415,8 +415,8 @@ fm_quota_toon_to_json() {
           effectiveAvailability: [.[] | attention_availability]
         }
       });
-    def unknown_snapshot($entries):
-      {schemaVersion: (if any($entries[]; has("accountKey")) then 6 else 5 end), providers: unknown_providers($entries)};
+    def unknown_snapshot($entries; $pk):
+      {schemaVersion: (if $pk == 1 or any($entries[]; has("accountKey")) then 6 else 5 end), providers: unknown_providers($entries)};
     def exhaustion_count($k):
       if . == "exhaustion[0]:" or . == "exhaustion: []" then 0
       else
@@ -438,12 +438,6 @@ fm_quota_toon_to_json() {
     def model_pools_header($k):
       . == "modelPools[0]:" or . == "modelPools: []" or
       test("^modelPools\\[[1-9][0-9]*\\]\\{provider," + key_col($k) + "scope,models,observed\\}:$");
-    # A zero-row envelope derives $k from its attention header, which follows
-    # modelPools, so the zero-row skip probes either column shape and then
-    # validates the rows against the shape its own header declares.
-    def model_pools_header_any:
-      . == "modelPools[0]:" or . == "modelPools: []" or
-      test("^modelPools\\[[1-9][0-9]*\\]\\{provider,(accountKey,)?scope,models,observed\\}:$");
     def attention_entries($k):
       map(decoded_row | keyed_row($k) + {
         scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
@@ -454,31 +448,36 @@ fm_quota_toon_to_json() {
       ($lines[:$zero_index]) as $head |
       if ($head | valid_zero_head) then
         ($lines[($zero_index + 1):]) as $tail |
-        ((($tail[0] // "") as $pools_header |
-          if ($pools_header | model_pools_header_any) then
-            (if ($pools_header | contains("{provider,accountKey,")) then 1 else 0 end) as $pk |
-            ($pools_header | model_pools_count($pk)) as $pcount |
-            ($tail[1:(1 + $pcount)]) as $pools_rows |
-            if ($pools_rows | length) == $pcount and ($pools_rows | valid_rows(4 + $pk)) then
-              $tail[(1 + $pcount):]
-            else error("invalid zero-row modelPools section")
-            end
-          else $tail end)) as $tail |
+        ($tail[0] // "") as $pools_header |
+        (if ($pools_header | contains("{provider,accountKey,")) then 1 else 0 end) as $offset |
+        (if ($pools_header | model_pools_header($offset)) then
+           ($pools_header | model_pools_count($offset))
+         else null end) as $pcount |
+        (if $pcount > 0 then $offset else null end) as $pk |
+        (if $pcount == null then $tail
+         else
+           ($tail[1:(1 + $pcount)]) as $pools_rows |
+           if ($pools_rows | length) == $pcount and ($pools_rows | valid_rows(4 + $offset)) then
+             $tail[(1 + $pcount):]
+           else error("invalid zero-row modelPools section")
+           end
+         end) as $tail |
         if ($tail | length) >= 2 and
              ($tail[0] == "exhaustion[0]:" or $tail[0] == "exhaustion: []") then
           if ($tail[1] == "attention[0]:" or $tail[1] == "attention: []") and
              ($tail[2:] | valid_help_tail) then
-            {schemaVersion: 5, providers: [], attention: [], exhaustion: []}
+            {schemaVersion: schema_of($pk), providers: [], attention: [], exhaustion: []}
           elif ($tail[1] | test("^attention\\[[1-9][0-9]*\\]\\{provider,(accountKey,)?scope,kind,detail,remedy\\}:$")) then
             (if ($tail[1] | contains("{provider,accountKey,")) then 1 else 0 end) as $k |
             ($tail[1] | attention_count($k)) as $attention_count |
             ($tail[2:(2 + $attention_count)]) as $attention_rows |
-            if ($attention_rows | length) == $attention_count and
+            if ($pk == null or $pk == $k) and
+               ($attention_rows | length) == $attention_count and
                ($attention_rows | valid_rows(5 + $k)) and
                ($tail[(2 + $attention_count):] | valid_help_tail) then
               ($attention_rows | attention_entries($k)) as $entries |
               if ($entries | valid_attention_entries) then
-                unknown_snapshot($entries) + {attention: $entries, exhaustion: []}
+                unknown_snapshot($entries; $pk) + {attention: $entries, exhaustion: []}
               else error("invalid zero-row attention identities")
               end
             else error("invalid zero-row attention section")
@@ -486,8 +485,9 @@ fm_quota_toon_to_json() {
           elif ($tail[1] | startswith("attention: ")) then
             ($tail[1] | sub("^attention: "; "") | fromjson) as $entries |
             if ($entries | valid_attention_entries) and
+               ($pk == null or all($entries[]; has("accountKey") == ($pk == 1))) and
                ($tail[2:] | valid_help_tail) then
-              unknown_snapshot($entries) + {attention: $entries, exhaustion: []}
+              unknown_snapshot($entries; $pk) + {attention: $entries, exhaustion: []}
             else error("invalid zero-row attention array")
             end
           else error("invalid zero-row attention section")

@@ -212,8 +212,8 @@ alloc_toon_keep_fields() {
     def valid_rows($field_count):
       all(.[];
         startswith("  ") and
-        ((decoded_row | length) == $field_count) and
-        all(decoded_row[]; length > 0)
+        ([decoded_row] | length == 1 and
+          (.[0] | length == $field_count and all(.[]; length > 0)))
       );
     def key_col($k): if $k == 1 then "accountKey," else "" end;
     def keyed_row($k): if $k == 1 then {provider: .[0], accountKey: .[1]} else {provider: .[0]} end;
@@ -246,12 +246,6 @@ alloc_toon_keep_fields() {
     def model_pools_header($k):
       . == "modelPools[0]:" or . == "modelPools: []" or
       test("^modelPools\\[[1-9][0-9]*\\]\\{provider," + key_col($k) + "scope,models,observed\\}:$");
-    # A zero-row envelope derives $k from its attention header, which follows
-    # modelPools, so the zero-row skip probes either column shape and then
-    # validates the rows against the shape its own header declares.
-    def model_pools_header_any:
-      . == "modelPools[0]:" or . == "modelPools: []" or
-      test("^modelPools\\[[1-9][0-9]*\\]\\{provider,(accountKey,)?scope,models,observed\\}:$");
     def attention_entries($k):
       map(decoded_row | keyed_row($k) + {
         scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
@@ -301,26 +295,31 @@ alloc_toon_keep_fields() {
       ($lines[:$zero_index]) as $head |
       if ($head | valid_zero_head) then
         ($lines[($zero_index + 1):]) as $tail |
-        ((($tail[0] // "") as $pools_header |
-          if ($pools_header | model_pools_header_any) then
-            (if ($pools_header | contains("{provider,accountKey,")) then 1 else 0 end) as $pk |
-            ($pools_header | model_pools_count($pk)) as $pcount |
-            ($tail[1:(1 + $pcount)]) as $pools_rows |
-            if ($pools_rows | length) == $pcount and ($pools_rows | valid_rows(4 + $pk)) then
-              $tail[(1 + $pcount):]
-            else error("invalid zero-row modelPools section")
-            end
-          else $tail end)) as $tail |
+        ($tail[0] // "") as $pools_header |
+        (if ($pools_header | contains("{provider,accountKey,")) then 1 else 0 end) as $offset |
+        (if ($pools_header | model_pools_header($offset)) then
+           ($pools_header | model_pools_count($offset))
+         else null end) as $pcount |
+        (if $pcount > 0 then $offset else null end) as $pk |
+        (if $pcount == null then $tail
+         else
+           ($tail[1:(1 + $pcount)]) as $pools_rows |
+           if ($pools_rows | length) == $pcount and ($pools_rows | valid_rows(4 + $offset)) then
+             $tail[(1 + $pcount):]
+           else error("invalid zero-row modelPools section")
+           end
+         end) as $tail |
         if ($tail | length) >= 2 and
              ($tail[0] == "exhaustion[0]:" or $tail[0] == "exhaustion: []") then
           if ($tail[1] == "attention[0]:" or $tail[1] == "attention: []") and
              ($tail[2:] | valid_help_tail) then
-            {generatedAt: gen_at($head), schemaVersion: 5, providers: [], attention: []}
+            snapshot(gen_at($head); $pk; []; [])
           elif ($tail[1] | test("^attention\\[[1-9][0-9]*\\]\\{provider,(accountKey,)?scope,kind,detail,remedy\\}:$")) then
             (if ($tail[1] | contains("{provider,accountKey,")) then 1 else 0 end) as $k |
             ($tail[1] | attention_count($k)) as $attention_count |
             ($tail[2:(2 + $attention_count)]) as $attention_rows |
-            if ($attention_rows | length) == $attention_count and
+            if ($pk == null or $pk == $k) and
+               ($attention_rows | length) == $attention_count and
                ($attention_rows | valid_rows(5 + $k)) and
                ($tail[(2 + $attention_count):] | valid_help_tail) then
               snapshot(gen_at($head); $k; []; ($attention_rows | attention_entries($k)))
@@ -328,8 +327,10 @@ alloc_toon_keep_fields() {
             end
           elif ($tail[1] | startswith("attention: ")) then
             ($tail[1] | sub("^attention: "; "") | fromjson) as $entries |
-            if ($entries | type) == "array" and ($tail[2:] | valid_help_tail) then
-              snapshot(gen_at($head); 0; []; $entries)
+            if ($entries | type) == "array" and
+               ($pk == null or all($entries[]; has("accountKey") == ($pk == 1))) and
+               ($tail[2:] | valid_help_tail) then
+              snapshot(gen_at($head); $pk; []; $entries)
             else error("invalid zero-row attention array")
             end
           else error("invalid zero-row attention section")
