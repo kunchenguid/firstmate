@@ -301,7 +301,7 @@ test_agy_busy_signatures_are_harness_scoped() {
 }
 
 test_agy_classify_reports_unknown_when_the_marker_scrolls_out() {
-  local statedir busy idle bg_busy bg_zero bg_prose bg_no_running
+  local statedir busy idle bg_busy bg_zero bg_prose bg_no_running bg_single bg_stale
   statedir="$TMP_ROOT/classify"; mkdir -p "$statedir"
   busy=$(fm_busy_classify tmux fake:win agy agy-case-1 "$statedir" 'turn running
 esc to cancel                                                           Gemini 3.8 Flash · low')
@@ -325,6 +325,15 @@ esc to cancel                                                           Gemini 3
   bg_no_running=$(fm_busy_classify tmux fake:win agy agy-case-done "$statedir" '● [01:05:10] Run unit test suite · completed
 ? for shortcuts · 1 task(s) · /tasks')
   [ "$bg_no_running" = "unknown agy-regex" ] || fail "a task(s) footer without a live running task line must classify unknown, got '$bg_no_running'"
+  bg_single=$(fm_busy_classify tmux fake:win agy agy-case-running-only "$statedir" '● [01:05:10] Run unit test suite · running
+? for shortcuts')
+  [ "$bg_single" = "unknown agy-regex" ] || fail "a running row alone must classify unknown, got '$bg_single'"
+  bg_single=$(fm_busy_classify tmux fake:win agy agy-case-footer-only "$statedir" '? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_single" = "unknown agy-regex" ] || fail "a task count alone must classify unknown, got '$bg_single'"
+  bg_stale=$(fm_busy_classify tmux fake:win agy agy-case-stale "$statedir" "● [01:05:10] Run unit test suite · running
+$(printf 'output line %s\n' {1..11})
+? for shortcuts · 1 task(s) · /tasks")
+  [ "$bg_stale" = "unknown agy-regex" ] || fail "a running row outside the footer window must classify unknown, got '$bg_stale'"
   bg_prose=$(fm_busy_classify tmux fake:win agy agy-case-prose "$statedir" 'prose mentioning ● [01:05:10] build is running in scrollback
 ? for shortcuts                                                         Gemini 4 Neon · high')
   [ "$bg_prose" = "unknown agy-regex" ] || fail "stale scrollback prose mentioning running without the pinned task footer must classify unknown, got '$bg_prose'"
