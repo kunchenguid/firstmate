@@ -879,9 +879,9 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex or AGY ship reach the named-head done gate.
 It is off by default: with the file absent, a Codex pane, which is unverified by design, and an AGY pane without its busy marker keep reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
-With it present, when the pane verdict is `unknown codex-unverified` or `unknown agy-regex` and the worker's current status line is a ship `done:`, the reading runs the same named-head gate an idle pane runs: an accepted claim reads done from the status log, names the unverified pane, and latches a local-only lane's landing head, while a refused claim stays unknown and carries the refusal reason.
-Because neither pane can show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
-A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
+With it present, a ship `done:` can reach the same named-head gate an idle pane runs when the verdict is `unknown codex-unverified`, or when it is `unknown agy-regex` and the task is local-only. An accepted claim reads done from the status log and names the unverified pane. Local-only readiness requires the recorded ship branch in the project checkout to point to the worker's exact HEAD, which is then latched for landing. A refused claim stays unknown and carries the refusal reason.
+The fallback requires Git to successfully report a clean worktree and the `done:` declaration to match the last nonblank line of the live task status log, including during a fleet snapshot.
+If either check fails, the pane reads unknown with the reason `work resumed after done` and the fallback records no head.
 The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
 Every other line, an unreadable endpoint, and every other harness are unchanged.
 The flag is a home-local preference and is not inherited by secondmate homes.

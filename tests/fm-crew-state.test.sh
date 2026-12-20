@@ -2799,13 +2799,22 @@ test_agy_local_only_done_latches_head_and_lands() {
   d=$(agy_local_only_case agy-done agydone)
   sha=$(git -C "$d/wt" rev-parse HEAD)
   base=$(git -C "$d/proj" rev-parse HEAD)
-  out=$(run_crew_state "$d" agydone)
+  mkdir -p "$d/snapshot"
+  cp "$d/state/agydone.status" "$d/snapshot/agydone.status"
+  cp "$d/state/agydone.meta" "$d/snapshot/agydone.meta"
+  out=$(FM_CREW_STATE_STATUS_OVERRIDE="$d/snapshot/agydone.status" \
+    FM_CREW_STATE_META_OVERRIDE="$d/snapshot/agydone.meta" \
+    FM_CREW_STATE_PINNED_META_COPY="$d/snapshot/pinned.meta" run_crew_state "$d" agydone)
   assert_contains "$out" "state: done" "a proven AGY local-only done must read done"
   assert_contains "$out" "source: status-log" "the AGY done verdict comes from the status log"
   assert_contains "$out" "harness state unavailable (unknown agy-regex)" \
     "the idle AGY pane must still be named unverified"
   [ "$(grep '^local_done_head=' "$d/state/agydone.meta")" = "local_done_head=$sha" ] \
     || fail "a proven AGY local-only done must latch its head: $(cat "$d/state/agydone.meta")"
+  cmp -s "$d/state/agydone.meta" "$d/snapshot/pinned.meta" \
+    || fail "the snapshot must get a copy of the published pin"
+  out=$(run_crew_state "$d" agydone)
+  assert_contains "$out" "state: done" "a second read must accept the existing pin"
   out=$(FM_ROOT_OVERRIDE="$d" FM_HOME="$d" FM_STATE_OVERRIDE="$d/state" FM_CONFIG_OVERRIDE="$d/config" \
     bash "$ROOT/bin/fm-merge-local.sh" agydone 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || fail "the latched AGY head must land: $out"
@@ -2819,21 +2828,71 @@ test_agy_unproven_done_latches_nothing() {
   reset_fakes
   local d out rc=0
   d=$(agy_local_only_case agy-unproven agyunproven)
-  # The named head lives only on a detached worker copy: the branch the
-  # project shares is moved back, so the head is reachable nowhere it lands.
-  git -C "$d/wt" checkout -q --detach
+  git -C "$d/wt" checkout -q -b follow-up
   git -C "$d/proj" branch -f fm/agyunproven main
   out=$(run_crew_state "$d" agyunproven)
   assert_contains "$out" "state: unknown" "an unproven AGY done must not read done"
   assert_contains "$out" "source: pane" "an unproven AGY done keeps the pane source"
-  assert_contains "$out" "done claim refused: named head" "the AGY refusal reason is named"
+  assert_contains "$out" "does not match project ship branch fm/agyunproven" \
+    "a surviving follow-up branch cannot substitute for the recorded landing branch"
   ! grep -q '^local_done_head=' "$d/state/agyunproven.meta" \
     || fail "an unproven AGY done must not latch a head"
+  fm_write_meta "$d/state/agyunproven.meta" "window=fm:fm-agyunproven" "worktree=$d/wt" \
+    "project=$d/proj" "kind=ship" "mode=local-only" "branch=fm/agyunproven" "harness=claude"
+  arm_idle_record "$d/state" agyunproven
+  out=$(run_crew_state "$d" agyunproven)
+  assert_contains "$out" "state: blocked" "an idle pane must also refuse the wrong landing branch"
+  ! grep -q '^local_done_head=' "$d/state/agyunproven.meta" \
+    || fail "an idle pane must not latch the wrong landing head"
   out=$(FM_ROOT_OVERRIDE="$d" FM_HOME="$d" FM_STATE_OVERRIDE="$d/state" FM_CONFIG_OVERRIDE="$d/config" \
     bash "$ROOT/bin/fm-merge-local.sh" agyunproven 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "an unlatched AGY lane must not land: $out"
   assert_contains "$out" "missing or malformed local done head" "landing names the missing head"
   pass "an unproven AGY done stays unknown, latches nothing, and does not land"
+}
+
+test_agy_done_requires_live_log_and_readable_index() {
+  reset_fakes
+  local d out index
+  d=$(agy_local_only_case agy-freshness agyfresh)
+  mkdir -p "$d/snapshot"
+  cp "$d/state/agyfresh.status" "$d/snapshot/agyfresh.status"
+  printf 'working: resumed development\n' >> "$d/state/agyfresh.status"
+  out=$(FM_CREW_STATE_STATUS_OVERRIDE="$d/snapshot/agyfresh.status" run_crew_state "$d" agyfresh)
+  assert_contains "$out" "state: unknown" "a captured done cannot override live resumed work"
+  assert_contains "$out" "work resumed after done" "the live log vetoes the captured declaration"
+  ! grep -q '^local_done_head=' "$d/state/agyfresh.meta" \
+    || fail "a stale snapshot must not latch a live head"
+
+  cp "$d/snapshot/agyfresh.status" "$d/state/agyfresh.status"
+  printf 'edit in progress\n' >> "$d/wt/agy-fix.txt"
+  index=$(git -C "$d/wt" rev-parse --path-format=absolute --git-path index)
+  printf 'broken\n' > "$index"
+  out=$(run_crew_state "$d" agyfresh)
+  assert_contains "$out" "state: unknown" "a failed Git status cannot establish a clean tree"
+  assert_contains "$out" "work resumed after done" "an unreadable index vetoes readiness"
+  ! grep -q '^local_done_head=' "$d/state/agyfresh.meta" \
+    || fail "an unreadable index must not latch a head"
+  pass "AGY done requires a current live declaration and a successful clean-tree read"
+}
+
+test_agy_publishing_done_stays_unknown() {
+  reset_fakes
+  local d mode out note
+  d=$(agy_local_only_case agy-publishing agypublish)
+  git -C "$d/wt" update-ref refs/remotes/origin/fm/agypublish HEAD
+  for mode in direct-PR no-mistakes; do
+    fm_write_meta "$d/state/agypublish.meta" "window=fm:fm-agypublish" "worktree=$d/wt" \
+      "project=$d/proj" "kind=ship" "mode=$mode" "branch=fm/agypublish" "harness=agy"
+    note='PR https://github.com/example/project/pull/42'
+    [ "$mode" != no-mistakes ] || note="$note checks green"
+    printf 'done: %s\n' "$note" > "$d/state/agypublish.status"
+    out=$(run_crew_state "$d" agypublish)
+    assert_contains "$out" "state: unknown" "$mode AGY readiness requires more than the unverified pane"
+    assert_contains "$out" "harness state unavailable (unknown agy-regex)" "$mode keeps the pane verdict"
+    assert_not_contains "$out" "done claim refused" "$mode must not enter the AGY done fallback"
+  done
+  pass "AGY publishing modes keep the unknown pane verdict"
 }
 
 test_agy_busy_pane_reads_working_over_done() {
@@ -7157,6 +7216,8 @@ test_codex_resumed_after_done_stays_unknown
 test_codex_unreadable_pane_still_reports_unreachable
 test_agy_local_only_done_latches_head_and_lands
 test_agy_unproven_done_latches_nothing
+test_agy_done_requires_live_log_and_readable_index
+test_agy_publishing_done_stays_unknown
 test_agy_busy_pane_reads_working_over_done
 test_other_unclassified_harnesses_keep_unknown_done
 test_merged_pr_reads_done_under_captured_meta

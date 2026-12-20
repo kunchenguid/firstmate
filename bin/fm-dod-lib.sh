@@ -1178,7 +1178,7 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
 fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked] [<pinned-meta-copy>]]
-  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
+  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url='' sha gerrit captured='' branch branch_head
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
     captured=$(cat "$meta") || return 1
@@ -1188,13 +1188,15 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
       return 1
     fi
   fi
-  if [ -n "$meta" ] && [ "$(fm_dod_meta_value "$meta" forge)" = external ]; then
-    fm_dod_accept_external_review_done "$wt" "$project" "$line" "$meta"
-    return
-  fi
-  if url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")") \
-    && fm_dod_recorded_pr_on_forge "$state" "$id" "$meta" "$mode" "$url"; then
-    return 0
+  if [ "$mode" != local-only ]; then
+    if [ -n "$meta" ] && [ "$(fm_dod_meta_value "$meta" forge)" = external ]; then
+      fm_dod_accept_external_review_done "$wt" "$project" "$line" "$meta"
+      return
+    fi
+    if url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")") \
+      && fm_dod_recorded_pr_on_forge "$state" "$id" "$meta" "$mode" "$url"; then
+      return 0
+    fi
   fi
   if [ -z "$wt" ] || [ ! -d "$wt" ]; then
     printf '%s\n' "named head cannot be verified: worktree missing"
@@ -1208,6 +1210,22 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     printf '%s\n' "named head could not be resolved"
     return 1
   }
+  if [ "$mode" = local-only ] && [ -n "$meta" ]; then
+    branch=$(printf '%s\n' "$captured" | grep '^branch=' | cut -d= -f2- || true)
+    branch=${branch:-fm/$id}
+    if [ ! -d "$project" ] || ! git check-ref-format --branch "$branch" >/dev/null 2>&1 \
+      || ! branch_head=$(git -C "$project" rev-parse --verify --quiet "refs/heads/$branch^{commit}") \
+      || [ "$branch_head" != "$sha" ]; then
+      printf '%s\n' "named head $sha does not match project ship branch $branch"
+      return 1
+    fi
+    if [ -z "$state" ] || [ -z "$id" ] \
+      || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}" "${10:-}"; then
+      printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; revised work requires a new task/approval record"
+      return 1
+    fi
+    return 0
+  fi
   gerrit=0
   [ -n "$url" ] && fm_pr_url_parse "$url" && [ "$FM_PR_PROVIDER" = gerrit ] && gerrit=1
   if [ "$gerrit" = 0 ] && fm_dod_note_reports_published_change "$(status_line_note "$line")"; then
@@ -1226,13 +1244,6 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     return 1
   fi
   if fm_dod_named_head_reachable_outside_worktree "$wt" "$project" "$mode" "$sha"; then
-    if [ "$mode" = local-only ] && [ -n "$meta" ]; then
-      if [ -z "$state" ] || [ -z "$id" ] \
-        || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}" "${10:-}"; then
-        printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; revised work requires a new task/approval record"
-        return 1
-      fi
-    fi
     return 0
   fi
   if [ -n "$FM_DOD_REFRESH_FAILED" ]; then
