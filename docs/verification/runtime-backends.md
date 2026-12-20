@@ -3538,8 +3538,8 @@ The merge suite and the security suite dominate the wall time.
 ## Pi worker model-stream observation
 
 Verified on 2026-10-13 with the installed Pi 1.2.0 SDK and Node v24.13.0, and again on 2026-12-16 with the installed Pi 1.10.0 SDK and Node v22.23.0.
-The spawn-time gate is a numeric floor at Pi 1.2.0, so a newer release such as 1.10.0 instruments the worker while an older, prerelease, or malformed version does not.
-On a version below the floor, the guard exercises the spawn-time inert path with its exact warning, no stream handlers, and ordinary busy/idle classification.
+See the [configuration reference](../configuration.md#environment-variables) for the current activation and version requirements.
+When the installed version fails the gate, the guard checks the exact spawn warning, the absence of stream handlers, and ordinary busy/idle classification.
 Refresh this token-free guard after a Pi upgrade:
 
 ```sh
@@ -3566,15 +3566,7 @@ No external provider, credentials, primary extension, or live fleet is used.
 The signed executable was absent and is not credited as live-verified on this version.
 The portable busy-state, adapter-wiring, and watcher-triage suites own generation/request rejection and inspection notification behavior.
 
-The inert fallback was checked on 2026-10-31 with installed Pi 1.4.0 and Node v24.22.1 using the same command above, while the gate still admitted only exactly 1.2.0; the floor now admits 1.4.0, so this record shows the fallback path, not current behavior for that version.
-The guard asserted the then-current spawn warning and absence of stream handlers, then exercised ordinary busy/idle behavior through the real SDK.
-Observed output:
-
-```text
-ok - real Pi 1.4.0 default-off worker
-# pi-signed unavailable: signed executable not exercised
-ok - real Pi 1.4.0 unverified-version warning, inert stream observation, and existing busy/idle behavior
-```
+The portable regression tests in `tests/fm-busy-state.test.sh` and `tests/fm-busy-adapter-wiring.test.sh` cover version classification and the spawn warning when the gate rejects a version.
 
 ## Native Codex through Pi
 

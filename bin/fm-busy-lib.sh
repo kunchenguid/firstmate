@@ -238,12 +238,8 @@ fm_busy_gen_path() {  # <state-dir> <id>
 # model-progress is separate from native progress and is read ONLY by opted-in
 # watchers. Missing, malformed, locked, idle, foreign, or stale evidence conveys
 # no model-phase observation, leaving the general busy bound applicable.
-# Pi stream observation needs the extension events and message shapes first
-# verified on Pi 1.2.0 and re-verified on 1.10.0 by the real-Pi guard
-# (tests/fm-pi-worker-stream-live-e2e.test.sh). The gate is a numeric floor
-# over a strict X.Y.Z release: each part is compared as a number, never as a
-# string, so 1.10.0 clears 1.2.0; prerelease, build, prefixed, and malformed
-# versions stay unverified.
+# The floor protects the extension's dependency on Pi lifecycle events and
+# message shapes exercised by tests/fm-pi-worker-stream-live-e2e.test.sh.
 FM_BUSY_PI_STREAM_MIN_VERSION=1.2.0
 fm_busy_pi_stream_version_supported() {  # <pi --version output>
   local part='(0|[1-9][0-9]{0,8})' re major minor patch
