@@ -281,6 +281,12 @@ EOF
   status=$?
   expect_code 1 "$status" "spawn should refuse a missing project"
   assert_contains "$out" "cd: missing: No such file or directory" "missing project error"
+
+  out=$(cd "$cwd" && PROJ_DIR='' run_settle_spawn "$id")
+  status=$?
+  expect_code 1 "$status" "spawn should refuse an empty project argument"
+  assert_contains "$out" "error: project argument is empty" "empty project error"
+
   [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "refused spawn published task metadata"
   pass "only bare names missing from cwd fall back to the home projects directory"
 }
