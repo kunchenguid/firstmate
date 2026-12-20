@@ -2511,11 +2511,22 @@ The declared value must be a boolean; anything else is an actionable configurati
 An optional rule-level `selector` is a non-empty array of non-empty strings: an argv array of a local command, where the first element is the command and the rest are arguments.
 The field is opt-in per rule: a rule without it behaves exactly as before, it never applies to the default profile set, and a selector is never applied to a rule that does not declare one.
 When the matched rule declares it, firstmate runs the command once at intake, bounded, with its stdin closed, and reads one answer from its stdout.
-The answer contract is minimal: the command prints one JSON object with a `provider` field whose string value names one of the matched rule's candidate providers, or the reserved value `wait`.
-The answered provider replaces the `spendPriority` ranking: the eligible, rankable candidates of that provider within the pool the existing gates and the optional `preferred_provider` narrowing produced are selected, and the existing ranking picks among them; under the shared-quota opt-out the declared order picks within the answered provider.
-`wait` keeps the item queued: the task is neither dispatched, blocked, nor escalated, and the queue's next re-evaluation considers it again.
-A selector command that is missing, fails, times out, or prints anything other than that contract falls back to the existing selection procedure and says so in the dispatch account; an answer whose provider has no rankable eligible candidate in the pool falls back the same way.
-The selector never blocks dispatch, and a rule whose floor fell through to `default` does not apply its selector to the default profiles.
+The answer contract is minimal: the command prints one JSON object with an `answer` field whose value is `local`, `gemini`, `sonnet`, or `wait`; other fields are ignored.
+An answer names candidates by `harness` and `model`, never by `provider`, with model names matched case-insensitively:
+
+| Answer | Matching profile |
+|---|---|
+| `local` | `pi` or `pi-signed` with a `strata/` model |
+| `gemini` | `agy` with a model containing `gemini` |
+| `sonnet` | `claude` with a model containing `sonnet` |
+
+The answer replaces the `spendPriority` ranking across the matched rule's candidates.
+The optional `preferred_provider` narrows the pool first, and the answer then picks among the eligible matches within that pool.
+A match needs no quota row: an unranked candidate is still selected.
+Among several matches the existing ranking picks from the rankable ones; declared order picks when none is rankable, and under the shared-quota opt-out.
+`wait` keeps the item queued: the task is neither dispatched, blocked, nor escalated, never falls back, and the queue's next re-evaluation considers it again.
+A selector command that is missing, fails, times out, or prints anything other than that contract falls back to the existing selection procedure and says so in the dispatch account; an answer that matches no eligible candidate in the pool falls back the same way.
+A selector failure never blocks dispatch, and a rule whose floor fell through to `default` does not apply its selector to the default profiles.
 Approval-gated rules escalate before any selector runs, so a selector never redirects an approval rule.
 Fixed-class work - captain-requested models, supervisor work, and any rule the captain pins to a provider - must never carry a selector; the schema cannot tell a fixed rule from a flex one, so that stays a declaration discipline.
 The typed resolver applies this contract in code, and firstmate's own [quota-array-dispatch](../.agents/skills/quota-array-dispatch/SKILL.md) intake applies it too.
@@ -2672,7 +2683,7 @@ After the answer, code applies all remaining checks and ranking:
 - Every applicable account-wide and model/product row from one `quota-axi --json` snapshot.
 - For a runner whose home declares `config/claude-accounts` or `config/codex-accounts`, each declared entry as its own candidate, bound to that entry's own reading instead of the ambient row ("Declared account lists" below).
 - The optional `preferred_provider` restriction under the [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority).
-- A matched rule's optional `selector` ("Crew dispatch profiles"), run once and bounded before ranking: its answered provider replaces the `spendPriority` argmax within the eligible pool, `wait` resolves to the `wait` outcome, and a missing, failing, late, or unusable answer falls back to the existing ranking with the reason disclosed on the `selector:` line.
+- A matched rule's optional `selector` ("Crew dispatch profiles"), run once and bounded before ranking: its answer picks the matching eligible candidate in that pool, ranked or not, `wait` resolves to the `wait` outcome, and a missing, failing, late, or unusable answer falls back to the existing ranking with the reason disclosed on the `selector:` line.
 - The numeric `spendPriority` argmax within that candidate pool, using each candidate's limiting row.
 - With the home's `shared_quota: true` declaration ("Crew dispatch profiles"), the quota snapshot, floors, runway gates, and `spendPriority` argmax are skipped entirely; resolution is the matched rule's declared profile order (`preferred_provider` still narrows the pool; declared order then picks within it).
 

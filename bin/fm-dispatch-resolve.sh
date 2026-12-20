@@ -80,17 +80,21 @@
 #   array of a local command: the first element is the command, the rest are
 #   arguments. When the matched rule declares one, this tool runs it once,
 #   bounded by 5 seconds with stdin closed, and reads one answer: a JSON object
-#   whose "provider" string names one of the matched rule's candidate providers,
-#   or the reserved value "wait". The answered provider replaces the
-#   spendPriority ranking: the eligible, rankable candidates of that provider
-#   within the pool the existing gates and preferred_provider narrowing produced
-#   are selected, and the existing ranking picks among them (the shared-quota
-#   opt-out's declared order does the same). "wait" resolves to the wait
-#   outcome below: the item stays queued, not dispatched, blocked, or escalated.
-#   A missing, failing, late, or unusable answer - including an answer whose
-#   provider has no rankable eligible candidate in the pool - falls back to the
-#   existing selection and discloses the reason on the selector: line; it never
-#   blocks dispatch. Exit 127 reports a missing command; the bound reports a
+#   whose "answer" string is "local", "gemini", "sonnet", or "wait". An answer
+#   names candidates by harness and model, never by provider: local is pi or
+#   pi-signed on a strata/ model, gemini is agy on a gemini model, and sonnet is
+#   claude on a sonnet model (model names match case-insensitively). The answer
+#   replaces the spendPriority ranking across the matched rule's candidates: the
+#   eligible matches within the pool the existing gates and preferred_provider
+#   narrowing produced are selected, ranked or not, so a missing quota row never
+#   skips one. Among several matches the existing ranking picks from the rankable
+#   ones, and declared order picks when none is rankable or under the
+#   shared-quota opt-out. "wait" resolves to the wait outcome below: the item
+#   stays queued, not dispatched, blocked, or escalated, and never falls back.
+#   A missing, failing, late, or unusable answer - including one that matches no
+#   eligible candidate in the pool - falls back to the existing selection and
+#   discloses the reason on the selector: line; the failure itself never blocks
+#   dispatch. Exit 127 reports a missing command; the bound reports a
 #   timeout. The answer contract is owned by docs/configuration.md "Crew
 #   dispatch profiles"; a selector never applies to a rule that does not declare
 #   one, to the default profile set, or after a rule floor falls through to
@@ -749,6 +753,12 @@ run_resolution() {
   def bare($m): ($m | split("/") | last);
   def provider_of($c): ($c.provider // $pmap[$c.harness] // null);
   def lane_of($c): quota_lane($c.harness; $c.model);
+  def answers_to($c):
+    (($c.model // "") | ascii_downcase) as $m |
+    if ($c.harness == "pi" or $c.harness == "pi-signed") and ($m | startswith("strata/")) then "local"
+    elif $c.harness == "agy" and ($m | contains("gemini")) then "gemini"
+    elif $c.harness == "claude" and ($m | contains("sonnet")) then "sonnet"
+    else null end;
   def measured($c; $p; $lane):
     (prov($c; $p; $lane) != null and (["known", "partial"] | index(prov($c; $p; $lane).quotaSemantics.status)) != null);
   def applicable($c; $p; $lane; $m; $qs):
@@ -909,6 +919,10 @@ run_resolution() {
     # program with its answer. A rule floor that fell through to default keeps
     # $sel.source "default" and never applies the selector of the picked rule.
     (if $sel.source == "default" then null else ($rule.selector // null) end) as $sel_argv |
+    def cleared($ev_out; $best): $ev_out + {status: "clear", note: $sel.note, candidates: $cands, chosen: $best}
+      + (if ($unranked | length) > 0 then
+           {unranked_note: "\($unranked | length) eligible candidate(s) unranked (\([$unranked[].provider] | unique | join(", ")))"}
+         else {} end);
     def rank($rank_pool; $ev_out):
       ([$rank_pool[] | select(.eligible and ((.unranked // false) | not))]) as $elig |
       if ($elig | length) == 0 then $ev_out + {status: "escalate",
@@ -919,10 +933,7 @@ run_resolution() {
         (if $sq then ($elig | first) else ($elig | max_by(.spendPriority)) end) as $best |
         (if $sq then 1 else ([$elig[] | select(.spendPriority == $best.spendPriority)] | length) end) as $ties |
         if $ties > 1 then $ev_out + {status: "escalate", reason: "genuine spendPriority tie", note: $sel.note, candidates: $cands}
-        else $ev_out + {status: "clear", note: $sel.note, candidates: $cands, chosen: $best}
-          + (if ($unranked | length) > 0 then
-               {unranked_note: "\($unranked | length) eligible candidate(s) unranked (\([$unranked[].provider] | unique | join(", ")))"}
-             else {} end)
+        else cleared($ev_out; $best)
         end
       end;
     if $sel_argv != null and $selector_answer == "" and $selector_fallback == "" then
@@ -932,11 +943,14 @@ run_resolution() {
         reason: "selector \($sel_argv | join(" ")) answered wait; the item stays queued",
         note: $sel.note, candidates: $cands}
     elif $sel_argv != null and $selector_answer != "" then
-      ([$pool[] | select(.eligible and ((.unranked // false) | not) and .provider == $selector_answer)]) as $matched |
+      ([$pool[] | select(.eligible and answers_to(.profile) == $selector_answer)]) as $matched |
+      ([$matched[] | select((.unranked // false) | not)]) as $ranked |
       if ($matched | length) == 0 then
-        rank($pool; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer); no rankable eligible candidate of that provider; fell back to the existing selection"})
+        rank($pool; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer); no eligible candidate in the pool matches that answer; fell back to the existing selection"})
+      elif ($ranked | length) > 0 then
+        rank($ranked; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"})
       else
-        rank($matched; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"})
+        cleared($ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"}; $matched | first)
       end
     elif $sel_argv != null then
       rank($pool; $ev + {selector: "\($sel_argv | join(" ")) unavailable (\($selector_fallback)); fell back to the existing selection"})
@@ -964,12 +978,12 @@ if [ "$(jq -r '.status' <<<"$RESULT")" = selector ]; then
     SEL_FALLBACK="command not found"
   elif [ "$SEL_RC" -ne 0 ]; then
     SEL_FALLBACK="failed with exit $SEL_RC"
-  elif SEL_ANSWER=$(jq -er 'select(type == "object") | .provider | select((type == "string") and ((. | length) > 0))' <<<"$SEL_OUT" 2>/dev/null) && [ -n "$SEL_ANSWER" ]; then
+  elif SEL_ANSWER=$(jq -er 'select(type == "object") | .answer | select(. == "local" or . == "gemini" or . == "sonnet" or . == "wait")' <<<"$SEL_OUT" 2>/dev/null) && [ -n "$SEL_ANSWER" ]; then
     :
   else
     # A parse failure can still print a partial answer, so clear it here.
     SEL_ANSWER=''
-    SEL_FALLBACK="answer is not a JSON object with a non-empty provider string"
+    SEL_FALLBACK="output is not a JSON object with an answer of local, gemini, sonnet, or wait"
   fi
   RESULT=$(run_resolution "$SEL_ANSWER" "$SEL_FALLBACK") || emit_error "resolution failed"
   # The second pass always carries an answer or a fallback reason, so the

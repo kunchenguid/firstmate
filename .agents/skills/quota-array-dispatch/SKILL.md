@@ -131,10 +131,13 @@ Do not invent a generic percentage floor, and honor an explicit captain floor fo
 ## Rule selector precedence
 
 When the matched rule declares a `selector` (schema and answer contract: [Crew dispatch profiles](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson)), run that command once at intake, bounded, and let its answer replace the cross-provider ranking.
-The answer is one JSON object whose `provider` string names one of the rule's candidate providers, or the reserved value `wait`.
-An answered provider selects the eligible, rankable candidates of that provider within the pool the three gates and `preferred_provider` narrowing produced, and the ranking below picks among them exactly as it picks any candidate set; under the shared-quota opt-out the declared order picks within the answered provider.
-`wait` keeps the item queued: dispatch nothing, escalate nothing, and let the queue's next re-evaluation consider the item again.
-A selector command that is missing, fails, times out, or answers outside that contract - including an answer whose provider has no rankable eligible candidate in the pool - falls back to the `spendPriority` procedure below and says so in the dispatch account; it never blocks dispatch.
+The answer is one JSON object whose `answer` string is `local`, `gemini`, `sonnet`, or `wait`.
+An answer names candidates by harness and model, never by provider: `local` is `pi` or `pi-signed` on a `strata/` model, `gemini` is `agy` on a model containing `gemini`, and `sonnet` is `claude` on a model containing `sonnet`, with model names matched case-insensitively.
+First apply the three gates and the `preferred_provider` narrowing below, then take the eligible matches of the answer within that pool.
+A match needs no quota row: an unranked candidate is still selected.
+Among several matches the ranking below picks from the rankable ones; declared order picks when none is rankable, and under the shared-quota opt-out.
+`wait` keeps the item queued: dispatch nothing, escalate nothing, never fall back, and let the queue's next re-evaluation consider the item again.
+A selector command that is missing, fails, times out, or answers outside that contract - including an answer that matches no eligible candidate in the pool - falls back to the `spendPriority` procedure below and says so in the dispatch account; a selector failure never blocks dispatch.
 A rule without the field behaves exactly as before; a selector never applies to the default profile set, and approval-gated rules escalate before any selector runs.
 Fixed classes - captain-requested models, supervisor work, and any rule the captain pins - must never carry a selector.
 The typed resolver applies the same contract in code.

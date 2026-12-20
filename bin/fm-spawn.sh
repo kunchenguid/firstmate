@@ -3368,7 +3368,7 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
     exit 1
   fi
   if [ "$dispatch_status" = wait ] && [ -z "$DISPATCH_OVERRIDE" ]; then
-    echo "error: dispatch resolution for task $ID recorded wait; the item stays queued - rerun bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name> once the rule selector can answer a provider, or record the captain-approved dispatch with --dispatch-override <reason>" >&2
+    echo "error: dispatch resolution for task $ID recorded wait; the item stays queued - rerun bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name> once the rule selector no longer answers wait, or record the captain-approved dispatch with --dispatch-override <reason>" >&2
     exit 1
   fi
   if [ "$dispatch_status" = clear ] && [ -z "$DISPATCH_OVERRIDE" ] \
