@@ -319,6 +319,13 @@ esc to cancel                                                           Gemini 3
 ────────────────────
 ? for shortcuts · 1 task(s) · /tasks')
   [ "$bg_busy" = "busy agy-regex" ] || fail "a live task above a populated composer must classify busy agy-regex, got '$bg_busy'"
+  bg_busy=$(fm_busy_classify tmux fake:win agy agy-case-bg-quote "$statedir" '> Earlier quoted output
+● [01:05:10] Build · running
+────────────────────
+>
+────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_busy" = "busy agy-regex" ] || fail "a transcript quote above a live task must classify busy agy-regex, got '$bg_busy'"
   bg_busy=$(LC_ALL=C fm_busy_classify tmux fake:win agy agy-case-bg-c "$statedir" 'Waiting for background tests
 ● [01:05:10] Run unit test suite · running
 ? for shortcuts · 2 task(s) · /tasks')
@@ -356,6 +363,18 @@ $(printf 'output line %s\n' {1..11})
 ────────────────────
 ? for shortcuts · 1 task(s) · /tasks')
   [ "$bg_draft" = "unknown agy-regex" ] || fail "a positive footer and a running row pasted into the composer must classify unknown, got '$bg_draft'"
+  bg_draft=$(fm_busy_classify tmux fake:win agy agy-case-long-draft "$statedir" "────────────────────
+> Explain this capture:
+ ● [01:05:10] Build · running
+$(printf ' draft line %s\n' {1..9})
+────────────────────
+? for shortcuts · 1 task(s) · /tasks")
+  [ "$bg_draft" = "unknown agy-regex" ] || fail "a pasted row in a draft extending past the footer window must classify unknown, got '$bg_draft'"
+  bg_draft=$(fm_busy_classify tmux fake:win agy agy-case-clipped-draft "$statedir" ' ● [01:05:10] Build · running
+ draft continuation
+────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_draft" = "unknown agy-regex" ] || fail "a clipped composer with only its closing border must classify unknown, got '$bg_draft'"
   pass "fm-busy-lib: agy classifies busy on esc-to-cancel or paired live background-task footer and unknown otherwise"
 }
 

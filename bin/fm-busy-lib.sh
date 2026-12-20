@@ -1020,15 +1020,29 @@ fm_busy_rovo_tail_busy() {
 # output can echo. AGY has no semantic worker busy-state writer, so this
 # signature serves only as a rendered-tail fallback.
 fm_busy_agy_tail_busy() {
-  local tail12
-  tail12=$(grep -v '^[[:space:]]*$' | tail -12)
+  local capture tail12
+  capture=$(sed '/^[[:space:]]*$/d')
+  tail12=$(printf '%s\n' "$capture" | tail -12)
   if printf '%s\n' "$tail12" | grep -qiE 'esc[[:space:]]+to[[:space:]]+cancel'; then
     return 0
   fi
   printf '%s\n' "$tail12" | tail -n 1 \
     | grep -qE '^[[:blank:]]*\? for shortcuts[[:blank:]]+·[[:blank:]]+[1-9][0-9]*[[:blank:]]+task\(s\)[[:blank:]]+·[[:blank:]]+/tasks([[:blank:]]|$)' \
-    && printf '%s\n' "$tail12" \
-    | awk '/^[[:blank:]]*>([[:blank:]]|$)/ { exit } { print }' \
+    && printf '%s\n' "$capture" \
+    | LC_ALL=C awk '
+        { rows[NR] = $0 }
+        END {
+          divider = "^[[:blank:]]*(─)+[[:blank:]]*$"
+          for (composer = NR - 1; composer > 1; composer--) {
+            if (rows[composer] ~ /^[[:blank:]]*>([[:blank:]]|$)/ && rows[composer - 1] ~ divider) break
+          }
+          if (composer <= 1) {
+            if (rows[NR - 1] ~ divider) exit
+            composer = NR
+          }
+          for (i = (NR > 12 ? NR - 11 : 1); i < composer; i++) print rows[i]
+        }
+      ' \
     | grep -qE '^[[:blank:]]*●[[:blank:]]+\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][[:blank:]]+.*[[:blank:]]+·[[:blank:]]+running[[:space:]]*$'
 }
 
