@@ -238,8 +238,18 @@ fm_busy_gen_path() {  # <state-dir> <id>
 # model-progress is separate from native progress and is read ONLY by opted-in
 # watchers. Missing, malformed, locked, idle, foreign, or stale evidence conveys
 # no model-phase observation, leaving the general busy bound applicable.
-fm_busy_pi_stream_version_supported() {
-  [ "${1:-}" = 1.2.0 ]
+# The floor protects the extension's dependency on Pi lifecycle events and
+# message shapes exercised by tests/fm-pi-worker-stream-live-e2e.test.sh.
+FM_BUSY_PI_STREAM_MIN_VERSION=1.2.0
+fm_busy_pi_stream_version_supported() {  # <pi --version output>
+  local part='(0|[1-9][0-9]{0,8})' re major minor patch
+  re="^$part\\.$part\\.$part\$"
+  [[ "$FM_BUSY_PI_STREAM_MIN_VERSION" =~ $re ]] || return 1
+  major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+  [[ "${1:-}" =~ $re ]] || return 1
+  [ "${BASH_REMATCH[1]}" -ne "$major" ] && { [ "${BASH_REMATCH[1]}" -gt "$major" ]; return; }
+  [ "${BASH_REMATCH[2]}" -ne "$minor" ] && { [ "${BASH_REMATCH[2]}" -gt "$minor" ]; return; }
+  [ "${BASH_REMATCH[3]}" -ge "$patch" ]
 }
 
 fm_busy_stream_seconds() {  # <configured seconds>; off/invalid prints 0
