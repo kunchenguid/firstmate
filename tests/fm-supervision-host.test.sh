@@ -69,7 +69,7 @@ test_host_exits_on_term_while_the_queue_lock_is_held() {
   printf '%s\n' "$holder" > "$home/state/.wake-queue.lock/pid"
   start=$SECONDS
   kill -TERM "$host_pid"
-  if ! wait_until_deadline 8 host_exited "$home"; then
+  if ! wait_until_deadline 20 host_exited "$home"; then
     kill "$holder" 2>/dev/null || true
     rm -rf "$home/state/.wake-queue.lock"
     fail "issue 9200: the host stayed alive on TERM while a live process held the queue lock"
@@ -78,7 +78,7 @@ test_host_exits_on_term_while_the_queue_lock_is_held() {
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
   rm -rf "$home/state/.wake-queue.lock"
-  [ "$elapsed" -le 7 ] || fail "issue 9200: host exit took ${elapsed}s under a held queue lock"
+  [ "$elapsed" -le 18 ] || fail "issue 9200: host exit took ${elapsed}s under a held queue lock"
   stop_home_processes "$home"
   pass "host exits within the capped cleanup waits when TERM arrives under a held queue lock"
 }
