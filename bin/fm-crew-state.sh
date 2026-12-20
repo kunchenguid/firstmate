@@ -1654,7 +1654,7 @@ if [ "$KIND" != secondmate ]; then
         if { [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
           || { [ "$BUSY_VERDICT" = "unknown agy-regex" ] && [ "$MODE" = local-only ]; }; } \
           && fm_dod_should_gate_ship_done "$KIND" "$MODE" "$LOG_LINE"; then
-          if ! WORKTREE_STATUS=$(git -C "$WT" status --porcelain 2>/dev/null) \
+          if ! WORKTREE_STATUS=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) \
             || [ -n "$WORKTREE_STATUS" ] \
             || ! LIVE_LOG_LINE=$(awk 'NF { l = $0 } END { print l }' "$STATE/$ID.status" 2>/dev/null) \
             || [ "$LIVE_LOG_LINE" != "$LOG_LINE" ]; then

@@ -2876,6 +2876,24 @@ test_agy_done_requires_live_log_and_readable_index() {
   pass "AGY done requires a current live declaration and a successful clean-tree read"
 }
 
+test_agy_done_refuses_hidden_untracked_work() {
+  reset_fakes
+  local d out
+  d=$(agy_local_only_case agy-untracked agyuntracked)
+  git -C "$d/wt" config status.showUntrackedFiles no
+  printf 'resumed work\n' > "$d/wt/new.txt"
+  out=$(run_crew_state "$d" agyuntracked)
+  assert_contains "$out" "state: unknown" "untracked work must veto readiness even when hidden by Git config"
+  assert_contains "$out" "work resumed after done" "untracked work must trigger the clean-tree guard"
+  ! grep -q '^local_done_head=' "$d/state/agyuntracked.meta" \
+    || fail "untracked work must not latch a head"
+
+  unlink "$d/wt/new.txt"
+  out=$(run_crew_state "$d" agyuntracked)
+  assert_contains "$out" "state: done" "the same declaration must be accepted once the worktree is clean"
+  pass "AGY done refuses hidden untracked work and accepts a clean worktree"
+}
+
 test_agy_publishing_done_stays_unknown() {
   reset_fakes
   local d mode out note
@@ -7217,6 +7235,7 @@ test_codex_unreadable_pane_still_reports_unreachable
 test_agy_local_only_done_latches_head_and_lands
 test_agy_unproven_done_latches_nothing
 test_agy_done_requires_live_log_and_readable_index
+test_agy_done_refuses_hidden_untracked_work
 test_agy_publishing_done_stays_unknown
 test_agy_busy_pane_reads_working_over_done
 test_other_unclassified_harnesses_keep_unknown_done
