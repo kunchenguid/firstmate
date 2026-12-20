@@ -1027,8 +1027,10 @@ fm_busy_agy_tail_busy() {
   if printf '%s\n' "$tail12" | grep -qiE 'esc[[:space:]]+to[[:space:]]+cancel'; then
     return 0
   fi
-  printf '%s\n' "$tail12" | grep -qiE '[1-9][0-9]*[[:space:]]+task\(s\)[[:space:]]+·[[:space:]]+/tasks' \
-    && printf '%s\n' "$tail12" | grep -qiE '●[[:space:]]+\[[0-9:]+\].*running'
+  printf '%s\n' "$tail12" | tail -n 1 \
+    | grep -qE '^[[:blank:]]*\? for shortcuts[[:blank:]]+·[[:blank:]]+[1-9][0-9]*[[:blank:]]+task\(s\)[[:blank:]]+·[[:blank:]]+/tasks([[:blank:]]|$)' \
+    && printf '%s\n' "$tail12" \
+    | grep -qE '^[[:blank:]]*●[[:blank:]]+\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][[:blank:]]+.*[[:blank:]]+·[[:blank:]]+running[[:space:]]*$'
 }
 
 # --- launch-prompt signatures (fm_busy_launch_prompt_parked) ----------------

@@ -320,9 +320,14 @@ esc to cancel                                                           Gemini 3
 ? for shortcuts                                                         Gemini 3.8 Flash · low')
   [ "$idle" = "unknown agy-regex" ] || fail "a scrolled-out marker must classify unknown, got '$idle'"
   bg_zero=$(fm_busy_classify tmux fake:win agy agy-case-zero "$statedir" '● [01:05:10] Run unit test suite · running
+The previous footer showed 1 task(s) · /tasks.
 ? for shortcuts · 0 task(s) · /tasks')
-  [ "$bg_zero" = "unknown agy-regex" ] || fail "a 0 task(s) footer must classify unknown, got '$bg_zero'"
-  bg_no_running=$(fm_busy_classify tmux fake:win agy agy-case-done "$statedir" '● [01:05:10] Run unit test suite · completed
+  [ "$bg_zero" = "unknown agy-regex" ] || fail "a 0 task(s) pinned footer must override a quoted count, got '$bg_zero'"
+  bg_zero=$(fm_busy_classify tmux fake:win agy agy-case-old-footer "$statedir" '● [01:05:10] Run unit test suite · running
+? for shortcuts · 1 task(s) · /tasks
+? for shortcuts · 0 task(s) · /tasks')
+  [ "$bg_zero" = "unknown agy-regex" ] || fail "a 0 task(s) pinned footer must override an earlier footer, got '$bg_zero'"
+  bg_no_running=$(fm_busy_classify tmux fake:win agy agy-case-done "$statedir" '● [01:05:10] Check whether the server is running · completed
 ? for shortcuts · 1 task(s) · /tasks')
   [ "$bg_no_running" = "unknown agy-regex" ] || fail "a task(s) footer without a live running task line must classify unknown, got '$bg_no_running'"
   bg_single=$(fm_busy_classify tmux fake:win agy agy-case-running-only "$statedir" '● [01:05:10] Run unit test suite · running
@@ -334,9 +339,9 @@ esc to cancel                                                           Gemini 3
 $(printf 'output line %s\n' {1..11})
 ? for shortcuts · 1 task(s) · /tasks")
   [ "$bg_stale" = "unknown agy-regex" ] || fail "a running row outside the footer window must classify unknown, got '$bg_stale'"
-  bg_prose=$(fm_busy_classify tmux fake:win agy agy-case-prose "$statedir" 'prose mentioning ● [01:05:10] build is running in scrollback
-? for shortcuts                                                         Gemini 4 Neon · high')
-  [ "$bg_prose" = "unknown agy-regex" ] || fail "stale scrollback prose mentioning running without the pinned task footer must classify unknown, got '$bg_prose'"
+  bg_prose=$(fm_busy_classify tmux fake:win agy agy-case-prose "$statedir" 'The pane previously showed ● [01:05:10] Build · running
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_prose" = "unknown agy-regex" ] || fail "a positive footer and a running row quoted in prose must classify unknown, got '$bg_prose'"
   pass "fm-busy-lib: agy classifies busy on esc-to-cancel or paired live background-task footer and unknown otherwise"
 }
 
