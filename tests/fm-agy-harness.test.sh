@@ -26,8 +26,8 @@
 #      cleanup when the brief cannot be confirmed to run in the worktree.
 #   5. agy is a crewmate/scout adapter only: a secondmate launch is refused,
 #      and nothing is armed as busy wiring because no writer could clear it.
-#   6. The busy signature is the pinned `esc to cancel` status row alone; the
-#      free-floating `Generating...` word must never read busy on its own.
+#   6. The rendered-tail cases exercise the AGY busy signatures owned by
+#      fm_busy_agy_tail_busy in bin/fm-busy-lib.sh.
 #   7. Herdr's registry already tracks agy, and exit detection proves the
 #      agent at process level before trusting any registration (the shared
 #      post-#4115 contract in bin/backends/herdr.sh): a registered status plus

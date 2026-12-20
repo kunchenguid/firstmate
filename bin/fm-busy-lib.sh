@@ -1007,20 +1007,18 @@ fm_busy_rovo_tail_busy() {
 }
 
 # fm_busy_agy_tail_busy: the AGY-only temporary rendered-tail fallback.
-# Consumes the tail on stdin; 0 when AGY's verified busy signature matches in
-# the bottom 12 non-blank lines:
-#   - `esc to cancel` in the pinned status row while a turn runs (verified live
-#     on agy 1.2.0; the idle status row shows `? for shortcuts` instead), OR
-#   - an active background-task footer (`<N> task(s) · /tasks` with N >= 1)
-#     paired with a live running task status line (`● [HH:MM:SS] ... running`)
-#     when an agy worker yielded its turn to wait on a background command.
-# Requiring both background-task tokens together prevents stale scrollback prose
-# mentioning `running` or an idle `? for shortcuts` footer with zero running
-# tasks from false-matching. The `Generating...` spinner word is deliberately
-# NOT matched: it is a free-floating output line, so ordinary worker output
-# echoing the word would classify an idle worker as busy. agy exposes no hook
-# surface, so this fallback is the only pane-side source; it is never armed as a
-# semantic writer (fm_busy_sources_for_harness trusts nothing for agy).
+# Consumes the tail on stdin and returns 0 for either signal in the bottom
+# 12 non-blank lines:
+#   - The `esc to cancel` token anywhere in the window. AGY 1.2.0 rendered
+#     it in the pinned status row during a live foreground turn.
+#   - `? for shortcuts · <N> task(s) · /tasks` with N >= 1 on the last non-blank
+#     line, paired with a timestamped task row (`● [HH:MM:SS] ... · running`).
+# Only the pinned footer supplies the count, and only a task row's final
+# status supplies `running`, so quoted counts and completed tasks with
+# `running` in their titles cannot keep a worker busy.
+# The `Generating...` spinner is free-floating output that ordinary worker
+# output can echo. AGY has no semantic worker busy-state writer, so this
+# signature serves only as a rendered-tail fallback.
 fm_busy_agy_tail_busy() {
   local tail12
   tail12=$(grep -v '^[[:space:]]*$' | tail -12)
