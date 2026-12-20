@@ -114,10 +114,10 @@ EOF
 }
 
 run_settle_spawn() {
-  local id=$1
+  local id=$1 projects=${2:-$HOME_DIR/projects}
   FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
     FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
-    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_PROJECTS_OVERRIDE="$projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
     FM_SPAWN_NO_GUARD=1 TMUX="fake,1,0" \
     FM_FAKE_PANE_PATH="$WT_DIR" FM_FAKE_PANE_STALE="$STALE_DIR" \
     FM_FAKE_PANE_STALE_READS="$STALE_READS" FM_FAKE_PANE_COUNTFILE="$COUNTFILE" \
@@ -253,6 +253,50 @@ test_unborn_head_project_is_refused_at_once() {
   pass "a project with an unborn HEAD is refused at once with its cause named"
 }
 
+# The unborn HEAD refusal identifies the selected project before any launch.
+test_project_argument_resolution() {
+  local id=settle-project-path-z6 rec cwd alternate arg expected projects out status
+  rec=$(make_settle_case settle-path "$id" 0)
+  read_settle_record "$rec"
+  cwd="$TMP_ROOT/settle-path/cwd"
+  alternate="$TMP_ROOT/settle-path/alternate"
+  git init -q "$cwd/demo"
+  git init -q "$HOME_DIR/projects/demo"
+  git init -q "$HOME_DIR/projects/other"
+  git init -q "$HOME_DIR/projects/nested/demo"
+  git init -q "$cwd/nested/demo"
+  git init -q "$cwd/projects/other"
+  mkdir -p "$alternate"/{demo,nested/demo,projects/demo,projects/other,missing}
+
+  while IFS='|' read -r arg expected projects; do
+    out=$(cd "$cwd" && CDPATH="$alternate" PROJ_DIR="$arg" run_settle_spawn "$id" "$projects")
+    status=$?
+    expect_code 1 "$status" "spawn should refuse unborn project $arg"
+    assert_contains "$out" "project $expected has no commit yet" "wrong project selected for $arg"
+  done <<EOF
+demo|$cwd/demo
+projects/demo|$HOME_DIR/projects/demo
+nested/demo|$cwd/nested/demo
+other|$HOME_DIR/projects/other
+other|$cwd/projects/other|projects
+projects/other|$cwd/projects/other|projects
+EOF
+
+  out=$(cd "$cwd" && LC_ALL=C CDPATH="$alternate" PROJ_DIR=missing run_settle_spawn "$id")
+  status=$?
+  expect_code 1 "$status" "spawn should refuse a missing project"
+  assert_contains "$out" "cd: missing: No such file or directory" "missing project error"
+
+  out=$(cd "$cwd" && PROJ_DIR='' run_settle_spawn "$id")
+  status=$?
+  expect_code 1 "$status" "spawn should refuse an empty project argument"
+  assert_contains "$out" "error: project argument is empty" "empty project error"
+
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "refused spawn published task metadata"
+  pass "only bare names missing from cwd fall back to the home projects directory"
+}
+
+test_project_argument_resolution
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_read
 test_transient_primary_checkout_is_not_accepted

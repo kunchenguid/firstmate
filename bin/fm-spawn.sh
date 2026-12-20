@@ -4,6 +4,14 @@
 # Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
+#   For a fresh ship or scout, <project-dir> (also the repo in an id=repo batch
+#   pair) must be nonempty. A bare name such as demo selects a directory in the
+#   caller's working directory if one exists there. Otherwise it selects a
+#   matching directory under FM_PROJECTS_OVERRIDE (default: $FM_HOME/projects),
+#   or fails if neither exists. The projects/ prefix addresses the configured
+#   projects directory directly, so projects/demo selects its demo subdirectory.
+#   Other paths containing a slash are used as supplied. Project directory
+#   lookup ignores CDPATH.
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
 #   per task at intake (AGENTS.md section 7); data/projects.md holds the captain's
@@ -4244,8 +4252,19 @@ resolved_existing_dir() {
 resolve_project_dir_arg() {
   local path=$1
   case "$path" in
+  '')
+    echo "error: project argument is empty" >&2
+    return 1
+    ;;
   projects/*) printf '%s/%s\n' "$PROJECTS" "${path#projects/}" ;;
-  *) printf '%s\n' "$path" ;;
+  */*) printf '%s\n' "$path" ;;
+  *)
+    if [ ! -d "$path" ] && [ -d "$PROJECTS/$path" ]; then
+      printf '%s/%s\n' "$PROJECTS" "$path"
+    else
+      printf '%s\n' "$path"
+    fi
+    ;;
   esac
 }
 
@@ -4425,7 +4444,7 @@ if [ "$KIND" = secondmate ]; then
     BRIEF="$DATA/$ID/brief.md"
   fi
 else
-  PROJ_ABS="$(cd "$(resolve_project_dir_arg "$PROJ")" && pwd)"
+  PROJ_ABS="$(project_dir=$(resolve_project_dir_arg "$PROJ") && CDPATH='' cd "$project_dir" && pwd)"
   WT=""
   BRIEF="$DATA/$ID/brief.md"
 fi
