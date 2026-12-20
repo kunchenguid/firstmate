@@ -2522,10 +2522,10 @@ An answer names candidates by `harness` and `model`, never by `provider`, with m
 
 The answer replaces the `spendPriority` ranking across the matched rule's candidates.
 The optional `preferred_provider` narrows the pool first, and the answer then picks among the eligible matches within that pool.
-A match needs no quota row: an unranked candidate is still selected, unless it declares a floor its quota data cannot verify; such a match counts as unmatched and falls back with the disclosed reason.
+A match needs no quota row: an unranked candidate is still selected, unless its quota data cannot verify its declared floor; such a match counts as unmatched and falls back with the disclosed reason. A verified and cleared floor, or none, keeps it selectable; a failed floor makes the candidate ineligible.
 Among several matches the existing ranking picks from the rankable ones; declared order picks when none is rankable, and under the shared-quota opt-out.
 `wait` keeps the item queued: the task is neither dispatched, blocked, nor escalated, never falls back, and the queue's next re-evaluation considers it again.
-A selector command that is missing, fails, times out, or prints anything other than that contract falls back to the existing selection procedure and says so in the dispatch account; an answer that matches no eligible candidate in the pool, or whose every match declares a floor its quota data cannot verify, falls back the same way.
+A selector command that is missing, fails, times out, or prints anything other than that contract falls back to the existing selection procedure and says so in the dispatch account; an answer that matches no eligible candidate in the pool, or whose every match is unranked with a declared floor its quota data cannot verify, falls back the same way.
 A selector failure never blocks dispatch, and a rule whose floor fell through to `default` does not apply its selector to the default profiles.
 Approval-gated rules escalate before any selector runs, so a selector never redirects an approval rule.
 Fixed-class work - captain-requested models, supervisor work, and any rule the captain pins to a provider - must never carry a selector; the schema cannot tell a fixed rule from a flex one, so that stays a declaration discipline.
@@ -2683,7 +2683,7 @@ After the answer, code applies all remaining checks and ranking:
 - Every applicable account-wide and model/product row from one `quota-axi --json` snapshot.
 - For a runner whose home declares `config/claude-accounts` or `config/codex-accounts`, each declared entry as its own candidate, bound to that entry's own reading instead of the ambient row ("Declared account lists" below).
 - The optional `preferred_provider` restriction under the [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority).
-- A matched rule's optional `selector` ("Crew dispatch profiles"), run once and bounded before ranking: its answer picks the matching eligible candidate in that pool - ranked, or unranked only when the candidate declares no floor - `wait` resolves to the `wait` outcome, and a missing, failing, late, or unusable answer falls back to the existing ranking with the reason disclosed on the `selector:` line.
+- A matched rule's optional `selector` ("Crew dispatch profiles"), run once and bounded before ranking: its answer picks the matching eligible candidate in that pool - ranked, or unranked unless its declared floor cannot be verified - `wait` resolves to the `wait` outcome, and a missing, failing, late, or unusable answer falls back to the existing ranking with the reason disclosed on the `selector:` line.
 - The numeric `spendPriority` argmax within that candidate pool, using each candidate's limiting row.
 - With the home's `shared_quota: true` declaration ("Crew dispatch profiles"), the quota snapshot, floors, runway gates, and `spendPriority` argmax are skipped entirely; resolution is the matched rule's declared profile order (`preferred_provider` still narrows the pool; declared order then picks within it).
 

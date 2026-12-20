@@ -87,12 +87,13 @@
 #   replaces the spendPriority ranking across the matched rule's candidates: the
 #   eligible matches within the pool the existing gates and preferred_provider
 #   narrowing produced are selected, ranked or not, so a missing quota row never
-#   skips one. An unranked match is selected only when it declares no floor; a
-#   match whose declared floor the quota data cannot verify counts as unmatched
-#   and falls back with the disclosed reason. Among several matches the existing
-#   ranking picks from the rankable ones, and declared order picks when none is
-#   rankable or under the shared-quota opt-out. "wait" resolves to the wait
-#   outcome below: the item
+#   skips one. An unranked match is skipped only when the quota data cannot verify
+#   its declared floor: such a match counts as unmatched and falls back with the
+#   disclosed reason, while one whose floor is verified and cleared, or that
+#   declares none, stays selectable. A failed floor makes a candidate ineligible.
+#   Among several matches the existing ranking picks from the rankable ones, and
+#   declared order picks when none is rankable or under the shared-quota opt-out.
+#   "wait" resolves to the wait outcome below: the item
 #   stays queued, not dispatched, blocked, or escalated, and never falls back.
 #   A missing, failing, late, or unusable answer - including one that matches no
 #   eligible candidate in the pool - falls back to the existing selection and
@@ -947,20 +948,20 @@ run_resolution() {
         note: $sel.note, candidates: $cands}
     elif $sel_argv != null and $selector_answer != "" then
       ([$pool[] | select(.eligible and answers_to(.profile) == $selector_answer)]) as $matched |
-      ([$matched[] | select((.unranked // false) | not)]) as $ranked |
-      # An answer selects an unranked match only when that candidate declares
-      # no floor: a declared floor the quota data cannot verify is not proof
-      # the candidate clears it, so such a match counts as unmatched and falls
-      # back with the disclosed reason.
-      ([$matched[] | select((.unranked // false) and (.profile.floor // null) == null)]) as $unfloored |
+      # An unranked match is skipped only when the quota data cannot verify its
+      # declared floor, which is no proof the candidate clears it. A verified
+      # and cleared floor, or none, keeps the match selectable.
+      ([$matched[] | select(((.unranked // false) | not) or
+          floor_state(.profile.floor; .profile; .provider; lane_of(.profile)) != "unknown")]) as $selectable |
+      ([$selectable[] | select((.unranked // false) | not)]) as $ranked |
       if ($ranked | length) > 0 then
         rank($ranked; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"})
-      elif ($unfloored | length) > 0 then
-        cleared($ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"}; $unfloored | first)
+      elif ($selectable | length) > 0 then
+        cleared($ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"}; $selectable | first)
       elif ($matched | length) == 0 then
         rank($pool; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer); no eligible candidate in the pool matches that answer; fell back to the existing selection"})
       else
-        rank($pool; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer); every candidate matching that answer declares a floor its quota data cannot verify; treated as unmatched; fell back to the existing selection"})
+        rank($pool; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer); every candidate matching that answer is unranked and its declared floor cannot be verified; treated as unmatched; fell back to the existing selection"})
       end
     elif $sel_argv != null then
       rank($pool; $ev + {selector: "\($sel_argv | join(" ")) unavailable (\($selector_fallback)); fell back to the existing selection"})

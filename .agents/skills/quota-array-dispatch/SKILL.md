@@ -134,7 +134,7 @@ When the matched rule declares a `selector` (schema and answer contract: [Crew d
 The answer is one JSON object whose `answer` string is `local`, `gemini`, `sonnet`, or `wait`.
 An answer names candidates by harness and model, never by provider: `local` is `pi` or `pi-signed` on a `strata/` model, `gemini` is `agy` on a model containing `gemini`, and `sonnet` is `claude` on a model containing `sonnet`, with model names matched case-insensitively.
 First apply the three gates and the `preferred_provider` narrowing below, then take the eligible matches of the answer within that pool.
-A match needs no quota row: an unranked candidate is still selected, unless it declares a floor its quota data cannot verify; such a match counts as unmatched and falls back with the disclosed reason.
+A match needs no quota row: an unranked candidate is still selected, unless its quota data cannot verify its declared floor; such a match counts as unmatched and falls back with the disclosed reason. A verified and cleared floor, or none, keeps it selectable; a failed floor makes the candidate ineligible.
 Among several matches the ranking below picks from the rankable ones; declared order picks when none is rankable, and under the shared-quota opt-out.
 `wait` keeps the item queued: dispatch nothing, escalate nothing, never fall back, and let the queue's next re-evaluation consider the item again.
 A selector command that is missing, fails, times out, or answers outside that contract - including an answer that matches no eligible candidate in the pool - falls back to the `spendPriority` procedure below and says so in the dispatch account; a selector failure never blocks dispatch.

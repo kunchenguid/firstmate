@@ -2429,10 +2429,21 @@ write_response "$RESPONSE" rule_4 0.9
 TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
 expect_code 0 "$code" "a floored unranked match still resolves"
 assert_contains "$out" '  status: clear' "the floored match does not block the run"
-assert_contains "$out" 'selector: fake-selector -> sonnet; every candidate matching that answer declares a floor its quota data cannot verify; treated as unmatched; fell back to the existing selection' "the floored-unverifiable match is disclosed as unmatched"
+assert_contains "$out" 'selector: fake-selector -> sonnet; every candidate matching that answer is unranked and its declared floor cannot be verified; treated as unmatched; fell back to the existing selection' "the floored-unverifiable match is disclosed as unmatched"
 assert_not_contains "$out" "  profile: --harness 'claude' --model 'claude-sonnet-5-5'" "the floored-unverifiable candidate is not chosen"
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the fallback is the existing spendPriority argmax"
-pass "rule selector: an unranked match that declares a floor is treated as unmatched and falls back"
+pass "rule selector: an unranked match with an unverifiable floor is treated as unmatched and falls back"
+jq '(.providers[] | select(.provider == "agy").quotaSemantics.effectiveAvailability[]) |=
+      (.status = "known" | .effectivePercentRemaining = 80 | del(.selection.spendPriority))' "$QUOTA" > "$TMP_ROOT/agy-no-priority-quota.json"
+jq '.rules[3].use |= map(if .harness == "agy" then . + {floor: {scope: "all_models", min_percent: 20}} else . end)' "$FLEX_RULES" > "$RULES"
+printf '%s\n' '{"answer": "gemini"}' > "$SEL_ANSWER_FILE"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" QUOTA_AXI_FIXTURE="$TMP_ROOT/agy-no-priority-quota.json" run code out err "$BRIEF"
+assert_contains "$out" '  status: clear' "a cleared floor without spendPriority stays clear"
+assert_contains "$out" "  profile: --harness 'agy' --model 'Gemini 3.8 Flash (High)'" "a verified and cleared floor keeps the unranked answered candidate selectable"
+assert_not_contains "$out" 'fell back' "a cleared floor is not reported as a fallback"
+pass "rule selector: an unranked match with a cleared floor is still selected"
 printf '%s\n' '{"answer": "gemini"}' > "$SEL_ANSWER_FILE"
 
 jq '.preferred_provider = "claude" | del(.rules[3].use[2])' "$FLEX_RULES" > "$RULES"
