@@ -2894,6 +2894,29 @@ test_agy_done_refuses_hidden_untracked_work() {
   pass "AGY done refuses hidden untracked work and accepts a clean worktree"
 }
 
+test_agy_done_refuses_hidden_submodule_work() {
+  reset_fakes
+  local d out
+  d=$(agy_local_only_case agy-submodule agysubmodule)
+  fm_git_init_commit "$d/component-origin" \
+    && git -C "$d/wt" -c protocol.file.allow=always submodule add -q "$d/component-origin" component \
+    && git -C "$d/wt" commit -qm 'add component' \
+    && git -C "$d/proj" config submodule.component.ignore all \
+    || fail "could not create the submodule fixture"
+  printf 'done: ready in branch fm/agysubmodule\n' > "$d/state/agysubmodule.status"
+  printf 'resumed work\n' > "$d/wt/component/new.txt"
+  out=$(run_crew_state "$d" agysubmodule)
+  assert_contains "$out" "state: unknown" "dirty submodules must veto readiness even when hidden by Git config"
+  assert_contains "$out" "work resumed after done" "submodule work must trigger the clean-tree guard"
+  ! grep -q '^local_done_head=' "$d/state/agysubmodule.meta" \
+    || fail "submodule work must not latch a head"
+
+  unlink "$d/wt/component/new.txt"
+  out=$(run_crew_state "$d" agysubmodule)
+  assert_contains "$out" "state: done" "a clean submodule must allow readiness"
+  pass "AGY done refuses hidden submodule work and accepts a clean submodule"
+}
+
 test_agy_publishing_done_stays_unknown() {
   reset_fakes
   local d mode out note
@@ -7236,6 +7259,7 @@ test_agy_local_only_done_latches_head_and_lands
 test_agy_unproven_done_latches_nothing
 test_agy_done_requires_live_log_and_readable_index
 test_agy_done_refuses_hidden_untracked_work
+test_agy_done_refuses_hidden_submodule_work
 test_agy_publishing_done_stays_unknown
 test_agy_busy_pane_reads_working_over_done
 test_other_unclassified_harnesses_keep_unknown_done
