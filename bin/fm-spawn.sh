@@ -4436,7 +4436,7 @@ if [ "$KIND" = secondmate ]; then
     BRIEF="$DATA/$ID/brief.md"
   fi
 else
-  PROJ_ABS="$(project_dir=$(resolve_project_dir_arg "$PROJ") && cd "$project_dir" && pwd)"
+  PROJ_ABS="$(project_dir=$(resolve_project_dir_arg "$PROJ") && CDPATH='' cd "$project_dir" && pwd)"
   WT=""
   BRIEF="$DATA/$ID/brief.md"
 fi
