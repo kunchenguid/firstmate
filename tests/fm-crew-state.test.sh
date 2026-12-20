@@ -2898,11 +2898,12 @@ test_agy_done_refuses_hidden_submodule_work() {
   reset_fakes
   local d out
   d=$(agy_local_only_case agy-submodule agysubmodule)
-  fm_git_init_commit "$d/component-origin" \
-    && git -C "$d/wt" -c protocol.file.allow=always submodule add -q "$d/component-origin" component \
-    && git -C "$d/wt" commit -qm 'add component' \
-    && git -C "$d/proj" config submodule.component.ignore all \
-    || fail "could not create the submodule fixture"
+  if ! fm_git_init_commit "$d/component-origin" \
+    || ! git -C "$d/wt" -c protocol.file.allow=always submodule add -q "$d/component-origin" component \
+    || ! git -C "$d/wt" commit -qm 'add component' \
+    || ! git -C "$d/proj" config submodule.component.ignore all; then
+    fail "could not create the submodule fixture"
+  fi
   printf 'done: ready in branch fm/agysubmodule\n' > "$d/state/agysubmodule.status"
   printf 'resumed work\n' > "$d/wt/component/new.txt"
   out=$(run_crew_state "$d" agysubmodule)
@@ -2921,15 +2922,16 @@ test_agy_done_requires_clean_readable_nested_submodules() {
   reset_fakes
   local d out index
   d=$(agy_local_only_case agy-nested agynested)
-  fm_git_init_commit "$d/inner-origin" \
-    && fm_git_init_commit "$d/outer-origin" \
-    && git -C "$d/outer-origin" -c protocol.file.allow=always submodule add -q "$d/inner-origin" inner \
-    && git -C "$d/outer-origin" commit -qm 'add inner' \
-    && git -C "$d/wt" -c protocol.file.allow=always submodule add -q "$d/outer-origin" outer \
-    && git -C "$d/wt" commit -qm 'add outer' \
-    && git -C "$d/wt" -c protocol.file.allow=always submodule update --init --recursive -q \
-    && git -C "$d/wt/outer" config submodule.inner.ignore all \
-    || fail "could not create the nested submodule fixture"
+  if ! fm_git_init_commit "$d/inner-origin" \
+    || ! fm_git_init_commit "$d/outer-origin" \
+    || ! git -C "$d/outer-origin" -c protocol.file.allow=always submodule add -q "$d/inner-origin" inner \
+    || ! git -C "$d/outer-origin" commit -qm 'add inner' \
+    || ! git -C "$d/wt" -c protocol.file.allow=always submodule add -q "$d/outer-origin" outer \
+    || ! git -C "$d/wt" commit -qm 'add outer' \
+    || ! git -C "$d/wt" -c protocol.file.allow=always submodule update --init --recursive -q \
+    || ! git -C "$d/wt/outer" config submodule.inner.ignore all; then
+    fail "could not create the nested submodule fixture"
+  fi
   printf 'done: ready in branch fm/agynested\n' > "$d/state/agynested.status"
   printf 'resumed work\n' > "$d/wt/outer/inner/new.txt"
   out=$(run_crew_state "$d" agynested)
