@@ -331,6 +331,10 @@ fm_quota_provider_for_harness() {
 
 # Decode the default TOON envelope on stdin, preserving attention and exhaustion
 # for supervisor checks as well as the schema-5/6 provider join for dispatch.
+# The optional modelPools block quota-axi prints between quota and exhaustion
+# names each scope's model matchers; it carries no headroom, so the decoder
+# validates its shape and skips it. Any other unrecognized section still
+# invalidates the envelope.
 fm_quota_toon_to_json() {
   jq -Rse '
     def valid_preamble:
@@ -425,6 +429,21 @@ fm_quota_toon_to_json() {
         capture("^attention\\[(?<count>[1-9][0-9]*)\\]\\{provider," + key_col($k) + "scope,kind,detail,remedy\\}:$").count |
         tonumber
       end;
+    def model_pools_count($k):
+      if . == "modelPools[0]:" or . == "modelPools: []" then 0
+      else
+        capture("^modelPools\\[(?<count>[1-9][0-9]*)\\]\\{provider," + key_col($k) + "scope,models,observed\\}:$").count |
+        tonumber
+      end;
+    def model_pools_header($k):
+      . == "modelPools[0]:" or . == "modelPools: []" or
+      test("^modelPools\\[[1-9][0-9]*\\]\\{provider," + key_col($k) + "scope,models,observed\\}:$");
+    # A zero-row envelope derives $k from its attention header, which follows
+    # modelPools, so the zero-row skip probes either column shape and then
+    # validates the rows against the shape its own header declares.
+    def model_pools_header_any:
+      . == "modelPools[0]:" or . == "modelPools: []" or
+      test("^modelPools\\[[1-9][0-9]*\\]\\{provider,(accountKey,)?scope,models,observed\\}:$");
     def attention_entries($k):
       map(decoded_row | keyed_row($k) + {
         scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
@@ -435,6 +454,16 @@ fm_quota_toon_to_json() {
       ($lines[:$zero_index]) as $head |
       if ($head | valid_zero_head) then
         ($lines[($zero_index + 1):]) as $tail |
+        ((($tail[0] // "") as $pools_header |
+          if ($pools_header | model_pools_header_any) then
+            (if ($pools_header | contains("{provider,accountKey,")) then 1 else 0 end) as $pk |
+            ($pools_header | model_pools_count($pk)) as $pcount |
+            ($tail[1:(1 + $pcount)]) as $pools_rows |
+            if ($pools_rows | length) == $pcount and ($pools_rows | valid_rows(4 + $pk)) then
+              $tail[(1 + $pcount):]
+            else error("invalid zero-row modelPools section")
+            end
+          else $tail end)) as $tail |
         if ($tail | length) >= 2 and
              ($tail[0] == "exhaustion[0]:" or $tail[0] == "exhaustion: []") then
           if ($tail[1] == "attention[0]:" or $tail[1] == "attention: []") and
@@ -475,7 +504,15 @@ fm_quota_toon_to_json() {
         ($lines[:$quota_index]) as $head |
         ($lines[$quota_index] | capture("^quota\\[(?<count>[1-9][0-9]*)\\]").count | tonumber) as $quota_count |
         ($lines[($quota_index + 1):($quota_index + 1 + $quota_count)]) as $quota_lines |
-        ($quota_index + 1 + $quota_count) as $exhaustion_index |
+        ($quota_index + 1 + $quota_count) as $pools_index |
+        ((($lines[$pools_index] // "") as $pools_header |
+          if ($pools_header | model_pools_header($k)) then
+            ($pools_header | model_pools_count($k)) as $pcount |
+            {count: $pcount,
+             rows: $lines[($pools_index + 1):($pools_index + 1 + $pcount)],
+             next: ($pools_index + 1 + $pcount)}
+          else {count: 0, rows: [], next: $pools_index} end)) as $pools |
+        ($pools.next) as $exhaustion_index |
         ($lines[$exhaustion_index] | exhaustion_count($k)) as $exhaustion_count |
         ($lines[($exhaustion_index + 1):($exhaustion_index + 1 + $exhaustion_count)]) as $exhaustion_rows |
         ($exhaustion_index + 1 + $exhaustion_count) as $attention_index |
@@ -485,6 +522,8 @@ fm_quota_toon_to_json() {
         if (($head | valid_preamble) | not) or
            ($quota_lines | length) != $quota_count or
            (($quota_lines | valid_rows(8 + $k)) | not) or
+           ($pools.rows | length) != $pools.count or
+           (($pools.rows | valid_rows(4 + $k)) | not) or
            ($exhaustion_rows | length) != $exhaustion_count or
            (($exhaustion_rows | valid_rows(5 + $k)) | not) or
            ($attention_rows | length) != $attention_count or

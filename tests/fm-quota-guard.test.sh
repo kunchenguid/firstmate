@@ -668,6 +668,24 @@ EOF
   pass "stale, error, auth attention, absent pools and malformed TOON stay unknown"
 }
 
+test_snapshot_modelpools_section() {
+  new_case toon-modelpools
+  cat > "$CASE/quota.toon" <<'EOF'
+bin: quota-axi
+generatedAt: 2026-11-16T00:00:00Z
+quota[1]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  codex,all_models,40,0.5,through_reset,established,weekly,unknown
+modelPools[1]{provider,scope,models,observed}:
+  cursor,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[0]:
+EOF
+  check_verdict HEALTHY
+  printf 'quota[0]:\nmodelPools[1]{provider,scope,models,observed}:\n  droid,droid_core,glm-5.3-flash,2026-11-11\nexhaustion[0]:\nattention[0]:\n' > "$CASE/quota.toon"
+  check_verdict unknown
+  pass "a modelPools section keeps the TOON check readable"
+}
+
 test_snapshot_local_members_and_config() {
   local out
   new_case toon-members
@@ -791,6 +809,7 @@ test_snapshot_one_live_read_and_options() {
 fm_test_run \
   test_snapshot_horizon_and_exhaustion \
   test_snapshot_attention_and_missing_data \
+  test_snapshot_modelpools_section \
   test_snapshot_local_members_and_config \
   test_snapshot_account_keys_and_scopes \
   test_snapshot_alert_dedup_and_rotation \
