@@ -16,6 +16,113 @@ set -u
 # shellcheck source=tests/supervision-host-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
 
+grant_process_exited() { ! kill -0 "$1" 2>/dev/null; }
+
+test_grant_cleanup_is_bounded_under_contention() {
+  local home action pid rc
+  home=$(make_home grant-cleanup attended)
+  FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" activate "$$" generation \
+    || fail "issue 9200: could not activate grant"
+  printf '1\n' > "$home/state/.branch-eligible-rows"
+  cp "$home/state/.branch-eligible-owner" "$home/owner.before"
+  mkdir "$home/state/.wake-queue.lock"
+  printf '%s\n' "$$" > "$home/state/.wake-queue.lock/pid"
+  for action in release deactivate; do
+    if [ "$action" = release ]; then
+      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" release generation --cleanup &
+    else
+      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" deactivate "$$" generation --cleanup &
+    fi
+    pid=$!
+    if ! wait_until 150 grant_process_exited "$pid"; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      fail "issue 9200: $action did not stop under contention"
+    fi
+    rc=0
+    wait "$pid" || rc=$?
+    [ "$rc" -eq 1 ] || fail "issue 9200: $action exited $rc, not the lock-acquire failure status 1"
+    cmp -s "$home/owner.before" "$home/state/.branch-eligible-owner" \
+      || fail "issue 9200: $action changed the owner"
+    [ "$(cat "$home/state/.branch-eligible-rows")" = 1 ] \
+      || fail "issue 9200: $action changed grant rows"
+    [ "$(cat "$home/state/.wake-queue.lock/pid")" = "$$" ] \
+      || fail "issue 9200: $action changed the lock holder"
+  done
+  pass "grant cleanup stops under contention without changing another owner's state"
+}
+
+test_host_exits_on_term_while_the_queue_lock_is_held() {
+  local home host_pid holder start elapsed
+  home=$(make_home term-held-lock attended)
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "issue 9200: the host never started a watcher cycle"
+  append_status "$home" 'step one'
+  wait_until 250 handled_at_least "$home" 1 \
+    || fail "issue 9200: the wake was not handled on the engine"
+  host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+  [ -n "$host_pid" ] || fail "issue 9200: no recorded host"
+  sleep 300 &
+  holder=$!
+  wait_until 100 mkdir "$home/state/.wake-queue.lock" 2>/dev/null \
+    || fail "issue 9200: could not take the queue lock"
+  printf '%s\n' "$holder" > "$home/state/.wake-queue.lock/pid"
+  start=$SECONDS
+  kill -TERM "$host_pid"
+  if ! wait_until_deadline 20 host_exited "$home"; then
+    kill "$holder" 2>/dev/null || true
+    rm -rf "$home/state/.wake-queue.lock"
+    fail "issue 9200: the host stayed alive on TERM while a live process held the queue lock"
+  fi
+  elapsed=$((SECONDS - start))
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -rf "$home/state/.wake-queue.lock"
+  [ "$elapsed" -le 18 ] || fail "issue 9200: host exit took ${elapsed}s under a held queue lock"
+  stop_home_processes "$home"
+  pass "host exits within the capped cleanup waits when TERM arrives under a held queue lock"
+}
+
+test_mid_run_release_waits_for_the_lock() {
+  local home pid rc
+  home=$(make_home grant-midrun attended)
+  FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" activate "$$" generation \
+    || fail "issue 9200: could not activate grant"
+  printf '1\n' > "$home/state/.branch-eligible-rows"
+  mkdir "$home/state/.wake-queue.lock"
+  printf '%s\n' "$$" > "$home/state/.wake-queue.lock/pid"
+  FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" release generation &
+  pid=$!
+  sleep 3
+  kill -0 "$pid" 2>/dev/null || fail "issue 9200: mid-run release gave up while the lock was held"
+  rm -rf "$home/state/.wake-queue.lock"
+  if ! wait_until 100 grant_process_exited "$pid"; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "issue 9200: mid-run release did not finish after the lock was freed"
+  fi
+  rc=0
+  wait "$pid" || rc=$?
+  [ "$rc" -eq 0 ] || fail "issue 9200: mid-run release failed after the lock was freed"
+  [ ! -e "$home/state/.branch-eligible-rows" ] || fail "issue 9200: mid-run release left the grant rows"
+  pass "mid-run grant release keeps waiting for the queue lock"
+}
+
+test_handback_diagnostic_headers() {
+  local home header
+  home=$(make_home handback-headers attended)
+  dump_host_handback_diagnostics "$home" hook_exited 2> "$home/diagnostics"
+  for header in '--- host.out ---' '--- .supervision-host.log ---' \
+    '--- .supervision-host-health ---' '--- hook.out ---' '--- hook.err ---' \
+    '--- process tree ---'; do
+    grep -Fx -- "$header" "$home/diagnostics" >/dev/null \
+      || fail "issue 9200: missing diagnostic header $header"
+  done
+  ! grep -F 'printf:' "$home/diagnostics" >/dev/null \
+    || fail "issue 9200: diagnostic header reported a printf error"
+  pass "handback diagnostics print every section header"
+}
+
 test_park_exit_probe_uses_half_second_child_sleeps() {
   local home host_pid
   home=$(make_home park-cadence attended)
@@ -917,6 +1024,10 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
 }
 
 fm_test_run \
+  test_grant_cleanup_is_bounded_under_contention \
+  test_host_exits_on_term_while_the_queue_lock_is_held \
+  test_mid_run_release_waits_for_the_lock \
+  test_handback_diagnostic_headers \
   test_park_exit_probe_uses_half_second_child_sleeps \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \

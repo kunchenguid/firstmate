@@ -34,6 +34,7 @@ fm_lock_acquire_wait() {
   [ "${FM_GRANT_FAIL_ACQUIRE:-0}" = 0 ] || return 2
   fm_lock_try_acquire "$1"
 }
+fm_lock_acquire_wait_max() { fm_lock_acquire_wait "$1"; }
 SH
   for outcome in failure success; do
     for action in release deactivate activate publish; do
