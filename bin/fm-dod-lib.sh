@@ -10,9 +10,8 @@
 # prints the block on stdout with no trailing blank line. The caller validates the
 # mode; an unknown mode is refused rather than silently rendered as the pipeline
 # contract.
-# For local-only tasks, the first accepted done head is latched as exactly one
-# local_done_head= full commit id in the live task metadata. Observing done again
-# never changes that identity. Revised work needs a new task/approval record.
+# For local-only tasks, see docs/configuration.md "Local-only readiness".
+# The pin is one local_done_head= full commit ID in live task metadata.
 # The optional third argument is the task's full ship-branch name (a project's
 # registered prefix may replace the legacy `fm/` one); it defaults to `fm/<task-id>`
 # and is the immutable task branch rendered in every delivery contract.
@@ -1165,11 +1164,13 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
   fm_dod_named_head_on_surviving_ref "$@"
 }
 
-# 0 when <line> is not a ship done: to gate, when the task's meta records
-# forge=external and fm_dod_accept_external_review_done accepts it, when it
-# names the task's recorded PR whose head the forge holds, when it names a
-# Gerrit change whose current patch set carries the worker copy's HEAD tree, or otherwise when its named
-# head - the worker copy's HEAD - is reachable outside that disposable copy. A
+# 0 when <line> is not a ship done: to gate or its mode-specific proof passes.
+# With local-only metadata, use the branch and pin rule documented under
+# "Local-only readiness" in docs/configuration.md. In publishing modes,
+# acceptance can come from fm_dod_accept_external_review_done, a done that
+# names the task's recorded PR whose head the forge holds, or a Gerrit change
+# whose current patch set carries the worker copy's HEAD tree. The general
+# reachability path tests the worker copy's HEAD outside that disposable copy. A
 # published-for-review report that names no Gerrit change is refused.
 # There is no free-text SHA scan: a SHA that happens to appear in the note is
 # not the named head. 1 when

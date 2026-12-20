@@ -224,10 +224,9 @@
 #      classified by step 4. Backends with no classifier keep reading a failed
 #      capture as gone. The fallback's own comment owns the per-verdict rules.
 #
-# Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch, which
-# runs only for a Codex or AGY pane when config/done-head-latch is set. Always
-# exits 0 on a successful read regardless of state; exit 2 only on a usage
-# error (no id).
+# Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch. Always
+# exits 0 on a successful read regardless of state; exit 2 on a usage error
+# (no id).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1642,9 +1641,9 @@ fi
 
 # Secondmates idle on their own watcher (idle pane = healthy), so the busy
 # state is not meaningful for them; read their state from the status log only.
-# Only an exact busy verdict reports working here, and only an exact idle
-# verdict permits the status-log fallback below. Missing, malformed, stale, or
-# unverified semantic state remains unknown.
+# Only an exact busy verdict reports working here. The general status-log
+# fallback requires an exact idle verdict. The done-head latch is the opt-in
+# exception for specific unverified panes.
 if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   case "${BUSY_VERDICT%% *}" in
