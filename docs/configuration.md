@@ -882,10 +882,11 @@ With the flag present, the fallback applies to `unknown codex-unverified` and to
 An AGY pane with a busy marker still reads `working`, and AGY publishing modes with an `unknown agy-regex` verdict still read `unknown`.
 An accepted claim reads `done` from the status log and includes the unverified pane verdict in its detail.
 A refused claim reads `unknown` and carries the refusal reason.
-The fallback requires successful Git checks for a clean worktree and clean initialized submodules at every depth, including untracked files that Git status settings would ordinarily hide.
+The fallback requires Git status to succeed and report no changes in the worker worktree and every initialized submodule, with untracked-file and submodule-ignore settings overridden.
 The `done:` declaration must also match the last nonblank line of the live task status log, including during a fleet snapshot.
 If either check fails, the pane reads unknown with the reason `work resumed after done` and the fallback records no head.
 The fallback cannot distinguish a worker that has resumed thinking without touching files or writing a status line.
+An endpoint classified as unreachable exits before the fallback runs.
 The [local-only readiness rules](#local-only-readiness) apply both to the fallback and to the status-log path after an idle verdict.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
@@ -893,7 +894,7 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 For a recorded local-only task, the named-head gate requires the worker worktree's HEAD to match the exact tip of the recorded ship branch in the project checkout, using `fm/<task-id>` for records without a branch.
 The gate uses that branch for proof and skips forge and PR evidence.
-The first accepted head is recorded for landing, and revised work requires a new task and approval record.
+The first accepted head is recorded for landing and later reads cannot replace it, so revised work requires a new task and approval record.
 The [crew-state regressions](../tests/fm-crew-state.test.sh) cover fallback admission, wrong-branch refusal, and landing the recorded head.
 
 ## Process-event publish once (config/procevent-publish-once)

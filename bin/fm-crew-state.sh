@@ -211,9 +211,9 @@
 #      proven historical head, or kind=scout): fall back to the recorded
 #      backend's pane busy state, then the resolved status declaration
 #      when its verb maps to a recognized run-state. Decision-only events such as
-#      `resolved` never become current state or detail. With config/done-head-latch
-#      set, the named-head gate can accept a ship `done:` from an unverified
-#      Codex pane, or from an AGY pane with no busy marker in local-only mode.
+#      `resolved` never become current state or detail. For the opt-in
+#      exception to an idle verdict, see docs/configuration.md "Codex and AGY
+#      done head latch".
 #   5. Missing meta or torn-down worktree: report unknown · none. If no run is
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
 #      than trusting a stale status log. On tmux, herdr, and rex, which own a
@@ -342,9 +342,8 @@ fi
 # a crew with no active run and an idle pane that declared a known external wait
 # reports `paused` distinctly, so a supervisor reading this sees a declared pause
 # and its reason rather than a wedge-suspect idle.
-# A ship `done:` is not current-state done while bin/fm-dod-lib.sh refuses the
-# named-head reachability gate: that claim is blocked so a disposable copy is
-# not treated as finished-and-safe.
+# A ship `done:` reaching this log path reads blocked if the mode-specific
+# named-head gate in bin/fm-dod-lib.sh refuses it.
 # This read never refreshes remote-tracking refs: a fetch bounded at 30 seconds
 # per remote does not fit a caller's per-task bound (bin/fm-fleet-snapshot.sh
 # defaults to 10 seconds) and would repeat on every read. bin/fm-pr-check.sh,
@@ -1653,16 +1652,10 @@ if [ "$KIND" != secondmate ]; then
       # Opt-in (config/done-head-latch, docs/configuration.md): without it the
       # unknown pane verdict stops here, exactly as before.
       if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then
-        # Codex is unclassified by design (bin/fm-busy-lib.sh's Codex
-        # negotiation), and AGY's rendered-tail fallback only ever proves busy
-        # (its absence is agy-regex unknown), so neither pane can read idle. A
-        # ship done: needs no pane verdict: the named-head gate proves it on
-        # its own and latches a local-only head. Only a claim that gate proves
-        # reads done, naming the unverified pane; any other line keeps the
-        # unknown pane reading. A busy AGY pane already read working above.
-        # The pane cannot show a worker that resumed after done:, so the claim
-        # is judged only while the worktree is clean and the done: line is
-        # still the log's last line; otherwise nothing is gated or latched.
+        # AGY's rendered-tail classifier can prove busy, but an absent marker
+        # cannot prove idle. Check the live log even when the caller supplied
+        # a snapshot, since an unverified pane cannot establish whether the
+        # worker resumed.
         MODE=$(meta_value mode)
         if { [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
           || { [ "$BUSY_VERDICT" = "unknown agy-regex" ] && [ "$MODE" = local-only ]; }; } \
