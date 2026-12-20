@@ -1028,6 +1028,7 @@ fm_busy_agy_tail_busy() {
   printf '%s\n' "$tail12" | tail -n 1 \
     | grep -qE '^[[:blank:]]*\? for shortcuts[[:blank:]]+·[[:blank:]]+[1-9][0-9]*[[:blank:]]+task\(s\)[[:blank:]]+·[[:blank:]]+/tasks([[:blank:]]|$)' \
     && printf '%s\n' "$tail12" \
+    | awk '/^[[:blank:]]*>([[:blank:]]|$)/ { exit } { print }' \
     | grep -qE '^[[:blank:]]*●[[:blank:]]+\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][[:blank:]]+.*[[:blank:]]+·[[:blank:]]+running[[:space:]]*$'
 }
 
