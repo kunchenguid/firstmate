@@ -1012,10 +1012,15 @@ fm_busy_rovo_tail_busy() {
 #   - The `esc to cancel` token anywhere in the window. AGY 1.2.0 rendered
 #     it in the pinned status row during a live foreground turn.
 #   - `? for shortcuts · <N> task(s) · /tasks` with N >= 1 on the last non-blank
-#     line, paired with a timestamped task row (`● [HH:MM:SS] ... · running`).
+#     line, paired with a timestamped task row (`● [HH:MM:SS] ... · running`)
+#     before the detected composer, if present.
 # Only the pinned footer supplies the count, and only a task row's final
 # status supplies `running`, so quoted counts and completed tasks with
 # `running` in their titles cannot keep a worker busy.
+# Locate the composer in the full capture so a long draft cannot hide its
+# opening prompt by pushing it outside the 12-line window. With only a closing
+# divider visible, require a bare prompt immediately above it before trusting
+# earlier rows, since those rows could belong to a clipped draft.
 # The `Generating...` spinner is free-floating output that ordinary worker
 # output can echo. AGY has no semantic worker busy-state writer, so this
 # signature serves only as a rendered-tail fallback.
