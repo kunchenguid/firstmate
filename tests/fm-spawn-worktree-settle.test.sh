@@ -253,6 +253,39 @@ test_unborn_head_project_is_refused_at_once() {
   pass "a project with an unborn HEAD is refused at once with its cause named"
 }
 
+# The unborn HEAD refusal identifies the selected project before any launch.
+test_project_argument_resolution() {
+  local id=settle-project-path-z6 rec cwd arg expected out status
+  rec=$(make_settle_case settle-path "$id" 0)
+  read_settle_record "$rec"
+  cwd="$TMP_ROOT/settle-path/cwd"
+  git init -q "$cwd/demo"
+  git init -q "$HOME_DIR/projects/demo"
+  git init -q "$HOME_DIR/projects/other"
+  git init -q "$HOME_DIR/projects/nested/demo"
+  git init -q "$cwd/nested/demo"
+
+  while IFS='|' read -r arg expected; do
+    out=$(cd "$cwd" && PROJ_DIR="$arg" run_settle_spawn "$id")
+    status=$?
+    expect_code 1 "$status" "spawn should refuse unborn project $arg"
+    assert_contains "$out" "project $expected has no commit yet" "wrong project selected for $arg"
+  done <<EOF
+demo|$cwd/demo
+projects/demo|$HOME_DIR/projects/demo
+nested/demo|$cwd/nested/demo
+other|$HOME_DIR/projects/other
+EOF
+
+  out=$(cd "$cwd" && LC_ALL=C PROJ_DIR=missing run_settle_spawn "$id")
+  status=$?
+  expect_code 1 "$status" "spawn should refuse a missing project"
+  assert_contains "$out" "cd: missing: No such file or directory" "missing project error"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "refused spawn published task metadata"
+  pass "only bare names missing from cwd fall back to the home projects directory"
+}
+
+test_project_argument_resolution
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_read
 test_transient_primary_checkout_is_not_accepted
