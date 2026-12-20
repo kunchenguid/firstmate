@@ -3359,12 +3359,16 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
     exit 1
   fi
   dispatch_fields=$(jq -r --arg id "$ID" '
-    select(.task == $id and (.status | IN("clear", "ambiguous", "escalate", "error", "off"))
+    select(.task == $id and (.status | IN("clear", "ambiguous", "escalate", "error", "off", "wait"))
       and (if .status == "clear" then (.profile.harness | type) == "string" and .profile.harness != "" else true end))
     | .status, (.profile.harness // ""), (.profile.model // ""), (.profile.effort // "")' "$DISPATCH_RECORD" 2>/dev/null) || dispatch_fields=
   { read -r dispatch_status; read -r selected_harness; read -r selected_model; read -r selected_effort; } <<<"$dispatch_fields" || true
   if [ -z "$dispatch_status" ]; then
     echo "error: malformed dispatch resolution $DISPATCH_RECORD for task $ID; rerun bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name>" >&2
+    exit 1
+  fi
+  if [ "$dispatch_status" = wait ] && [ -z "$DISPATCH_OVERRIDE" ]; then
+    echo "error: dispatch resolution for task $ID recorded wait; the item stays queued - rerun bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name> once the rule selector can answer a provider, or record the captain-approved dispatch with --dispatch-override <reason>" >&2
     exit 1
   fi
   if [ "$dispatch_status" = clear ] && [ -z "$DISPATCH_OVERRIDE" ] \

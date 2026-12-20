@@ -1234,6 +1234,12 @@ crew_dispatch_validate() {
       ($items | any(has("floor") and floor_bad(.floor; false)));
     def malformed_quota_scopes($items):
       ($items | any(has("quota_scope") and (((.quota_scope | type) != "string") or (.quota_scope | length) == 0)));
+    def selector_bad:
+      if (has("selector") | not) then false
+      elif (.selector | type) != "array" then true
+      elif (.selector | length) == 0 then true
+      else (.selector | any(.[]; (if (type != "string") then true elif (length == 0) then true else false end)))
+      end;
     def bad_efforts:
       configured_profiles
       | map({h: .harness, m: .model, e: .effort})
@@ -1263,6 +1269,7 @@ crew_dispatch_validate() {
     elif [(.rules // [])[]? | select(has("select") and ((.select? | type) != "string" or (.select | length) == 0))] | length > 0 then "select must be a non-empty string"
     elif [(.rules // [])[]? | .select? // empty | select(. != "quota-balanced")] | length > 0 then
       "unknown select: " + ([ (.rules // [])[]? | .select? // empty | select(. != "quota-balanced") ] | unique | join(", "))
+    elif [(.rules // [])[]? | select(selector_bad)] | length > 0 then "rule selector must be a non-empty array of non-empty strings when present"
     elif has("shared_quota") and (.shared_quota | type) != "boolean" then "shared_quota must be true or false when present"
     elif has("default") and ((.default | type) != "object" and (.default | type) != "array") then "default must be a profile object or non-empty profile array"
     elif has("default") and ((.default | type) == "array" and (.default | length) == 0) then "default needs at least one profile"

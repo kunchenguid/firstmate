@@ -128,8 +128,20 @@ A high `spendPriority` on a nearly empty window that will exhaust soon must not 
 Unknown or unmeasurable runway stays eligible with disclosed uncertainty and is never assumed to pass.
 Do not invent a generic percentage floor, and honor an explicit captain floor for a candidate when one exists.
 
+## Rule selector precedence
+
+When the matched rule declares a `selector` (schema and answer contract: [Crew dispatch profiles](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson)), run that command once at intake, bounded, and let its answer replace the cross-provider ranking.
+The answer is one JSON object whose `provider` string names one of the rule's candidate providers, or the reserved value `wait`.
+An answered provider selects the eligible, rankable candidates of that provider within the pool the three gates and `preferred_provider` narrowing produced, and the ranking below picks among them exactly as it picks any candidate set; under the shared-quota opt-out the declared order picks within the answered provider.
+`wait` keeps the item queued: dispatch nothing, escalate nothing, and let the queue's next re-evaluation consider the item again.
+A selector command that is missing, fails, times out, or answers outside that contract - including an answer whose provider has no rankable eligible candidate in the pool - falls back to the `spendPriority` procedure below and says so in the dispatch account; it never blocks dispatch.
+A rule without the field behaves exactly as before; a selector never applies to the default profile set, and approval-gated rules escalate before any selector runs.
+Fixed classes - captain-requested models, supervisor work, and any rule the captain pins - must never carry a selector.
+The typed resolver applies the same contract in code.
+
 ## Rank by spendPriority
 
+When the matched rule declares a `selector`, its answer ranks before this section; see [Rule selector precedence](#rule-selector-precedence).
 Among candidates that pass all three gates, first apply the optional top-level `preferred_provider` from `config/crew-dispatch.json`.
 Its schema is owned by [Crew dispatch profiles](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson).
 Within the already matched rule or default, restrict ranking to eligible candidates of that family when any remain.

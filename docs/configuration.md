@@ -1934,6 +1934,7 @@ Both paths are under `FM_DATA_OVERRIDE` instead of `data/` when it is set.
 When the record is `clear`, the spawn must match its harness, and its model and effort where the record sets them, with no raw launch command, unless `--dispatch-override <reason>` records a task override in `state/<id>.meta` as `dispatch_override=<reason>`.
 A model or effort the record leaves empty is not bound, so the documented effort fallback still applies.
 When the record is `ambiguous`, `escalate`, `error`, or `off`, the explicit flags from the manual intake are enough.
+When the record is `wait`, the spawn is refused and the item stays queued; `--dispatch-override <reason>` records the captain-approved dispatch and proceeds.
 An `fm-spawn.sh --relaunch` skips this check.
 
 The inherited-local-material contract is owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md); its harness-relevant consequence is that a secondmate's own crewmates use the primary's dispatch profiles and static harness value.
@@ -2461,6 +2462,7 @@ This section is the single owner of the canonical schema and its per-field seman
       "approval": "captain",
       "min_confidence": 0.85,
       "floor": { "scope": "<quota-axi scope>", "min_percent": 20, "provider": "<quota-axi provider>" },
+      "selector": [ "<local command>", "<argument>", "<optional further arguments>" ],
       "use": [
         { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max|ultra, optional>", "provider": "<optional quota-axi provider>", "quota_scope": "<optional quota-axi scope>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 } }
       ],
@@ -2484,6 +2486,7 @@ This section is the single owner of the canonical schema and its per-field seman
 | Profile `model` and `effort`; rule `why` | Optional. |
 | Top-level `preferred_provider` | Optional provider-family preference, applied after eligibility checks under `quota-array-dispatch`. |
 | Top-level `shared_quota` | Optional; see "Shared-quota opt-out" below. |
+| Rule `selector` | Optional; a non-empty array of non-empty strings; see "Rule selector" below. |
 
 **Preferred provider**
 
@@ -2502,6 +2505,20 @@ With it set, typed dispatch resolution makes no `quota-axi` call, applies no quo
 Firstmate's own `quota-array-dispatch` intake honors the same declaration.
 Without the setting, or with `"shared_quota": false`, behavior is unchanged.
 The declared value must be a boolean; anything else is an actionable configuration error reported like any other malformed rule.
+
+**Rule selector**
+
+An optional rule-level `selector` is a non-empty array of non-empty strings: an argv array of a local command, where the first element is the command and the rest are arguments.
+The field is opt-in per rule: a rule without it behaves exactly as before, it never applies to the default profile set, and a selector is never applied to a rule that does not declare one.
+When the matched rule declares it, firstmate runs the command once at intake, bounded, with its stdin closed, and reads one answer from its stdout.
+The answer contract is minimal: the command prints one JSON object with a `provider` field whose string value names one of the matched rule's candidate providers, or the reserved value `wait`.
+The answered provider replaces the `spendPriority` ranking: the eligible, rankable candidates of that provider within the pool the existing gates and the optional `preferred_provider` narrowing produced are selected, and the existing ranking picks among them; under the shared-quota opt-out the declared order picks within the answered provider.
+`wait` keeps the item queued: the task is neither dispatched, blocked, nor escalated, and the queue's next re-evaluation considers it again.
+A selector command that is missing, fails, times out, or prints anything other than that contract falls back to the existing selection procedure and says so in the dispatch account; an answer whose provider has no rankable eligible candidate in the pool falls back the same way.
+The selector never blocks dispatch, and a rule whose floor fell through to `default` does not apply its selector to the default profiles.
+Approval-gated rules escalate before any selector runs, so a selector never redirects an approval rule.
+Fixed-class work - captain-requested models, supervisor work, and any rule the captain pins to a provider - must never carry a selector; the schema cannot tell a fixed rule from a flex one, so that stays a declaration discipline.
+The typed resolver applies this contract in code, and firstmate's own [quota-array-dispatch](../.agents/skills/quota-array-dispatch/SKILL.md) intake applies it too.
 
 **Fields applied only by typed resolution**
 
@@ -2655,6 +2672,7 @@ After the answer, code applies all remaining checks and ranking:
 - Every applicable account-wide and model/product row from one `quota-axi --json` snapshot.
 - For a runner whose home declares `config/claude-accounts` or `config/codex-accounts`, each declared entry as its own candidate, bound to that entry's own reading instead of the ambient row ("Declared account lists" below).
 - The optional `preferred_provider` restriction under the [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority).
+- A matched rule's optional `selector` ("Crew dispatch profiles"), run once and bounded before ranking: its answered provider replaces the `spendPriority` argmax within the eligible pool, `wait` resolves to the `wait` outcome, and a missing, failing, late, or unusable answer falls back to the existing ranking with the reason disclosed on the `selector:` line.
 - The numeric `spendPriority` argmax within that candidate pool, using each candidate's limiting row.
 - With the home's `shared_quota: true` declaration ("Crew dispatch profiles"), the quota snapshot, floors, runway gates, and `spendPriority` argmax are skipped entirely; resolution is the matched rule's declared profile order (`preferred_provider` still narrows the pool; declared order then picks within it).
 
@@ -2706,12 +2724,13 @@ No qualifying option, or two equally probable qualifying options, produces `ambi
 | `clear` | A `profile:` line ready for `fm-spawn.sh`. |
 | `ambiguous` | Confidence below the floor with no runner-up taken. |
 | `escalate` | An approval-gated rule, unverifiable rule floor, nothing rankable, or a genuine tie. |
+| `wait` | The matched rule's selector answered `wait`; the item stays queued. |
 | `error` | API, network, malformed response metadata, rendering, quota-axi failure, or a declared credential source that cannot supply its key. |
 
 Every result above exits 0.
 
 - Response probabilities must contain exactly every offered choice, use numeric values from 0 through 1, and sum to approximately 1 within 0.01.
-- Only a usage or configuration error exits 2: an unreadable brief, an existing but unreadable or malformed canonical rules file, a malformed or unreadable declared account list, an unreadable or invalid credential source declaration, a missing `jq`, an unknown provider, a non-typesafe provider without a model, an invalid `TYPESAFE_BASE` for TypeSafe, or `systemone` without a valid base URL, each reported and never selected around.
+- Only a usage or configuration error exits 2: an unreadable brief, an existing but unreadable or malformed canonical rules file, a malformed rule `selector`, a malformed or unreadable declared account list, an unreadable or invalid credential source declaration, a missing `jq`, an unknown provider, a non-typesafe provider without a model, an invalid `TYPESAFE_BASE` for TypeSafe, or `systemone` without a valid base URL, each reported and never selected around.
 - Missing `curl` is a normal structured `error` outcome with exit 0 so firstmate uses today's routing.
 
 **Firstmate retains the dispatch decision**
@@ -2721,12 +2740,13 @@ By accepted design, a `clear` result does not enforce catalog/authentication, re
 Firstmate still applies those gates before dispatch, including when `preferred_provider` is present.
 Explicit captain overrides retain precedence over the resolver's suggestion.
 
-Firstmate passes its profile line unless it states a reason to override, such as the brief's reasoning class or an eligible-unranked-candidate note; every non-clear result returns to the full existing intake.
+Firstmate passes its profile line unless it states a reason to override, such as the brief's reasoning class or an eligible-unranked-candidate note; every non-clear result returns to the full existing intake, except `wait`, which the outcomes table above owns.
 
 **Task record (data/<id>/dispatch-resolution.json)**
 
 For a brief at `data/<id>/brief.md`, or `<FM_DATA_OVERRIDE>/<id>/brief.md` when that override is set, each run first removes that task's `dispatch-resolution.json`, so a decision never outlives a later run.
-Every outcome that exits 0, including off, then writes one JSON object there: `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), and `profile`.
+Every outcome that exits 0, including off, then writes one JSON object there: `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `wait`, `error`, or `off`), and `profile`.
+A `wait` record refuses `fm-spawn.sh` unless the launch carries `--dispatch-override <reason>`.
 On `clear`, `profile` holds `harness`, `model`, and `effort`, each `null` when the chosen profile leaves it unset; otherwise `profile` is `null`.
 A chosen declared account appears on the `profile:` line only, never in this record.
 A usage or configuration error (exit 2) writes no record.

@@ -606,6 +606,40 @@ test_active_dispatch_without_task_record_is_refused() {
   pass "active dispatch refuses a spawn whose task has no recorded resolution"
 }
 
+test_recorded_dispatch_wait_refuses_spawn_without_override() {
+  local rec id out status
+  id=profile-wait-z13
+  rec=$(make_spawn_case profile-wait claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" wait
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+  status=$?
+  expect_code 1 "$status" "a wait dispatch record should refuse the spawn"
+  assert_contains "$out" "recorded wait; the item stays queued" "refusal did not name the wait record"
+  assert_absent "$HOME_DIR/state/$id.meta" "a wait refusal should happen before task publication"
+  assert_equals '' "$(cat "$LAUNCH_LOG")" "a wait refusal must not create a worker"
+  pass "a recorded wait refuses the spawn until the selector can answer"
+}
+
+test_recorded_dispatch_wait_allows_dispatch_override() {
+  local rec id out status
+  id=profile-wait-override-z13
+  rec=$(make_spawn_case profile-wait-override claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" wait
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high --dispatch-override "the captain ordered this dispatch")
+  status=$?
+  expect_code 0 "$status" "a wait record with a dispatch override should launch: $out"
+  assert_contains "$out" "spawned $id harness=codex" "spawn did not report the override launch"
+  pass "a recorded wait proceeds under a recorded dispatch override"
+}
+
 test_batch_checks_each_task_against_its_own_record() {
   local rec id1 id2 out status
   id1=profile-batch-own-a-z13
@@ -3038,6 +3072,8 @@ test_recorded_dispatch_selection_allows_recorded_override
 test_recorded_dispatch_selection_leaves_unset_effort_unbound
 test_recorded_dispatch_selection_refuses_raw_launch_without_override
 test_active_dispatch_without_task_record_is_refused
+test_recorded_dispatch_wait_refuses_spawn_without_override
+test_recorded_dispatch_wait_allows_dispatch_override
 test_batch_checks_each_task_against_its_own_record
 test_active_dispatch_profile_allows_positional_harness
 test_active_dispatch_profile_allows_raw_launch_command
