@@ -49,6 +49,10 @@
 # Each --ro, --rw and --rw-create PATH is exposed at that same path inside the
 # sandbox; a path the worker names by a non-physical spelling arrives under both
 # spellings.
+# The worker may change what is below a --rw directory and the contents of a
+# --rw-create file, never replace, rename or remove the bound path itself (a
+# bind mount guarantees this): the host reads the status and turn-ended files
+# at those paths.
 # No bind is passed for linked-worktree git metadata. A treehouse worktree's
 # .git points into the clone's shared common git dir, so a wrapper granting only
 # --worktree and the listed binds supports scouts, not ships (no git status,

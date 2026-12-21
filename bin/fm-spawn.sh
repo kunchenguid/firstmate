@@ -4744,6 +4744,12 @@ fi
   echo "error: task $ID has no brief at inaccessible data path $BRIEF" >&2
   exit 1
 }
+# A sandboxed worker can write its data dir, so its brief must not be a link the
+# host would follow into a file outside the sandbox.
+if [ -n "$SANDBOX_PROFILE" ] && [ -L "$BRIEF" ]; then
+  echo "error: task $ID's brief $BRIEF is a symlink in the sandboxed worker's writable data directory; replace it with a regular file" >&2
+  exit 1
+fi
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   HERDR_LIFECYCLE_BRIEF_GUARD=$(fm_config_source_present "$CONFIG/herdr-lifecycle-spawn-guard") || exit 1
   if [ "$HERDR_LIFECYCLE_BRIEF_GUARD" = 1 ]; then
@@ -4800,7 +4806,13 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   # pre-scope briefs and relaunches. Charters never enter this worker path.
   SOURCE_BRIEF=$BRIEF
   BRIEF="$DATA/$ID/launch-brief.md"
-  BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
+  # Staged in data/, not data/<id>/: a sandboxed worker can write data/<id>/
+  # and plant a symlink or directory there, which rename(2) replaces or refuses
+  # where `>` or mv would follow it.
+  BRIEF_TMP=$(mktemp "$DATA/.$ID.launch-brief.md.XXXXXX") || {
+    echo "error: could not stage current launch contract for $SOURCE_BRIEF" >&2
+    exit 1
+  }
   {
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
@@ -4817,7 +4829,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     echo "error: could not render current launch contract for $SOURCE_BRIEF" >&2
     exit 1
   }
-  if ! mv "$BRIEF_TMP" "$BRIEF"; then
+  if ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$BRIEF_TMP" "$BRIEF"; then
     rm -f -- "$BRIEF_TMP"
     echo "error: could not publish current launch contract for $SOURCE_BRIEF" >&2
     exit 1

@@ -224,6 +224,34 @@ test_sandboxed_scout_brief_hands_off_completion() {
   pass "fm-spawn: a sandboxed scout brief hands the completion step to firstmate"
 }
 
+# A sandboxed worker can write data/<id>/ and plant a link where the host later
+# publishes the launch brief or reads the brief. Publishing must replace a link
+# to a directory instead of moving the brief into it, and a linked brief.md is
+# refused rather than read through.
+test_brief_publish_never_follows_planted_data_entries() {
+  local id=sbx-plant-a1 out status victim_dir
+  read_case "$(make_case plant "$id")"
+  write_sandbox_config 'project:project=strict'
+  victim_dir="$CASE_DIR/victim-dir"
+  mkdir -p "$victim_dir"
+  ln -s "$victim_dir" "$HOME_DIR/data/$id/launch-brief.md"
+  out=$(run_spawn "$id" "$PROJ_DIR" --scout --harness omp)
+  expect_code 0 $? "a spawn over a planted launch-brief link should succeed: $out"
+  [ -z "$(ls -A "$victim_dir")" ] || fail "publishing the launch brief moved it through a planted link: $(ls -A "$victim_dir")"
+  [ -f "$HOME_DIR/data/$id/launch-brief.md" ] && [ ! -L "$HOME_DIR/data/$id/launch-brief.md" ] \
+    || fail "the launch brief should replace the planted link with a regular file"
+  assert_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" "brief for $id" "the published launch brief lost its content"
+
+  read_case "$(make_case plant2 "$id")"
+  write_sandbox_config 'project:project=strict'
+  mv "$HOME_DIR/data/$id/brief.md" "$CASE_DIR/elsewhere.md"
+  ln -s "$CASE_DIR/elsewhere.md" "$HOME_DIR/data/$id/brief.md"
+  out=$(run_spawn "$id" "$PROJ_DIR" --scout --harness omp)
+  status=$?
+  expect_refusal "$out" "$status" "is a symlink in the sandboxed worker's writable data directory" "$id"
+  pass "fm-spawn: the launch brief publish and brief read never follow a link planted in the data dir"
+}
+
 # wrapper_binds <launch>: run the launch's wrapper prefix under bash against the
 # recording stub and print each bind the wrapper received as "<flag> <path>".
 wrapper_binds() {
@@ -858,6 +886,7 @@ test_absent_config_changes_nothing
 test_mapped_project_is_wrapped_at_the_seam
 test_ship_kind_default_and_explicit_precedence
 test_sandboxed_scout_brief_hands_off_completion
+test_brief_publish_never_follows_planted_data_entries
 test_launch_env_allowlist_composes
 test_enforce_levels
 test_malformed_config_refuses

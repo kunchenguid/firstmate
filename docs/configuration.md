@@ -2462,6 +2462,8 @@ The shared `state/operational-inbox` is never bound: it holds every task's launc
 The code root itself is never bound, because with `FM_HOME` unset it is `FM_HOME`, and the read-only code binds come before the writable task binds so a wrapper that applies binds in order never shadows one.
 The wrapper is also passed `--env` for `COMPACT_ADVISER_DISABLE`, `FM_TASK_INBOX`, `FM_TASK_ID`, `GOTMPDIR`, `TRACEPARENT`, `LAVISH_AXI_HOST` and `LAVISH_AXI_PORT`, as static words so the launch parses in any pane shell, fish included.
 `bin/fm-spawn.sh` (`task_channel_dirs`) is the single owner of the channel directories, shared with the Claude `--add-dir` grant.
+Host bookkeeping never lives inside a writable bind, so the worker cannot plant a symlink, FIFO or directory where the host reads or writes: the steering inbox's re-ring, busy, escalation and retry marks are `state/.<id>.inbox-*` files beside the inbox, and every spawn stages the launch brief in `data/` and renames it into `data/<id>/`.
+The host reads an inbox record only as a regular file of at most 1 MiB, without following a symlink or blocking on a FIFO, and refuses a sandboxed task whose `data/<id>/brief.md` is a symlink.
 
 A profile that resolves is always enforced: the spawn refuses, before any endpoint, worktree, or record exists, and never launches the worker raw, when
 
@@ -2482,6 +2484,7 @@ Firstmate generates `state/<id>.sbx/relay-helper` for it, so the contract holds 
 The wrapper passes the launch environment through to the command: the pane exports more than the worker's own variables, such as the `GIT_CONFIG_*` entries that set the git hooks path, and `FM_HOME`.
 Each `--env NAME` names a variable the worker needs at minimum, which a wrapper that otherwise filters the environment must still keep, and a name unset at launch is skipped.
 Each `--ro`, `--rw` and `--rw-create` PATH is exposed at that same path inside the sandbox, and firstmate passes every spelling of a task path the worker uses.
+The worker may change what is below a `--rw` directory and the contents of a `--rw-create` file, but must not be able to replace, rename or remove the bound path itself, as a bind mount guarantees: the host reads the status and turn-ended files at those paths.
 
 Firstmate passes no bind for linked-worktree git metadata.
 A treehouse worktree is a linked worktree whose `.git` points into the project clone's shared common git dir, so a wrapper that grants only `--worktree` and the listed binds supports scouts, but a ship cannot run `git status`, `git commit` or `git push` under it.
