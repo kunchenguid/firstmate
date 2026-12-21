@@ -2463,7 +2463,7 @@ The code root itself is never bound, because with `FM_HOME` unset it is `FM_HOME
 The wrapper is also passed `--env` for `COMPACT_ADVISER_DISABLE`, `FM_TASK_INBOX`, `FM_TASK_ID`, `GOTMPDIR`, `TRACEPARENT`, `LAVISH_AXI_HOST` and `LAVISH_AXI_PORT`, as static words so the launch parses in any pane shell, fish included.
 `bin/fm-spawn.sh` (`task_channel_dirs`) is the single owner of the channel directories, shared with the Claude `--add-dir` grant.
 Host bookkeeping never lives inside a writable bind, so the worker cannot plant a symlink, FIFO or directory where the host reads or writes: the steering inbox's re-ring, busy, escalation and retry marks are `state/.<id>.inbox-*` files beside the inbox, and every spawn stages the launch brief in `data/` and renames it into `data/<id>/`.
-The host reads an inbox record only as a regular file of at most 1 MiB, without following a symlink or blocking on a FIFO, refuses a sandboxed task whose `data/<id>/brief.md` is a symlink, and refuses to tear down a sandboxed scout whose `data/<id>/report.md` is a symlink or not a regular file, so firstmate must not read such a report.
+The host reads an inbox record only as a regular file of at most 1 MiB, without following a symlink or blocking on a FIFO, refuses a sandboxed task whose `data/<id>/brief.md` is a symlink, and refuses to tear down a sandboxed scout whose `data/<id>/report.md` is a symlink or not a regular file; the `scout-completion` skill has firstmate skip reading such a report and ask the captain instead.
 
 A profile that resolves is always enforced: the spawn refuses, before any endpoint, worktree, or record exists, and never launches the worker raw, when
 
