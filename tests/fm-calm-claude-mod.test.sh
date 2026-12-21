@@ -271,6 +271,11 @@ for (const [command, label] of [
   ["git add a.test.ts", "Using git"], ["git commit -m 'make it work'", "Using git"], ["ls node_modules/.bin/eslint", "Searching code"],
   ["sed -i s/a/b/ x", "Running commands"], ["echo pytest", "Running commands"],
   ["cd repo; CI=1 npm test 2>&1 | tail -5", "Running tests"], ["tsc --noEmit", "Linting"], ["npx tsc", "Building"],
+  // A launcher, wrapper, or subshell still reads as the program it runs.
+  ["python -m pytest -q", "Running tests"], ["python3 -m pytest", "Running tests"], ["uv run pytest", "Running tests"],
+  ["poetry run pytest", "Running tests"], ["(cd repo && make)", "Building"], ["{ make; }", "Building"],
+  ["timeout 60 bash tests/a.test.sh", "Running tests"], ["npx --yes jest", "Running tests"], ["nice -n 10 make", "Building"],
+  ["python script.py", "Running commands"], ["(cd repo && echo hi)", "Running commands"],
 ]) check(bash(command) === label, \`\${JSON.stringify(command)} labelled \${bash(command)}, not \${label}\`);
 check(one("Bash") === "Running commands" && one("bash", {}) === "Running commands" && one("Bash", null) === "Running commands", "a shell call without a command");
 // A step's label is its most common tool label, the earliest on a tie, and Thinking with no tools.

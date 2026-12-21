@@ -89,17 +89,37 @@ const SHELL_PROGRAM_LABELS: Readonly<Record<string, string>> = {
   wc: "Reading code",
 };
 
-const SHELL_WRAPPERS = new Set(["npx", "bunx", "sudo", "time", "command", "exec"]);
+const SHELL_WRAPPERS = new Set(["npx", "bunx", "sudo", "time", "command", "exec", "timeout", "nice", "xargs"]);
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh"]);
+const SHELL_MODULE_RUNNERS = new Set(["python", "python3"]);
+const SHELL_PROGRAM_RUNNERS = new Set(["uv", "poetry", "pipenv"]);
 const SHELL_PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "mix", "dotnet"]);
 const SHELL_INSTALLERS = new Set(["npm", "pnpm", "yarn", "bun", "pip", "pip3", "brew", "apt", "apt-get"]);
 
+/** The words of a segment from the program it actually runs, past grouping, env, and launchers. */
+function shellProgramWords(segment: string): string[] {
+  const words = segment.replace(/^[\s({]+/, "").replace(/[\s)}]+$/, "").split(/\s+/).filter((word) => word !== "");
+  for (;;) {
+    if (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
+      words.shift();
+    } else if (words.length > 0 && SHELL_WRAPPERS.has(words[0])) {
+      words.shift();
+      while (words.length > 0 && /^(-|\d)/.test(words[0])) words.shift();
+    } else if (words.length > 1 && SHELL_INTERPRETERS.has(words[0]) && !words[1].startsWith("-")) {
+      words.shift();
+    } else if (words.length > 2 && SHELL_MODULE_RUNNERS.has(words[0]) && words[1] === "-m") {
+      words.splice(0, 2);
+    } else if (words.length > 2 && SHELL_PROGRAM_RUNNERS.has(words[0]) && words[1] === "run") {
+      words.splice(0, 2);
+    } else {
+      return words;
+    }
+  }
+}
+
 /** The label for one shell segment, from the program it runs, or undefined when unknown. */
 function shellSegmentLabel(segment: string): string | undefined {
-  const words = segment.replace(/^[\s({]+/, "").split(/\s+/).filter((word) => word !== "");
-  while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
-  while (words.length > 0 && SHELL_WRAPPERS.has(words[0])) words.shift();
-  if (words.length > 1 && SHELL_INTERPRETERS.has(words[0]) && !words[1].startsWith("-")) words.shift();
+  const words = shellProgramWords(segment);
   if (words.length === 0) return undefined;
   const program = words[0].slice(words[0].lastIndexOf("/") + 1);
   const args = words.slice(1).join(" ");
