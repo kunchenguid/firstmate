@@ -249,8 +249,8 @@ It reads `Thinking…` while the model works between tool calls, and moves to th
 
 | Label | When the step calls |
 | --- | --- |
-| `Reading code…` | `Read`, or a shell command that starts with `cat`, `head`, `tail`, `sed -n`, `less`, or `wc` |
-| `Searching code…` | `Grep`, `Glob`, or a shell command that starts with `rg`, `grep`, `find`, `fd`, `ls`, or `tree` |
+| `Reading code…` | `Read`, or a shell command that runs `cat`, `head`, `tail`, `sed -n`, `less`, or `wc` |
+| `Searching code…` | `Grep`, `Glob`, or a shell command that runs `rg`, `grep`, `find`, `fd`, `ls`, or `tree` |
 | `Editing code…` / `Writing code…` | `Edit`, `MultiEdit`, or `NotebookEdit` / `Write` |
 | `Searching web…` / `Reading web…` | `WebSearch` / `WebFetch`, or a shell `curl` or `wget` |
 | `Running tests…`, `Linting…`, `Building…`, `Installing…` | A shell command that runs a test runner, a linter, a build, or a package install |
@@ -260,6 +260,7 @@ It reads `Thinking…` while the model works between tool calls, and moves to th
 | `Running commands…` | Any other shell command |
 | `Working…` | Any other tool |
 
+A shell command is read by the program each `&&`, `||`, `;`, or `|` segment runs, past environment assignments, launchers such as `npx`, `env`, or `timeout`, and `bash`, `python -m`, or `uv run`; its arguments never decide the label, and the first segment of a known kind wins.
 When one step calls several tools, the label is the most common of their labels, the earliest on a tie.
 The label names only the kind of work: it never shows a file, command, query, or URL.
 Subagent steps leave it alone, so a delegated task reads `Delegating…` until the main agent's next step.

@@ -1,5 +1,5 @@
 // Firstmate Calm activity label: the one-to-three-word summary of what the agent is
-// doing, shown beside the working ship while Calm hides the tool rows themselves.
+// doing, shown beneath the working ship while Calm hides the tool rows themselves.
 //
 // Calm hides every tool row, so without this label the captain sees only that the agent
 // is busy, not what it is busy with. This module turns the tool calls of the current
