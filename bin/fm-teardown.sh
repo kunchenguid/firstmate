@@ -3817,6 +3817,16 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
     echo "The report is the work product. Have the crewmate write it, or use --force after explicit discard approval." >&2
     exit 1
   fi
+  case "$(fm_meta_get "$META" sandbox)" in
+  '' | off) ;;
+  *)
+    if [ -L "$REPORT" ]; then
+      echo "REFUSED: scout task $ID report at $REPORT is a symlink in the sandboxed worker's writable data directory." >&2
+      echo "Replace it with a regular file, or use --force after explicit discard approval." >&2
+      exit 1
+    fi
+    ;;
+  esac
   if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-captain-hold.sh" verify "$ID" >/dev/null; then
     echo "REFUSED: scout task $ID has not passed the captain-call completion gate." >&2

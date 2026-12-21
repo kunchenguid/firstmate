@@ -2191,6 +2191,51 @@ test_scout_nested_clone_returns_with_no_untracked_entries() {
   pass "scout copy with a nested clone and a scratch file returns with no untracked entries"
 }
 
+# Run a scout teardown whose report.md is <shape>; sandbox=<profile> is recorded when non-empty.
+run_scout_report_shape() {  # <name> <profile> <shape: regular|symlink|fifo|dir>
+  local case_dir name=$1 profile=$2 shape=$3
+  case_dir=$(make_case "$name")
+  write_meta "$case_dir" no-mistakes scout
+  [ -z "$profile" ] || printf 'sandbox=%s\n' "$profile" >> "$case_dir/state/task-x1.meta"
+  prepare_scout_teardown "$case_dir"
+  add_treehouse_clean_fd "$case_dir"
+  printf 'host secret\n' > "$case_dir/host-secret"
+  rm -f "$case_dir/data/task-x1/report.md"
+  case "$shape" in
+    regular) printf 'Scout report.\n' > "$case_dir/data/task-x1/report.md" ;;
+    symlink) ln -s "$case_dir/host-secret" "$case_dir/data/task-x1/report.md" ;;
+    fifo) mkfifo "$case_dir/data/task-x1/report.md" ;;
+    dir) mkdir "$case_dir/data/task-x1/report.md" ;;
+  esac
+  set +e
+  FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" \
+    FM_DATA_OVERRIDE="$case_dir/data" FM_CONFIG_OVERRIDE="$case_dir/config" \
+    PATH="$case_dir/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
+    timeout 60 "$TEARDOWN" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr"
+  SCOUT_REPORT_RC=$?
+  set -e
+  SCOUT_REPORT_CASE=$case_dir
+}
+
+test_sandboxed_scout_teardown_refuses_linked_or_non_regular_report() {
+  local shape
+  for shape in symlink fifo dir; do
+    run_scout_report_shape "sandbox-report-$shape" strict "$shape"
+    expect_code 1 "$SCOUT_REPORT_RC" "sandboxed scout with a $shape report.md must be refused"
+    grep -q '^REFUSED: scout task task-x1' "$SCOUT_REPORT_CASE/stderr" \
+      || fail "sandboxed $shape report: no scout report refusal: $(cat "$SCOUT_REPORT_CASE/stderr")"
+    [ "$shape" != symlink ] || grep -q 'is a symlink in the sandboxed worker' "$SCOUT_REPORT_CASE/stderr" \
+      || fail "sandboxed symlink report: refusal did not name the symlink: $(cat "$SCOUT_REPORT_CASE/stderr")"
+  done
+  run_scout_report_shape sandbox-report-regular strict regular
+  expect_code 0 "$SCOUT_REPORT_RC" "sandboxed scout with a regular report.md should tear down"
+  run_scout_report_shape unsandboxed-report-symlink '' symlink
+  expect_code 0 "$SCOUT_REPORT_RC" "unsandboxed scout with a symlinked report.md keeps today's behavior"
+  run_scout_report_shape sandbox-off-report-symlink off symlink
+  expect_code 0 "$SCOUT_REPORT_RC" "sandbox=off scout with a symlinked report.md keeps today's behavior"
+  pass "a sandboxed scout's symlinked, FIFO or directory report.md is refused at teardown; regular and unsandboxed reports pass"
+}
+
 test_ship_nested_clone_is_refused_and_bytes_stay() {
   local case_dir wt rc head before after
   case_dir=$(make_case ship-nested-refuse)
@@ -6871,6 +6916,7 @@ test_untracked_only_refusal_diagnostic
 test_tracked_edit_refusal_diagnostic
 test_mixed_refusal_diagnostic
 test_scout_nested_clone_returns_with_no_untracked_entries
+test_sandboxed_scout_teardown_refuses_linked_or_non_regular_report
 test_ship_nested_clone_is_refused_and_bytes_stay
 test_dirty_return_warns_which_slot_was_lost
 test_dirty_return_warns_even_when_a_later_step_refuses
