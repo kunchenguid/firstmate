@@ -265,6 +265,12 @@ for (const [command, label] of [
   ["cd repo && git diff", "Using git"], ["gh pr view 12", "Using GitHub"], ["curl -s https://example.com", "Reading web"],
   ["rg -n foo", "Searching code"], ["find . -name x", "Searching code"], ["cat README.md", "Reading code"],
   ["sed -n 1,20p a.ts", "Reading code"], ["echo hi", "Running commands"], ["", "Running commands"],
+  // The program run decides the kind, never a word in its arguments.
+  ["cat a.test.sh", "Reading code"], ["sed -n 1,80p tests/fm-calm-claude-mod.test.sh", "Reading code"],
+  ["grep make x", "Searching code"], ["rg -n pytest", "Searching code"], ["grep -rn make .", "Searching code"],
+  ["git add a.test.ts", "Using git"], ["git commit -m 'make it work'", "Using git"], ["ls node_modules/.bin/eslint", "Searching code"],
+  ["sed -i s/a/b/ x", "Running commands"], ["echo pytest", "Running commands"],
+  ["cd repo; CI=1 npm test 2>&1 | tail -5", "Running tests"], ["tsc --noEmit", "Linting"], ["npx tsc", "Building"],
 ]) check(bash(command) === label, \`\${JSON.stringify(command)} labelled \${bash(command)}, not \${label}\`);
 check(one("Bash") === "Running commands" && one("bash", {}) === "Running commands" && one("Bash", null) === "Running commands", "a shell call without a command");
 // A step's label is its most common tool label, the earliest on a tie, and Thinking with no tools.

@@ -47,18 +47,70 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   askuserquestion: "Asking you",
 };
 
-// Shell commands, matched in order against the command text; the first match wins.
-const SHELL_LABELS: readonly (readonly [RegExp, string])[] = [
-  [/(^|[\s/;&|(])(fm-test-run\.sh|pytest|jest|vitest|mocha|bats|rspec|phpunit)\b|\b(go|cargo|npm|pnpm|yarn|bun|deno|mix|dotnet)\s+(run\s+)?test\b|\.test\.(sh|ts|js)\b|\bplugin\s+test\b/, "Running tests"],
-  [/(^|[\s/;&|(])(fm-lint\.sh|shellcheck|eslint|ruff|flake8|pylint|actionlint|tsc\s+--noEmit|prettier\s+--check)\b/, "Linting"],
-  [/(^|[\s/;&|(])(make|tsc|webpack|vite|esbuild|gradle|mvn)\b|\b(cargo|go|npm|pnpm|yarn|bun)\s+(run\s+)?build\b/, "Building"],
-  [/(^|[\s/;&|(])(npm|pnpm|yarn|bun|pip3?|brew|apt(-get)?)\s+(install|add|i)\b/, "Installing"],
-  [/(^|[\s/;&|(])gh\s+/, "Using GitHub"],
-  [/(^|[\s/;&|(])git\s+/, "Using git"],
-  [/(^|[\s/;&|(])(curl|wget)\b/, "Reading web"],
-  [/^\s*(rg|grep|find|fd|ls|tree)\b/, "Searching code"],
-  [/^\s*(cat|head|tail|sed\s+-n|less|wc)\b/, "Reading code"],
-];
+// Shell commands are read by the program each `&&`, `||`, `;`, or `|` segment runs, never
+// by text in its arguments; the first segment of a known kind wins.
+const SHELL_PROGRAM_LABELS: Readonly<Record<string, string>> = {
+  "fm-test-run.sh": "Running tests",
+  pytest: "Running tests",
+  jest: "Running tests",
+  vitest: "Running tests",
+  mocha: "Running tests",
+  bats: "Running tests",
+  rspec: "Running tests",
+  phpunit: "Running tests",
+  "fm-lint.sh": "Linting",
+  shellcheck: "Linting",
+  eslint: "Linting",
+  ruff: "Linting",
+  flake8: "Linting",
+  pylint: "Linting",
+  actionlint: "Linting",
+  make: "Building",
+  tsc: "Building",
+  webpack: "Building",
+  vite: "Building",
+  esbuild: "Building",
+  gradle: "Building",
+  mvn: "Building",
+  gh: "Using GitHub",
+  git: "Using git",
+  curl: "Reading web",
+  wget: "Reading web",
+  rg: "Searching code",
+  grep: "Searching code",
+  find: "Searching code",
+  fd: "Searching code",
+  ls: "Searching code",
+  tree: "Searching code",
+  cat: "Reading code",
+  head: "Reading code",
+  tail: "Reading code",
+  less: "Reading code",
+  wc: "Reading code",
+};
+
+const SHELL_WRAPPERS = new Set(["npx", "bunx", "sudo", "time", "command", "exec"]);
+const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh"]);
+const SHELL_PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "mix", "dotnet"]);
+const SHELL_INSTALLERS = new Set(["npm", "pnpm", "yarn", "bun", "pip", "pip3", "brew", "apt", "apt-get"]);
+
+/** The label for one shell segment, from the program it runs, or undefined when unknown. */
+function shellSegmentLabel(segment: string): string | undefined {
+  const words = segment.replace(/^[\s({]+/, "").split(/\s+/).filter((word) => word !== "");
+  while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  while (words.length > 0 && SHELL_WRAPPERS.has(words[0])) words.shift();
+  if (words.length > 1 && SHELL_INTERPRETERS.has(words[0]) && !words[1].startsWith("-")) words.shift();
+  if (words.length === 0) return undefined;
+  const program = words[0].slice(words[0].lastIndexOf("/") + 1);
+  const args = words.slice(1).join(" ");
+  if (/\.test\.(sh|ts|js)$/.test(program) || /^plugin\s+test\b/.test(args)) return "Running tests";
+  if (SHELL_PACKAGE_MANAGERS.has(program) && /^(run\s+)?test\b/.test(args)) return "Running tests";
+  if ((program === "tsc" && /(^|\s)--noEmit\b/.test(args)) || (program === "prettier" && /(^|\s)--check\b/.test(args))) return "Linting";
+  if (SHELL_PACKAGE_MANAGERS.has(program) && /^(run\s+)?build\b/.test(args)) return "Building";
+  if (SHELL_INSTALLERS.has(program) && /^(install|add|i)\b/.test(args)) return "Installing";
+  if (program === "sed") return /^-n\b/.test(args) ? "Reading code" : undefined;
+  return SHELL_PROGRAM_LABELS[program];
+}
 
 /** The command text of a shell tool's input, when it carries one. */
 function shellCommand(input: unknown): string | undefined {
@@ -73,8 +125,9 @@ export function calmActivityLabelForTool(use: CalmActivityToolUse): string {
   if (name === "bash" || name === "shell") {
     const command = shellCommand(use.input);
     if (command === undefined) return "Running commands";
-    for (const [pattern, label] of SHELL_LABELS) {
-      if (pattern.test(command)) return label;
+    for (const segment of command.split(/&&|\|\||[;|\n]/)) {
+      const label = shellSegmentLabel(segment);
+      if (label !== undefined) return label;
     }
     return "Running commands";
   }
