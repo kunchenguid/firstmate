@@ -89,7 +89,7 @@ const SHELL_PROGRAM_LABELS: Readonly<Record<string, string>> = {
   wc: "Reading code",
 };
 
-const SHELL_WRAPPERS = new Set(["npx", "bunx", "sudo", "time", "command", "exec", "timeout", "nice", "xargs"]);
+const SHELL_WRAPPERS = new Set(["npx", "bunx", "sudo", "time", "command", "exec", "timeout", "nice", "xargs", "env"]);
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh"]);
 const SHELL_MODULE_RUNNERS = new Set(["python", "python3"]);
 const SHELL_PROGRAM_RUNNERS = new Set(["uv", "poetry", "pipenv"]);
@@ -102,11 +102,17 @@ function shellProgramWords(segment: string): string[] {
   for (;;) {
     if (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
       words.shift();
+    } else if (words[0] === "command" && /^-[vV]$/.test(words[1] ?? "")) {
+      return [];
     } else if (words.length > 0 && SHELL_WRAPPERS.has(words[0])) {
       words.shift();
-      while (words.length > 0 && /^(-|\d)/.test(words[0])) words.shift();
-    } else if (words.length > 1 && SHELL_INTERPRETERS.has(words[0]) && !words[1].startsWith("-")) {
+      while (words.length > 0 && /^(-|\d)/.test(words[0])) {
+        const option = words.shift();
+        if (option === "-u" || option === "-g") words.shift();
+      }
+    } else if (SHELL_INTERPRETERS.has(words[0] ?? "") && words.slice(1).some((word) => !word.startsWith("-"))) {
       words.shift();
+      while (words[0].startsWith("-")) words.shift();
     } else if (words.length > 2 && SHELL_MODULE_RUNNERS.has(words[0]) && words[1] === "-m") {
       words.splice(0, 2);
     } else if (words.length > 2 && SHELL_PROGRAM_RUNNERS.has(words[0]) && words[1] === "run") {

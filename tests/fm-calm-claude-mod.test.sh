@@ -276,6 +276,9 @@ for (const [command, label] of [
   ["poetry run pytest", "Running tests"], ["(cd repo && make)", "Building"], ["{ make; }", "Building"],
   ["timeout 60 bash tests/a.test.sh", "Running tests"], ["npx --yes jest", "Running tests"], ["nice -n 10 make", "Building"],
   ["python script.py", "Running commands"], ["(cd repo && echo hi)", "Running commands"],
+  ["command -v pytest", "Running commands"], ["command -V make", "Running commands"], ["command make", "Building"],
+  ["env CI=1 make", "Building"], ["bash -x tests/a.test.sh", "Running tests"], ["sh -e t.test.sh", "Running tests"],
+  ["bash -n", "Running commands"], ["sudo -u user make", "Building"], ["sudo -g staff npm install", "Installing"],
 ]) check(bash(command) === label, \`\${JSON.stringify(command)} labelled \${bash(command)}, not \${label}\`);
 check(one("Bash") === "Running commands" && one("bash", {}) === "Running commands" && one("Bash", null) === "Running commands", "a shell call without a command");
 // A step's label is its most common tool label, the earliest on a tie, and Thinking with no tools.
