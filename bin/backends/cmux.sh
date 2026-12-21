@@ -348,15 +348,29 @@ fm_backend_cmux_surface_id_for_workspace() {  # <workspace_id>
 # name to its leading home tag. Never fails: a missing title only means the
 # workspace is created without a description.
 fm_backend_cmux_task_description() {  # <label>
-  local label=$1 id raw
+  local label=$1 id raw rest c
   id=${label#fm-}
   raw=$(FM_HOME="$FM_HOME" "$FM_BACKEND_CMUX_ROOT/bin/fm-tasks-axi.sh" show "$id" 2>/dev/null \
     | sed -n 's/^  title: //p' | head -1) || return 0
   case "$raw" in
     \"*\")
-      raw=${raw#\"}
-      raw=${raw%\"}
-      raw=$(printf '%s' "$raw" | sed -e 's/\\[nrt]/ /g' -e 's/\\\(["\\]\)/\1/g')
+      rest=${raw#\"}
+      rest=${rest%\"}
+      raw=""
+      while [ -n "$rest" ]; do
+        c=${rest%"${rest#?}"}
+        rest=${rest#?}
+        if [ "$c" = \\ ] && [ -n "$rest" ]; then
+          c=${rest%"${rest#?}"}
+          rest=${rest#?}
+          case "$c" in
+            n|r|t) c=' ' ;;
+            '"'|\\) ;;
+            *) c="\\$c" ;;
+          esac
+        fi
+        raw+=$c
+      done
       ;;
   esac
   [ "$raw" = "-" ] && raw=""

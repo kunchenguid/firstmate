@@ -538,6 +538,23 @@ test_create_task_passes_backlog_title_as_description() {
   pass "fm_backend_cmux_create_task: passes the task's backlog title as the workspace description, name unchanged"
 }
 
+test_create_task_decodes_escaped_backslash_in_title() {
+  local dir fb tfb out title
+  dir="$TMP_ROOT/create-task-desc-backslash"; mkdir -p "$dir/responses" "$dir/home/data"
+  title=$(cmux_expected_scoped_title fm-bstask)
+  cmux_create_task_responses "$dir" "$title"
+  fb=$(make_cmux_fakebin "$dir")
+  tfb=$(make_tasks_axi_fakebin "$dir")
+  out=$( PATH="$fb:$tfb:$PATH" FM_HOME="$dir/home" FM_DATA_OVERRIDE='' FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
+    FM_FAKE_TASK_TITLE='"C:\\temp\\new\tdir"' \
+    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_create_task fm-bstask /tmp/proj' "$ROOT" )
+  [ "$out" = "bbbbbbbb-1111-1111-1111-111111111111 cccccccc-2222-2222-2222-222222222222" ] \
+    || fail "create_task with a backslash title should still echo '<workspace_id> <surface_id>', got '$out'"
+  assert_contains "$(cat "$dir/log")" $'\x1f''--description'$'\x1f''C:\temp\new dir'$'\x1f''--focus' \
+    "create_task misread an escaped backslash followed by n/t as a control escape"
+  pass "fm_backend_cmux_create_task: decodes an escaped backslash before a following n/t in the backlog title"
+}
+
 test_create_task_without_title_omits_description() {
   local dir fb tfb out title
   dir="$TMP_ROOT/create-task-nodesc"; mkdir -p "$dir/responses" "$dir/home/data"
@@ -1191,6 +1208,7 @@ test_ensure_running_fails_fast_on_unauth_without_launching
 test_create_task_refuses_duplicate_label
 test_create_task_creates_and_parses_ids
 test_create_task_passes_backlog_title_as_description
+test_create_task_decodes_escaped_backslash_in_title
 test_create_task_without_title_omits_description
 test_target_ready_fails_when_target_absent
 test_target_ready_checks_expected_label
