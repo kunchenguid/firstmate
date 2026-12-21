@@ -136,7 +136,9 @@ Each automatic relaunch surfaces as exactly one `check` wake plus a durable line
 For local and remote secondmates, `FM_SECONDMATE_LIVENESS_UNCERTAIN_TICKS` ambiguous or unreadable watcher probes queue one inspection wake per uncertainty episode without changing the endpoint.
 Alternating between those two results continues the same episode; an unavailable remote host neither advances nor clears it and produces no liveness wake, because host loss is never evidence about the endpoint.
 A definitive `alive`, `dead`, or `missing` probe in either the watcher or startup sweep clears the episode, even if subsequent recovery or remote route validation fails, so later uncertainty can alert again.
-The library's uncertainty helpers own the durable marker and queue-key contract; `tests/fm-wake-queue.test.sh` covers alert deduplication and silent host loss, and `tests/fm-secondmate-liveness.test.sh` covers startup resets and isolation between secondmate IDs.
+The liveness library owns the episode record, and `bin/fm-wake-lib.sh` owns the alert receipt that acknowledgment records before removing the wake.
+Retirement removes pending uncertainty wakes for that secondmate.
+`tests/fm-wake-queue.test.sh` covers alert deduplication across a watcher crash and silent host loss, and `tests/fm-secondmate-liveness.test.sh` covers startup resets and isolation between secondmate IDs.
 `tests/fm-wake-queue.test.sh` pins the no-progress notification, drain-progress reset, declared-pause exclusion, active-turn deferral, proven-idle child-first ring, busy and unknown parent-alarm paths, genuine stall after a ring, idempotence, quiet-queue, and byte-for-byte foreign-row preservation guarantees.
 When a canonical validated task PR poll returns exactly `merged`, the watcher routes it through the shared merge-outcome emitter before retiring the poll.
 A repository template update or a control relaunch leaves an armed poll valid, and the watcher runs the current repository poll with that validated registration rather than state-file code; [`bin/fm-pr-lib.sh`](../bin/fm-pr-lib.sh)'s header owns the authentication mechanics.

@@ -55,9 +55,9 @@ test_uncertainty_records_isolate_secondmate_ids() {
     done
     fm_secondmate_liveness_uncertain_record alert-ops ambiguous 3
     [ "$FM_SM_LIVE_UNCERTAIN_COUNT" -eq 3 ]
-    fm_secondmate_liveness_uncertain_mark_alert alert-ops
+    fm_wake_secondmate_uncertain_mark_alert alert-ops "$FM_SM_LIVE_UNCERTAIN_EPISODE"
     fm_secondmate_liveness_uncertain_record ops unreadable 1
-    fm_secondmate_liveness_uncertain_mark_alert ops
+    fm_wake_secondmate_uncertain_mark_alert ops "$FM_SM_LIVE_UNCERTAIN_EPISODE"
     rc=0
     fm_secondmate_liveness_uncertain_record alert-ops unreadable 3 || rc=$?
     [ "$rc" -eq 1 ]
@@ -69,7 +69,7 @@ test_uncertainty_records_isolate_secondmate_ids() {
     [ "$FM_SM_LIVE_UNCERTAIN_COUNT" -eq 5 ]
     fm_secondmate_liveness_uncertain_record ops ambiguous 1
     [ "$FM_SM_LIVE_UNCERTAIN_COUNT" -eq 1 ]
-    fm_secondmate_liveness_uncertain_mark_alert ops
+    fm_wake_secondmate_uncertain_mark_alert ops "$FM_SM_LIVE_UNCERTAIN_EPISODE"
     fm_secondmate_liveness_uncertain_clear alert-ops
     rc=0
     fm_secondmate_liveness_uncertain_record ops unreadable 1 || rc=$?

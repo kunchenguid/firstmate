@@ -1263,6 +1263,10 @@ secondmate_liveness_tick() {
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
     fm_secondmate_liveness_lock "$id" || continue
+    if [ ! -f "$meta" ]; then
+      fm_secondmate_liveness_unlock "$id"
+      continue
+    fi
     fm_secondmate_liveness_probe "$meta" "$id" poll
     bound_marker="$STATE/.secondmate-relaunch-bound-$id"
     reason='' notify_key='' err='' uncertain_alert=''
@@ -1313,7 +1317,6 @@ secondmate_liveness_tick() {
             case "$uncertain_rc" in
               0)
                 reason="check: secondmate $id liveness remains $FM_SM_LIVE_STATE after $FM_SM_LIVE_UNCERTAIN_COUNT consecutive probes; endpoint was not changed"
-                notify_key="secondmate-liveness-uncertain-$id-$FM_SM_LIVE_UNCERTAIN_EPISODE"
                 uncertain_alert=1
                 ;;
               1)
@@ -1330,14 +1333,22 @@ secondmate_liveness_tick() {
         esac
         ;;
     esac
-    if [ -n "$reason" ]; then
+    if [ -n "$uncertain_alert" ]; then
+      uncertain_rc=0
+      fm_secondmate_liveness_uncertain_publish "$id" "$FM_SM_LIVE_UNCERTAIN_EPISODE" "$reason" || uncertain_rc=$?
+      case "$uncertain_rc" in
+        0) [ -n "$first_reason" ] || first_reason=$reason ;;
+        2)
+          err="uncertain liveness alert marker could not be written; wake was queued"
+          [ -n "$first_reason" ] || first_reason=$reason
+          ;;
+        3) ;; # Already acknowledged for this episode.
+        *) err="check wake row could not be queued: $reason" ;;
+      esac
+    elif [ -n "$reason" ]; then
       queued=$(fm_wake_queued_keys check)
       if printf '%s\n' "$queued" | grep -Fx "$notify_key" >/dev/null 2>&1 \
         || fm_wake_append check "$notify_key" "$reason"; then
-        if [ -n "$uncertain_alert" ] && \
-           ! fm_secondmate_liveness_uncertain_mark_alert "$id"; then
-          err="uncertain liveness alert marker could not be written; wake was queued"
-        fi
         [ -n "$first_reason" ] || first_reason=$reason
       else
         err="check wake row could not be queued: $reason"

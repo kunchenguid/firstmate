@@ -939,20 +939,22 @@ if [ -n "$ACK_THROUGH" ]; then
       BEGIN { while ((getline line < seqs) > 0) if (line ~ /^[0-9]+$/) keep[line] = 1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in keep) { print }
     ' "$FM_WAKE_QUEUE" > "$DRAIN_TMP" || exit 1
-    fm_wake_commit_secondmate_stall_receipts_through "$ACK_THROUGH" "$ELIGIBLE_ROWS_FILE" || {
-      echo "wake drain: secondmate stall receipt could not be recorded safely" >&2
-      exit 1
-    }
+    ACK_ROWS_FILE=$ELIGIBLE_ROWS_FILE
   else
     awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
       BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
       NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in owned) { print }
     ' "$FM_WAKE_QUEUE" > "$DRAIN_TMP" || exit 1
-    fm_wake_commit_secondmate_stall_receipts_through "$ACK_THROUGH" "$MAIN_ROWS_FILE" || {
-      echo "wake drain: secondmate stall receipt could not be recorded safely" >&2
-      exit 1
-    }
+    ACK_ROWS_FILE=$MAIN_ROWS_FILE
   fi
+  fm_wake_commit_secondmate_stall_receipts_through "$ACK_THROUGH" "$ACK_ROWS_FILE" || {
+    echo "wake drain: secondmate stall receipt could not be recorded safely" >&2
+    exit 1
+  }
+  fm_wake_commit_secondmate_uncertain_receipts_through "$ACK_THROUGH" "$ACK_ROWS_FILE" || {
+    echo "wake drain: secondmate uncertainty receipt could not be recorded safely" >&2
+    exit 1
+  }
   HANDOFF_ACK=
   if [ "$ACTOR" = main ] && [ -f "$STATE/.supervision-handoff-pending" ]; then
     HANDOFF_TOKEN=$(cat "$STATE/.supervision-handoff-pending") || exit 1

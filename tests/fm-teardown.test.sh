@@ -2442,7 +2442,7 @@ test_forced_secondmate_dirty_child_return_warns_and_completes() {
 }
 
 test_secondmate_teardown_removes_its_pool_root_and_leaves_a_sibling() {
-  local case_dir home sibling pool_root sibling_root rc
+  local case_dir home sibling pool_root sibling_root rc queue
   case_dir=$(make_case secondmate-pool-root)
   write_meta "$case_dir" local-only secondmate
   home="$case_dir/secondmate-home"
@@ -2466,6 +2466,11 @@ test_secondmate_teardown_removes_its_pool_root_and_leaves_a_sibling() {
   mkdir -p "$pool_root" "$sibling_root"
   printf 'drop\n' > "$pool_root/marker"
   printf 'keep\n' > "$sibling_root/marker"
+  queue="$case_dir/state/.wake-queue"
+  printf '1\t1\tcheck\tsecondmate-liveness-uncertain-task-x1-D3d001\tretired old episode\n' > "$queue"
+  printf '2\t2\tcheck\tsecondmate-liveness-uncertain-task-x1-D3d002\tretired current episode\n' >> "$queue"
+  printf '3\t3\tcheck\tsecondmate-liveness-uncertain-task-x1-ui-K33p00\tlive sibling episode\n' > "$case_dir/expected-queue"
+  cat "$case_dir/expected-queue" >> "$queue"
 
   rc=0
   run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -2474,6 +2479,8 @@ test_secondmate_teardown_removes_its_pool_root_and_leaves_a_sibling() {
   assert_absent "$home" "secondmate-pool-root: secondmate home was not removed"
   assert_absent "$pool_root" "secondmate-pool-root: per-home pool root survived teardown"
   assert_present "$sibling_root/marker" "secondmate-pool-root: sibling home's pool root was removed"
+  cmp -s "$case_dir/expected-queue" "$queue" \
+    || fail "local retirement did not keep exactly the prefix-sharing sibling's alert: $(cat "$queue")"
   pass "secondmate teardown removes that home's pool root and leaves a sibling's untouched"
 }
 

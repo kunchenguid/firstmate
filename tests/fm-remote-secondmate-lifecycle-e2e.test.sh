@@ -1803,6 +1803,8 @@ printf '%s\tattempt\n' "$(date +%s)" > "$PARENT/state/.secondmate-relaunch-ios"
 printf '%s\tdead\n' "$(date +%s)" > "$PARENT/state/.secondmate-relaunch-bound-ios"
 printf 'ambiguous\t3\tepisode\n' > "$PARENT/state/.secondmate-uncertain-episode-ios"
 printf 'alerted\n' > "$PARENT/state/.secondmate-uncertain-alert-ios"
+printf '1\t1\tcheck\tsecondmate-liveness-uncertain-ios-D3d001\tretired episode\n' >> "$PARENT/state/.wake-queue"
+printf '2\t2\tcheck\tsecondmate-liveness-uncertain-ios-ui-K33p00\tlive sibling episode\n' >> "$PARENT/state/.wake-queue"
 liveness_lock="$PARENT/state/.secondmate-liveness-ios.lock"
 # The link is published before the claim finishes; signal only after acquire.
 # shellcheck disable=SC2016 # Positional parameters expand in the child shell.
@@ -1920,6 +1922,10 @@ assert_absent "$PARENT/state/.secondmate-uncertain-episode-ios" \
   "remote retirement left the uncertainty counter a same-id replacement would inherit"
 assert_absent "$PARENT/state/.secondmate-uncertain-alert-ios" \
   "remote retirement left the uncertainty alert a same-id replacement would inherit"
+assert_no_grep $'\tcheck\tsecondmate-liveness-uncertain-ios-D3d001\t' "$PARENT/state/.wake-queue" \
+  "remote retirement left an uncertainty wake for the retired route"
+assert_grep $'\tcheck\tsecondmate-liveness-uncertain-ios-ui-K33p00\tlive sibling episode' "$PARENT/state/.wake-queue" \
+  "remote retirement removed the prefix-sharing sibling's uncertainty wake"
 assert_absent "$liveness_lock" "remote retirement left its liveness lock behind"
 assert_no_grep '- ios ' "$PARENT/data/secondmates.md" "remote retirement did not remove the registry route"
 jq -e --arg workspace "$SIBLING_WORKSPACE" --arg pane "$SIBLING_PANE" '

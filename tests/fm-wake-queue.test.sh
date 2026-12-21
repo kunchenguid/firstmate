@@ -3813,6 +3813,60 @@ test_secondmate_liveness_tick_alerts_persistent_inconclusive_endpoint_once() {
   pass "watch liveness: persistent inconclusive endpoints alert once and rearm after recovery"
 }
 
+test_secondmate_liveness_ack_survives_pre_marker_crash() {
+  local dir state pid rc count episode current i
+  dir=$(make_secondmate_liveness_case liveness-pre-marker-crash)
+  state="$dir/state"
+  cat > "$dir/fakebin/mktemp" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  */.secondmate-uncertain-alert.XXXXXX)
+    kill -KILL "$(cat "$FM_TEST_WATCHER_PID_FILE")"
+    exit 1
+    ;;
+esac
+exec "$FM_TEST_REAL_MKTEMP" "$@"
+SH
+  chmod +x "$dir/fakebin/mktemp"
+  run_liveness_leg "$dir" crash FM_FAKE_TMUX_CURRENT_COMMAND=node FM_SECONDMATE_LIVENESS_UNCERTAIN_TICKS=1 \
+    FM_TEST_WATCHER_PID_FILE="$dir/watcher.pid" FM_TEST_REAL_MKTEMP="$(command -v mktemp)"
+  pid=$LIVENESS_PID
+  printf '%s\n' "$pid" > "$dir/watcher.pid"
+  rc=0
+  wait_for_exit "$pid" 300 || rc=$?
+  [ "$rc" -eq 137 ] || fail "watcher was not killed at the alert marker write: $rc"
+  assert_absent "$state/.secondmate-uncertain-alert-sm1" "the alert marker survived the interruption"
+  assert_grep $'\tcheck\tsecondmate-liveness-uncertain-sm1-' "$state/.wake-queue" \
+    "the watcher stopped before publishing the wake"
+  read -r _ _ episode < "$state/.secondmate-uncertain-episode-sm1" \
+    || fail "the interrupted watcher did not leave an episode"
+  rm "$dir/fakebin/mktemp"
+
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/drain.out" 2> "$dir/drain.err" \
+    || fail "the interrupted wake could not be drained"
+  FM_HOME="$dir" ack_drain_err "$state" "$dir/drain.err" \
+    || fail "the interrupted wake could not be acknowledged"
+  [ ! -s "$state/.wake-queue" ] || fail "acknowledgement did not remove the interrupted wake"
+
+  rm -f "$state/.secondmate-liveness-tick"
+  # As in an acknowledged handoff, only resurface downtime if rows remain.
+  run_liveness_leg "$dir" restart FM_FAKE_TMUX_CURRENT_COMMAND=node FM_SECONDMATE_LIVENESS_UNCERTAIN_TICKS=1 \
+    FM_WATCH_HANDLING_SUCCESSOR=1
+  pid=$LIVENESS_PID
+  count=1
+  # A third probe proves the previous tick finished. A repeat exits on its wake.
+  for ((i=0; i<300; i++)); do
+    read -r _ count current < "$state/.secondmate-uncertain-episode-sm1"
+    [ "$count" -lt 3 ] && is_live_non_zombie "$pid" || break
+    sleep 0.1
+  done
+  kill_liveness_leg "$pid"
+  [ ! -s "$state/.wake-queue" ] || fail "the restarted watcher queued an acknowledged alert again: $(cat "$state/.wake-queue")"
+  [ "$current" = "$episode" ] || fail "the restarted watcher replaced the uncertainty episode"
+  [ "$count" -ge 3 ] || fail "the restarted watcher stopped at probe $count: $(cat "$dir/watch-restart.out" "$dir/watch-restart.err")"
+  pass "watch liveness: acknowledging the queued alert after a pre-marker crash prevents a repeat"
+}
+
 # The parent reads a wake first and acknowledges it only after handling, so
 # an inspection row can sit read-but-unacked across a recovery and a fresh
 # episode. The fresh episode must land its own durable row rather than dedupe
@@ -4307,6 +4361,7 @@ test_secondmate_liveness_tick_relaunches_every_dead_mate_before_waking
 test_secondmate_liveness_tick_leaves_alive_and_inconclusive_untouched
 test_secondmate_liveness_tick_isolates_prefixed_ids
 test_secondmate_liveness_tick_alerts_persistent_inconclusive_endpoint_once
+test_secondmate_liveness_ack_survives_pre_marker_crash
 test_secondmate_liveness_tick_new_episode_queues_its_own_row_while_old_row_is_unacked
 test_secondmate_liveness_tick_cadence_gates_the_probe
 test_secondmate_liveness_tick_attempt_bound_parks_then_rearm_on_alive

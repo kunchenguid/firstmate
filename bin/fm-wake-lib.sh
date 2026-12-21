@@ -3064,6 +3064,48 @@ fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
   ' "$FM_WAKE_QUEUE" 2>/dev/null)
 }
 
+fm_wake_secondmate_uncertain_alerted() {  # <id> <episode>
+  local marker="$STATE/.secondmate-uncertain-alert-$1" receipt
+  [ ! -L "$marker" ] && [ -f "$marker" ] && read -r receipt < "$marker" || return 1
+  # Older watchers wrote a literal marker, cleared with the episode.
+  [ "$receipt" = "$2" ] || [ "$receipt" = alerted ]
+}
+
+# Both the publisher and the acknowledgement hold the wake queue lock when
+# writing this receipt. If recovery races an acknowledgement, the token keeps
+# a receipt for the old episode from suppressing a later episode.
+fm_wake_secondmate_uncertain_mark_alert() {  # <id> <episode>
+  local marker="$STATE/.secondmate-uncertain-alert-$1" tmp
+  fm_wake_secondmate_uncertain_alerted "$@" && return 0
+  [ ! -L "$marker" ] && { [ ! -e "$marker" ] || [ -f "$marker" ]; } || return 1
+  tmp=$(mktemp "$STATE/.secondmate-uncertain-alert.XXXXXX") || return 1
+  if ! printf '%s\n' "$2" > "$tmp" || ! _fm_atomic_replace "$tmp" "$marker"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+fm_wake_commit_secondmate_uncertain_receipts_through() {  # <cutoff> <rows-file>
+  local cutoff=$1 rows=$2 keys key id episode marker current
+  keys=$(awk -F '\t' -v cutoff="$cutoff" -v rows="$rows" '
+    BEGIN { while ((getline line < rows) > 0) owned[line]=1 }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && $2 <= cutoff && ($2 in owned) && $3 == "check" \
+      && $4 ~ /^secondmate-liveness-uncertain-[A-Za-z0-9._-]+-[A-Za-z0-9]+$/ { print $4 }
+  ' "$FM_WAKE_QUEUE") || return 1
+  [ -n "$keys" ] || return 0
+  while IFS= read -r key; do
+    episode=${key##*-}
+    id=${key#secondmate-liveness-uncertain-}
+    id=${id%-*}
+    # An older queued alert might outlive a recovery or a new episode.
+    marker="$STATE/.secondmate-uncertain-episode-$id"
+    [ ! -L "$marker" ] && [ -f "$marker" ] || continue
+    read -r _ _ current < "$marker" || continue
+    [ "$current" = "$episode" ] || continue
+    fm_wake_secondmate_uncertain_mark_alert "$id" "$episode" || return 1
+  done <<< "$keys"
+}
+
 fm_wake_restore_queue() {
   local drained=$1 restore
   restore="$STATE/.wake-queue.restore.$(fm_current_pid)"
@@ -3074,20 +3116,25 @@ fm_wake_restore_queue() {
   fi
 }
 
-# fm_wake_queue_prune_task <state> <task-id> [target]
+# fm_wake_queue_prune_task <state> <task-id> [target] [uncertainty-only]
 # Prune pending durable wakes for <task-id> and its recorded <target> from
 # the wake queue. Removes stale wakes for <target>, signal wakes for the task's
-# status or turn-ended files, and task-specific check wakes.
-fm_wake_queue_prune_task() {  # <state> <task-id> [target]
-  local state=$1 task=$2 target=${3:-}
+# status or turn-ended files, and task-specific check wakes. Uncertainty-only
+# pruning removes just the retiring secondmate's episode-keyed check rows.
+fm_wake_queue_prune_task() {  # <state> <task-id> [target] [uncertainty-only]
+  local state=$1 task=$2 target=${3:-} mode=${4:-}
   local queue="$state/.wake-queue" lock="$state/.wake-queue.lock" tmp
   [ -f "$queue" ] || return 0
   [ -s "$queue" ] || return 0
   fm_lock_acquire_wait "$lock" || return 1
   tmp=$(mktemp "$state/.wake-queue.prune.XXXXXX") || { fm_lock_release "$lock"; return 1; }
   chmod 0600 "$tmp" 2>/dev/null || true
-  awk -F '\t' -v task="$task" -v target="$target" -v state="$state" '
-    NF >= 5 {
+  awk -F '\t' -v task="$task" -v target="$target" -v state="$state" -v mode="$mode" '
+    NF >= 5 && mode == "uncertainty-only" && $3 == "check" {
+      key = $4
+      if (sub(/-[A-Za-z0-9]+$/, "", key) && key == "secondmate-liveness-uncertain-" task) next
+    }
+    NF >= 5 && mode == "" {
       if ($3 == "stale" && target != "" && $4 == target) next
       if ($3 == "signal" && ($4 == task || $4 == task ".status" || $4 == task ".turn-ended" || $4 == state "/" task ".status" || $4 == state "/" task ".turn-ended")) next
       if ($3 == "check" && ($4 == state "/" task ".check.sh" || (index($4, "parked-gate-" task "-") == 1 && index($5, "task=" task " run=") > 0))) next

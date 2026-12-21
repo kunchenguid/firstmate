@@ -121,8 +121,9 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 }
 
 # docs/architecture.md owns the uncertainty-alert and episode-reset policy.
-# These helpers own its durable records: separate episode- and alert-
-# namespaces prevent collisions between valid prefixed secondmate IDs.
+# These helpers own the episode record and its reset. The wake library owns
+# the separate alert receipt, which either publication or acknowledgement
+# can commit.
 # The episode marker records the state, count, and unique token; that token
 # names the episode in FM_SM_LIVE_UNCERTAIN_EPISODE so each episode
 # queues under its own key and never dedupes against a row an earlier episode
@@ -162,20 +163,27 @@ fm_secondmate_liveness_uncertain_record() {  # <id> <ambiguous|unreadable> <thre
   FM_SM_LIVE_UNCERTAIN_COUNT=$previous_count
   FM_SM_LIVE_UNCERTAIN_EPISODE=$episode
   [ "$previous_count" -ge "$threshold" ] || return 1
-  [ ! -e "$STATE/.secondmate-uncertain-alert-$id" ] && \
-    [ ! -L "$STATE/.secondmate-uncertain-alert-$id" ]
+  ! fm_wake_secondmate_uncertain_alerted "$id" "$episode"
 }
 
-fm_secondmate_liveness_uncertain_mark_alert() {  # <id>
-  local id=$1 marker tmp
-  marker="$STATE/.secondmate-uncertain-alert-$id"
-  [ ! -L "$marker" ] || return 1
-  [ ! -e "$marker" ] || return 0
-  tmp=$(mktemp "$STATE/.secondmate-uncertain-alert.XXXXXX") || return 1
-  if ! printf 'alerted\n' > "$tmp" || ! mv -f -- "$tmp" "$marker"; then
-    rm -f -- "$tmp"
-    return 1
+# Return 3 when acknowledgement beat this publication attempt, or 2 when the
+# row is durable but its receipt could not be recorded.
+fm_secondmate_liveness_uncertain_publish() {  # <id> <episode> <reason>
+  local id=$1 episode=$2 reason=$3 key queued rc=0
+  key="secondmate-liveness-uncertain-$id-$episode"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if fm_wake_secondmate_uncertain_alerted "$id" "$episode"; then
+    rc=3
+  else
+    queued=$(fm_wake_queued_keys_locked check)
+    if printf '%s\n' "$queued" | grep -Fxq -- "$key" || fm_wake_append_locked check "$key" "$reason"; then
+      fm_wake_secondmate_uncertain_mark_alert "$id" "$episode" || rc=2
+    else
+      rc=1
+    fi
   fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$rc"
 }
 
 fm_secondmate_liveness_uncertain_clear() {  # <id>
