@@ -245,6 +245,27 @@ test_branch_outcomes_put_captain_first_and_collapse_routine_overflow() {
   pass "drain: captain outcomes come first, and routine overflow collapses into a count one drain clears"
 }
 
+# The store keeps control characters byte for byte; the drain renders each one
+# as a space so no terminal escape or stray byte reaches main's text.
+test_branch_outcomes_render_control_characters_as_spaces() {
+  local home drained
+  home="$TMP_ROOT/drain-control"
+  mkdir -p "$home/state" "$home/config"
+  : > "$home/config/supervision-host"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task demo --verdict captain --summary "$(printf 'cap\033[2Jx\001y\tz\177w')" >/dev/null \
+    || fail "fixture: could not record the captain outcome"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task demo --verdict routine --summary "$(printf 'rt\033]0;t\007end\nnext')" >/dev/null \
+    || fail "fixture: could not record the routine outcome"
+
+  drained=$(FM_HOME="$home" "$FAKE_CLAUDE" -c '"$0" 2>&1' "$ROOT/bin/fm-wake-drain.sh")
+  assert_contains "$drained" "] demo: cap [2Jx y z w" "the captain summary must render each control character as a space"
+  assert_contains "$drained" "[seq 2] demo: rt ]0;t end next" "the routine summary must render each control character as a space"
+  if printf '%s' "$drained" | tr -d '\n' | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    fail "the drain passed a raw control character through: $(printf '%s' "$drained" | od -c | head -20)"
+  fi
+  pass "drain: outcome summaries render control characters as spaces"
+}
+
 
 # Repeated captain outcomes for one task collapse to its newest, one line per
 # task; when the byte cap holds rows back, the section shows only the oldest
@@ -599,6 +620,7 @@ fm_test_run \
   test_dispatch_entry_scopes_rows_and_renders_the_away_tail \
   test_branch_outcomes_only_on_a_host_home_off_pi \
   test_branch_outcomes_put_captain_first_and_collapse_routine_overflow \
+  test_branch_outcomes_render_control_characters_as_spaces \
   test_branch_outcomes_collapse_repeated_captain_outcomes_per_task \
   test_branch_outcomes_present_a_long_away_window_once \
   test_branch_outcomes_budgets_count_bytes \

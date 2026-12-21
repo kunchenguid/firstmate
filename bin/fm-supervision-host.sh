@@ -857,8 +857,7 @@ turn_outcome_lines() {
   [ -n "$RETURNED_ROWS" ] || return 0
   printf '%s\n' "$RETURNED_ROWS" \
     | jq -r 'select(.silent != true)
-        | "supervision-host: outcome \(.seq) for \(.task) [\(.verdict)]: \(.summary)"' \
-    | tr -d '\r'
+        | "supervision-host: outcome \(.seq) for \(.task) [\(.verdict)]: \(.summary | gsub("[\\x00-\\x1f\\x7f]"; " "))"'
 }
 
 turn_outcome_lookup_warning() {
