@@ -25,8 +25,9 @@
 # Layout under <state-dir>:
 #   <task>.inbox/NNN.msg       one durable steer, numeric sequence, atomic rename
 #   <task>.inbox/handled/      the worker's `mv` here IS the acknowledgement
-#   <task>.inbox/.seq.lock     serializes sequence allocation across writers
-#                              (the session and the away daemon)
+#   .<task>.inbox-seq.lock     serializes sequence allocation across writers
+#                              (the session and the away daemon); beside the
+#                              inbox so its owner files are never inbox writes
 #   <task>.inbox/.ring-state   watcher re-ring ladder: "<msg>\t<count>\t<epoch>"
 #   <task>.inbox/.busy-state   consecutive busy deferrals: "<msg>\t<count>\t<since-epoch>"
 #   <task>.inbox/.escalated    oldest-message name already surfaced as stale,
@@ -56,7 +57,7 @@
 # Sequence numbers are never reused within a task: allocation scans both the
 # inbox root and handled/, so a message is processed at most once per worker
 # lifetime even if every doorbell is duplicated. Concurrent writers serialize
-# on .seq.lock; the worst racing outcome is ordering, never loss.
+# on the sequence lock; the worst racing outcome is ordering, never loss.
 #
 # Re-ring ladder (fm_task_inbox_due_action): an unhandled message older than
 # FM_TASK_INBOX_GRACE_SECS is due one delivery attempt per grace period; an
@@ -199,6 +200,10 @@ fm_task_inbox_delivery_lock_path() {  # <state-dir> <task-id>
   printf '%s/.%s.inbox-delivery.lock' "$1" "$2"
 }
 
+fm_task_inbox_seq_lock_path() {  # <state-dir> <task-id>
+  printf '%s/.%s.inbox-seq.lock' "$1" "$2"
+}
+
 fm_task_inbox_handled_dir() {  # <state-dir> <task-id>
   printf '%s/%s.inbox/handled' "$1" "$2"
 }
@@ -212,7 +217,7 @@ fm_task_inbox_seq_of() {  # <basename>
 }
 
 # Next unused sequence, scanning the inbox root AND handled/ so an
-# acknowledged sequence is never reissued. Caller must hold .seq.lock.
+# acknowledged sequence is never reissued. Caller must hold the sequence lock.
 fm_task_inbox_next_seq() {  # <inbox-dir>
   local dir=$1 max=0 d f n
   for d in "$dir" "$dir/handled"; do
@@ -242,7 +247,7 @@ fm_task_inbox_lock_acquire() {  # <lock-path>
 }
 
 # Write one record into the next sequence slot through _fm_task_inbox_put, so a
-# record is whole or absent. Prints the record path. Caller must hold .seq.lock.
+# record is whole or absent. Prints the record path. Caller must hold the sequence lock.
 _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode]
   local dir=$1 text=$2 delivery_mode=${3:-} seq rec bytes
   seq=$(fm_task_inbox_next_seq "$dir")
@@ -268,7 +273,7 @@ fm_task_inbox_write() {  # <state-dir> <task-id> <text> [delivery-mode]
   local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock rec status=0
   dir=$(fm_task_inbox_dir "$state" "$task")
   mkdir -p "$dir/handled" || return 1
-  lock="$dir/.seq.lock"
+  lock=$(fm_task_inbox_seq_lock_path "$state" "$task")
   fm_task_inbox_lock_acquire "$lock" || return 1
   rec=$(_fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode") || status=1
   fm_lock_release "$lock"
@@ -292,7 +297,7 @@ fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mod
   local first_line=${3%%$'\n'*} scan_dir
   dir=$(fm_task_inbox_dir "$state" "$task")
   mkdir -p "$dir/handled" || return 1
-  lock="$dir/.seq.lock"
+  lock=$(fm_task_inbox_seq_lock_path "$state" "$task")
   fm_task_inbox_lock_acquire "$lock" || return 1
   if want=$(mktemp "${dir%/*}/.${dir##*/}-dedup.XXXXXX") && have=$(mktemp "${dir%/*}/.${dir##*/}-dedup.XXXXXX"); then
     if printf '%s' "$text" > "$want"; then

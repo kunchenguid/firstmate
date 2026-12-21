@@ -954,6 +954,15 @@ test_host_writes_never_follow_planted_symlinks() {
     || fail "ring bookkeeping failed over a planted directory symlink"
   [ -z "$(ls -A "$victim_dir")" ] || fail "a host write moved a file into a planted directory symlink: $(ls -A "$victim_dir")"
   [ -f "$dir/.ring-state" ] && [ ! -L "$dir/.ring-state" ] || fail "a planted directory symlink should be replaced"
+  ln -s "$victim_dir" "$dir/.seq.lock"
+  inbox_lib "$state" fm_task_inbox_write "$state" t1 "second steer" >/dev/null \
+    || fail "an enqueue failed over a planted lock symlink"
+  inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "third steer" >/dev/null \
+    || fail "an idempotent enqueue failed over a planted lock symlink"
+  [ -d "$victim_dir" ] && [ -z "$(ls -A "$victim_dir")" ] \
+    || fail "the sequence lock wrote through or removed a planted symlink's target"
+  [ -z "$(find "$dir" -maxdepth 1 -name '.seq.lock.*' -o -maxdepth 1 -name '.lock-probe.*')" ] \
+    || fail "the sequence lock left host-owned files inside the worker-writable inbox: $(ls -A "$dir")"
   pass "inbox: host bookkeeping writes replace a planted symlink and never follow it"
 }
 
