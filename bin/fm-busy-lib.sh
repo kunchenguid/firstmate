@@ -18,9 +18,9 @@
 #
 # ts is the time of the latest event. since is when the recorded state began:
 # the writer keeps it across events that repeat the same state within one gen,
-# except that a turn-opening event (user-prompt-submit, before-agent) always
-# starts a new one, so a busy record's since is its turn start. A record
-# without since reads as since equal to ts.
+# except that a turn-opening event (user-prompt-submit, before-agent,
+# pre-user-prompt) always starts a new one, so a busy record's since is its
+# turn start. A record without since reads as since equal to ts.
 #
 # Gen sidecar: state/<id>.busy-gen - one token minted when the task's busy
 # wiring is armed (fm-spawn, or a documented recovery re-arm). Every event

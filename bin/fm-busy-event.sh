@@ -29,9 +29,9 @@
 #       replacement.
 #       The record's since is when its current state began: an event that
 #       repeats the current state keeps it, and a turn-opening event
-#       (user-prompt-submit, before-agent) always starts a new one, even over
-#       a busy record left by an interrupted turn, so a busy record's since
-#       is its turn start. ts stays the time of the latest event.
+#       (user-prompt-submit, before-agent, pre-user-prompt) always starts a new
+#       one, even over a busy record left by an interrupted turn, so a busy
+#       record's since is its turn start. ts stays the time of the latest event.
 #       Adapter wiring passes the exact --gen embedded at arm time, so a
 #       hook that outlives its incarnation fails closed here. The legacy
 #       Claude fm-send --key Escape path (fm-interrupt) and firstmate recovery
@@ -359,7 +359,7 @@ if [ -f "$REC" ]; then
       esac
       old_since_field=${old_since_field%% *}
       case "$EVENT:$old_line" in
-        user-prompt-submit:*|before-agent:*) ;;
+        user-prompt-submit:*|before-agent:*|pre-user-prompt:*) ;;
         *" state=$NEW_STATE "*)
           case "$old_since_field" in
             0|[1-9]*)

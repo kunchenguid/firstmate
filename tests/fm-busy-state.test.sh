@@ -96,6 +96,18 @@ test_apply_keeps_turn_start_across_repeated_busy() {
   since=$(record_since "$state" cl)
   [ "$since" -gt 1000 ] || fail "a new UserPromptSubmit after an interrupted busy turn kept its start '$since'"
 
+  gen=$("$EV" arm "$state" pt)
+  "$EV" apply "$state" pt busy --gen "$gen" --source polytoken-hook --event pre-user-prompt
+  backdate_record_since "$state" pt 1000
+  "$EV" apply "$state" pt busy --gen "$gen" --source polytoken-hook --event pre-model-turn \
+    || fail "polytoken pre-model-turn apply failed"
+  since=$(record_since "$state" pt)
+  [ "$since" = 1000 ] || fail "a polytoken pre-model-turn moved the turn start to '$since'"
+  "$EV" apply "$state" pt busy --gen "$gen" --source polytoken-hook --event pre-user-prompt \
+    || fail "polytoken pre-user-prompt apply failed"
+  since=$(record_since "$state" pt)
+  [ "$since" -gt 1000 ] || fail "a polytoken pre-user-prompt after an interrupted busy turn kept its start '$since'"
+
   # A record written before since existed reads as since equal to its ts, and
   # the next same-state event carries that start forward.
   gen=$("$EV" arm "$state" old)
