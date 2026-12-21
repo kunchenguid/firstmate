@@ -17,8 +17,10 @@
 //
 // Presentation while Calm is on, sharing Pi Calm's goals where the mods API allows:
 // the stock working row (`Spinner`) becomes the two-row sailboat, repainted through
-// `$.ui.blit` on the sprite's own tick; `ToolUse`, `ToolResult`, and `ToolGroup` rows
-// draw as zero-height boxes; a `UserMessage` whose text the canonical operational-input
+// `$.ui.blit` on the sprite's own tick, over a one-row activity label (`Searching web`,
+// `Running tests`) that ../lib/fm-calm-activity.ts derives from each main-agent
+// `turn.step`'s tool calls and that repaints on the same tick when it changes;
+// `ToolUse`, `ToolResult`, and `ToolGroup` rows draw as zero-height boxes; a `UserMessage` whose text the canonical operational-input
 // classifier recognizes, or a record-backed doorbell whose record holds a current
 // envelope (read through `$.fs.read`, cached until Calm next invalidates its drawings),
 // draws as zero height; an `AssistantMessage` block recorded as a mid-turn working note
@@ -47,14 +49,21 @@ import {
 // @ts-ignore TS5097: Node loads this module by its .ts path; see docs/calm-mode-feasibility.md
 } from "../lib/fm-calm-working-ship-sprite.ts";
 import {
+  CALM_ACTIVITY_RASTER_KEY,
   CALM_SHIP_RASTER_KEY,
   CALM_SHIP_RASTER_PALETTES,
   calmShipPaletteFamily,
   calmShipRasterColumns,
+  packCalmActivityRasterCells,
   packCalmShipRasterCells,
   type CalmShipRasterPalette,
 // @ts-ignore TS5097: Node loads this module by its .ts path; see docs/calm-mode-feasibility.md
 } from "../lib/fm-calm-ship-raster.ts";
+import {
+  CALM_ACTIVITY_THINKING,
+  calmActivityLabel,
+// @ts-ignore TS5097: Node loads this module by its .ts path; see docs/calm-mode-feasibility.md
+} from "../lib/fm-calm-activity.ts";
 import {
   calmPreferencePath,
   parseCalmPreference,
@@ -99,9 +108,12 @@ const finalReplies = new Set<string>();
 const doorbellVerdicts = new Map<string, Promise<boolean>>();
 const sprite = createCalmWorkingShipSprite();
 let palette: CalmShipRasterPalette = CALM_SHIP_RASTER_PALETTES.light;
+// What the main agent is doing, in one to three words, shown beneath the boat. Each
+// main-agent model step starts it at Thinking and moves it to its tool calls' label.
+let activity = CALM_ACTIVITY_THINKING;
 // Every Spinner site currently drawing the boat, by its requestId, with the mounted
-// Raster size a blit must repeat exactly.
-const sites = new Map<string, { columns: number; rows: number }>();
+// Raster size a blit must repeat exactly and the activity label it last painted.
+const sites = new Map<string, { columns: number; rows: number; label: string }>();
 /** How often the supervision notes check the store's tail copy and the host's latch. */
 const BRANCH_NOTES_POLL_MS = 3000;
 /**
@@ -203,6 +215,7 @@ async function resetSession($: EngineInterface): Promise<void> {
   finalReplies.clear();
   doorbellVerdicts.clear();
   sites.clear();
+  activity = CALM_ACTIVITY_THINKING;
   sprite.reset();
   palette = CALM_SHIP_RASTER_PALETTES.light;
   await ensureLoaded($);
@@ -229,7 +242,21 @@ async function repaintShip($: EngineInterface): Promise<void> {
     });
     // A denied blit means the site no longer shows this plugin's Raster (the turn
     // settled, or a resize redrew it); forget it until the next Spinner drawing.
-    if (result.deny !== undefined && sites.get(requestId) === site) sites.delete(requestId);
+    if (result.deny !== undefined) {
+      if (sites.get(requestId) === site) sites.delete(requestId);
+      continue;
+    }
+    // The label repaints only when it changed, on the boat's own tick.
+    if (site.label === activity) continue;
+    const label = activity;
+    const labelResult = await $.ui.blit({
+      requestId,
+      key: CALM_ACTIVITY_RASTER_KEY,
+      cells: packCalmActivityRasterCells(label, site.columns, palette).cells,
+      columns: site.columns,
+      rows: 1,
+    });
+    if (labelResult.deny === undefined) site.label = label;
   }
 }
 
@@ -474,12 +501,22 @@ export const register: Register = (on) => {
     }
     const stream = next(e);
     const blocks = new Map<number, string>();
+    // Subagent steps never move the label: the main agent's Delegating covers them.
+    const main = e.agentId === undefined;
+    const tools: { name: string }[] = [];
+    if (main) activity = CALM_ACTIVITY_THINKING;
     for await (const chunk of stream) {
       if (chunk.kind === "text") blocks.set(chunk.index, (blocks.get(chunk.index) ?? "") + chunk.text);
+      if (chunk.kind === "tool" && main) {
+        tools.push({ name: chunk.name });
+        activity = calmActivityLabel(tools);
+      }
       yield chunk;
     }
     const result = await stream.result;
-    if (e.agentId === undefined) {
+    // The settled calls carry their inputs, which refine a shell call's label.
+    if (main && result.toolUses.length > 0) activity = calmActivityLabel(result.toolUses);
+    if (main) {
       let changed = false;
       for (const text of [...blocks.values(), result.answer]) {
         const key = workingNoteKey(text);
@@ -510,13 +547,18 @@ export const register: Register = (on) => {
     }
     const columns = calmShipRasterColumns(e.viewport?.columns);
     const packed = packCalmShipRasterCells(sprite.frame(columns), columns, palette);
-    sites.set(e.requestId, { columns, rows: packed.rows });
+    const label = packCalmActivityRasterCells(activity, columns, palette);
+    sites.set(e.requestId, { columns, rows: packed.rows, label: activity });
     const { Box, Raster } = $.ui.resolve(e);
     // One blank row above the boat keeps its sail off the highlighted prompt, since Calm hides the rows between.
+    // The activity label sits on its own row beneath the hull, in place of the hidden tool rows.
     return Box({
       flexDirection: "column",
       paddingTop: 1,
-      children: Raster({ key: CALM_SHIP_RASTER_KEY, columns, rows: packed.rows, cells: packed.cells }),
+      children: [
+        Raster({ key: CALM_SHIP_RASTER_KEY, columns, rows: packed.rows, cells: packed.cells }),
+        Raster({ key: CALM_ACTIVITY_RASTER_KEY, columns, rows: label.rows, cells: label.cells }),
+      ],
     });
   });
 
