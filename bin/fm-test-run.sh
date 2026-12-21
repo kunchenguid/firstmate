@@ -1563,13 +1563,16 @@ families_for_changed_path() {
       printf '%s\n' session-bootstrap
       printf '%s\n' "__script__:fm-quota-choose.test.sh"
       ;;
-    bin/fm-composer-lib.sh)
+    bin/fm-composer-lib.sh|bin/fm-composer-pi-adapter.sh)
       # The shared shape catalogue is vendor-rendered signal; a change to it
       # re-selects the live guard (fm-composer-matrix-live-e2e) alongside the
       # portable families.
       printf '%s\n' backend-dispatch
       printf '%s\n' pure-contract-unit
       printf '%s\n' live-harness-optin
+      if [ "$1" = bin/fm-composer-pi-adapter.sh ]; then
+        printf '%s\n' "__script__:fm-composer-pi-codex-banner-live-e2e.test.sh"
+      fi
       ;;
     bin/fm-spawn.sh|bin/fm-send.sh|bin/fm-harness.sh|\
     bin/fm-peek.sh|bin/fm-composer*)
