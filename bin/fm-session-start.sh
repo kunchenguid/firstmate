@@ -897,6 +897,22 @@ if [ "$PRIMARY_HARNESS" = omp ]; then
     fi
   fi
 fi
+# An Abacus AI primary has its hooks only when bin/fm-abacusai-primary.sh
+# launched it with this home's per-run --settings file; a project .abacusai/
+# config would raise the workspace-trust dialog, so there is no tracked file
+# that could load them. The launcher's version record is checked here too.
+if [ "$PRIMARY_HARNESS" = abacusai ]; then
+  # shellcheck source=bin/fm-abacusai-lib.sh
+  . "$SCRIPT_DIR/fm-abacusai-lib.sh"
+  if ! fm_abacusai_primary_hooks_loaded "$STATE"; then
+    printf 'ABACUSAI_PRIMARY_HOOKS: not loaded - this abacusai session has no turn-end guard, arm or cd seatbelt, or project-write deny; exit it and relaunch with %s (add -c to continue this conversation)\n' "$SCRIPT_DIR/fm-abacusai-primary.sh"
+  else
+    ABACUSAI_RECORDED_VERSION=$(sed -n 's/^abacusai_version=//p' "$STATE/.abacusai-primary" 2>/dev/null | head -n 1)
+    if [ "$ABACUSAI_RECORDED_VERSION" != "$FM_ABACUSAI_PRIMARY_VERSION" ]; then
+      printf 'ABACUSAI_PRIMARY_VERSION: abacusai %s is not the verified primary version %s; the Stop and pre-tool hook behavior is unverified on it\n' "${ABACUSAI_RECORDED_VERSION:-(unreadable)}" "$FM_ABACUSAI_PRIMARY_VERSION"
+    fi
+  fi
+fi
 SUPERVISION_ARGS=(--harness "$PRIMARY_HARNESS" --read-only "$READ_ONLY" --afk "$AFK_PRESENT" \
   --afk-mode "$AFK_MODE" --x-mode "$X_MODE_PRESENT")
 if [ "$REEMIT" -eq 1 ]; then

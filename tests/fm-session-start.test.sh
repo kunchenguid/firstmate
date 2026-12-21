@@ -3190,6 +3190,37 @@ EOF
   pass "session start accepts current omp markers written before lock acquisition"
 }
 
+test_abacusai_primary_block_and_hooks_diagnostic() {
+  local rec root home fakebin out settings
+  rec=$(new_world abacusai-primary)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_harness "$fakebin" abacusai
+  settings="$home/state/.abacusai-primary-settings.json"
+
+  out=$(FM_FAKE_HARNESS=abacusai run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SUPERVISION OPERATING INSTRUCTIONS - primary harness: abacusai" "abacusai supervision block missing"
+  assert_contains "$out" "Mode: Abacus AI background-notify supervision." "abacusai snippet missing from session start"
+  assert_contains "$out" "ABACUSAI_PRIMARY_HOOKS: not loaded" "a session not started by the launcher must be told its hooks are missing"
+  assert_contains "$out" "relaunch with $ROOT/bin/fm-abacusai-primary.sh" "the hooks diagnostic must name the launcher"
+
+  : > "$settings"
+  printf 'abacusai_version=2.10.23\n' > "$home/state/.abacusai-primary"
+  out=$(FM_FAKE_HARNESS=abacusai FM_ABACUSAI_PRIMARY_SETTINGS="$settings" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "ABACUSAI_PRIMARY_" "a launcher-started session on the verified version must get no abacusai warning"
+
+  out=$(FM_FAKE_HARNESS=abacusai FM_ABACUSAI_PRIMARY_SETTINGS="$root/other-home-settings.json" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "ABACUSAI_PRIMARY_HOOKS: not loaded" "a settings variable naming another file must not count as this home's hooks"
+
+  printf 'abacusai_version=2.10.28\n' > "$home/state/.abacusai-primary"
+  out=$(FM_FAKE_HARNESS=abacusai FM_ABACUSAI_PRIMARY_SETTINGS="$settings" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "ABACUSAI_PRIMARY_VERSION: abacusai 2.10.28 is not the verified primary version 2.10.23" "the version warning is missing"
+  assert_not_contains "$out" "ABACUSAI_PRIMARY_HOOKS" "loaded hooks must not be reported missing"
+  pass "session start emits the abacusai block and reports missing hooks and an unverified version"
+}
+
 test_pi_diagnostic_rejects_missing_turnend_guard_marker() {
   local rec root home fakebin out holder_pid
   rec=$(new_world pi-missing-turnend-marker)
@@ -3294,6 +3325,7 @@ test_pi_diagnostic_accepts_prelock_loaded_marker
 test_omp_supervision_block_and_diagnostic
 test_omp_diagnostic_checkout_home_keeps_restart_wording_and_names_cause
 test_omp_diagnostic_accepts_prelock_loaded_marker
+test_abacusai_primary_block_and_hooks_diagnostic
 test_pi_diagnostic_rejects_missing_turnend_guard_marker
 test_pi_diagnostic_rejects_previous_session_loaded_marker
 test_runtime_bound_truncates_loudly_and_exits_zero
