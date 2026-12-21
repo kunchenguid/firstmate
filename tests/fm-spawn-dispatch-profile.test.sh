@@ -2449,6 +2449,44 @@ test_lean_tools_claude_single_connector_opt_in_refusals() {
   pass "a single-connector opt-in refuses where loading would restore every connector or a hard exclusion hides them"
 }
 
+test_lean_tools_claude_connector_opt_in_notes_an_operator_disable() {
+  local rec id out status launch argv variant cfg
+  for variant in unset user-true user-true-project-false; do
+    id="lean-connector-disable-$variant-y12"
+    rec=$(make_spawn_case "lean-connector-disable-$variant" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    printf '%s\n' 'mcp__claude_ai_Higgsfield' 'mcp__claude_ai_Gmail' >> "$HOME_DIR/config/crew-opt-in-tools"
+    cfg="$CASE_DIR/claude-config"
+    mkdir -p "$cfg"
+    [ "$variant" = unset ] || printf '%s\n' '{"disableClaudeAiConnectors":true}' > "$cfg/settings.json"
+    if [ "$variant" = user-true-project-false ]; then
+      # The project's shared settings outrank the worker's user settings.
+      mkdir -p "$PROJ_DIR/.claude"
+      printf '%s\n' '{"disableClaudeAiConnectors":false}' > "$PROJ_DIR/.claude/settings.json"
+      git -C "$PROJ_DIR" add .claude/settings.json
+      git -C "$PROJ_DIR" commit -qm 'project claude settings'
+      git -C "$PROJ_DIR" push -q origin HEAD
+    fi
+    out=$(FM_TEST_CLAUDE_CONFIG_DIR="$cfg" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+      --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
+    status=$?
+    expect_code 0 "$status" "claude $variant connector opt-in spawn should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    argv="$CASE_DIR/argv"
+    exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+    printf '%s' "$(argv_after "$argv" --settings)" | jq -e 'has("disableClaudeAiConnectors") | not' >/dev/null \
+      || fail "claude $variant: the launch must leave the operator's disableClaudeAiConnectors in force"
+    if [ "$variant" = user-true ]; then
+      assert_contains "$out" "notice: this task opts in to claude.ai connectors, but the worker's Claude settings set disableClaudeAiConnectors to true" \
+        "an operator's disableClaudeAiConnectors=true must be named when a connector opt-in cannot take effect"
+    else
+      assert_not_contains "$out" "disableClaudeAiConnectors" "claude $variant: no connector notice expected"
+    fi
+  done
+  pass "a connector opt-in prints a notice when the worker's highest-precedence Claude settings disable connectors"
+}
+
 test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
   local rec id out status launch argv settings variant cfg want
   for variant in unset env-auto env-auto-n user-auto-n env-true env-false env-unsafe user-false project-false env-false-user-false user-false-project-auto; do
@@ -3500,6 +3538,7 @@ test_lean_tools_opt_in_refusals_happen_before_anything_exists
 test_lean_tools_pi_launch_hides_names_without_registry_warnings
 test_lean_tools_claude_single_connector_opt_in_loads_only_that_connector
 test_lean_tools_claude_single_connector_opt_in_refusals
+test_lean_tools_claude_connector_opt_in_notes_an_operator_disable
 test_lean_tools_claude_tool_search_pin_respects_an_explicit_value
 test_batch_forwards_shared_profile_flags
 test_claude_forwards_firstmate_config_dir_when_set

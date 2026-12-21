@@ -2141,6 +2141,7 @@ The promoted worker keeps the tools it launched with, so promotion prints the re
 2. A task's opt-in restores the entries of `config/crew-opt-in-tools` it names.
 3. An opted-in `mcp__claude_ai_<Name>` entry turns automatic claude.ai connector loading on for that task even though the file lists `claude.ai-connectors`, so a connector the file does not list also loads for that task.
    The spawn or promotion refuses such an opt-in when `config/crew-exclude-tools` hides `claude.ai-connectors`, or when the file lists no other `mcp__claude_ai_<Name>` entry, because loading would then restore every connector.
+   An explicit `"disableClaudeAiConnectors": true` in the worker's Claude settings (the worktree's `.claude/settings.json` or the worker's user `settings.json`) wins over an opted-in `claude.ai-connectors` or `mcp__claude_ai_<Name>` entry, so the worker starts without claude.ai connectors, and the spawn prints a notice saying so.
 4. Every other entry of `config/crew-opt-in-tools` stays hidden from that task.
 
 ### Runtime behavior
