@@ -98,6 +98,15 @@ test_denies_dot_dot_and_symlink_escapes() {
   expect_deny 'dangling symlink into a project' "$(payload Write file_path "$PRIMARY/data/dangling-link.md")"
   ln -s note.md "$PRIMARY/data/local-link.md"
   expect_allow 'file symlink that stays outside projects' "$(payload Write file_path "$PRIMARY/data/local-link.md")"
+  mkdir -p "$PRIMARY/projects/demo/subdir" "$PRIMARY/data/sub"
+  ln -s "$PRIMARY/projects/demo/subdir" "$TMP_ROOT/alias"
+  expect_deny 'dot-dot after a directory symlink' "$(payload Write file_path "$TMP_ROOT/alias/../README.md")"
+  ln -s "$TMP_ROOT/alias/../README.md" "$PRIMARY/data/alias-note.md"
+  expect_deny 'file symlink whose target has dot-dot after a directory symlink' \
+    "$(payload Edit file_path "$PRIMARY/data/alias-note.md")"
+  ln -s "$PRIMARY/data/sub" "$TMP_ROOT/data-alias"
+  expect_allow 'dot-dot after a directory symlink that stays outside projects' \
+    "$(payload Write file_path "$TMP_ROOT/data-alias/../note.md")"
   # shellcheck disable=SC2088 # the payload carries a literal ~ for the guard to expand.
   expect_deny 'home-relative path' "$(payload Write file_path '~/projects/demo/x')" HOME="$PRIMARY"
   pass 'dot-dot, repeated slashes, directory and file symlinks, and a ~/ path cannot slip a write into projects/'
