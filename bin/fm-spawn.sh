@@ -3942,13 +3942,25 @@ claude_config_root() {
   fi
 }
 
+# claude_worker_setting <jq-path>: the value, as a string, that the
+# highest-precedence Claude settings file the worker reads itself sets at
+# <jq-path>, or nothing when none sets it. The files are checked in Claude
+# Code's precedence order: the worktree's .claude/settings.json, then the config
+# root's settings.json (the worktree's .claude/settings.local.json is this
+# spawn's own hooks file).
+claude_worker_setting() {
+  local file value
+  for file in "$WT/.claude/settings.json" "$(claude_config_root)/settings.json"; do
+    [ -f "$file" ] || continue
+    value=$(jq -r "$1"'? | select(. != null) | tostring' "$file" 2>/dev/null) || value=
+    [ -z "$value" ] || { printf '%s' "$value"; return 0; }
+  done
+}
+
 # claude_lean_tool_search: the ENABLE_TOOL_SEARCH value a lean Claude launch's
-# inline --settings carries, or nothing. The Claude settings files the worker
-# reads itself are checked in Claude Code's precedence order (the worktree's
-# .claude/settings.json, then the config root's settings.json; the worktree's
-# .claude/settings.local.json is this spawn's own hooks file), and the first
-# that sets the key decides: a value other than auto or auto:N there carries
-# nothing, so that file stays in force.
+# inline --settings carries, or nothing. A value other than auto or auto:N in
+# the worker's own Claude settings (claude_worker_setting) carries nothing, so
+# that file stays in force.
 # Otherwise an explicit launch-environment value is carried literally, because a
 # terminal daemon's pane does not inherit the launcher's environment; it rides
 # inside a single-quoted shell word and a JSON string, so only a value of
@@ -3956,16 +3968,12 @@ claude_config_root() {
 # carries nothing with a notice. Otherwise (unset, auto, or auto:N everywhere)
 # it is true, the pin the lean launch needs.
 claude_lean_tool_search() {
-  local file value
-  for file in "$WT/.claude/settings.json" "$(claude_config_root)/settings.json"; do
-    [ -f "$file" ] || continue
-    value=$(jq -r '.env.ENABLE_TOOL_SEARCH? | select(. != null) | tostring' "$file" 2>/dev/null) || value=
-    case "$value" in
-    '') ;;
-    auto | auto:[0-9]*) break ;;
-    *) return 0 ;;
-    esac
-  done
+  local value
+  value=$(claude_worker_setting .env.ENABLE_TOOL_SEARCH)
+  case "$value" in
+  '' | auto | auto:[0-9]*) ;;
+  *) return 0 ;;
+  esac
   value=${ENABLE_TOOL_SEARCH:-}
   case "$value" in
   '' | auto | auto:[0-9]*) printf '%s' true ;;
@@ -8006,7 +8014,18 @@ case "$LAUNCH" in
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
   else
     claude_lean_settings=
-    [ "$FM_TOOLS_CONNECTORS_OFF" != 1 ] || claude_lean_settings=',"disableClaudeAiConnectors":true'
+    if [ "$FM_TOOLS_CONNECTORS_OFF" = 1 ]; then
+      claude_lean_settings=',"disableClaudeAiConnectors":true'
+    else
+      # An explicit operator disableClaudeAiConnectors=true wins over a
+      # connector opt-in; say so rather than silently starting without it.
+      case ",$FM_TOOLS_OPTED_IN," in
+      *",$FM_TOOLS_CONNECTORS_ENTRY,"* | *",$FM_TOOLS_CONNECTOR_PREFIX"*)
+        [ "$(claude_worker_setting .disableClaudeAiConnectors)" != true ] \
+          || echo "notice: this task opts in to claude.ai connectors, but the worker's Claude settings set disableClaudeAiConnectors to true, which wins over the opt-in, so the worker starts without claude.ai connectors" >&2
+        ;;
+      esac
+    fi
     # A lean launch keeps tool search on: under ENABLE_TOOL_SEARCH=auto,
     # Claude Code turns it off once the hidden servers drop the deferrable
     # schemas below its threshold, and then sends every deferrable built-in
