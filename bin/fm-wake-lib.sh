@@ -3067,8 +3067,7 @@ fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
 fm_wake_secondmate_uncertain_alerted() {  # <id> <episode>
   local marker="$STATE/.secondmate-uncertain-alert-$1" receipt
   [ ! -L "$marker" ] && [ -f "$marker" ] && read -r receipt < "$marker" || return 1
-  # Older watchers wrote a literal marker, cleared with the episode.
-  [ "$receipt" = "$2" ] || [ "$receipt" = alerted ]
+  [ "$receipt" = "$2" ]
 }
 
 # Both the publisher and the acknowledgement hold the wake queue lock when

@@ -81,6 +81,24 @@ test_uncertainty_records_isolate_secondmate_ids() {
   pass "uncertainty: prefixed secondmate IDs count, alert, and clear independently"
 }
 
+test_uncertainty_receipt_must_name_the_episode() {
+  local state="$TMP_ROOT/uncertainty-receipt"
+  mkdir -p "$state"
+  printf 'alerted\n' > "$state/.secondmate-uncertain-alert-sm1"
+  FM_STATE_OVERRIDE="$state" bash -eu -c '
+    . "$1/bin/fm-secondmate-liveness-lib.sh"
+    fm_sm_live_require_locks
+    fm_secondmate_liveness_uncertain_record sm1 ambiguous 1
+    episode=$FM_SM_LIVE_UNCERTAIN_EPISODE
+    fm_secondmate_liveness_uncertain_publish sm1 "$episode" "inspect sm1"
+    [ "$(grep -c "secondmate-liveness-uncertain-sm1-$episode" "$STATE/.wake-queue")" -eq 1 ]
+    rc=0
+    fm_secondmate_liveness_uncertain_record sm1 ambiguous 1 || rc=$?
+    [ "$rc" -eq 1 ]
+  ' bash "$ROOT" || fail "a receipt that names no episode suppressed an uncertainty alert"
+  pass "uncertainty: a receipt with the text alerted does not suppress an episode"
+}
+
 # --- unit level: fm_backend_tmux_agent_state --------------------------------
 
 # make_probe_tmux <dir> <pane_current_command>: a fake tmux whose
@@ -1151,6 +1169,7 @@ test_remote_full_probe_legacy_record_defaults_herdr() {
 }
 
 test_uncertainty_records_isolate_secondmate_ids
+test_uncertainty_receipt_must_name_the_episode
 test_tmux_agent_state_classifies
 test_tmux_agent_state_rejects_malformed_targets_before_probe
 test_herdr_agent_state_preserves_husk_classifier
