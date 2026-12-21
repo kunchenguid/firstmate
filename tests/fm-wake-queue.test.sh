@@ -3857,7 +3857,9 @@ SH
   # A third probe proves the previous tick finished. A repeat exits on its wake.
   for ((i=0; i<300; i++)); do
     read -r _ count current < "$state/.secondmate-uncertain-episode-sm1"
-    [ "$count" -lt 3 ] && is_live_non_zombie "$pid" || break
+    if [ "$count" -ge 3 ] || ! is_live_non_zombie "$pid"; then
+      break
+    fi
     sleep 0.1
   done
   kill_liveness_leg "$pid"
