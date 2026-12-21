@@ -80,7 +80,7 @@ The absence of a routed work item is not a divergence and the guard never requir
      --reason "Should the feature start enabled? A: Off until checks pass. B: On now."
    printf 'sample-start-state\tA\tOff until checks pass.\n' \
      | bin/fm-captain-hold.sh answers --source "captain interview"
-   tasks-axi show sample-start-state --full
+   bin/fm-tasks-axi.sh show sample-start-state --full
    ```
 
    The last command must print `state: done` and `Selected answer: Off until checks pass.`.
