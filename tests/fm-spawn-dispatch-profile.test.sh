@@ -2451,7 +2451,7 @@ test_lean_tools_claude_single_connector_opt_in_refusals() {
 
 test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
   local rec id out status launch argv settings variant cfg want
-  for variant in unset env-auto env-auto-n user-auto-n env-true env-false env-unsafe user-false project-false env-false-user-false; do
+  for variant in unset env-auto env-auto-n user-auto-n env-true env-false env-unsafe user-false project-false env-false-user-false user-false-project-auto; do
     id="lean-search-$variant-y11"
     rec=$(make_spawn_case "lean-search-$variant" claude "$id")
     read_case_record "$rec"
@@ -2460,16 +2460,22 @@ test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
     mkdir -p "$cfg"
     case "$variant" in
     user-auto-n) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"auto:10"}}' > "$cfg/settings.json" ;;
-    user-false | env-false-user-false) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"false"}}' > "$cfg/settings.json" ;;
-    project-false)
-      # The project's shared settings reach the worker through its base branch.
+    user-false | env-false-user-false | user-false-project-auto) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"false"}}' > "$cfg/settings.json" ;;
+    esac
+    want=
+    case "$variant" in
+    project-false) want=false ;;
+    user-false-project-auto) want=auto ;;
+    esac
+    if [ -n "$want" ]; then
+      # The project's shared settings reach the worker through its base branch,
+      # and they outrank the worker's user settings.
       mkdir -p "$PROJ_DIR/.claude"
-      printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"false"}}' > "$PROJ_DIR/.claude/settings.json"
+      printf '{"env":{"ENABLE_TOOL_SEARCH":"%s"}}\n' "$want" > "$PROJ_DIR/.claude/settings.json"
       git -C "$PROJ_DIR" add .claude/settings.json
       git -C "$PROJ_DIR" commit -qm 'project claude settings'
       git -C "$PROJ_DIR" push -q origin HEAD
-      ;;
-    esac
+    fi
     case "$variant" in
     env-auto) export FM_TEST_ENABLE_TOOL_SEARCH=auto ;;
     env-auto-n) export FM_TEST_ENABLE_TOOL_SEARCH=auto:5 ;;
@@ -2497,7 +2503,7 @@ test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
       assert_contains "$out" "notice: the launch environment's ENABLE_TOOL_SEARCH" "an uncarriable launch-environment value must print a notice"
     fi
   done
-  pass "the lean launch pins tool search under auto, carries an explicit launch-environment value, and leaves a settings-file value alone"
+  pass "the lean launch pins tool search under auto, carries an explicit launch-environment value, and leaves the highest-precedence settings-file value alone"
 }
 
 test_batch_forwards_shared_profile_flags() {

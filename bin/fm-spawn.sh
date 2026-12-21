@@ -596,12 +596,12 @@
 #                  the launch hides the reserved claude.ai-connectors entry, and
 #                  "env":{"ENABLE_TOOL_SEARCH":"<value>"} whenever the lean
 #                  list applies (claude_lean_tool_search): nothing when the
-#                  worker's user or project Claude settings hold an explicit
-#                  value other than auto or auto:N, else the launch
-#                  environment's explicit value carried literally, else true,
-#                  so both ride the launch itself rather than an inherited
-#                  environment a terminal daemon's pane would not receive, and
-#                  an explicit operator value stays in force.
+#                  highest-precedence Claude settings file of the worker that
+#                  sets the key holds a value other than auto or auto:N, else
+#                  the launch environment's explicit value carried literally,
+#                  else true, so both ride the launch itself rather than an
+#                  inherited environment a terminal daemon's pane would not
+#                  receive, and an explicit operator value stays in force.
 #     __PIBIN__    quoted concrete Pi-family executable path resolved from PATH
 #     __PITUIMODE__ optional --tui-mode regular when that executable advertises it
 #     __PIAPPROVE__ optional --approve on a seeded Pi/pi-signed secondmate when
@@ -3943,10 +3943,12 @@ claude_config_root() {
 }
 
 # claude_lean_tool_search: the ENABLE_TOOL_SEARCH value a lean Claude launch's
-# inline --settings carries, or nothing. An explicit value other than auto or
-# auto:N in a Claude settings file the worker reads itself (its config root's
-# settings.json, or the worktree's .claude/settings.json or
-# .claude/settings.local.json) carries nothing, so that file stays in force.
+# inline --settings carries, or nothing. The Claude settings files the worker
+# reads itself are checked in Claude Code's precedence order (the worktree's
+# .claude/settings.json, then the config root's settings.json; the worktree's
+# .claude/settings.local.json is this spawn's own hooks file), and the first
+# that sets the key decides: a value other than auto or auto:N there carries
+# nothing, so that file stays in force.
 # Otherwise an explicit launch-environment value is carried literally, because a
 # terminal daemon's pane does not inherit the launcher's environment; it rides
 # inside a single-quoted shell word and a JSON string, so only a value of
@@ -3955,11 +3957,12 @@ claude_config_root() {
 # it is true, the pin the lean launch needs.
 claude_lean_tool_search() {
   local file value
-  for file in "$(claude_config_root)/settings.json" "$WT/.claude/settings.json" "$WT/.claude/settings.local.json"; do
+  for file in "$WT/.claude/settings.json" "$(claude_config_root)/settings.json"; do
     [ -f "$file" ] || continue
     value=$(jq -r '.env.ENABLE_TOOL_SEARCH? | select(. != null) | tostring' "$file" 2>/dev/null) || value=
     case "$value" in
-    '' | auto | auto:[0-9]*) ;;
+    '') ;;
+    auto | auto:[0-9]*) break ;;
     *) return 0 ;;
     esac
   done
