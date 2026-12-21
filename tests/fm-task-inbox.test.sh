@@ -1516,6 +1516,34 @@ test_watcher_nonbusy_attempt_resets_busy_streak() {
   pass "watcher: a non-busy $mode delivery breaks the busy streak and preserves the attempt ladder"
 }
 
+test_report_read_refuses_a_swapped_symlink_fifo_and_directory() {
+  local dir rc out
+  dir="$TMP_ROOT/report-read"
+  mkdir -p "$dir"
+  printf 'host secret\n' > "$dir/secret"
+  printf 'line one\nno trailing newline' > "$dir/report.md"
+  [ "$(timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" | od -An -c)" = "$(od -An -c < "$dir/report.md")" ] \
+    || fail "fm-report-read.sh did not print a regular report byte-exact"
+  [ -f "$dir/report.md" ] && [ ! -L "$dir/report.md" ] || fail "setup: report.md is not a regular file"
+  ln -s "$dir/secret" "$dir/swap"
+  mv -f "$dir/swap" "$dir/report.md"
+  set +e
+  out=$(timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" 2>/dev/null)
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "a symlink swapped in after the regular-file check was not refused (rc=$rc)"
+  case "$out" in *'host secret'*) fail "fm-report-read.sh followed a symlink to a host file" ;; esac
+  rm -f "$dir/report.md"
+  mkfifo "$dir/report.md"
+  set +e; timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" >/dev/null 2>&1; rc=$?; set -e
+  [ "$rc" -eq 1 ] || fail "a FIFO report was not refused promptly (rc=$rc)"
+  rm -f "$dir/report.md"
+  mkdir "$dir/report.md"
+  set +e; timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" >/dev/null 2>&1; rc=$?; set -e
+  [ "$rc" -eq 1 ] || fail "a directory report was not refused (rc=$rc)"
+  pass "fm-report-read.sh prints a regular report byte-exact and refuses a swapped-in symlink, a FIFO and a directory"
+}
+
 test_watcher_quiet_on_healthy_inbox() {
   local dir state out log pid
   dir=$(setup_watch_case healthy)
@@ -1810,6 +1838,7 @@ test_watcher_successor_escalation_stays_quiet missing
 test_watcher_successor_escalation_stays_quiet unwritable
 test_watcher_nonbusy_attempt_resets_busy_streak protected
 test_watcher_nonbusy_attempt_resets_busy_streak failed
+test_report_read_refuses_a_swapped_symlink_fifo_and_directory
 test_watcher_quiet_on_healthy_inbox
 test_watcher_ack_silences_unwritable_ladder
 test_watcher_surfaces_unwritable_ladder
