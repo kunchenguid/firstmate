@@ -146,6 +146,21 @@ test_relative_executable_survives_the_root_cd() {
   pass 'a relative FM_ABACUSAI_BIN is resolved against the caller before the launch changes to the checkout root'
 }
 
+test_live_guard_resolves_a_relative_executable() {
+  # The opt-in live guard runs the launcher from its lab directory. With this
+  # fake, the session ends at once, so the guard itself fails; what matters is
+  # whether the launcher reached the executable at all.
+  local live_log="$TMP_ROOT/live-launch.log" out
+  rm -f "$live_log"
+  out=$(cd "$TMP_ROOT" && env -u FM_TASK_ID -u FM_TASK_INBOX -u FM_HOME -u FM_LIVE \
+    FM_ABACUSAI_PRIMARY_LIVE_E2E=1 FM_ABACUSAI_BIN=exe/abacusai FAKE_ABACUS_LOG="$live_log" \
+    bash "$ROOT/tests/fm-abacusai-primary-live-e2e.test.sh" 2>&1)
+  [ -s "$live_log" ] || fail "the live guard must launch a relative FM_ABACUSAI_BIN from its lab: $out"
+  grep -Eq '^cwd=.*/fm-abacusai-primary-live\.[^/]+/home$' "$live_log" \
+    || fail "the live guard must launch at its lab home: $(cat "$live_log")"
+  pass 'the live guard resolves a relative FM_ABACUSAI_BIN before it changes to its lab'
+}
+
 test_version_mismatch_warns_and_is_recorded() {
   launch FAKE_ABACUS_VERSION=2.10.28 --
   [ "$CODE" -eq 0 ] || fail "an unverified version must still launch: $ERR"
@@ -291,6 +306,7 @@ fm_test_run \
   test_launch_argv_environment_and_records \
   test_resume_options_pass_through \
   test_relative_executable_survives_the_root_cd \
+  test_live_guard_resolves_a_relative_executable \
   test_version_mismatch_warns_and_is_recorded \
   test_refusals \
   test_settings_stop_hook_guards_the_turn_end \

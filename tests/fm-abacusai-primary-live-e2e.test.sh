@@ -32,6 +32,11 @@ fm_live_gate opt-in FM_ABACUSAI_PRIMARY_LIVE_E2E jq python3 git
 EXE=${FM_ABACUSAI_BIN:-$(command -v abacusai 2>/dev/null || true)}
 [ -n "$EXE" ] && [ -x "$EXE" ] \
   || fail "FM_ABACUSAI_PRIMARY_LIVE_E2E was requested but abacusai is not installed (or set FM_ABACUSAI_BIN)"
+# start_run launches from the lab, so a relative path must name the caller's file.
+case "$EXE" in
+  /*) ;;
+  *) EXE="$(CDPATH='' cd -- "$(dirname -- "$EXE")" && pwd -P)/${EXE##*/}" ;;
+esac
 VERSION=$(ABACUS_AUTO_UPDATE=off "$EXE" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9.]*\).*/\1/p' | head -1)
 [ -n "$VERSION" ] || fail "could not read the version of $EXE"
 printf '# abacusai %s (%s)\n' "$VERSION" "$EXE"
