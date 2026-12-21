@@ -2107,6 +2107,443 @@ test_pi_exclude_tools_do_not_leak_across_homes_or_to_secondmates() {
   pass "exclusions stay in the home that configured them and skip secondmate agents"
 }
 
+# config/crew-opt-in-tools: lean worker tools with a per-task opt-in
+# (docs/configuration.md "Lean worker tools"). These cases execute the emitted
+# launch command against an argv-capturing stand-in for the harness, so the
+# assertions read the arguments the real runtime would receive.
+write_lean_file() {  # <home> <line>...
+  local home=$1
+  shift
+  printf '%s\n' "$@" > "$home/config/crew-opt-in-tools"
+}
+
+# exec_launch_argv <launch> <fakebin> <harness> <argv-out>: run the unframed
+# launch the way the destination pane's shell would, with <harness> replaced by
+# a stand-in that records its NUL-separated argv.
+exec_launch_argv() {
+  local launch=$1 fakebin=$2 harness=$3 out=$4
+  cat > "$fakebin/$harness" <<'SH'
+#!/usr/bin/env bash
+printf '%s\0' "$@" > "$FM_ARGV_OUT"
+SH
+  chmod +x "$fakebin/$harness"
+  : > "$out"
+  # ENABLE_TOOL_SEARCH is unset where the launch runs, as in a terminal
+  # daemon's fresh pane, so a value the worker sees arrives through the launch.
+  FM_ARGV_OUT="$out" PATH="$fakebin:$PATH" env -u ENABLE_TOOL_SEARCH bash -c "$launch" >/dev/null 2>&1 \
+    || fail "could not execute the emitted $harness launch command"
+  [ -s "$out" ] || fail "the emitted $harness launch command never reached $harness"
+}
+
+assert_line() {  # <file> <exact-line> <msg>
+  grep -qxF -- "$2" "$1" || fail "$3"
+}
+
+argv_has() {  # <argv-out> <arg>
+  tr '\0' '\n' < "$1" | grep -qxF -- "$2"
+}
+
+argv_after() {  # <argv-out> <flag> -> the argument following <flag>
+  tr '\0' '\n' < "$1" | awk -v flag="$2" 'found { print; exit } $0 == flag { found = 1 }'
+}
+
+argv_after2() {  # <argv-out> <flag> -> the second argument after <flag>
+  tr '\0' '\n' < "$1" | awk -v flag="$2" 'found == 2 { print; exit } found { found++ } $0 == flag { found = 1 }'
+}
+
+claude_lean_policy() {  # <home>
+  write_lean_file "$1" '# opt-in tools: a task gets one only when its dispatch names it' '' \
+    'mcp__claude-in-chrome' '  mcp__meta-ads  ' 'Artifact' 'claude.ai-connectors'
+}
+
+test_lean_tools_claude_launch_hides_the_list_and_restores_the_opt_in() {
+  local rec id out status launch argv settings kindflag brief tools_line intent_line
+  for kindflag in --ship --scout; do
+    id="lean-claude-${kindflag#--}-y1"
+    rec=$(make_spawn_case "lean-claude-${kindflag#--}" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    if [ "$kindflag" = --scout ]; then
+      out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout --opt-in-tools mcp__meta-ads 2>&1)
+    else
+      out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools ' mcp__meta-ads ' 2>&1)
+    fi
+    status=$?
+    expect_code 0 "$status" "claude $kindflag spawn with a lean list and an opt-in should succeed"$'\n'"$out"
+    assert_contains "$out" "opt_in_tools=mcp__meta-ads" "the spawned line must name the task's opt-in"
+    assert_line "$HOME_DIR/state/$id.meta" 'opt_in_tools=mcp__meta-ads' "the task record must carry the normalized opt-in"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    argv="$CASE_DIR/argv"
+    exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+    [ "$(argv_after "$argv" --disallowedTools)" = 'mcp__claude-in-chrome,Artifact' ] \
+      || fail "claude $kindflag must hide exactly the lean entries the task did not opt in to: $(argv_after "$argv" --disallowedTools)"
+    [ "$(argv_after2 "$argv" --disallowedTools)" = --append-system-prompt ] \
+      || fail "claude $kindflag must keep a flag between the variadic list and the launch prompt"
+    settings=$(argv_after "$argv" --settings)
+    printf '%s' "$settings" | jq -e '.disableClaudeAiConnectors == true and .env.ENABLE_TOOL_SEARCH == "true" and .feedbackDrafts == "off" and .attribution.commit == ""' >/dev/null \
+      || fail "claude $kindflag settings must switch connector loading off and pin tool search literally, keeping the session keys: $settings"
+    [ "$(printf '%s' "$(tr '\0' '\n' < "$argv" | tail -n 1)" | "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] \
+      || fail "claude $kindflag lost its launch prompt after the lean flags"
+    brief="$HOME_DIR/data/$id/launch-brief.md"
+    assert_line "$brief" '# Worker tools' "the launch brief must tell the worker which lean tools it has"
+    assert_line "$brief" 'Opted in for this task: mcp__meta-ads.' "the launch brief must name the opted-in tools"
+    assert_line "$brief" 'Not loaded for this task: mcp__claude-in-chrome, Artifact, claude.ai-connectors (automatic claude.ai connector loading).' \
+      "the launch brief must name the lean tools the worker does not have"
+    if [ "$kindflag" = --ship ]; then
+      tools_line=$(grep -n '^# Worker tools$' "$brief" | cut -d: -f1)
+      intent_line=$(grep -n '^# Current no-mistakes intent contract$' "$brief" | cut -d: -f1)
+      [ -n "$intent_line" ] && [ "$tools_line" -lt "$intent_line" ] \
+        || fail "the worker-tools section must precede the intent contract, which claims the rest of the brief"
+    fi
+  done
+  pass "Claude ship and scout launches hide the lean list, restore the opt-in, and switch connector loading off literally"
+}
+
+test_lean_tools_claude_opt_in_of_connectors_and_hard_exclusions() {
+  local rec id out status launch argv settings
+  id=lean-claude-hard-y2
+  rec=$(make_spawn_case lean-claude-hard claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  write_exclude_file "$HOME_DIR" 'Workflow' 'Artifact'
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+    --opt-in-tools claude.ai-connectors,mcp__claude-in-chrome,claude.ai-connectors 2>&1)
+  status=$?
+  expect_code 0 "$status" "claude spawn opting in to connector loading should succeed"$'\n'"$out"
+  assert_line "$HOME_DIR/state/$id.meta" 'opt_in_tools=claude.ai-connectors,mcp__claude-in-chrome' \
+    "a repeated opt-in entry must be recorded once"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  argv="$CASE_DIR/argv"
+  exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+  [ "$(argv_after "$argv" --disallowedTools)" = 'Workflow,Artifact,mcp__meta-ads' ] \
+    || fail "hard exclusions must join the lean entries once each: $(argv_after "$argv" --disallowedTools)"
+  settings=$(argv_after "$argv" --settings)
+  printf '%s' "$settings" | jq -e '(has("disableClaudeAiConnectors") | not) and .env.ENABLE_TOOL_SEARCH == "true"' >/dev/null \
+    || fail "an opted-in connector entry must leave connector loading on while the lean list keeps tool search pinned: $settings"
+  assert_line "$HOME_DIR/data/$id/launch-brief.md" 'Opted in for this task: mcp__claude-in-chrome, claude.ai-connectors.' \
+    "the launch brief must name both opted-in entries, in the lean list's order"
+
+  # A hard-excluded connector entry switches loading off with no lean list at all.
+  id=lean-claude-hard-y3
+  rec=$(make_spawn_case lean-claude-hard2 claude "$id")
+  read_case_record "$rec"
+  write_exclude_file "$HOME_DIR" 'claude.ai-connectors'
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  expect_code 0 "$?" "claude spawn with a hard connector exclusion should succeed"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+  argv_has "$argv" --disallowedTools && fail "the reserved entry must never reach --disallowedTools"
+  printf '%s' "$(argv_after "$argv" --settings)" | jq -e '.disableClaudeAiConnectors == true and (has("env") | not)' >/dev/null \
+    || fail "a hard connector exclusion must switch connector loading off without the lean list's tool-search pin"
+  assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" '# Worker tools' \
+    "a hard exclusion list alone must not add the lean-tools brief section"
+  pass "Claude launches join hard exclusions to the lean list and honor an opted-in connector entry"
+}
+
+test_lean_tools_absent_or_empty_list_leaves_claude_launch_unchanged() {
+  local rec id out status launch expected variant
+  for variant in absent empty; do
+    id="lean-claude-$variant-y4"
+    rec=$(make_spawn_case "lean-claude-$variant" claude "$id")
+    read_case_record "$rec"
+    [ "$variant" = absent ] || write_lean_file "$HOME_DIR" '# nothing opt-in yet' ''
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+    status=$?
+    expect_code 0 "$status" "claude spawn with an $variant lean list should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
+    [ "$launch" = "$expected" ] || fail "an $variant lean list changed the claude launch"$'\n'"expected: $expected"$'\n'"actual:   $launch"
+    assert_not_contains "$out" "crew-opt-in-tools" "an $variant lean list must print no notice"
+    assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" '# Worker tools' "an $variant lean list must add no brief section"
+    assert_no_grep 'opt_in_tools=' "$HOME_DIR/state/$id.meta" "an $variant lean list must record no opt-in"
+  done
+  pass "an absent or empty lean list leaves the Claude launch, brief, and task record unchanged"
+}
+
+test_lean_tools_codex_launch_skips_the_list_with_a_notice() {
+  local rec id out status launch argv baseline normalized
+  id=lean-codex-y5
+  rec=$(make_spawn_case lean-codex-base codex "$id")
+  read_case_record "$rec"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  expect_code 0 "$?" "codex baseline spawn should succeed"$'\n'"$out"
+  # Compare the harness command itself: the launch's Git configuration prefix
+  # names a per-launch generated file, so it differs between any two spawns.
+  baseline=$(fm_test_launch_command "$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")")
+  baseline=${baseline//"$CASE_DIR"/CASE}
+
+  rec=$(make_spawn_case lean-codex-list codex "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__meta-ads 2>&1)
+  status=$?
+  expect_code 0 "$status" "a codex spawn must not be blocked by the lean list"$'\n'"$out"
+  assert_contains "$out" "notice: config/crew-opt-in-tools is not applied to this codex launch" \
+    "the skipped lean list must be visible at launch"
+  assert_line "$HOME_DIR/state/$id.meta" 'opt_in_tools=mcp__meta-ads' \
+    "the opt-in is recorded even where it cannot apply, so a later relaunch onto Claude keeps it"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  normalized=$(fm_test_launch_command "$launch")
+  normalized=${normalized//"$CASE_DIR"/CASE}
+  [ "$normalized" = "$baseline" ] \
+    || fail "the lean list changed the codex launch"$'\n'"baseline: $baseline"$'\n'"actual:   $normalized"
+  argv="$CASE_DIR/argv"
+  exec_launch_argv "$launch" "$FAKEBIN_DIR" codex "$argv"
+  argv_has "$argv" --disallowedTools && fail "codex must receive no Claude exclusion flag"
+  tr '\0' '\n' < "$argv" | grep -q 'disableClaudeAiConnectors' && fail "codex must receive no Claude settings"
+  assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" '# Worker tools' \
+    "a skipped lean list must not tell the worker tools are missing"
+
+  # The hard exclusion list keeps its refusal on the same runtime.
+  id=lean-codex-hard-y6
+  rec=$(make_spawn_case lean-codex-hard codex "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  write_exclude_file "$HOME_DIR" 'mcp__srv__writeTool'
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  status=$?
+  expect_code 1 "$status" "a codex spawn with a hard exclusion list must still refuse"
+  assert_contains "$out" "config/crew-exclude-tools" "the hard refusal must name its file"
+  [ ! -s "$LAUNCH_LOG" ] || fail "codex launched despite an unhonorable hard exclusion list"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the hard refusal still wrote a task record"
+  pass "a codex launch skips the lean list with a visible notice, while a hard exclusion list still refuses"
+}
+
+test_lean_tools_opt_in_refusals_happen_before_anything_exists() {
+  local rec id out status sm
+  # refuse_case <label> <expected-text> <spawn args...>
+  refuse_case() {
+    local label=$1 want=$2
+    shift 2
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" "$@" 2>&1)
+    status=$?
+    expect_code 1 "$status" "$label must refuse"$'\n'"$out"
+    assert_contains "$out" "$want" "$label refusal must explain itself"
+    [ ! -s "$LAUNCH_LOG" ] || fail "$label still launched"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "$label still wrote a task record"
+  }
+  id=lean-refuse-y7
+  rec=$(make_spawn_case lean-refuse-nofile claude "$id")
+  read_case_record "$rec"
+  refuse_case "an opt-in in a home without the lean list" "config/crew-opt-in-tools does not list" --opt-in-tools mcp__meta-ads
+
+  rec=$(make_spawn_case lean-refuse-unlisted claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  refuse_case "an opt-in naming an unlisted tool" "'mcp__google-ads-ro', which config/crew-opt-in-tools does not list" \
+    --opt-in-tools mcp__meta-ads,mcp__google-ads-ro
+  refuse_case "a malformed opt-in entry" "--opt-in-tools has a malformed entry 'two words'" --opt-in-tools 'two words'
+  refuse_case "an empty opt-in entry" "--opt-in-tools has a malformed entry ''" --opt-in-tools 'mcp__meta-ads,'
+
+  rec=$(make_spawn_case lean-refuse-hard claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  write_exclude_file "$HOME_DIR" 'mcp__meta-ads'
+  refuse_case "an opt-in naming a hard exclusion" "an opt-in never restores a hard exclusion" --opt-in-tools mcp__meta-ads
+
+  # A malformed lean list refuses every runtime, including one it would skip.
+  rec=$(make_spawn_case lean-refuse-malformed codex "$id")
+  read_case_record "$rec"
+  write_lean_file "$HOME_DIR" 'mcp__meta-ads' 'bad*entry'
+  refuse_case "a malformed lean list" "config/crew-opt-in-tools has a malformed entry 'bad*entry'"
+
+  # The opt-in names one task's tools: a batch or a secondmate refuses it.
+  rec=$(make_spawn_case lean-refuse-batch claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id=$PROJ_DIR" --scout --opt-in-tools mcp__meta-ads 2>&1)
+  expect_code 1 "$?" "a batch with --opt-in-tools must refuse"
+  assert_contains "$out" "--opt-in-tools names one task's extra tools, so a batch refuses it" "the batch refusal must explain itself"
+  [ ! -s "$LAUNCH_LOG" ] || fail "a batch with --opt-in-tools still launched"
+  sm="$CASE_DIR/secondmate-home"
+  make_seeded_secondmate_home "$sm" "$id"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate --opt-in-tools mcp__meta-ads 2>&1)
+  expect_code 1 "$?" "a secondmate spawn with --opt-in-tools must refuse"
+  assert_contains "$out" "--opt-in-tools applies to ship and scout spawns" "the secondmate refusal must explain itself"
+  [ ! -s "$LAUNCH_LOG" ] || fail "a secondmate spawn with --opt-in-tools still launched"
+  pass "an opt-in that names an unlisted, malformed, or hard-excluded tool, a malformed lean list, a batch, or a secondmate refuses before anything exists"
+}
+
+test_lean_tools_pi_launch_hides_names_without_registry_warnings() {
+  local rec id out status launch
+  command -v node >/dev/null 2>&1 || fail "node is required to drive the Pi worker registry check"
+  id=lean-pi-y8
+  rec=$(make_spawn_case lean-pi pi "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__claude-in-chrome 2>&1)
+  status=$?
+  expect_code 0 "$status" "Pi spawn with a lean list should succeed"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  assert_contains "$launch" "--exclude-tools 'mcp__meta-ads,Artifact' " "Pi must hide the lean names, without the reserved connector entry"
+  assert_line "$HOME_DIR/data/$id/launch-brief.md" '# Worker tools' "the Pi launch brief must name its lean tools"
+  # The worker's unmatched-entry warning covers only the hard exclusion list, so a
+  # lean list naming tools a Pi worker never loads stays silent.
+  out=$(EXT_PATH="$HOME_DIR/state/$id.pi-ext.ts" STATUS_FILE="$HOME_DIR/state/$id.status" node --input-type=module 2>&1 <<'JS'
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const status = () => existsSync(process.env.STATUS_FILE) ? readFileSync(process.env.STATUS_FILE, "utf8") : "";
+const before = status();
+const handlers = {};
+const extension = await import(pathToFileURL(process.env.EXT_PATH).href);
+extension.default({ on: (name, handler) => { handlers[name] = handler; }, events: { on() {} }, getAllTools: () => [] });
+await handlers.agent_start();
+assert.equal(status(), before, "a lean list alone must not report unmatched exclusions");
+JS
+  )
+  expect_code 0 "$?" "the Pi worker registry check failed: $out"
+  pass "Pi launches hide the lean names and keep the registry warning to the hard exclusion list"
+}
+
+test_lean_tools_claude_single_connector_opt_in_loads_only_that_connector() {
+  local rec id out status launch argv settings brief
+  id=lean-connector-y9
+  rec=$(make_spawn_case lean-connector claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  printf '%s\n' 'mcp__claude_ai_Higgsfield' 'mcp__claude_ai_Gmail' >> "$HOME_DIR/config/crew-opt-in-tools"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
+  status=$?
+  expect_code 0 "$status" "claude spawn opting in to one claude.ai connector should succeed"$'\n'"$out"
+  assert_line "$HOME_DIR/state/$id.meta" 'opt_in_tools=mcp__claude_ai_Higgsfield' "the task record must carry the connector opt-in"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  argv="$CASE_DIR/argv"
+  exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+  [ "$(argv_after "$argv" --disallowedTools)" = 'mcp__claude-in-chrome,mcp__meta-ads,Artifact,mcp__claude_ai_Gmail' ] \
+    || fail "the other listed connector must stay hidden while the opted-in one is not: $(argv_after "$argv" --disallowedTools)"
+  settings=$(argv_after "$argv" --settings)
+  printf '%s' "$settings" | jq -e '(has("disableClaudeAiConnectors") | not) and .env.ENABLE_TOOL_SEARCH == "true"' >/dev/null \
+    || fail "a single-connector opt-in must turn connector loading on for this task: $settings"
+  brief="$HOME_DIR/data/$id/launch-brief.md"
+  assert_line "$brief" 'Opted in for this task: mcp__claude_ai_Higgsfield.' "the launch brief must name the opted-in connector"
+  assert_line "$brief" 'Not loaded for this task: mcp__claude-in-chrome, mcp__meta-ads, Artifact, mcp__claude_ai_Gmail.' \
+    "the launch brief must list the hidden connector and not claim connector loading is off"
+  pass "a single claude.ai connector opt-in turns connector loading on while the other listed connectors stay hidden"
+}
+
+test_lean_tools_claude_single_connector_opt_in_refusals() {
+  local rec id out status label
+  id=lean-connector-refuse-y10
+  for label in blanket-only hard-connectors; do
+    rec=$(make_spawn_case "lean-connector-$label" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    printf '%s\n' 'mcp__claude_ai_Higgsfield' >> "$HOME_DIR/config/crew-opt-in-tools"
+    if [ "$label" = hard-connectors ]; then
+      printf '%s\n' 'mcp__claude_ai_Gmail' >> "$HOME_DIR/config/crew-opt-in-tools"
+      write_exclude_file "$HOME_DIR" 'claude.ai-connectors'
+    fi
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
+    status=$?
+    expect_code 1 "$status" "a $label single-connector opt-in must refuse"$'\n'"$out"
+    if [ "$label" = hard-connectors ]; then
+      assert_contains "$out" "config/crew-exclude-tools hides claude.ai-connectors from every worker" "the hard refusal must name the exclusion"
+    else
+      assert_contains "$out" "list the account's connectors individually in config/crew-opt-in-tools" \
+        "the refusal must tell the operator to list connectors individually"
+    fi
+    [ ! -s "$LAUNCH_LOG" ] || fail "a $label single-connector opt-in still launched"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "a $label single-connector opt-in still wrote a task record"
+  done
+  pass "a single-connector opt-in refuses where loading would restore every connector or a hard exclusion hides them"
+}
+
+test_lean_tools_claude_connector_opt_in_notes_an_operator_disable() {
+  local rec id out status launch argv variant cfg
+  for variant in unset user-true user-true-project-false; do
+    id="lean-connector-disable-$variant-y12"
+    rec=$(make_spawn_case "lean-connector-disable-$variant" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    printf '%s\n' 'mcp__claude_ai_Higgsfield' 'mcp__claude_ai_Gmail' >> "$HOME_DIR/config/crew-opt-in-tools"
+    cfg="$CASE_DIR/claude-config"
+    mkdir -p "$cfg"
+    [ "$variant" = unset ] || printf '%s\n' '{"disableClaudeAiConnectors":true}' > "$cfg/settings.json"
+    if [ "$variant" = user-true-project-false ]; then
+      # The project's shared settings outrank the worker's user settings.
+      mkdir -p "$PROJ_DIR/.claude"
+      printf '%s\n' '{"disableClaudeAiConnectors":false}' > "$PROJ_DIR/.claude/settings.json"
+      git -C "$PROJ_DIR" add .claude/settings.json
+      git -C "$PROJ_DIR" commit -qm 'project claude settings'
+      git -C "$PROJ_DIR" push -q origin HEAD
+    fi
+    out=$(FM_TEST_CLAUDE_CONFIG_DIR="$cfg" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+      --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
+    status=$?
+    expect_code 0 "$status" "claude $variant connector opt-in spawn should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    argv="$CASE_DIR/argv"
+    exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+    printf '%s' "$(argv_after "$argv" --settings)" | jq -e 'has("disableClaudeAiConnectors") | not' >/dev/null \
+      || fail "claude $variant: the launch must leave the operator's disableClaudeAiConnectors in force"
+    if [ "$variant" = user-true ]; then
+      assert_contains "$out" "notice: this task opts in to claude.ai connectors, but the worker's Claude settings set disableClaudeAiConnectors to true" \
+        "an operator's disableClaudeAiConnectors=true must be named when a connector opt-in cannot take effect"
+    else
+      assert_not_contains "$out" "disableClaudeAiConnectors" "claude $variant: no connector notice expected"
+    fi
+  done
+  pass "a connector opt-in prints a notice when the worker's highest-precedence Claude settings disable connectors"
+}
+
+test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
+  local rec id out status launch argv settings variant cfg want
+  for variant in unset env-auto env-auto-n user-auto-n env-true env-false env-unsafe user-false project-false env-false-user-false user-false-project-auto; do
+    id="lean-search-$variant-y11"
+    rec=$(make_spawn_case "lean-search-$variant" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    cfg="$CASE_DIR/claude-config"
+    mkdir -p "$cfg"
+    case "$variant" in
+    user-auto-n) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"auto:10"}}' > "$cfg/settings.json" ;;
+    user-false | env-false-user-false | user-false-project-auto) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"false"}}' > "$cfg/settings.json" ;;
+    esac
+    want=
+    case "$variant" in
+    project-false) want=false ;;
+    user-false-project-auto) want=auto ;;
+    esac
+    if [ -n "$want" ]; then
+      # The project's shared settings reach the worker through its base branch,
+      # and they outrank the worker's user settings.
+      mkdir -p "$PROJ_DIR/.claude"
+      printf '{"env":{"ENABLE_TOOL_SEARCH":"%s"}}\n' "$want" > "$PROJ_DIR/.claude/settings.json"
+      git -C "$PROJ_DIR" add .claude/settings.json
+      git -C "$PROJ_DIR" commit -qm 'project claude settings'
+      git -C "$PROJ_DIR" push -q origin HEAD
+    fi
+    case "$variant" in
+    env-auto) export FM_TEST_ENABLE_TOOL_SEARCH=auto ;;
+    env-auto-n) export FM_TEST_ENABLE_TOOL_SEARCH=auto:5 ;;
+    env-true) export FM_TEST_ENABLE_TOOL_SEARCH=true ;;
+    env-false | env-false-user-false) export FM_TEST_ENABLE_TOOL_SEARCH=false ;;
+    env-unsafe) export FM_TEST_ENABLE_TOOL_SEARCH="fa'lse" ;;
+    *) unset FM_TEST_ENABLE_TOOL_SEARCH ;;
+    esac
+    out=$(FM_TEST_CLAUDE_CONFIG_DIR="$cfg" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+    status=$?
+    unset FM_TEST_ENABLE_TOOL_SEARCH
+    expect_code 0 "$status" "claude $variant spawn with a lean list should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    argv="$CASE_DIR/argv"
+    exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+    settings=$(argv_after "$argv" --settings)
+    case "$variant" in
+    env-false) want='.env.ENABLE_TOOL_SEARCH == "false"' ;;
+    env-unsafe | *-false) want='has("env") | not' ;;
+    *) want='.env.ENABLE_TOOL_SEARCH == "true"' ;;
+    esac
+    printf '%s' "$settings" | jq -e "$want" >/dev/null \
+      || fail "claude $variant: the inline settings must satisfy '$want': $settings"
+    if [ "$variant" = env-unsafe ]; then
+      assert_contains "$out" "notice: the launch environment's ENABLE_TOOL_SEARCH" "an uncarriable launch-environment value must print a notice"
+    fi
+  done
+  pass "the lean launch pins tool search under auto, carries an explicit launch-environment value, and leaves the highest-precedence settings-file value alone"
+}
+
 test_batch_forwards_shared_profile_flags() {
   local rec id1 id2 out status
   id1=profile-batch-a-z9
@@ -3093,6 +3530,16 @@ test_exclude_tools_non_pi_runtime_refuses_non_empty_list
 test_pi_exclude_tools_malformed_entry_refuses_before_endpoint
 test_pi_exclude_tools_read_failure_refuses_before_launch
 test_pi_exclude_tools_do_not_leak_across_homes_or_to_secondmates
+test_lean_tools_claude_launch_hides_the_list_and_restores_the_opt_in
+test_lean_tools_claude_opt_in_of_connectors_and_hard_exclusions
+test_lean_tools_absent_or_empty_list_leaves_claude_launch_unchanged
+test_lean_tools_codex_launch_skips_the_list_with_a_notice
+test_lean_tools_opt_in_refusals_happen_before_anything_exists
+test_lean_tools_pi_launch_hides_names_without_registry_warnings
+test_lean_tools_claude_single_connector_opt_in_loads_only_that_connector
+test_lean_tools_claude_single_connector_opt_in_refusals
+test_lean_tools_claude_connector_opt_in_notes_an_operator_disable
+test_lean_tools_claude_tool_search_pin_respects_an_explicit_value
 test_batch_forwards_shared_profile_flags
 test_claude_forwards_firstmate_config_dir_when_set
 test_lavish_server_address_is_exported_to_worker_launch
