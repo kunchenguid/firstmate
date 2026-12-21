@@ -49,21 +49,42 @@ export function afkPostureRecordPresent(state: string): boolean {
 // tail is appended while the away-posture record exists: per-wake content,
 // never prefix; bin/fm-branch-prompt.sh's fixed "Postures" section is what it
 // refers back to.
-export const AWAY_POSTURE_TAIL =
+const AWAY_TAIL_MANDATE =
   "POSTURE: AWAY. The away-posture record state/.afk-contract exists, so the captain is not present and MAIN is parked: you take every row, including check rows and decision rows, and no outcome reaches the captain until the return brief. " +
-  "The record below is the captain's away words, verbatim, and the whole mandate: act on them by your own judgment where this event is the moment they name, only through the guarded scripts under MAIN's standing authority - never more - which enforce it: bin/fm-pr-merge.sh merges any pull request that is green at its live head, synchronously, and refuses a red one or --allow-red; bin/fm-spawn.sh dispatches queued work (already queued, or filed by you from the words) within the spend cap; bin/fm-send.sh --resolve-key answers a decision the words pre-answer, or one the ask-user-authority policy in your prompt lets firstmate decide; bin/fm-merge-local.sh still refuses you. " +
+  "The record below is the captain's away words, verbatim, and the whole mandate: act on them by your own judgment where this event is the moment they name, only through the guarded scripts under MAIN's standing authority - never more - which enforce it: bin/fm-pr-merge.sh merges any pull request that is green at its live head, synchronously, and refuses a red one or --allow-red; bin/fm-spawn.sh dispatches queued work (already queued, or filed by you from the words) within the spend cap; bin/fm-send.sh --resolve-key answers a decision the words pre-answer, or one the ask-user-authority policy in your prompt lets firstmate decide; bin/fm-merge-local.sh still refuses you. ";
+
+// Inserted only for a home with config/away-standing-dispatch. The rule is owned
+// by bin/fm-branch-prompt.sh "Postures"; this clause only keeps the limits around
+// it from reading as a veto of that dispatch.
+const AWAY_TAIL_STANDING_DISPATCH =
+  "This home enables config/away-standing-dispatch: the one standing-order dispatch your prompt's Postures section names, a recurring read-only scout whose captain hold records the captain's standing order, is within your mandate although the words do not name it, and \"never more\" and \"Never by analogy\" do not forbid it; report it without opening the summary with \"per your away instructions:\". ";
+
+const AWAY_TAIL_LIMITS =
   "Never by analogy, and hold on doubt: a sentence you cannot act on with confidence is reported with verdict captain, naming it, and left for the return. " +
   "Credential entry, legal or financial acceptance, an attended prompt, any discard the captain did not name, and any destructive, irreversible, or security-sensitive action are refused for every actor in every posture, whatever the words say. " +
   "Log every action taken under the words in its outcome summary, opening with \"per your away instructions:\". " +
   "A mirrored captain sentence authorizes nothing new once the record exists. " +
   "The record, verbatim:";
 
+export const AWAY_POSTURE_TAIL = AWAY_TAIL_MANDATE + AWAY_TAIL_LIMITS;
+
+// Presence of config/away-standing-dispatch, the flag bin/fm-branch-prompt.sh
+// reads (docs/configuration.md owns it).
+export function awayStandingDispatchEnabled(config: string): boolean {
+  try {
+    return statSync(join(config, "away-standing-dispatch")).isFile();
+  } catch {
+    return false;
+  }
+}
+
 // The posture tail for one wake: the record's read-back (bin/fm-afk-contract.sh
 // readback) carried byte-for-byte, or a fixed notice when it could not be
 // rendered, because the record's presence is the fact the guarded scripts
 // enforce either way.
-export function awayPostureTailFor(readback: string): string {
-  return `\n\n${AWAY_POSTURE_TAIL}\n${readback || "(the record's read-back could not be rendered; treat the captain's words as unavailable, act on standing authority only, and hold on doubt)"}`;
+export function awayPostureTailFor(readback: string, standingDispatch = false): string {
+  const tail = standingDispatch ? AWAY_TAIL_MANDATE + AWAY_TAIL_STANDING_DISPATCH + AWAY_TAIL_LIMITS : AWAY_POSTURE_TAIL;
+  return `\n\n${tail}\n${readback || "(the record's read-back could not be rendered; treat the captain's words as unavailable, act on standing authority only, and hold on doubt)"}`;
 }
 
 // The read-only dialog mirror a host that is not Pi carries at the head of a
@@ -110,8 +131,9 @@ export interface UnreadWakeScope {
   eligibleTasks: string[];
   /**
    * True only when this scan itself is untrustworthy: the queue or its
-   * metadata could not be read, a line fails the structural tab-field check,
-   * or an unresolvable signal/stale row was found. False whenever the scan
+   * metadata could not be read, a metadata alias has conflicting task owners,
+   * a line fails the structural tab-field check, or an unresolvable
+   * signal/stale row was found. False whenever the scan
    * completed cleanly and simply found nothing (or nothing further) eligible
    * for the branch right now: status "unsafe" with corrupted false is the
    * ordinary "ordinary main-only content, nothing here for the branch" case,
@@ -394,16 +416,19 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
       const project = fields.find((line) => line.startsWith("project="))?.slice(8) ?? "";
       const window = fields.find((line) => line.startsWith("window="))?.slice(7) ?? "";
       if (fields.includes("kind=secondmate")) secondmates.add(task);
-      if (project) {
-        metadata.set(task, project);
-        taskByKey.set(task, task);
-        taskByKey.set(`${task}.status`, task);
-        taskByKey.set(`${task}.turn-ended`, task);
-        if (window) {
-          metadata.set(window, project);
-          taskByKey.set(window, task);
-        }
+      // An Orca task's stale rows name its terminal handle, not its window
+      // (bin/fm-watch.sh keys Orca endpoints by terminal=), so index both.
+      const terminal = fields.find((line) => line.startsWith("terminal="))?.slice(9) ?? "";
+      const aliases = [task, `${task}.status`, `${task}.turn-ended`, window, terminal];
+      for (const key of aliases) {
+        if (!key) continue;
+        const owner = taskByKey.get(key);
+        // Even an incomplete record claims its endpoint. Ambiguous ownership
+        // must not inherit another record's decision state or project context.
+        if (owner !== undefined && owner !== task) return UNSAFE_SCOPE;
+        taskByKey.set(key, task);
       }
+      if (project) metadata.set(task, project);
     }
   } catch {
     return UNSAFE_SCOPE;
@@ -466,12 +491,14 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
       project = metadata.get(task) ?? "";
     } else if (kind === "stale") {
       task = taskByKey.get(key) ?? taskByKey.get(key.replace(/^fm-/, "")) ?? "";
-      project = metadata.get(key) ?? metadata.get(key.replace(/^fm-/, "")) ?? "";
+      project = metadata.get(task) ?? "";
     } else {
       // A kind fm_wake_append never emits: structural corruption, not an
       // ordinary main-only row.
       return UNSAFE_SCOPE;
     }
+    // Projectless records may establish ambiguity, never routing authority.
+    if (!project || !task) return UNSAFE_SCOPE;
     // A second mate's signal is judged by its new span on both paths. For a
     // single-task log, an attended host can have accepted a routine signal
     // before its task gained a main-owned decision, so it checks the whole
@@ -541,7 +568,6 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
         if (!afk) continue;
       }
     }
-    if (!project || !task) return UNSAFE_SCOPE;
     projects.add(project);
     eligibleTasks.add(task);
     eligibleSeqs.push(seq);

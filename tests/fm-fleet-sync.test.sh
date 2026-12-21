@@ -511,6 +511,24 @@ test_whole_fleet_form() {
   pass "whole-fleet form processes every clone under projects/"
 }
 
+# A fast-forward that cannot create its output temp file must be reported for
+# that project and must not abort the rest of the run.
+test_fast_forward_temp_file_failure_is_reported_and_run_continues() {
+  local home first second out
+  home=$(new_home)
+  first=$(build_pair "$home" tmpfail-a)
+  advance_origin "$home" tmpfail-a C1
+  second=$(build_pair "$home" tmpfail-b)
+  advance_origin "$home" tmpfail-b C1
+
+  out=$(TMPDIR="$home/no-such-tmpdir" run_sync "$home")
+
+  assert_contains "$out" "tmpfail-a: skipped: fast-forward failed" "first project reports the failed fast-forward"
+  assert_contains "$out" "tmpfail-b: skipped: fast-forward failed" "run continues to the next project"
+  : "$first $second"
+  pass "a fast-forward temp-file failure is reported per project and the run continues"
+}
+
 test_bootstrap_relays_recovered_and_stuck() {
   local home stuck rec out
   home=$(new_home)
@@ -529,6 +547,152 @@ test_bootstrap_relays_recovered_and_stuck() {
   assert_contains "$out" "FLEET_SYNC: stuck-clone: STUCK:" "bootstrap relays the STUCK outcome"
   assert_contains "$out" "FLEET_SYNC: rec-clone: recovered:" "bootstrap relays the recovered outcome"
   pass "bootstrap relays recovered: and STUCK: fleet-sync outcomes"
+}
+
+# --- interrupted fast-forward tests -----------------------------------------
+
+# git_slow_merge <fakebin>: git shim that marks $FF_STARTED_MARKER when a merge
+# starts and then holds it for a while before running it, so a test can deliver
+# bootstrap's process-group TERM while the fast-forward is in progress.
+git_slow_merge() {
+  cat > "$1/git" <<'SH'
+#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = merge ]; then
+    : > "${FF_STARTED_MARKER:?}"
+    sleep 2
+    break
+  fi
+done
+exec "${REAL_GIT_FOR_TEST:?}" "$@"
+SH
+  chmod +x "$1/git"
+}
+
+test_bootstrap_group_kill_lets_started_fast_forward_finish() {
+  local home fakebin clone marker out pid rc=0 tries=0 realgit
+  home=$(new_home)
+  fakebin="$home/fb-slowmerge"; mkdir -p "$fakebin"
+  git_slow_merge "$fakebin"
+  clone=$(build_pair "$home" ffkill)
+  advance_origin "$home" ffkill C1
+  marker="$home/ff-started"
+  out="$home/ffkill.out"
+  realgit=$(command -v git)
+
+  # Same shape as bin/fm-bootstrap.sh fleet_sync: a job-control background run
+  # whose whole process group gets TERM once the timeout passes.
+  set -m
+  PATH="$fakebin:$PATH" REAL_GIT_FOR_TEST="$realgit" FF_STARTED_MARKER="$marker" \
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$ROOT/bin/fm-fleet-sync.sh" "$clone" >"$out" 2>/dev/null &
+  pid=$!
+  set +m
+  while [ ! -e "$marker" ] && [ "$tries" -lt 500 ]; do
+    sleep 0.02
+    tries=$((tries + 1))
+  done
+  [ -e "$marker" ] || fail "fast-forward never started"
+  kill -TERM "-$pid" 2>/dev/null || fail "could not signal the fleet-sync process group"
+  wait "$pid" || rc=$?
+
+  [ "$rc" -eq 143 ] || fail "expected fleet-sync to honor the deferred TERM (exit 143), got $rc"
+  assert_contains "$(cat "$out")" "ffkill: synced" "the started fast-forward is reported"
+  [ "$(head_sha "$clone")" = "$(git -C "$clone" rev-parse origin/main)" ] \
+    || fail "fast-forward did not complete after the group TERM"
+  [ -z "$(git -C "$clone" status --porcelain)" ] || fail "clone left dirty after the group TERM"
+  pass "a group TERM during a started fast-forward lets it finish and leaves the clone consistent"
+}
+
+# build_interrupted_ff <home> <name>: a clone whose working tree was left part way
+# through `git merge --ff-only` to origin/main: ORIG_HEAD written, HEAD and index
+# still old, one file deleted, one changed and one new file written, and one new
+# file only partly written. Echoes the clone path; the target is origin/main.
+build_interrupted_ff() {
+  local home=$1 name=$2 work clone target
+  clone=$(build_pair "$home" "$name")
+  work="$home/work-$name"
+  commit_file "$work" old.txt old "add old"
+  git -C "$work" push -q origin main
+  git -C "$clone" pull -q --ff-only
+  printf 'v1\n' > "$work/file.txt"
+  printf 'aaa\n' > "$work/a.txt"
+  printf 'bbbbbbbbbb\n' > "$work/b.txt"
+  git -C "$work" rm -q old.txt
+  git -C "$work" add file.txt a.txt b.txt
+  git -C "$work" commit -qm C2
+  git -C "$work" push -q origin main
+  git -C "$clone" fetch -q origin
+  target=$(git -C "$clone" rev-parse origin/main)
+  git -C "$clone" update-ref ORIG_HEAD HEAD
+  rm "$clone/old.txt"
+  git -C "$clone" show "$target:a.txt" > "$clone/a.txt"
+  printf 'bbb' > "$clone/b.txt"
+  git -C "$clone" show "$target:file.txt" > "$clone/file.txt"
+  printf '%s\n' "$clone"
+}
+
+test_interrupted_fast_forward_is_reported_with_recovery() {
+  local home clone out target before cmd
+  home=$(new_home)
+  clone=$(build_interrupted_ff "$home" iff)
+  target=$(git -C "$clone" rev-parse origin/main)
+  before=$(head_sha "$clone")
+  # Origin moves on after the interruption; the report must still name the
+  # commit the interrupted run was moving to.
+  advance_origin "$home" iff C3
+
+  out=$(run_sync "$home" "$clone")
+
+  assert_contains "$out" "iff: STUCK: interrupted fast-forward on main" "interrupted fast-forward is named"
+  assert_contains "$out" "reset --hard $target" "report gives the recovery command for the interrupted target"
+  assert_contains "$out" "2 commits behind origin/main" "report stays quantified"
+  assert_not_contains "$out" "uncommitted changes" "interrupted fast-forward is not reported as ordinary dirty work"
+  [ "$(head_sha "$clone")" = "$before" ] || fail "interrupted clone HEAD was moved"
+  [ "$(cat "$clone/b.txt")" = bbb ] || fail "partly written file was touched"
+
+  cmd=${out##*finish it with: }
+  eval "$cmd" >/dev/null
+  [ "$(head_sha "$clone")" = "$target" ] || fail "recovery command did not land on the interrupted target"
+  [ -z "$(git -C "$clone" status --porcelain)" ] || fail "recovery command left the clone dirty"
+  pass "interrupted fast-forward is reported with its recovery command and left untouched"
+}
+
+test_interrupted_fast_forward_with_crlf_checkout_is_reported() {
+  local home clone work out target
+  home=$(new_home)
+  clone=$(build_pair "$home" iffcrlf)
+  work="$home/work-iffcrlf"
+  printf '* text eol=crlf\n' > "$clone/.git/info/attributes"
+  printf 'one\ntwo\nthree\n' > "$work/b.txt"
+  git -C "$work" add b.txt
+  git -C "$work" commit -qm C2
+  git -C "$work" push -q origin main
+  git -C "$clone" fetch -q origin
+  target=$(git -C "$clone" rev-parse origin/main)
+  git -C "$clone" update-ref ORIG_HEAD HEAD
+  # Cut off mid-file after a CRLF line ending, as git writes it in checkout form.
+  printf 'one\r\ntwo\r\n' > "$clone/b.txt"
+
+  out=$(run_sync "$home" "$clone")
+
+  assert_contains "$out" "iffcrlf: STUCK: interrupted fast-forward on main" "a CRLF partial write is named an interrupted fast-forward"
+  assert_contains "$out" "reset --hard $target" "CRLF report gives the recovery command"
+  pass "an interrupted fast-forward under CRLF checkout rules is reported with its recovery command"
+}
+
+test_interrupted_fast_forward_with_real_edit_stays_dirty() {
+  local home clone out
+  home=$(new_home)
+  clone=$(build_interrupted_ff "$home" iffedit)
+  printf 'hand edit\n' >> "$clone/a.txt"
+
+  out=$(run_sync "$home" "$clone")
+
+  assert_contains "$out" "iffedit: STUCK: on branch main with uncommitted changes" "a real edit keeps the ordinary dirty report"
+  assert_not_contains "$out" "interrupted fast-forward" "a real edit is never offered the reset recovery"
+  grep -q "hand edit" "$clone/a.txt" || fail "hand edit was discarded"
+  pass "an interrupted-looking tree with a real edit is still reported as dirty work"
 }
 
 # --- packed-refs.lock guard tests -------------------------------------------
@@ -683,8 +847,8 @@ test_symlinked_clone_still_syncs() {
   home=$(new_home)
   clone=$(build_pair "$home" sigma)
   advance_origin "$home" sigma C1
-  # A symlinked clone dir is a real clone root; the guard compares resolved paths,
-  # so it must not be mistaken for a directory nested in someone else's repo.
+  # A symlinked clone dir is a real clone root and must not be mistaken for a
+  # directory nested in someone else's repo.
   mv "$clone" "$home/real-sigma"
   ln -s "$home/real-sigma" "$clone"
 
@@ -692,6 +856,38 @@ test_symlinked_clone_still_syncs() {
 
   assert_contains "$out" "sigma: synced" "a symlinked clone must still fast-forward"
   pass "the clone-root guard accepts a symlinked clone directory"
+}
+
+test_clone_root_named_by_another_spelling_still_syncs() {
+  local home clone fakebin alias out
+  home=$(new_home)
+  clone=$(build_pair "$home" tau)
+  advance_origin "$home" tau C1
+  fakebin="$home/fb-rootalias"; rm -rf "$fakebin"; mkdir -p "$fakebin"
+  # git reports the clone's own root through an alias that is the same directory
+  # but a different string, as it does on a case-insensitive volume when the home
+  # was recorded with other casing. A symlink stands in for the case difference so
+  # the test also holds on a case-sensitive filesystem.
+  alias="$home/root-alias"
+  ln -s "$clone" "$alias"
+  cat > "$fakebin/git" <<'SH'
+#!/usr/bin/env bash
+real=${REAL_GIT_FOR_TEST:?}
+case " $* " in
+  *" rev-parse --show-toplevel "*) printf '%s\n' "${ROOT_ALIAS_FOR_TEST:?}"; exit 0 ;;
+esac
+exec "$real" "$@"
+SH
+  chmod +x "$fakebin/git"
+  out="$home/out"; err="$home/err"
+
+  ROOT_ALIAS_FOR_TEST="$alias" run_sync_guarded "$home" "$fakebin" "$out" "$err" tau || true
+
+  assert_contains "$(cat "$out")" "tau: synced" \
+    "a clone root that git names with another spelling must still fast-forward"
+  assert_not_contains "$(cat "$out")" "not a clone root" \
+    "the guard must compare the directory itself, not the spelling of its path"
+  pass "the clone-root guard accepts a root named by a different spelling of the same directory"
 }
 
 test_non_signature_fetch_failure_is_not_retried() {
@@ -732,7 +928,12 @@ test_single_project_by_projects_relative_name_resolves
 test_single_project_by_projects_relative_name_ignores_cwd_shadow
 test_single_project_unresolvable_name_still_skips
 test_whole_fleet_form
+test_fast_forward_temp_file_failure_is_reported_and_run_continues
 test_bootstrap_relays_recovered_and_stuck
+test_bootstrap_group_kill_lets_started_fast_forward_finish
+test_interrupted_fast_forward_is_reported_with_recovery
+test_interrupted_fast_forward_with_crlf_checkout_is_reported
+test_interrupted_fast_forward_with_real_edit_stays_dirty
 test_orphaned_stale_packed_refs_lock_recovers
 test_live_packed_refs_lock_is_never_removed
 test_live_git_cwd_in_clone_dir_blocks_removal
@@ -741,3 +942,4 @@ test_non_signature_fetch_failure_is_not_retried
 test_non_clone_dir_never_syncs_the_enclosing_repo
 test_non_clone_dir_named_directly_never_syncs_the_enclosing_repo
 test_symlinked_clone_still_syncs
+test_clone_root_named_by_another_spelling_still_syncs

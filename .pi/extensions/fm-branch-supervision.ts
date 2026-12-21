@@ -76,7 +76,7 @@
 // its deliberate limits.
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // Pi exposes pi-ai to extensions as a first-class module in both its Node
@@ -96,6 +96,8 @@ import {
   ToolExecutionComponent,
   VERSION,
   type AgentSession,
+  type BeforeAgentStartEvent,
+  type MessageStartEvent,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type ToolDefinition,
@@ -113,6 +115,7 @@ import {
   activateEligibleRowsOwner,
   afkPostureRecordPresent,
   awayPostureTailFor,
+  awayStandingDispatchEnabled,
   branchWakePrompt,
   deactivateEligibleRowsOwner,
   FM_BRANCH_DISPATCH_EVENT,
@@ -199,7 +202,7 @@ const PROCESSING_INSTRUCTION =
   "Until that call the outcomes stay open and are presented again; an answer that does not make that call never counts as processing.";
 type MirrorItem = { tag: "captain" | "main"; text: string };
 type MirrorCursor = { file: string; index: number };
-type Verdict = "routine" | "captain";
+type Verdict = "routine" | "captain" | "notice";
 type LockOwnership = "owned" | "other" | "missing";
 type OutcomeRow = {
   seq: number;
@@ -228,6 +231,14 @@ const scriptEnv = {
 
 function offerEligible(offer: BranchDispatchOffer): boolean {
   return offer.eligible === true;
+}
+
+// Identify the supported custom trigger before prompt-only SDKs can narrow it
+// to never. The message type comes from the public SDK in both releases.
+function isCustomBeforeAgentStart(event: BeforeAgentStartEvent): event is BeforeAgentStartEvent & {
+  message: Extract<MessageStartEvent["message"], { role: "custom" }>;
+} {
+  return !("prompt" in event) && "message" in event;
 }
 
 function isProcessingCustomMessage(message: { role?: string; customType?: string }): boolean {
@@ -267,10 +278,9 @@ type FollowMainResolution =
 // come from Pi's own getSupportedThinkingLevels/clampThinkingLevel, so this
 // array exists for exactly one job the type system cannot do at runtime:
 // rejecting a hand-edited pin token Pi would not recognize at all. The
-// assertion below fails the tracked strict typecheck against the INSTALLED Pi
-// package (tests/fm-pi-primary-types.test.sh) the moment Pi adds or removes a
-// level, in either direction, so the list cannot drift into a stale Firstmate
-// catalog.
+// assertion below fails compilation if the SDK's types add or remove a level,
+// in either direction, so this list cannot drift from the checked vocabulary.
+// tests/fm-pi-primary-types.test.sh owns the checked SDK matrix.
 const BRANCH_EFFORT_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 type DeclaredBranchEffort = (typeof BRANCH_EFFORT_LEVELS)[number];
 const piOwnsTheEffortVocabulary: [DeclaredBranchEffort] extends [BranchEffort]
@@ -375,40 +385,53 @@ let ownedLockPid = "";
 // stays the wait.
 const LOCK_ANCESTRY_DEPTH = 8;
 
-function readLockPid(): { lockPid: string; verdict: LockOwnership | null } {
+// The session lock names a local pid or, on Windows, a tagged `win:<pid>`
+// (fm_session_pid_valid in bin/fm-session-lock-lib.sh owns that shape). Native
+// Node on Windows sees Windows pids directly, so a tagged holder is compared
+// and probed by its digits. Any other value is no usable identity, "".
+function lockHolderPid(lockPid: string): string {
+  const tagged = process.platform === "win32" ? /^win:([0-9]+)$/.exec(lockPid) : null;
+  const pid = tagged ? tagged[1] : lockPid;
+  return /^[0-9]+$/.test(pid) && pid !== "1" ? pid : "";
+}
+
+function readLockPid(): { lockPid: string; holderPid: string; verdict: LockOwnership | null } {
   ownedLockPid = "";
   let lockPid = "";
   try {
     lockPid = readFileSync(`${state}/.lock`, "utf8").trim();
   } catch {
-    return { lockPid: "", verdict: "missing" };
+    return { lockPid: "", holderPid: "", verdict: "missing" };
   }
-  if (!/^[0-9]+$/.test(lockPid) || lockPid === "1") return { lockPid, verdict: "other" };
-  return { lockPid, verdict: null };
+  const holderPid = lockHolderPid(lockPid);
+  if (!holderPid) return { lockPid, holderPid, verdict: "other" };
+  return { lockPid, holderPid, verdict: null };
 }
 
-function ownershipVerdict(lockPid: string, ancestryMatched: boolean): LockOwnership {
+// ownedLockPid keeps the lock's own value, tag included, because the lease the
+// branch takes must name the holder exactly as line 1 of the lock records it.
+function ownershipVerdict(lockPid: string, holderPid: string, ancestryMatched: boolean): LockOwnership {
   if (ancestryMatched) {
     ownedLockPid = lockPid;
     return "owned";
   }
-  return pidAlive(lockPid) ? "other" : "missing";
+  return pidAlive(holderPid) ? "other" : "missing";
 }
 
 async function lockOwnership(): Promise<LockOwnership> {
-  const { lockPid, verdict } = readLockPid();
+  const { lockPid, holderPid, verdict } = readLockPid();
   if (verdict) return verdict;
   let pid = String(process.pid);
   for (let i = 0; i < LOCK_ANCESTRY_DEPTH; i += 1) {
-    if (pid === lockPid) {
+    if (pid === holderPid) {
       const current = readLockPid();
       if (current.verdict || current.lockPid !== lockPid) return current.verdict ?? "other";
-      return ownershipVerdict(lockPid, true);
+      return ownershipVerdict(lockPid, holderPid, true);
     }
     pid = await parentPid(pid);
     if (!pid || pid === "1") break;
   }
-  return ownershipVerdict(lockPid, false);
+  return ownershipVerdict(lockPid, holderPid, false);
 }
 
 // Pi types its bash spawn hook as a synchronous function
@@ -417,15 +440,15 @@ async function lockOwnership(): Promise<LockOwnership> {
 // than caching the authority: what blocks there is one branch shell command
 // about to spawn a shell anyway, never an arriving outcome.
 function lockOwnershipSync(): LockOwnership {
-  const { lockPid, verdict } = readLockPid();
+  const { lockPid, holderPid, verdict } = readLockPid();
   if (verdict) return verdict;
   let pid = String(process.pid);
   for (let i = 0; i < LOCK_ANCESTRY_DEPTH; i += 1) {
-    if (pid === lockPid) return ownershipVerdict(lockPid, true);
+    if (pid === holderPid) return ownershipVerdict(lockPid, holderPid, true);
     pid = parentPidSync(pid);
     if (!pid || pid === "1") break;
   }
-  return ownershipVerdict(lockPid, false);
+  return ownershipVerdict(lockPid, holderPid, false);
 }
 
 function textOfContent(content: unknown): string {
@@ -486,7 +509,7 @@ function parseOutcomeRow(value: unknown): OutcomeRow | null {
   const row = value as Record<string, unknown>;
   if (typeof row.seq !== "number" || !Number.isSafeInteger(row.seq) || row.seq < 1) return null;
   if (typeof row.task !== "string" || !row.task) return null;
-  if (row.verdict !== "routine" && row.verdict !== "captain") return null;
+  if (row.verdict !== "routine" && row.verdict !== "captain" && row.verdict !== "notice") return null;
   if (typeof row.summary !== "string" || !row.summary) return null;
   if (row.silent !== undefined && typeof row.silent !== "boolean") return null;
   const silent = row.silent === true;
@@ -579,6 +602,7 @@ function collectMainDialog(sessionManager: ReadonlyEntries, collection: MirrorCo
 }
 
 export default function (pi: ExtensionAPI) {
+  if (process.env.FM_TASK_ID) return;
   type BranchSession = {
     session: AgentSession;
     sessionManager: SessionManager;
@@ -653,10 +677,16 @@ export default function (pi: ExtensionAPI) {
   // queued for the captain's next prompt. The durable truth is the store's
   // processed marker; this only paces re-presentation and resets with the
   // session generation.
-  type ProcessingState = { sequences: string; through: number; triggered: number; pending: boolean; nextTurnQueued: boolean };
+  type ProcessingState = { sequences: string; through: number; triggered: number; pending: boolean; nextTurnQueued: boolean; visibleFinals: Set<string> };
   let processing: ProcessingState | null = null;
   let queuedProcessingContent: string | null = null;
   let processingOpenedThisRun = false;
+  // Compare only replies to the same consumed sequence set. A retry can be
+  // the first real handling, so only an empty or exact-repeat final is hidden.
+  // Buffer retry streaming until message_end can make that decision; tool
+  // messages always keep their prose, and a user message ends this scope.
+  let activeProcessing: { request: ProcessingState; retry: boolean } | null = null;
+  let userMessageThisTurn = false;
   let processedInitializedGeneration = -1;
   // One revision for BOTH selections: a model or effort change invalidates an
   // in-flight branch build exactly the same way.
@@ -966,7 +996,7 @@ export default function (pi: ExtensionAPI) {
   // mark-read finds the same record and advances the cursor without appending
   // a duplicate. A conflicting record for one sequence fails closed.
   function ensureVisibleCaptainOutcome(row: OutcomeRow): boolean {
-    if (!currentMainSession || row.verdict !== "captain") return false;
+    if (!currentMainSession || row.verdict === "routine") return false;
     let matching = false;
     for (const entry of currentMainSession.getEntries()) {
       if (entry.type !== "custom" || entry.customType !== VISIBLE_OUTCOME_ENTRY_TYPE) continue;
@@ -1095,7 +1125,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (processing?.pending) return true;
     if (!processing || processing.sequences !== sequences) {
-      processing = { sequences, through, triggered: 0, pending: false, nextTurnQueued: false };
+      processing = { sequences, through, triggered: 0, pending: false, nextTurnQueued: false, visibleFinals: new Set() };
     }
     // A presentation already sent is consumed by the run it joins or opens;
     // until that run settles, sending a widened or identical copy would hand
@@ -1132,6 +1162,17 @@ export default function (pi: ExtensionAPI) {
       if (!(await runOutcomeScript(["processed-init"])).ok) return false;
       processedInitializedGeneration = expectedGeneration;
     }
+    if (noticeSurface && existsSync(join(config, "pr-follow"))) {
+      const notices = await runOutcomeScript(["notices"]);
+      if (!notices.ok) return false;
+      for (const line of notices.stdout.split("\n").filter(Boolean)) {
+        let row: OutcomeRow | null = null;
+        try { row = parseOutcomeRow(JSON.parse(line)); } catch { return false; }
+        if (!row || row.verdict !== "notice" || !(await generationOwnsLock(expectedGeneration))) return false;
+        if (!ensureVisibleCaptainOutcome(row)) return false;
+        if (!(await runOutcomeScript(["mark-notices", "--through", String(row.seq)])).ok) return false;
+      }
+    }
     const unread = await runOutcomeScript(["unread"]);
     if (!unread.ok) return false;
     if (unread.stdout) {
@@ -1166,7 +1207,7 @@ export default function (pi: ExtensionAPI) {
         // here.
         if (row.verdict === "captain") {
           if (!ensureVisibleCaptainOutcome(row)) return false;
-        } else {
+        } else if (row.verdict === "routine") {
           deliverRoutineOutcome(row);
         }
         if (!(await runOutcomeScript(["mark-read", "--through", String(row.seq)])).ok) return false;
@@ -1174,6 +1215,42 @@ export default function (pi: ExtensionAPI) {
     }
     if (!present) return true;
     return presentUnprocessedOutcomes(expectedGeneration);
+  }
+
+  let noticeTimer: ReturnType<typeof setInterval> | undefined;
+  let noticeSurface = false;
+  let noticePolling = false;
+  let noticeStamp = "";
+
+  async function followNotices(expectedGeneration: number): Promise<void> {
+    if (noticePolling || !existsSync(join(config, "pr-follow"))) return;
+    noticePolling = true;
+    try {
+      await enqueueDelivery(async () => {
+        if (!(await actingAsOwner(expectedGeneration))) return;
+        let stamp = "";
+        try {
+          const stat = statSync(join(state, "branch-outcomes.jsonl"));
+          stamp = `${stat.size}:${stat.mtimeMs}`;
+        } catch { /* No outcomes yet. */ }
+        if (stamp !== noticeStamp) {
+          if (!(await reconcileUnreadOutcomes(expectedGeneration, false))) return;
+          noticeStamp = stamp;
+        }
+        if (!(await generationOwnsLock(expectedGeneration))) return;
+        const marker = join(state, ".pr-follow-surface");
+        const staged = `${marker}.${process.pid}`;
+        writeFileSync(staged, JSON.stringify({
+          surface: "pi", owner: ownedLockPid,
+          epoch: Math.floor(Date.now() / 1000),
+        }), { mode: 0o600 });
+        renameSync(staged, marker);
+      });
+    } catch {
+      // No readiness heartbeat means enrollment refuses and observation pauses.
+    } finally {
+      noticePolling = false;
+    }
   }
 
   function wakeScopeRefusal(task: string): string {
@@ -1470,7 +1547,7 @@ ${context.command}
     } catch {
       readback = "";
     }
-    return awayPostureTailFor(readback);
+    return awayPostureTailFor(readback, awayStandingDispatchEnabled(config));
   }
 
   function enqueueWake(message: string, acceptedGeneration: number, recoveryProbe = false, acceptedAwayOnly = false): Promise<void> {
@@ -1664,20 +1741,25 @@ ${context.command}
   // synchronous read it replaces did. The generation is captured before that
   // await so a session replaced while it runs cannot be staged into.
   pi.on?.("before_agent_start", async (event, ctx) => {
+    if (isCustomBeforeAgentStart(event)) {
+      processingOpenedThisRun = queuedProcessingContent !== null &&
+        isProcessingCustomMessage(event.message) && event.message.content === queuedProcessingContent;
+      return;
+    }
+    if (!("prompt" in event)) return;
     rememberMainModel(ctx);
     currentMainSession = ctx?.sessionManager ?? null;
     const promptGeneration = generation;
     if (!(await enqueueDelivery(() => actingAsOwner(promptGeneration)))) return;
     if (promptGeneration !== generation || !currentMainSession || !collectCurrentMainDialog()) return;
 
-    // This event is Pi's authoritative complete current prompt. At this point
+    // For user messages this event is Pi's authoritative complete current prompt. At this point
     // SessionManager still contains only the preceding dialog, so relying on
     // getEntries() here loses the captain request that the next wake may answer.
     // Stage it verbatim and remember the future persisted index for turn_end's
     // duplicate suppression. Operational extension injections are not dialog.
     const prompt = event.prompt;
     processingOpenedThisRun = queuedProcessingContent !== null && prompt === queuedProcessingContent;
-    if (processingOpenedThisRun) queuedProcessingContent = null;
     const trimmed = prompt.trim();
     if (!trimmed || isOperationalUserText(trimmed)) return;
     const file = currentMainSession.getSessionFile() ?? "";
@@ -1691,6 +1773,48 @@ ${context.command}
     // Pi delivers a queued nextTurn copy with the prompt that starts this run,
     // so a fresh copy may be queued again once this run settles unacknowledged.
     if (processing) processing.nextTurnQueued = false;
+  });
+  pi.on?.("turn_start", () => {
+    userMessageThisTurn = false;
+  });
+  pi.on?.("message_start", (event) => {
+    if (event.message.role === "user") {
+      userMessageThisTurn = true;
+      activeProcessing = null;
+    } else if (
+      event.message.role === "custom" &&
+      isProcessingCustomMessage(event.message) &&
+      queuedProcessingContent !== null &&
+      event.message.content === queuedProcessingContent
+    ) {
+      // message_start covers both an idle custom prompt and a follow-up
+      // consumed inside an existing run; neither needs before_agent_start.
+      activeProcessing = !userMessageThisTurn && processing ? { request: processing, retry: processing.triggered > 1 } : null;
+      queuedProcessingContent = null;
+    }
+  });
+  pi.registerMarkdownTransformer?.((markdown, context) =>
+    activeProcessing?.retry && context.isStreaming && context.messageType !== "user" ? "" : markdown,
+  );
+  pi.on?.("message_end", (event) => {
+    if (!activeProcessing || event.message.role !== "assistant") return;
+    // message_end runs before tool execution. Keep the whole message when
+    // it carries a call, including prose alongside fm_branch_processed.
+    if (event.message.content.some((part) => part.type === "toolCall")) return;
+    const text = event.message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim();
+    const { request, retry } = activeProcessing;
+    if (!retry || (text && !request.visibleFinals.has(text))) {
+      if (text) request.visibleFinals.add(text);
+      return;
+    }
+    // Pi applies the replacement before persistence and transcript rendering.
+    // Preserve the message envelope, including provider usage accounting.
+    return {
+      message: {
+        ...event.message,
+        content: [],
+      },
+    };
   });
   pi.on?.("context", (event, ctx) => {
     if (!afkPostureRecordPresent(state)) return;
@@ -1714,6 +1838,7 @@ ${context.command}
     mainStreaming = false;
     queuedProcessingContent = null;
     processingOpenedThisRun = false;
+    activeProcessing = null;
     if (processing) processing.pending = false;
     const settledGeneration = generation;
     await enqueueDelivery(async () => {
@@ -1773,11 +1898,22 @@ ${context.command}
     consecutiveProviderErrors = 0;
     providerRecovery = null;
     generation += 1;
+    activeProcessing = null;
+    userMessageThisTurn = false;
     mirrorCollection.collectAnchor = null;
     mirrorCollection.pendingCursor = null;
     mirrorCollection.stagedCaptain = null;
     mirrorCollection.reanchor = true;
     const startedGeneration = generation;
+    if (noticeTimer) clearInterval(noticeTimer);
+    noticeTimer = undefined;
+    noticeStamp = "";
+    noticeSurface = ctx?.mode === "tui" && Boolean(pi.registerEntryRenderer);
+    if (noticeSurface && existsSync(join(config, "pr-follow"))) {
+      noticeTimer = setInterval(() => { void followNotices(startedGeneration); }, 3000);
+      noticeTimer.unref();
+      void followNotices(startedGeneration);
+    }
     const failed = await enqueueDelivery(
       async () =>
         (await actingAsOwner(startedGeneration)) && !(await reconcileUnreadOutcomes(startedGeneration)),
@@ -1818,9 +1954,15 @@ ${context.command}
     // closing: setting shuttingDown before the await is what stops anything
     // new from being accepted while the release runs.
     const closingGeneration = generation;
+    noticeSurface = false;
+    if (noticeTimer) clearInterval(noticeTimer);
+    noticeTimer = undefined;
     shuttingDown = true;
     generation += 1;
     processing = null;
+    queuedProcessingContent = null;
+    activeProcessing = null;
+    userMessageThisTurn = false;
     pendingMirror.length = 0;
     currentMainSession = null;
     mirrorCollection.collectAnchor = null;
@@ -2339,6 +2481,9 @@ ${context.command}
           };
         }
         const remaining = await readUnprocessedOutcomes(acknowledgedGeneration);
+        if (acknowledgedGeneration === generation && activeProcessing && through >= activeProcessing.request.through) {
+          activeProcessing = null;
+        }
         if (remaining !== null && remaining.length === 0) processing = null;
         const open = remaining === null
           ? "the remaining outcomes could not be read"
@@ -2359,9 +2504,9 @@ ${context.command}
   // acknowledge it.
   pi.registerEntryRenderer?.(VISIBLE_OUTCOME_ENTRY_TYPE, (entry, _options, theme) => {
     const record = parseVisibleOutcomeRecord(entry.data);
-    if (!record || record.verdict !== "captain") return undefined;
+    if (!record || record.verdict === "routine") return undefined;
     return new Text(
-      `${theme.fg("customMessageText", VISIBLE_OUTCOME_ANCHOR)}${theme.fg("dim", ` [seq ${record.seq}] ${record.task}: ${record.summary}`)}`,
+      `${theme.fg("customMessageText", VISIBLE_OUTCOME_ANCHOR)}${theme.fg("dim", record.verdict === "notice" ? ` ${record.summary}` : ` [seq ${record.seq}] ${record.task}: ${record.summary}`)}`,
       1,
       0,
     );
