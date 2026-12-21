@@ -661,6 +661,7 @@ The generated prompt includes the [scout-completion](../.agents/skills/scout-com
 `tests/fm-branch-supervision.test.sh` covers:
 
 - Prompt stability, including the landed-work cleanup instruction and the second-mate relay, signal-span, and stale-liveness rules.
+- Delivery of the [validation steering rule](../bin/fm-branch-prompt.sh) in the rendered prompt shared by the Pi branch and the supervision host.
 - The emitted completed-scout cleanup instructions and verbatim completion policies, including incomplete-work boundaries and refusal reporting; these assertions verify prompt delivery, not a model's adherence.
 - Store append-only behavior, the captain cursor barrier, processed-marker sequence bounds and absent-marker safety, and captain-only recorded ages.
 - Leases, guards, and non-branch-home invariance.
