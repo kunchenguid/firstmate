@@ -1070,6 +1070,61 @@ test_planted_legacy_marks_are_dropped_unread() {
   pass "inbox: planted legacy marks are dropped without being read or followed"
 }
 
+# A sandboxed task never held a legacy mark, so its worker-writable inbox is not
+# consulted; an unsandboxed legacy value outside the host's own bounds is
+# dropped, so no carried count can break the watcher's arithmetic.
+test_legacy_marks_untrusted_values_are_not_carried() {
+  local state dir rec out bad
+  state="$TMP_ROOT/legacy-untrusted/state"; mkdir -p "$state"
+  out="$TMP_ROOT/legacy-untrusted/out"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "steer")
+  dir="$state/t1.inbox"
+  age_path "$rec"
+  printf 'sandbox=strict\n' > "$state/t1.meta"
+  printf '%s\t09999999999999999999999999\t1\n' "${rec##*/}" > "$dir/.ring-state"
+  FM_TASK_INBOX_GRACE_SECS=0 bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_due_action "$state" t1 \
+    || fail "the due check failed beside a sandboxed worker's planted legacy mark"
+  [ "$(cat "$out")" = "ring $rec" ] || fail "a planted legacy mark steered a sandboxed task's ladder: $(cat "$out")"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_record_ring "$state" t1 "$rec" \
+    || fail "ring bookkeeping died after a sandboxed worker planted a legacy mark"
+  [ "$(cut -f2 "$state/.t1.inbox-ring-state")" = 1 ] || fail "a sandboxed worker's planted count reached the ladder"
+  [ -f "$dir/.ring-state" ] || fail "the host touched a sandboxed task's legacy path"
+
+  rm -f "$state/t1.meta" "$state/.t1.inbox-ring-state"
+  for bad in "${rec##*/}"$'\t09999999999999999999999999\t1' "${rec##*/}"$'\t99999999999999999999\t1' \
+    "${rec##*/}"$'\t1\t1x' "${rec##*/}"$'\t-1\t1' 'x.msg'; do
+    printf '%s\n' "$bad" > "$dir/.ring-state"
+    FM_TASK_INBOX_GRACE_SECS=0 bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_due_action "$state" t1 \
+      || fail "the due check failed on legacy value: $bad"
+    [ "$(cat "$out")" = "ring $rec" ] || fail "legacy value $bad changed the due action: $(cat "$out")"
+    [ ! -e "$dir/.ring-state" ] || fail "an out-of-bounds legacy value was left in the inbox: $bad"
+    [ ! -e "$state/.t1.inbox-ring-state" ] || fail "an out-of-bounds legacy value was carried over: $bad"
+  done
+  pass "inbox: legacy marks are ignored for sandboxed tasks and bounded when carried"
+}
+
+# A mark a concurrent writer publishes while the legacy value is being read is
+# newer than the legacy one, so the migration keeps it and drops the legacy file.
+test_legacy_mark_never_replaces_a_concurrent_mark() {
+  local state dir old new
+  state="$TMP_ROOT/legacy-race/state"; mkdir -p "$state"
+  old=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "old" fire-and-forget)
+  new=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "new" fire-and-forget)
+  dir="$state/t1.inbox"
+  printf '%s\n' "${old##*/}" > "$dir/.retry-ring"
+  # shellcheck disable=SC2016 # the single-quoted script expands in its own shell
+  FM_STATE_OVERRIDE="$state" RACE_STATE="$state" RACE_REC="$new" timeout 10 bash -c '
+    . "$1"
+    eval "_orig$(declare -f _fm_task_inbox_read)"
+    _fm_task_inbox_read() { _orig_fm_task_inbox_read "$@"; fm_task_inbox_mark_retry "$RACE_STATE" t1 "$RACE_REC"; }
+    _fm_task_inbox_migrate_marks "$RACE_STATE" t1
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" || fail "the racing migration failed"
+  [ "$(cat "$state/.t1.inbox-retry-ring")" = "${new##*/}" ] || fail "the migration replaced a newer retry mark"
+  [ ! -e "$dir/.retry-ring" ] || fail "the superseded legacy mark was left in the inbox"
+  [ -z "$(find "$state" -maxdepth 1 -name '.fm-task-inbox-write.*')" ] || fail "the migration left its temp file"
+  pass "inbox: a migrated legacy mark never replaces a concurrently written mark"
+}
+
 test_fire_and_forget_records_never_enter_the_ladder() {
   local state fire tracked action
   state="$TMP_ROOT/fire-and-forget/state"; mkdir -p "$state"
@@ -1866,6 +1921,8 @@ test_ladder_writes_ignore_vanished_inbox
 test_host_never_blocks_on_or_follows_planted_inbox_entries
 test_legacy_inbox_marks_migrate_once
 test_planted_legacy_marks_are_dropped_unread
+test_legacy_marks_untrusted_values_are_not_carried
+test_legacy_mark_never_replaces_a_concurrent_mark
 test_fire_and_forget_records_never_enter_the_ladder
 test_fire_and_forget_retry_is_owed_once
 test_fire_and_forget_retry_is_quiet_without_the_flag

@@ -185,16 +185,23 @@ fm_task_inbox_mark_path() {  # <state-dir> <task-id> ring-state|busy-state|escal
 }
 
 # Marks used to live inside the inbox as .<mark>. Carry each one over once and
-# drop it; that path is worker-writable, so it is read only as a bounded regular
-# file and anything else is unlinked unread.
+# drop it. Only an unsandboxed task can hold one (no task was sandboxed before
+# the move); a sandboxed task's inbox is worker-writable, so it is never read.
+# A carried value must have the shape and bounds the host writes, and is
+# published only where no mark exists yet, so a concurrent writer's mark wins.
 _fm_task_inbox_migrate_marks() {  # <state-dir> <task-id>
-  local m legacy mark bytes
+  local m legacy mark bytes tmp
+  local re=$'^[0-9]{1,9}\\.msg(\t(0|[1-9][0-9]{0,8})(\t(0|[1-9][0-9]{0,9}))?)?$'
   for m in ring-state busy-state escalated retry-ring; do
     legacy="$1/$2.inbox/.$m"
     [ -e "$legacy" ] || [ -L "$legacy" ] || continue
+    case "$(fm_meta_get "$1/$2.meta" sandbox)" in '' | off) ;; *) return 0 ;; esac
     mark=$(fm_task_inbox_mark_path "$1" "$2" "$m")
-    if [ ! -e "$mark" ] && bytes=$(_fm_task_inbox_read "$legacy" && printf x); then
-      _fm_task_inbox_put "$1" "$mark" "${bytes%x}" || continue
+    if bytes=$(_fm_task_inbox_read "$legacy") && [[ $bytes =~ $re ]]; then
+      tmp=$(mktemp "$1/.fm-task-inbox-write.XXXXXX" 2>/dev/null) || continue
+      printf '%s\n' "$bytes" > "$tmp" 2>/dev/null && ln "$tmp" "$mark" 2>/dev/null
+      rm -f "$tmp"
+      [ -e "$mark" ] || [ -L "$mark" ] || continue
     fi
     rm -f "$legacy" 2>/dev/null || true
   done
