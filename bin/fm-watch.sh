@@ -467,9 +467,9 @@ STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provabl
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
 # so a hung foreground call can remain hidden even while its rendered busy
 # footer changes every poll. BUSY_TURN_MAX_SECS bounds how long any busy pane
-# may go without a completed turn, explicit native-harness progress, or - in an
-# opted-in home only - model progress (the marker-selection contract is in
-# busy_turn_over_age below). Once this bound is crossed, busy_turn_over_age
+# may go into its current turn without a completed turn, explicit native-harness
+# progress, or - in an opted-in home only - model progress (the marker-selection
+# contract is in busy_turn_over_age below). Once this bound is crossed, busy_turn_over_age
 # routes the pane through busy_turn_bound_check, which hands a crossed bound to
 # the same STALE_ESCALATE_SECS-paced wedge_timer_check used for a
 # provably-working non-busy stale - so it escalates via the existing stale
