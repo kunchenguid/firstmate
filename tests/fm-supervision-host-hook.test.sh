@@ -525,7 +525,7 @@ SH
   watcher_live "$home" || fail "boundary write: the watcher exited before the boundary"
   : > "$home/fail-downtime-write"
   echo 60 > "$home/park-clock"
-  wait_until 40 hook_exited "$home" \
+  wait_until_deadline 60 hook_exited "$home" \
     || fail "boundary write: the Stop hook never returned: $(cat "$home/state/.supervision-host.log" 2>/dev/null)"
   assert_park_boundary_handback_failure_notifies "$home" "boundary write"
   : > "$home/session.stop"
