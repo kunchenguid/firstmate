@@ -2462,7 +2462,7 @@ This section is the single owner of the canonical schema and its per-field seman
       "min_confidence": 0.85,
       "floor": { "scope": "<quota-axi scope>", "min_percent": 20, "provider": "<quota-axi provider>" },
       "use": [
-        { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max|ultra, optional>", "provider": "<optional quota-axi provider>", "quota_scope": "<optional quota-axi scope>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 } }
+        { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max|ultra, optional>", "provider": "<optional quota-axi provider>", "quota_scope": "<optional quota-axi scope>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 }, "phases": { "landing": { "model": "<optional model>", "effort": "<optional effort>" } } }
       ],
       "why": "<optional rationale that helps firstmate choose>"
     }
@@ -2484,6 +2484,7 @@ This section is the single owner of the canonical schema and its per-field seman
 | Profile `model` and `effort`; rule `why` | Optional. |
 | Top-level `preferred_provider` | Optional provider-family preference, applied after eligibility checks under `quota-array-dispatch`. |
 | Top-level `shared_quota` | Optional; see "Shared-quota opt-out" below. |
+| Profile `phases` | Optional; see "Delivery phases" below. |
 
 **Preferred provider**
 
@@ -2502,6 +2503,18 @@ With it set, typed dispatch resolution makes no `quota-axi` call, applies no quo
 Firstmate's own `quota-array-dispatch` intake honors the same declaration.
 Without the setting, or with `"shared_quota": false`, behavior is unchanged.
 The declared value must be a boolean; anything else is an actionable configuration error reported like any other malformed rule.
+
+**Delivery phases**
+
+A profile's optional `phases` object names a cheaper model, effort, or both for a later part of a ship task, so the strong launch profile is spent only where the work needs it.
+`landing` is the one phase: it starts once the worker has reported its PR or ready branch and only CI, review-bot follow-up, and the merge wait remain.
+In no-mistakes mode that report comes after the pipeline's review gates, so those gates always run on the launch profile.
+Each phase entry is an object with a non-empty `model`, `effort`, or both; an omitted axis means the harness default, exactly as on the profile itself.
+Dispatch and typed resolution ignore `phases`; firstmate applies it with `bin/fm-control.sh <id> phase landing` when it registers the ready PR, and that verb looks the phase up by the harness, model, and effort the task recorded at launch ([`docs/agent-control.md`](agent-control.md#phase-model-switch) owns the switch and its refusals).
+Only Claude workers switch today, keeping their conversation; any other harness reports the switch unsupported and keeps its launch profile.
+Without `phases`, or with no profile matching the task's launch profile, nothing changes.
+Bootstrap reports an unknown phase name, a phase entry that is not such an object, a phase effort the harness does not accept, and profiles that share one harness, model, and effort but declare different phases, because the switch could not tell them apart.
+A profile without `phases` that shares a launch profile with one that has them counts as declaring different phases, so the switch refuses rather than downgrading a worker the plain profile launched.
 
 **Fields applied only by typed resolution**
 

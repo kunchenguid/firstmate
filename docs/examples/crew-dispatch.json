@@ -13,10 +13,10 @@
     {
       "when": "The task is a big or ambiguous multi-file feature, a risky refactor, or work that requires holding many moving parts in mind.",
       "use": [
-        { "harness": "claude", "model": "claude-sonnet-5", "effort": "high" },
+        { "harness": "claude", "model": "claude-sonnet-5", "effort": "high", "phases": { "landing": { "model": "haiku", "effort": "medium" } } },
         { "harness": "codex", "model": "gpt-5.5", "effort": "high" }
       ],
-      "why": "Use a strong coding profile for big, ambiguous work; resolve the alternatives through quota-array-dispatch."
+      "why": "Use a strong coding profile for big, ambiguous work; resolve the alternatives through quota-array-dispatch. The Claude profile drops to a cheaper model once its PR is up."
     }
   ],
   "default": [

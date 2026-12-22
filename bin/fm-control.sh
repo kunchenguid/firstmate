@@ -7,6 +7,7 @@
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
 #                                         (--note <text> | --note-file <path>)
+#        fm-control.sh <task-id> phase <phase>
 #        --discard-composer (exit and relaunch) deletes text proven pending
 #                           in the agent's composer before the exit command
 #
@@ -117,6 +118,28 @@
 #              the prior durable record in place and reports the concrete
 #              state; it never leaves a half-transitioned task claiming to be
 #              running.
+#
+#   phase      Move a ship worker into a later delivery phase on the model and
+#              effort its launch profile declares for that phase in
+#              config/crew-dispatch.json (docs/configuration.md "Crew dispatch
+#              profiles" owns the `phases` schema; `landing` is the one phase,
+#              entered once the worker has reported its PR or ready branch). The
+#              launch profile is the one whose harness, model, and effort equal
+#              the task record's. Absent a declaration, an already-applied
+#              phase, a declaration equal to the running profile, or a harness
+#              that cannot switch (only claude can; fm_control_phase_harness_supported
+#              owns why), it prints `phase-unchanged` with the reason, exits 0,
+#              and touches nothing but the `model_phase=` record a no-op
+#              declaration still earns. Otherwise it is a relaunch that keeps the
+#              conversation: it refuses before anything stops unless the worker
+#              is alive and idle and exactly one live Claude session file names
+#              the task's worktree with a transcript Claude still holds, then
+#              runs the relaunch transaction with that session passed to
+#              fm-spawn --claude-resume and a fixed phase note. Postcondition:
+#              the replacement's own session file names the same session, and
+#              only then is `model_phase=<phase>` recorded. A replacement that
+#              runs without proving that session fails loudly and records no
+#              phase.
 #
 # Teardown and discard are NOT verbs here and never will be. `exit` stops an
 # agent and preserves everything else; removing a worktree, killing an
@@ -292,6 +315,7 @@ ACCOUNT_SET=0
 NOTE=
 NOTE_SET=0
 DISCARD_COMPOSER=0
+PHASE=
 control_want_value=
 for control_arg in "$@"; do
   if [ -n "$control_want_value" ]; then
@@ -331,7 +355,11 @@ for control_arg in "$@"; do
       NOTE=$(cat "${control_arg#--note-file=}")
       NOTE_SET=1
       ;;
-    *) die "unexpected argument '$control_arg'" ;;
+    -*) die "unexpected argument '$control_arg'" ;;
+    *)
+      [ "$VERB" = phase ] && [ -z "$PHASE" ] || die "unexpected argument '$control_arg'"
+      PHASE=$control_arg
+      ;;
   esac
 done
 if [ -n "$control_want_value" ]; then
@@ -344,7 +372,7 @@ if [ "$VERB" != relaunch ]; then
     || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
 fi
 [ "$ACCOUNT_SET" = 0 ] || [ -n "$NEW_ACCOUNT" ] || die "--account requires a non-empty value"
-[ "$DISCARD_COMPOSER" = 0 ] || [ "$VERB" != interrupt ] \
+[ "$DISCARD_COMPOSER" = 0 ] || [ "$VERB" = exit ] || [ "$VERB" = relaunch ] \
   || die "--discard-composer applies to 'exit' and 'relaunch' only"
 [ "$HARNESS_SET" = 0 ] || [ -n "$NEW_HARNESS" ] || die "--harness requires a non-empty value"
 [ "$MODEL_SET" = 0 ] || [ -n "$NEW_MODEL" ] || die "--model requires a non-empty value"
@@ -353,6 +381,14 @@ case "$NEW_EFFORT" in
   ''|default|low|medium|high|xhigh|max|ultra) ;;
   *) die "--effort must be one of default, low, medium, high, xhigh, max, ultra" ;;
 esac
+if [ "$VERB" = phase ]; then
+  [ -n "$PHASE" ] || { usage >&2; exit 2; }
+  fm_control_phase_known "$PHASE" || {
+    echo "error: '$PHASE' is not a delivery phase; known phases:" >&2
+    fm_control_phases | sed 's/^/  /' >&2
+    exit 2
+  }
+fi
 
 # --- exact task-id resolution ----------------------------------------------
 
@@ -920,6 +956,8 @@ do_exit() {
   # A busy agent is interrupted first before the exit command is submitted.
   case "$(busy_verdict)" in
     busy*)
+      [ "$VERB" != phase ] \
+        || die "task $ID started a turn before the phase switch could stop it; nothing was interrupted, so retry '$VERB' at the next idle point"
       cancel=$(deliver_interrupt) || return $?
       state=$(agent_state)
       case "$state" in
@@ -1248,8 +1286,8 @@ resolve_relaunch_profile() {
   [ "$KIND" != secondmate ] || account_mate=$ID
   TARGET_ACCOUNT=$(fm_worker_account_relaunch_request "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$PRIOR_HARNESS" "$(fm_meta_get "$META" account)" "$NEW_ACCOUNT" "$account_mate") || return 1
-  fm_worker_account_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
-    "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT" >/dev/null || return 1
+  TARGET_ACCOUNT_LINE=$(fm_worker_account_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
+    "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT") || return 1
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$account_mate" >/dev/null || return 1
   # Likewise polytoken's launch profile and wiring refusals
@@ -1402,6 +1440,7 @@ do_relaunch() {
       ;;
   esac
 
+  [ "$VERB" != phase ] || phase_resume_preflight
   if [ -n "$NOTE" ]; then
     note_line="note_file=$NOTE_FILE"
   else
@@ -1427,6 +1466,7 @@ do_relaunch() {
   [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   [ -z "$TARGET_ACCOUNT" ] || spawn_args+=(--account "$TARGET_ACCOUNT")
+  [ -z "$PHASE_SESSION" ] || spawn_args+=(--claude-resume "$PHASE_SESSION")
   if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1
@@ -1463,6 +1503,125 @@ do_relaunch() {
   echo "relaunched $ID harness=$TARGET_HARNESS from=$PRIOR_RECORDED_HARNESS model=$TARGET_MODEL effort=$TARGET_EFFORT backend=$BACKEND endpoint=$T worktree=$WT"
 }
 
+# --- phase ------------------------------------------------------------------
+
+PHASE_SESSION=
+PHASE_CLAUDE_ROOT=
+PHASE_MODEL=
+PHASE_EFFORT=
+
+# phase_resume_preflight: identify, before anything is stopped, the one live
+# Claude conversation a phase switch must keep, and prove Claude can reopen it.
+phase_resume_preflight() {
+  PHASE_CLAUDE_ROOT=$(fm_control_claude_config_root "$TARGET_ACCOUNT_LINE")
+  PHASE_SESSION=$(fm_control_claude_live_session "$PHASE_CLAUDE_ROOT" "$WT") \
+    || die "no single live Claude session under $PHASE_CLAUDE_ROOT names task $ID's worktree $WT, so the conversation a phase switch must keep cannot be identified; refusing before the worker is stopped"
+  fm_control_claude_resumable_session "$PHASE_CLAUDE_ROOT" "$PRIOR_RECORDED_HARNESS" "$PHASE_SESSION" >/dev/null \
+    || die "Claude holds no transcript for task $ID's session $PHASE_SESSION under $PHASE_CLAUDE_ROOT, so it cannot be reopened on a new model; refusing before the worker is stopped"
+}
+
+# phase_session_kept: wait up to LAUNCH_WAIT for the replacement's own session
+# file to name the resumed conversation.
+phase_session_kept() {
+  local elapsed=0 live
+  while :; do
+    if live=$(fm_control_claude_live_session "$PHASE_CLAUDE_ROOT" "$WT") \
+       && [ "$live" = "$PHASE_SESSION" ]; then
+      return 0
+    fi
+    awk -v e="$elapsed" -v t="$LAUNCH_WAIT" 'BEGIN{exit !(e < t)}' || return 1
+    sleep "$POLL"
+    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+  done
+}
+
+# record_model_phase: replace the record's model_phase= line under its lock.
+record_model_phase() {
+  local lock tmp line
+  [ -f "$META" ] && [ ! -L "$META" ] || return 1
+  if ! declare -F fm_backlog_atomic_transition >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-tasks-axi-lib.sh
+    . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+    # shellcheck source=bin/fm-backlog-transition-lib.sh
+    . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+  fi
+  lock=$(fm_meta_lock_path "$META") || return 1
+  fm_lock_acquire_wait "$lock"
+  tmp=$(mktemp "$STATE/.$ID.meta.phase.XXXXXX") || {
+    fm_lock_release "$lock"
+    return 1
+  }
+  if ! {
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        model_phase=*) ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done < "$META"
+    printf 'model_phase=%s\n' "$PHASE"
+  } > "$tmp" || ! fm_backlog_atomic_transition publish "$tmp" "$META" "task record" "$STATE"; then
+    rm -f "$tmp"
+    fm_lock_release "$lock"
+    return 1
+  fi
+  fm_lock_release "$lock"
+}
+
+do_phase() {
+  local current_model current_effort target rc=0 state verdict
+  [ "$KIND" = ship ] \
+    || die "the $PHASE phase follows a reported PR or ready branch, so it applies to a ship task; task $ID is a $KIND"
+  if [ "$(fm_meta_get "$META" model_phase)" = "$PHASE" ]; then
+    echo "phase-unchanged $ID phase=$PHASE reason=already-applied"
+    return 0
+  fi
+  current_model=$(fm_meta_get "$META" model)
+  current_effort=$(fm_meta_get "$META" effort)
+  target=$(fm_control_phase_profile "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/crew-dispatch.json" \
+    "$PHASE" "$RECORDED_HARNESS" "$current_model" "$current_effort") || rc=$?
+  [ -n "$current_model" ] || current_model=default
+  [ -n "$current_effort" ] || current_effort=default
+  case "$rc" in
+    0) ;;
+    1)
+      echo "phase-unchanged $ID phase=$PHASE reason=unconfigured harness=$RECORDED_HARNESS model=$current_model effort=$current_effort"
+      return 0
+      ;;
+    *) die "task $ID's $PHASE phase cannot be resolved from config/crew-dispatch.json (the reason is above); fix the file rather than switching on a guess" ;;
+  esac
+  PHASE_MODEL=${target%%$'\t'*}
+  PHASE_EFFORT=${target#*$'\t'}
+  if [ "$PHASE_MODEL" = "$current_model" ] && [ "$PHASE_EFFORT" = "$current_effort" ]; then
+    record_model_phase || die "task $ID's $PHASE phase needs no switch, but its model_phase record could not be written"
+    echo "phase-unchanged $ID phase=$PHASE reason=same-profile model=$current_model effort=$current_effort"
+    return 0
+  fi
+  if ! fm_control_phase_harness_supported "$RECORDED_HARNESS"; then
+    echo "phase-unchanged $ID phase=$PHASE reason=unsupported-harness harness=$RECORDED_HARNESS model=$current_model effort=$current_effort"
+    return 0
+  fi
+  state=$(agent_state)
+  [ "$state" = alive ] \
+    || die "task $ID's endpoint reads '$state'; a phase switch keeps a running worker's conversation, so it needs that worker alive (use 'relaunch' to recover a stopped one)"
+  verdict=$(busy_verdict)
+  case "$verdict" in
+    idle*) ;;
+    *) die "task $ID is not proven idle (busy state: ${verdict:-unreadable}); a phase switch never interrupts a turn, so retry once the worker's turn has ended" ;;
+  esac
+  NEW_MODEL=$PHASE_MODEL
+  MODEL_SET=1
+  NEW_EFFORT=$PHASE_EFFORT
+  EFFORT_SET=1
+  NOTE="Phase switch: $PHASE. Firstmate reopened this same conversation on model $PHASE_MODEL with effort $PHASE_EFFORT because your PR or ready branch is reported and only landing work remains: CI results, review-bot comments, and requested follow-ups on the same branch. Continue from where you left off; do not restart the implementation."
+  NOTE_SET=1
+  do_relaunch
+  phase_session_kept \
+    || die "the replacement for $ID runs model $PHASE_MODEL with effort $PHASE_EFFORT, but no live Claude session file under $PHASE_CLAUDE_ROOT named the resumed conversation $PHASE_SESSION within ${LAUNCH_WAIT}s, so the switch is not proven to have kept the worker's context; model_phase was not recorded - inspect the worker before relying on it"
+  record_model_phase \
+    || die "task $ID switched to model $PHASE_MODEL with effort $PHASE_EFFORT on session $PHASE_SESSION, but its model_phase record could not be written"
+  echo "phase-switched $ID phase=$PHASE model=$PHASE_MODEL effort=$PHASE_EFFORT session=$PHASE_SESSION"
+}
+
 # --- verbs ------------------------------------------------------------------
 
 case "$VERB" in
@@ -1490,5 +1649,8 @@ case "$VERB" in
     ;;
   relaunch)
     do_relaunch
+    ;;
+  phase)
+    do_phase
     ;;
 esac

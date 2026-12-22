@@ -15,7 +15,7 @@ The failure repeated across harnesses and homes, and the workaround (remember to
 
 `bin/fm-control-lib.sh` is the single executable owner of two capability tables and reads a third, all without side effects, so they can be read as a contract:
 
-- The **verb allowlist**: `interrupt`, `exit`, `relaunch`.
+- The **verb allowlist**: `interrupt`, `exit`, `relaunch`, `phase`.
   There is no arbitrary-text and no generic raw-key entry point.
   A caller either names an allowlisted verb or is refused.
 - **Per-harness mechanics**: the key that cancels a running turn, how many times it must be delivered, whether the composer needs clearing afterwards, the command that exits the agent, and which task kinds the adapter is verified to run.
@@ -36,6 +36,7 @@ A recorded `harness=` is not always an exact adapter name: a task launched from 
 | `interrupt` | Deliver the harness's verified interrupt sequence while leaving the agent running. | Delivery succeeds while the endpoint still exists and the agent is still alive where the backend can classify that; cancellation is confirmed only from an adapter-owned acknowledgement and otherwise reports `cancel=unconfirmed`. |
 | `exit` | Stop the agent, preserving the endpoint, the worktree, and every uncommitted change. | The backend's recovery-grade classifier reports the agent gone. Already-stopped is idempotent success. An endpoint reading `missing` (or, on Rex, `unreadable`) goes through the same [absence proof](#reclaiming-a-task-whose-endpoint-is-gone) the reclaim uses before anything is claimed about it, and only Herdr and Rex can supply one (T3 Code refuses `exit` before reading anything): proven gone reports `endpoint-gone` (the agent went with it, and the endpoint this verb normally preserves did not survive), a pane that turns out to be there and idle is the ordinary `already-stopped`, one whose agent is back takes the ordinary interrupt-then-exit path. A tmux `missing` always refuses rather than claim a stop it cannot see. |
 | `relaunch` | Replace the running agent with a new one in the same worktree - and the same endpoint whenever that endpoint still exists - on the exact recorded adapter or an explicitly chosen harness, model, and effort. | The new agent is alive on the endpoint the task's record now names, and that record names the harness that is actually running. |
+| `phase` | Move a ship worker into a later delivery phase on the model and effort its dispatch profile declares for it, keeping the worker's conversation. | The replacement's own session record names the conversation the old worker held, and the task record names the new model, effort, and `model_phase`; see [Phase model switch](#phase-model-switch). |
 
 An exit that delivers lifecycle input but cannot prove the agent stopped fails with `exit=unconfirmed`, reports the observed agent state and any interrupt cancellation claim, and never claims that nothing changed.
 Interrupt never rewrites busy state as proof of its own success.
@@ -182,6 +183,28 @@ The worktree and the task's records are unaffected either way.
 - If the launch owner already published the new record but no running agent can be confirmed, the new record is kept: the task is recorded on the new harness with no agent confirmed, which is exactly what recovery reconciles.
   Rewriting it back to the old harness would be a second, worse inaccuracy.
 
+## Phase model switch
+
+`bin/fm-control.sh <id> phase landing` is how a ship worker leaves its strong launch profile once the work that needed it is done.
+The phase and its target profile come from the task's launch profile in `config/crew-dispatch.json`, whose `phases` field [the configuration reference](configuration.md#crew-dispatch-profiles-configcrew-dispatchjson) owns; the verb takes no model or effort of its own.
+The launch profile is the configured one whose harness, model, and effort equal the task record's, because those are exactly the values firstmate passed to `fm-spawn` at intake.
+
+The verb changes nothing and exits 0, printing `phase-unchanged` with the reason, when no matching profile declares the phase, when the record already carries `model_phase=<phase>`, when the declared model and effort equal the running ones (that case still records the phase), or when the harness cannot switch.
+Only Claude can switch today.
+Its in-session `/model` command also saves the new model as the user's default for every new Claude session, so the switch never types it; Claude instead reopens the same conversation with `claude --resume <session-id> --model <m> --effort <e>`, which keeps the session id and transcript and writes no setting ([evidence](verification/runtime-backends.md#claude-phase-model-switch)).
+
+A Claude switch is an ordinary [transactional relaunch](#transactional-relaunch) with three additions, all checked before the worker is stopped:
+
+- The worker must be alive and its busy state idle, because a phase switch never interrupts a turn.
+  A worker that starts a turn after that check but before the exit is sent makes the switch refuse with nothing sent, restoring the instructions and the record, rather than interrupting that turn.
+- Exactly one live interactive Claude session file in the worker's Claude store must name the task's worktree, so the conversation to keep is identified without reading the pane, and Claude must still hold that session's transcript.
+- The replacement launches through `fm-spawn --relaunch --claude-resume <session-id>`, which refuses rather than starting a fresh session, and the progress note appended to the instructions tells the worker its phase changed.
+
+After the launch the verb waits for the replacement's own session file to name the same session, and only then records `model_phase=<phase>`.
+A replacement that does not prove it within the launch wait fails loudly and records no phase, so the worker is inspected rather than trusted to remember its work.
+Any later relaunch that changes the model or effort drops `model_phase`, so the record never claims a phase the running worker is not on, and the next `phase` run switches again.
+The [ship-landing skill](../.agents/skills/ship-landing/SKILL.md) runs the verb when it registers a ready PR or branch.
+
 ## Fail-closed boundaries
 
 - Targeting is exact.
@@ -233,7 +256,7 @@ The empirical basis for each adapter's value is the `harness-adapters` skill's v
 ## Verification
 
 - `tests/fm-control.test.sh` - the adapter contract for its verified-harness lane (adapters outside the lane pin their control mechanics in their own harness suites), the backend capability matrix, exact-id scoping, the closed verb list, the busy, idle, dead, and idempotent lifecycle cases, and marker non-regression, all against a stubbed session provider.
-- `tests/fm-control-relaunch.test.sh` - the relaunch transaction: identity preservation, harness switching, the progress note, checkpoint refusals, rollback after a failed launch, and the endpoint-absence proof both verbs share - the Herdr reclaim of a destroyed endpoint, and tmux refusing one it cannot prove absent.
+- `tests/fm-control-relaunch.test.sh` - the `phase` verb's switch, no-op, and pre-stop refusal cases, and the relaunch transaction: identity preservation, harness switching, the progress note, checkpoint refusals, rollback after a failed launch, and the endpoint-absence proof both verbs share - the Herdr reclaim of a destroyed endpoint, and tmux refusing one it cannot prove absent.
 - `tests/fm-control-herdr-smoke.test.sh` - the second state-verified backend against the real herdr binary, on an isolated throwaway lab session.
 - `tests/fm-backend-rex.test.sh` and `tests/fm-backend-rex-smoke.test.sh` - the Rex classifier and absence proof against a stateful fake CLI and a private test server; [`docs/verification/runtime-backends.md`](verification/runtime-backends.md#rex) records the live `interrupt`, `exit`, endpoint-gone, and reclaim runs.
 - `tests/fm-backend-t3code.test.sh` - the t3code exit and relaunch refusals and the native interrupt against a fake T3 server.

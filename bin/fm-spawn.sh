@@ -72,7 +72,7 @@
 #   first in the private launch-brief overlay, including the exact task-owned
 #   steering inbox. This never rewrites a project's instruction files or a
 #   secondmate's charter.
-#        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--account <entry>]
+#        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--account <entry>] [--claude-resume <session-id>]
 #   --relaunch launches a replacement agent for an EXISTING task into that
 #   task's own recorded worktree, reusing its recorded endpoint when that
 #   endpoint still exists, instead of creating either from scratch. It is
@@ -108,6 +108,11 @@
 #   cwd check refuses any endpoint that still reports another copy; a Herdr shell
 #   that has drifted out of the recorded worktree is told once to return, and
 #   only a shell that will not go refuses.
+#   --claude-resume <session-id> (relaunch only, claude to claude) reopens that
+#   exact Claude conversation in the replacement on any backend, and refuses
+#   rather than starting a fresh session when Claude no longer holds its
+#   transcript. bin/fm-control.sh's `phase` verb passes it after reading the
+#   live worker's own session file; relaunch_claude_resume_args owns the rule.
 #   --harness <name> is the explicit per-spawn harness/profile adapter. The old
 #   positional harness arg still works for back-compat.
 #   --hermes-profile <name> selects Hermes's native -p profile for a tmux
@@ -1073,6 +1078,8 @@ CLOSES_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
+CLAUDE_RESUME_ARG=
+CLAUDE_RESUME_SET=0
 RELAUNCH=0
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
@@ -1140,6 +1147,10 @@ for a in "$@"; do
     account)
       ACCOUNT_ARG=$a
       ACCOUNT_SET=1
+      ;;
+    claude-resume)
+      CLAUDE_RESUME_ARG=$a
+      CLAUDE_RESUME_SET=1
       ;;
     *)
       echo "error: internal parser state for --$want_value" >&2
@@ -1223,6 +1234,11 @@ for a in "$@"; do
   --account=*)
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
+    ;;
+  --claude-resume) want_value=claude-resume ;;
+  --claude-resume=*)
+    CLAUDE_RESUME_ARG=${a#--claude-resume=}
+    CLAUDE_RESUME_SET=1
     ;;
   *) POS+=("$a") ;;
   esac
@@ -1343,7 +1359,15 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: --relaunch reuses the task's recorded linked issue; --closes cannot override it" >&2
     exit 1
   }
+  [ "$CLAUDE_RESUME_SET" -eq 0 ] || fm_control_claude_session_id_valid "$CLAUDE_RESUME_ARG" || {
+    echo "error: --claude-resume requires a Claude session id" >&2
+    exit 1
+  }
 else
+  [ "$CLAUDE_RESUME_SET" -eq 0 ] || {
+    echo "error: --claude-resume applies to --relaunch only" >&2
+    exit 1
+  }
   # Delivery contract (AGENTS.md section 7). A ship task's mode and yolo are
   # firstmate's per-task decision, so they are required and closed-set validated
   # here rather than resolved from the project registry. Scouts deliver a report
@@ -3870,19 +3894,30 @@ rex_claude_resume_enabled() {
 # claude_config_root: the Claude store the launch line points the worker at,
 # which is where its sessions/<pid>.json and projects/*/<session>.jsonl live.
 claude_config_root() {
-  if [ -n "$WORKER_ACCOUNT" ]; then
-    printf '%s' "${WORKER_ACCOUNT_ROOT:-$HOME/.claude}"
-  else
-    printf '%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  fi
+  fm_control_claude_config_root "$WORKER_ACCOUNT"
 }
 
 # relaunch_claude_resume_args: `--resume <session-id> ` for a Claude worker
 # relaunched on Rex, so the replacement keeps its conversation across a Rex
 # Server stop (bin/fm-control-lib.sh's fm_control_claude_resumable_session owns
-# the rule). Anything else prints nothing and keeps the fresh-session relaunch.
+# the rule). An explicit --claude-resume names the session instead, on any
+# backend, and fails rather than falling back to a fresh session, because its
+# caller (fm-control's phase switch) exists only to keep that conversation.
+# Anything else prints nothing and keeps the fresh-session relaunch.
 relaunch_claude_resume_args() {  # <harness> <backend> <prior-harness> <prior-session-id>
   local harness=${1-} backend=${2-} prior=${3-} id
+  if [ "$CLAUDE_RESUME_SET" -eq 1 ]; then
+    if [ "$harness" != claude ]; then
+      echo "error: --claude-resume reopens a Claude conversation, but the replacement harness is '$harness'" >&2
+      return 1
+    fi
+    id=$(fm_control_claude_resumable_session "$(claude_config_root)" "$prior" "$CLAUDE_RESUME_ARG") || {
+      echo "error: --claude-resume $CLAUDE_RESUME_ARG cannot be reopened: the task did not run claude, or $(claude_config_root) holds no transcript for that session" >&2
+      return 1
+    }
+    printf -- '--resume %s ' "$(shell_quote "$id")"
+    return 0
+  fi
   [ "$harness" = claude ] && [ "$backend" = rex ] || return 0
   rex_claude_resume_enabled || return 0
   id=$(fm_control_claude_resumable_session "$(claude_config_root)" "$prior" "${4-}") || return 0
@@ -7637,6 +7672,13 @@ fi
 META_WINDOW=$T
 [ "$BACKEND" = orca ] && META_WINDOW=$W
 [ "$BACKEND" = t3code ] && META_WINDOW=$W
+# An explicit --claude-resume is resolved before the task record is
+# republished, so a session that cannot be reopened refuses with the record
+# still naming the previous incarnation.
+CLAUDE_RESUME_ARGS=
+if [ "$CLAUDE_RESUME_SET" -eq 1 ]; then
+  CLAUDE_RESUME_ARGS=$(relaunch_claude_resume_args "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || exit 1
+fi
 SPAWN_GEN="s$(date +%s).${BASHPID:-$$}.$RANDOM"
 SPAWN_META_PATH="$STATE/$ID.meta"
 if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
@@ -7652,12 +7694,17 @@ else
 fi
 SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
-  awk -F= '
+  local prior_model prior_effort profile_changed=0
+  prior_model=$(fm_meta_get "$RELAUNCH_META" model)
+  prior_effort=$(fm_meta_get "$RELAUNCH_META" effort)
+  [ "${prior_model:-default}" = "${MODEL:-default}" ] && [ "${prior_effort:-default}" = "${EFFORT:-default}" ] \
+    || profile_changed=1
+  awk -F= -v profile_changed="$profile_changed" '
     BEGIN {
       split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
-    !($1 in owned)
+    !($1 in owned) && !(profile_changed && $1 == "model_phase")
   ' "$RELAUNCH_META"
 }
 {
@@ -7888,8 +7935,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RESUME_ARGS=$(relaunch_resume_args "$HARNESS" "$BACKEND" "$T") || RESUME_ARGS=
 fi
 LAUNCH=${LAUNCH//__PIRESUME__/$RESUME_ARGS}
-CLAUDE_RESUME_ARGS=
-if [ "$RELAUNCH" -eq 1 ]; then
+if [ "$RELAUNCH" -eq 1 ] && [ "$CLAUDE_RESUME_SET" -eq 0 ]; then
   CLAUDE_RESUME_ARGS=$(relaunch_claude_resume_args "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || CLAUDE_RESUME_ARGS=
 fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
