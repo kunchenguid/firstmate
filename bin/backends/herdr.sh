@@ -1803,6 +1803,19 @@ fm_backend_herdr_server_ensure() {  # <session>
   return 1
 }
 
+# Fresh presentation setup retries the idempotent server ensure, including
+# its owner/replacement-marker guards, before falling back flat.
+# Never retry an ambiguous create or move: it may already have mutated Herdr.
+fm_backend_herdr_presentation_server_ensure() {  # <session>
+  local session=$1 attempt
+  fm_backend_herdr_server_ensure "$session" && return 0
+  for attempt in 1 2; do
+    sleep 0.5
+    fm_backend_herdr_server_ensure "$session" && return 0
+  done
+  return 1
+}
+
 # fm_backend_herdr_workspace_find_all: EVERY workspace id inside <session>
 # whose label equals this HOME's own label (fm_backend_herdr_workspace_label),
 # one per line, in herdr's own list order (normally creation order, oldest

@@ -195,9 +195,10 @@
 #   session-scoped presentation-order lock (keyed by named session plus
 #   canonical socket, outside any home's state/) through the projected layout
 #   mutation, releasing it before worktree allocation, remaining spawn setup,
-#   and agent launch. On contention a create makes one bounded attempt and falls back
-#   to the ordinary flat layout before any projection mutation. A resume refuses
-#   by default on the same contention (it does not degrade flat; a concurrent
+#   and agent launch. A fresh create retries the lock up to 300 times, 0.1s apart,
+#   before warning and falling back flat without projection mutation. Failed
+#   session ensure is retried twice, 0.5s apart, with ownership guards intact.
+#   A resume refuses by default on contention (it does not degrade flat; a concurrent
 #   resume is a hard failure). Pass --herdr-resume-lock-wait to opt that
 #   resume into waiting for the lock instead, so two concurrent recoveries
 #   can serialize and each still replace its own exact husk. The flag acts
@@ -2171,21 +2172,30 @@ trap spawn_abort_cleanup EXIT
 # for its other fleet-shared locks). Only the recovery path under the explicit
 # --herdr-resume-lock-wait opt-in passes `wait`, so unbounded blocking on a
 # third-party session lock never becomes the default for every caller.
+# Fresh creates use a longer bounded retry window; recovery keeps its existing
+# refuse-by-default window.
 # Dead-owner reclaim inside `fm_lock_try_acquire` still bounds a wait against a
 # holder that crashed mid-hold.
 spawn_herdr_presentation_order_lock_acquire() {
-  local session=${1:-} mode=${2:-} attempt lock_path
+  local session=${1:-} mode=${2:-} attempt lock_path attempts=50
   [ -n "$session" ] || session=$(fm_backend_herdr_session)
-  lock_path=$(fm_backend_herdr_presentation_session_lock_path "$session") || return 1
-  HERDR_PRESENTATION_ORDER_LOCK="$lock_path"
+  lock_path=
   if [ "$mode" = wait ]; then
+    HERDR_PRESENTATION_ORDER_LOCK=$(fm_backend_herdr_presentation_session_lock_path "$session") || return 1
     fm_lock_acquire_wait "$HERDR_PRESENTATION_ORDER_LOCK"
     HERDR_PRESENTATION_ORDER_LOCK_HELD=1
     return 0
   fi
+  [ "$mode" != fresh ] || attempts=300
   attempt=0
-  while [ "$attempt" -lt 50 ]; do
-    if fm_lock_try_acquire "$HERDR_PRESENTATION_ORDER_LOCK"; then
+  while [ "$attempt" -lt "$attempts" ]; do
+    if [ -z "$lock_path" ]; then
+      lock_path=$(fm_backend_herdr_presentation_session_lock_path "$session") || {
+        [ "$mode" = fresh ] || return 1
+      }
+    fi
+    HERDR_PRESENTATION_ORDER_LOCK=$lock_path
+    if [ -n "$lock_path" ] && fm_lock_try_acquire "$lock_path"; then
       HERDR_PRESENTATION_ORDER_LOCK_HELD=1
       return 0
     fi
@@ -5412,12 +5422,12 @@ else
       elif [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
         # Session lock path resolution and exact parent binding both need a
         # live named-session socket before journal publication.
-        if ! fm_backend_herdr_server_ensure "$HERDR_SES"; then
-          echo "warning: herdr presentation could not ensure its session server; using the ordinary flat layout without projection" >&2
+        if ! fm_backend_herdr_presentation_server_ensure "$HERDR_SES"; then
+          echo "warning: herdr presentation session server remained unavailable after bounded readiness retries; using the ordinary flat layout without projection" >&2
         elif [ "${FM_BACKEND_HERDR_PRESENTATION_PREFERENCE:-default}" = default ] &&
           ! fm_backend_herdr_presentation_default_supported "$STATE" "$HERDR_SES"; then
           :
-        elif spawn_herdr_presentation_order_lock_acquire "$HERDR_SES"; then
+        elif spawn_herdr_presentation_order_lock_acquire "$HERDR_SES" fresh; then
           # The projected child is placed and bound UNDER this launcher's exact
           # parent workspace. Its own herdr pane identity names that workspace
           # directly; the label lookup is only the fallback for a launcher with
@@ -5485,7 +5495,7 @@ else
             fi
           fi
         else
-          echo "warning: herdr presentation focus lock unavailable; using the ordinary flat layout without projection" >&2
+          echo "warning: herdr presentation session lock remained unavailable after 30 seconds of retries (or its socket/lock namespace could not be resolved); using the ordinary flat layout without projection" >&2
         fi
       fi
     fi
