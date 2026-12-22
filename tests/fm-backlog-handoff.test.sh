@@ -1360,7 +1360,7 @@ EOF
   mkdir -p "$decoy"
   printf 'backend = "beads"\n\n[beads]\ndb = "%s/missing/beads.db"\n' "$decoy" > "$decoy/.tasks.toml"
 
-  out=$(cd "$decoy" && FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design decoy-item 2>&1) \
+  out=$(cd "$decoy" && TASKS_AXI_FILE="$decoy" FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design decoy-item 2>&1) \
     || fail "handoff from a cwd with a beads .tasks.toml failed: $out"
   assert_grep 'decoy-item' "$sub/data/backlog.md" "item did not reach the secondmate backlog"
   assert_no_grep 'decoy-item' "$home/data/backlog.md" "item stayed in the main backlog"

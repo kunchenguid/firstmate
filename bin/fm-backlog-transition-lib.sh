@@ -1269,7 +1269,7 @@ fm_backlog_key_section() {
 }
 
 fm_backlog_markdown_home_section() { # <id>
-  (cd "$FM_BACKLOG_AXI_ROOT" && fm_tasks_axi list >/dev/null) || {
+  (cd "$FM_BACKLOG_AXI_ROOT" && fm_tasks_axi list --file "$FM_BACKLOG_AXI_FILE" >/dev/null) || {
     echo "error: cannot list the markdown store at $FM_BACKLOG_AXI_ROOT" >&2
     return 1
   }

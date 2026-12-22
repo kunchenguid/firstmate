@@ -91,7 +91,10 @@ else
   [ ! -L "$DEST" ] || die "destination backlog must not be a symlink"
   if [ -e "$DEST" ] && [ ! -f "$DEST" ]; then die "destination backlog is not a regular file"; fi
 fi
-(cd "$FM_HOME" && fm_tasks_axi list >/dev/null) || die "cannot list the $BACKEND store at $FM_HOME. Fix that store, then retry the handoff from the sending home"
+[ -f "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ] \
+  || die "FM_HOME is not a seeded secondmate home"
+[ -f "$FM_HOME/AGENTS.md" ] && [ -d "$FM_HOME/bin" ] || die "FM_HOME is not a Firstmate home"
+LIST_OUTPUT=$(fm_backlog_row_list "$FM_HOME/data") || die "cannot list the $BACKEND store at $FM_HOME. Fix that store, then retry the handoff from the sending home: $LIST_OUTPUT"
 if [ "$#" -eq 1 ] && [ "$1" = --check ]; then exit 0; fi
 TARGET=(--to-root "$FM_HOME")
 LOCKS=()
@@ -116,9 +119,6 @@ case "$GENERATION" in ''|*[!0-9]*) die "generation must be a positive integer" ;
 case "$REL" in state/handoff/*.outbox.md) ;; *) die "delivered outbox path is outside state/handoff: $REL" ;; esac
 case "/$REL/" in */../*|*/./*) die "delivered outbox path contains traversal" ;; esac
 case "$REL" in *'//'*) die "delivered outbox path is malformed" ;; esac
-[ -f "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ] \
-  || die "FM_HOME is not a seeded secondmate home"
-[ -f "$FM_HOME/AGENTS.md" ] && [ -d "$FM_HOME/bin" ] || die "FM_HOME is not a Firstmate home"
 HOME_REAL=$(CDPATH='' cd -- "$FM_HOME" 2>/dev/null && pwd -P) || die "FM_HOME cannot be resolved"
 PARENT=$(dirname "$FM_HOME/$REL")
 PARENT_REAL=$(CDPATH='' cd -- "$PARENT" 2>/dev/null && pwd -P) || die "delivered outbox parent is unavailable"

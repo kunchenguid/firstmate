@@ -821,7 +821,14 @@ RECV_HOME="$TMP_ROOT/decoy-receive-home"
 RECV_DECOY="$TMP_ROOT/decoy-receive-cwd"
 mkdir -p "$RECV_HOME/bin" "$RECV_HOME/data" "$RECV_HOME/state/handoff" "$RECV_DECOY"
 printf 'fixture\n' > "$RECV_HOME/AGENTS.md"
+if FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --check; then
+  fail "receiver accepted an unseeded home"
+fi
 printf 'ios\n' > "$RECV_HOME/.fm-secondmate-home"
+printf 'backend = "markdown"\n[markdown]\npath = "bin"\n' > "$RECV_HOME/.tasks.toml"
+FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --check \
+  || fail "receiver probed the configured directory instead of the missing backlog"
+rm "$RECV_HOME/.tasks.toml"
 printf '## Queued\n\n## Done\n' > "$RECV_HOME/data/backlog.md"
 printf '## Queued\n- [ ] decoy-recv - received despite a cwd beads config (repo: alpha)\n\n## Done\n' \
   > "$RECV_HOME/state/handoff/ios.outbox.md"
