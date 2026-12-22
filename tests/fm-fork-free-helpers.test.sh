@@ -195,6 +195,7 @@ test_recovery_marker_read_accepts_exactly_one_newline() {
   printf 'pending:handling:g1' > "$cases/unterminated"
   printf 'pending:handling:g1\npending:handling:g2\n' > "$cases/two"
   printf 'pending:handling:g1\ntrailing-partial' > "$cases/partial-second"
+  printf 'pending:handling:extra:g1\n' > "$cases/extra-field"
   : > "$cases/empty"
   printf '\n' > "$cases/blank"
   printf 'announced:downtime:g\0x\n' > "$cases/nul"
@@ -203,20 +204,27 @@ test_recovery_marker_read_accepts_exactly_one_newline() {
   cat > "$script" <<'SH'
 . "$1/bin/fm-wake-lib.sh"
 for marker in "$2"/*; do
-  # The replaced reference: one newline byte by wc -l, then the same token read.
+  # Independently require one newline byte at the end of the record.
   want=reject
-  if [ "$(wc -l < "$marker" | tr -d '[:space:]')" = 1 ] && IFS= read -r line < "$marker"; then
-    case "$line" in
-      pending:handling:*|pending:downtime:*|announced:handling:*|announced:downtime:*|acked:handling:*|acked:downtime:*)
-        case "${line##*:}" in ''|*[!A-Za-z0-9._-]*) ;; *) want="accept:$line" ;; esac ;;
-    esac
+  if [ "$(wc -l < "$marker" | tr -d '[:space:]')" = 1 ] \
+    && [ "$(tail -c 1 "$marker" | wc -l | tr -d '[:space:]')" = 1 ] \
+    && IFS= read -r line < "$marker"; then
+    # Count the fields instead of stripping a prefix the way the helper does:
+    # exactly state, phase, and one generation drawn from the token charset.
+    if printf '%s\n' "$line" | awk -F: '
+      NF != 3 { exit 1 }
+      $1 !~ /^(pending|announced|acked)$/ { exit 1 }
+      $2 !~ /^(handling|downtime)$/ { exit 1 }
+      $3 !~ /^[A-Za-z0-9._-]+$/ { exit 1 }'; then
+      want="accept:$line"
+    fi
   fi
   if fm_recovery_marker_read "$marker"; then got="accept:$FM_RECOVERY_MARKER_TOKEN"; else got=reject; fi
   [ "$got" = "$want" ] || printf 'marker %s: helper %q, reference %q\n' "${marker##*/}" "$got" "$want"
 done
 SH
   run_everywhere "recovery marker read" "$script" "$cases"
-  pass "recovery marker reads accept exactly the one-line records wc -l accepted"
+  pass "recovery marker reads require one complete line with a single generation field"
 }
 
 test_window_to_task_matches_the_meta_pipeline() {
