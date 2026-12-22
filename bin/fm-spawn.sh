@@ -7374,6 +7374,8 @@ EOF
     # and cursor that is a PULL source with no writer, so nothing is armed; this
     # sidecar is the whole binding. The turn-end NOTIFICATION marker still rides
     # the launch command via -c notify=[...] and __TURNEND__.
+    # The home resolved here is the one the launch below hands the worker, so
+    # the binding and the rollouts Codex writes cannot disagree.
     CODEX_SESSIONS_HOME=${CODEX_HOME:-$HOME/.codex}
     [ -z "$WORKER_ACCOUNT" ] || CODEX_SESSIONS_HOME=${WORKER_ACCOUNT_ROOT:-$HOME/.codex}
     fm_busy_codex_write_binding "$STATE" "$ID" "$CODEX_SESSIONS_HOME/sessions" "$WT" || {
@@ -8071,6 +8073,10 @@ if [ -n "$WORKER_ACCOUNT" ]; then
   esac
 elif [ "$HARNESS" = claude ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
   LAUNCH="CLAUDE_CONFIG_DIR=$(shell_quote "$CLAUDE_CONFIG_DIR") $LAUNCH"
+elif [ "$HARNESS" = codex ] && [ -n "${CODEX_SESSIONS_HOME:-}" ]; then
+  # Like muse's resolved XDG_DATA_HOME: the pane's own environment must not
+  # decide where Codex writes the rollouts the binding reads.
+  LAUNCH="CODEX_HOME=$(shell_quote "$CODEX_SESSIONS_HOME") $LAUNCH"
 fi
 # Like CLAUDE_CONFIG_DIR above, FM_HOME cannot be left to pane inheritance:
 # every worker gets its home explicitly, or its bin/*.sh scripts fall back to

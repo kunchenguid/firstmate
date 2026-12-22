@@ -1025,8 +1025,19 @@ fm_busy_codex_rollout() {  # <state-dir> <id>
 # understood: that is none, never settled.
 fm_busy_codex_turn_fold() {  # <rollout-file>
   [ -f "$1" ] || return 1
-  LC_ALL=C grep -aE '"type":[[:space:]]*"(task_started|turn_started|task_complete|turn_complete|turn_aborted|turn_context)"' "$1" \
-    | jq -Rrn '
+  local size
+  size=$(wc -c < "$1") || return 1
+  size=$((size))
+  # The records are read from one snapshot of the first $size bytes. A tail
+  # that does not end in a newline is a record still being written, and it may
+  # be cut before its type name ends, so the prefilter cannot see it: it is
+  # passed on as a half-written record instead.
+  { head -c "$size" "$1" \
+      | LC_ALL=C grep -aE '"type":[[:space:]]*"(task_started|turn_started|task_complete|turn_complete|turn_aborted|turn_context)"'
+    if [ "$size" -gt 0 ] && [ -n "$(tail -c +"$size" "$1" | head -c 1 | tr -d '\n')" ]; then
+      printf '{\n'
+    fi
+  } | jq -Rrn '
       reduce (inputs | (try fromjson catch {type: "malformed"}) | select(type == "object")) as $record
         ({state: "none"};
           ($record.payload | if type == "object" then . else {} end) as $event

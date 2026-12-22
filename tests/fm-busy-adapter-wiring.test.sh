@@ -717,6 +717,33 @@ test_codex_spawn_binds_its_session_file() {
   pass "a codex spawn binds the task to the session file its launch writes"
 }
 
+test_codex_spawn_launches_with_the_home_it_binds() {
+  local rec id=busy-cx-2 out root launch
+  rec=$(make_spawn_case codex-launch-home codex "$id")
+  read_case_record "$rec"
+  root="$HOME_DIR/codex-home"
+  : > "$CASE_DIR/launch.log"
+  out=$(FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" CODEX_HOME="$root" run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "codex spawn should succeed: $out"
+  assert_contains "$(cat "$HOME_DIR/state/$id.codex-session")" "sessions_root=$root/sessions" \
+    "the binding must read the caller's Codex home"
+  launch=$(cat "$CASE_DIR/launch.log")
+  assert_contains "$launch" "CODEX_HOME='$root'" "the launch must hand the worker the home the binding reads"
+
+  id=busy-cx-3
+  rec=$(make_spawn_case codex-launch-default codex "$id")
+  read_case_record "$rec"
+  : > "$CASE_DIR/launch.log"
+  out=$(unset CODEX_HOME; FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "codex spawn without CODEX_HOME should succeed: $out"
+  root="$HOME_DIR/user-home/.codex"
+  assert_contains "$(cat "$HOME_DIR/state/$id.codex-session")" "sessions_root=$root/sessions" \
+    "an unset CODEX_HOME must bind the default Codex home"
+  assert_contains "$(cat "$CASE_DIR/launch.log")" "CODEX_HOME='$root'" \
+    "the launch must hand the worker the default home the binding reads"
+  pass "a codex spawn launches the worker under the Codex home its binding reads"
+}
+
 # Gemini's hooks are PROJECT hooks in the worktree's own .gemini/settings.json,
 # and gemini's hook contract requires each command to print a JSON object on
 # stdout and nothing else, so these drive the real command and check both the
@@ -1358,5 +1385,6 @@ test_kiro_hooks_semantic_lifecycle
 test_kiro_hooks_stale_incarnation_harmless
 test_raw_kiro_launch_has_no_semantic_wiring
 test_codex_spawn_binds_its_session_file
+test_codex_spawn_launches_with_the_home_it_binds
 
 echo "all fm-busy-adapter-wiring tests passed"

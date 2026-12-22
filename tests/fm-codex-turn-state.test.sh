@@ -82,8 +82,12 @@ test_unreadable_lifecycle_is_unknown_never_idle() {
   expect_verdict 'unknown codex-rollout' 'a close naming another turn'
   { event task_started a; event task_complete a; printf '{"type":"event_msg","payload":{"type":"task_started"'; } | session one
   expect_verdict 'unknown codex-rollout' 'a half-written record after a close'
+  { event task_started a; event task_complete a; printf '{"type":"event_msg","payload":{"type":"task_sta'; } | session one
+  expect_verdict 'unknown codex-rollout' 'a start record cut before its type name ends'
   { event task_started a; printf '{"type":"event_msg","payload":{"type":"task_complete"'; } | session one
   expect_verdict 'busy codex-rollout' 'a half-written close'
+  { event task_started a; printf '{"type":"event_msg","payload":{"type":"agent_mes'; } | session one
+  expect_verdict 'busy codex-rollout' 'an incomplete tail while a turn is open'
   rm -f "$STATE/t1.codex-session"
   expect_verdict 'unknown codex-rollout' 'a task with no binding'
   pass "a missing, changed, or half-written lifecycle is unknown, never idle"
