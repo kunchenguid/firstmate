@@ -1477,6 +1477,25 @@ test_lock_failed_create_discards_owner() {
   pass "failed owner publication discards the staging directory"
 }
 
+# A fresh shell has run no background job, so $! is unset. Bash 4.x still
+# applies nounset to ${!:-}, so a strict caller aborted before taking the lock
+# (#8907); the probe must work under set -u on every supported Bash.
+test_lock_create_under_nounset_before_any_background_job() {
+  local dir state out
+  dir=$(make_case lock-create-nounset)
+  state="$dir/state"
+  out=$(FM_STATE_OVERRIDE="$state" bash -c '
+    set -euo pipefail
+    . "$1"
+    fm_lock_try_create "$2"
+    [ -L "$2" ] || exit 10
+    fm_lock_release "$2"
+    [ ! -e "$2" ] && [ ! -L "$2" ] || exit 11
+  ' _ "$LIB" "$state/.contend.lock" 2>&1) \
+    || fail "fm_lock_try_create failed under set -u with no prior background job: $out"
+  pass "fm_lock_try_create takes the lock under set -u before any background job"
+}
+
 test_session_lock_real_directory_residue() {
   python3 - "$ROOT/bin/fm-lock.sh" "$TMP_ROOT" "$(dead_pid)" <<'PY' || fail "session-lock directory recovery/refusal"
 import os
@@ -2969,6 +2988,7 @@ test_lock_real_directory_permission_refusal
 test_lock_inaccessible_directory_replacement_is_retriable
 test_lock_real_directory_default_wait
 test_lock_failed_create_discards_owner
+test_lock_create_under_nounset_before_any_background_job
 test_session_lock_real_directory_residue
 test_lock_empty_pid_uses_minimum_grace
 test_lock_late_claim_loses_after_recreate
