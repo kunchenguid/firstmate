@@ -103,7 +103,13 @@ fi
 [ -f "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ] \
   || die "FM_HOME is not a seeded secondmate home"
 [ -f "$FM_HOME/AGENTS.md" ] && [ -d "$FM_HOME/bin" ] || die "FM_HOME is not a Firstmate home"
-LIST_OUTPUT=$(FM_TASKS_AXI_TIMEOUT="${FM_TASKS_AXI_TIMEOUT:-30}" fm_backlog_row_list "$FM_HOME/data") || die "cannot list the $BACKEND store at $FM_HOME. Fix that store, then retry the handoff from the sending home: $LIST_OUTPUT"
+LIST_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-30}
+LIST_OUTPUT=$(FM_TASKS_AXI_TIMEOUT="$LIST_TIMEOUT" fm_backlog_row_list "$FM_HOME/data") || {
+  if fm_tasks_axi_timeout_expired "$?"; then
+    LIST_OUTPUT="tasks-axi list exceeded ${LIST_TIMEOUT}s"
+  fi
+  die "cannot list the $BACKEND store at $FM_HOME. Fix that store, then retry the handoff from the sending home: $LIST_OUTPUT"
+}
 if [ "$#" -eq 1 ] && [ "$1" = --check ]; then exit 0; fi
 TARGET=(--to-root "$FM_HOME")
 if [ "$BACKEND" = markdown ]; then

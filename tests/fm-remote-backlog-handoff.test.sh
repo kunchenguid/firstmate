@@ -27,7 +27,7 @@ mkdir -p "$PARENT/data" "$PARENT/state" "$REMOTE_ROOT/bin" \
 # before removing the tree, then retry rm -rf until the now-quiesced tree is gone.
 fm_remote_handoff_teardown() {
   local worker_pid i
-  touch "$TMP_ROOT/put.release" "$TMP_ROOT/route.release" 2>/dev/null || true
+  touch "$TMP_ROOT/put.release" "$TMP_ROOT/route.release" "$TMP_ROOT/serialize.release" 2>/dev/null || true
   if [ -f "$TMP_ROOT/remote-jobs/worker.pid" ]; then
     worker_pid=$(cat "$TMP_ROOT/remote-jobs/worker.pid" 2>/dev/null || true)
     if [ -n "$worker_pid" ]; then
@@ -274,7 +274,17 @@ fi
 [ "$((SECONDS - started))" -lt 5 ] || fail "receiver exceeded the store timeout"
 assert_grep '1' "$REMOTE/list.timeout" "receiver ignored the timeout override"
 assert_grep 'cannot list' "$TMP_ROOT/check.out" "missing timeout refusal"
-pass "receiver bounds the store check"
+assert_grep 'exceeded 1s' "$TMP_ROOT/check.out" "missing receiver timeout diagnostic"
+
+write_backlog '- [ ] stalled - keep queued'
+if PATH="$TMP_ROOT/hung:$PATH" FM_TASKS_AXI_TIMEOUT=1 handoff_env \
+  "$ROOT/bin/fm-backlog-handoff.sh" ios stalled > "$TMP_ROOT/check.out" 2>&1; then
+  fail "staged work after a hung source list"
+fi
+assert_grep 'exceeded 1s' "$TMP_ROOT/check.out" "missing sender timeout diagnostic"
+assert_grep stalled "$PARENT/data/backlog.md" "timed-out read lost work"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "staged after sender timeout"
+pass "sender and receiver bound their store checks"
 rm "$REMOTE/.tasks.toml"
 ln -s "$TMP_ROOT/other" "$REMOTE/data/backlog.md"
 if FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check; then
@@ -758,7 +768,7 @@ echo 'backend = "kata"' > "$PARENT/.tasks.toml"
 write_backlog '- [ ] interrupted - retry this'
 mv "$PARENT/data/backlog.md" "$PARENT/.kata.md"
 cp "$PARENT/.kata.md" "$TMP_ROOT/survivor"
-if PATH="$TMP_ROOT/shim:$PATH" FM_FAKE_SSH_MODE=unreachable handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios interrupted; then
+if TASKS_AXI_FILE="$PARENT/data/backlog.md" PATH="$TMP_ROOT/shim:$PATH" FM_FAKE_SSH_MODE=unreachable handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios interrupted; then
   fail "unreachable handoff succeeded"
 fi
 assert_grep interrupted "$PARENT/data/handoff/ios.outbox.md" "missing staged task"

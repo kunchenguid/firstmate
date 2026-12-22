@@ -1159,6 +1159,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 if [ -z "$source_file" ] && { [ "${TASKS_AXI_BACKEND:-}" = kata ] || grep -qs 'backend = "kata"' .tasks.toml; }; then
+  [ -z "${TASKS_AXI_FILE:-}" ] || { echo "unexpected file override: $TASKS_AXI_FILE" >&2; exit 1; }
   [ ! -f .fail-read ] || { echo 'store unavailable' >&2; exit 1; }
   [ -f .kata.md ] || [ "${args[0]}" != list ] || exit 0
   [ -f .kata.md ] || { echo 'code: NOT_FOUND' >&2; exit 1; }

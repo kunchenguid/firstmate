@@ -1460,7 +1460,7 @@ EOF
     rm "$dst"
   fi
   for key in move retry; do
-    TASKS_AXI_BACKEND="$from" FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design first next > "$home/out" 2>&1 || {
+    TASKS_AXI_FILE="$home/data/backlog.md" TASKS_AXI_BACKEND="$from" FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design first next > "$home/out" 2>&1 || {
       cat "$home/out" >&2
       fail "$from to $to $key"
     }

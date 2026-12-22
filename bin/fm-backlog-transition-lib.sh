@@ -1269,7 +1269,12 @@ fm_backlog_key_section() {
 }
 
 fm_backlog_markdown_home_section() { # <id>
-  (cd "$FM_BACKLOG_AXI_ROOT" && fm_tasks_axi list --file "$FM_BACKLOG_AXI_FILE" >/dev/null) || {
+  local timeout=${FM_TASKS_AXI_TIMEOUT:-30}
+  (cd "$FM_BACKLOG_AXI_ROOT" && FM_TASKS_AXI_TIMEOUT="$timeout" fm_tasks_axi list --file "$FM_BACKLOG_AXI_FILE" >/dev/null) || {
+    if fm_tasks_axi_timeout_expired "$?"; then
+      echo "error: tasks-axi list exceeded ${timeout}s at $FM_BACKLOG_AXI_ROOT" >&2
+      return 1
+    fi
     echo "error: cannot list the markdown store at $FM_BACKLOG_AXI_ROOT" >&2
     return 1
   }
@@ -1279,12 +1284,14 @@ fm_backlog_markdown_home_section() { # <id>
 # Print the section that holds <id> in the store of the home that owns <data-dir>,
 # or nothing when that store has no such task. Fail when the store cannot be read,
 # so a failed read never counts as missing.
-fm_backlog_home_section() { # <data-dir> <id>
+fm_backlog_home_section() ( # <data-dir> <id>
   fm_backlog_tasks_axi_addressing "$1" || { echo "$FM_BACKLOG_TRANSITION_ERROR" >&2; return 1; }
   if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
     fm_backlog_markdown_home_section "$2"
     return
   fi
+  # Match move_from_main for configured stores, including remote staging.
+  unset TASKS_AXI_FILE
   if ! fm_backlog_row_probe "$1" "$2"; then
     [ "$FM_BACKLOG_ROW_RESULT" != not_found ] || return 0
     echo "error: cannot look up $2 in the store configured for $1: $FM_BACKLOG_ROW_ERROR. Fix that store, then rerun the handoff" >&2
@@ -1296,4 +1303,4 @@ fm_backlog_home_section() { # <data-dir> <id>
     done) echo '## Done' ;;
     *) echo "## $FM_BACKLOG_ROW_STATE" ;;
   esac
-}
+)
