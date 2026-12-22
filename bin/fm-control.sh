@@ -956,6 +956,8 @@ do_exit() {
   # A busy agent is interrupted first before the exit command is submitted.
   case "$(busy_verdict)" in
     busy*)
+      [ "$VERB" != phase ] \
+        || die "task $ID started a turn before the phase switch could stop it; nothing was interrupted, so retry '$VERB' at the next idle point"
       cancel=$(deliver_interrupt) || return $?
       state=$(agent_state)
       case "$state" in

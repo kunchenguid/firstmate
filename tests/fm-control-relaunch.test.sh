@@ -3525,7 +3525,7 @@ test_phase_on_a_harness_that_cannot_switch_reports_unsupported() {
 }
 
 test_phase_refuses_before_stopping_anything() {
-  local dir out rc gen
+  local dir out rc gen brief_before
   # Busy: a phase switch never interrupts a turn.
   dir=$(phase_case phase-busy ph4 "$PHASE_DISPATCH")
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" ph4 --state busy --source claude-hook --event UserPromptSubmit)
@@ -3534,6 +3534,28 @@ test_phase_refuses_before_stopping_anything() {
   expect_code 1 "$rc" "a busy worker must refuse"
   assert_contains "$out" "is not proven idle" "the refusal should say the worker is mid-turn"
   [ -z "$(cat "$dir/fake/literal")" ] && [ -z "$(cat "$dir/fake/keys")" ] || fail "a busy refusal must send nothing"
+  # Idle at the check, busy by the stop: the turn it started is not interrupted.
+  dir=$(phase_case phase-wakes ph21 "$PHASE_DISPATCH")
+  cat > "$dir/fakebin/git" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *' status --porcelain')
+    "$ROOT/bin/fm-busy-event.sh" apply "$dir/home/state" ph21 busy --current-gen \
+      --source claude-hook --event UserPromptSubmit >/dev/null || exit 99
+    ;;
+esac
+exec "$(command -v git)" "\$@"
+SH
+  chmod +x "$dir/fakebin/git"
+  brief_before=$(cat "$dir/home/data/ph21/brief.md")
+  out=$(run_control "$dir" ph21 phase landing); rc=$?
+  expect_code 1 "$rc" "a worker that wakes before the stop must refuse"$'\n'"$out"
+  assert_contains "$out" "nothing was interrupted" "the refusal should say the new turn was left alone"
+  [ -z "$(cat "$dir/fake/literal")" ] && [ -z "$(cat "$dir/fake/keys")" ] \
+    || fail "a worker that wakes before the stop must receive no interrupt or exit"
+  [ "$(cat "$dir/home/data/ph21/brief.md")" = "$brief_before" ] || fail "the refused switch must restore the brief"
+  [ "$(meta_field "$dir" ph21 model)" = opus ] && [ -z "$(meta_field "$dir" ph21 model_phase)" ] \
+    || fail "the refused switch must leave the record on the launch profile"
   # No live session file: the conversation to keep cannot be identified.
   dir=$(phase_case phase-nosession ph5 "$PHASE_DISPATCH")
   rm -f "$dir/user-home/.claude/sessions/"*.json
