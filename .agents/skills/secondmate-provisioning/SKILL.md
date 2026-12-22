@@ -190,11 +190,12 @@ bin/fm-backlog-handoff.sh <secondmate-id> <item-key>...
 
 After seeding, run this handoff for the new secondmate's in-scope queued items.
 For an existing or inherited domain, complete record intake first so no already-shipped plan row is handed off as open work.
-Each home uses its [configured store](../../../docs/configuration.md#handoffs-between-homes), and a non-markdown store needs a newer `tasks-axi` on that home's machine.
+Each home uses its [configured store](../../../docs/configuration.md#handoffs-between-homes), and a non-markdown store needs a `tasks-axi` on that home's machine that supports it.
+Give each Kata home its own project.
 For a local route, the helper resolves and validates the secondmate home from `data/secondmates.md`, then moves the whole set from the main home's store into the secondmate's with one `tasks-axi mv`, which refuses to separate a blocker from its dependents.
-Use separate Kata projects and update the remote checkout first.
-For a remote route, the helper checks the receiver before moving the set into the markdown outbox `data/handoff/<id>.outbox.md`. It transfers the outbox through `fm-on.sh` for the receiver to import.
-A move between markdown files is atomic. A failed move into or out of a non-markdown store can leave copies at the destination.
+For a remote route, update the remote Firstmate checkout first.
+The helper asks the receiver whether it can accept the items, moves the set into the markdown outbox `data/handoff/<id>.outbox.md`, then transfers it through `fm-on.sh` and lets the remote home's `fm-backlog-receive.sh` move it into that home's store.
+A move between markdown files is atomic, but a failed move into or out of a non-markdown store can leave some tasks in both stores or already moved.
 After a new local placement or a remote outbox receipt becomes durable, the helper attempts one marked routed-work instruction through the receiving secondmate's recorded endpoint.
 [`bin/fm-backlog-handoff.sh`](../../../bin/fm-backlog-handoff.sh) owns route-specific wake outcomes, remote outbox release after durable receipt, and stable wake-correlation retry behavior.
 There is no two-phase handoff journal, and handoffs between markdown homes need no tasks-axi release beyond the already-required atomic `mv` capability.

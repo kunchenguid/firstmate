@@ -5,18 +5,18 @@
 #   fm-backlog-receive.sh state/handoff/<secondmate-id>.outbox.md <bytes> <sha256> <generation> [--configured-store]
 #   fm-backlog-receive.sh --check
 #
-# --check verifies tasks-axi compatibility without writing a delivery. For a
-# non-Markdown store it also checks mv --to-root and lists the store.
-# A receipt makes the same checks first.
+# --check reports whether this home can receive a handoff, and writes nothing.
+# It needs a compatible tasks-axi; a non-markdown store must also list, and mv
+# must support --to-root. A receipt makes the same checks first.
 #
 # The delivered file must be a non-symlink backlog-format scratch file confined
-# to FM_HOME/state/handoff. Every item must be Queued. Keys already present in
-# this home's store are skipped only if their titles match. Every remaining key moves in one
-# `tasks-axi mv` call, because tasks-axi refuses to separate a blocker from its
-# dependents. Into a markdown backlog that call is one transaction under
-# tasks-axi's own locks; into a non-markdown store a failed call can leave some
-# keys already copied. On an ambiguous caller retry, destination-present
-# classification makes this operation idempotent.
+# to FM_HOME/state/handoff. Every item must be Queued. A key already in this
+# home's store is skipped if its title matches; a different title fails the receipt
+# before anything moves. The remaining keys move in one `tasks-axi mv` call, which
+# refuses to separate a blocker from its dependents. Into a markdown backlog that
+# call is one transaction under tasks-axi's own locks; into any other store a
+# failed call can leave some keys already there. On an ambiguous caller retry,
+# destination-present classification makes this operation idempotent.
 #
 # If tasks-axi reports a lock failure, this host may remove and retry once only
 # for its own backlog or delivered lock whose pid is dead and whose mtime is at
@@ -73,7 +73,7 @@ run_move() { # <keys...>
   tasks-axi mv "$@" --file "$DELIVERED" "${TARGET[@]}" --backend markdown
 }
 
-# A failed read of a non-markdown store stops the receipt instead of counting as
+# A failed read of this home's store stops the receipt instead of counting as
 # absent.
 destination_present() { # <key>
   local section
@@ -86,8 +86,8 @@ unset TASKS_AXI_BACKEND TASKS_AXI_FILE
 fm_tasks_axi_compatible || die "a compatible tasks-axi is required to receive a handoff. Run bin/fm-bootstrap.sh for the required version"
 BACKEND=$(fm_tasks_axi_backend "$FM_HOME") || exit 3
 if [ "$BACKEND" != markdown ]; then
-  fm_tasks_axi_mv_has_to_root || die "$BACKEND handoffs require tasks-axi mv --to-root"
-  (cd "$FM_HOME" && fm_tasks_axi list >/dev/null) || die "cannot list the $BACKEND store at $FM_HOME"
+  fm_tasks_axi_mv_has_to_root || die "the $BACKEND store at $FM_HOME needs a tasks-axi with mv --to-root. Update tasks-axi on this machine, then retry the handoff from the sending home"
+  (cd "$FM_HOME" && fm_tasks_axi list >/dev/null) || die "cannot list the $BACKEND store at $FM_HOME. Fix that store, then retry the handoff from the sending home"
 fi
 if [ "$#" -eq 1 ] && [ "$1" = --check ]; then exit 0; fi
 TARGET=(--to-root "$FM_HOME")
@@ -173,10 +173,10 @@ TO_MOVE=()
 ALREADY=()
 for key in "${KEYS[@]}"; do
   if destination_present "$key"; then
-    incoming=$(tasks-axi show "$key" --file "$DELIVERED" --backend markdown) || die "cannot read delivered $key"
-    stored=$(fm_backlog_row_show "$FM_HOME/data" "$key") || die "cannot read stored $key"
-    title=$(printf '%s\n' "$incoming" | grep -m 1 '^  title:') || die "missing title for $key"
-    [ "$title" = "$(printf '%s\n' "$stored" | grep -m 1 '^  title:')" ] || die "$key already exists with a different title"
+    incoming=$(tasks-axi show "$key" --file "$DELIVERED" --backend markdown) || die "cannot read $key in the delivered outbox; nothing was moved, and the sending home keeps every item in its outbox. Retry the handoff from the sending home"
+    stored=$(fm_backlog_row_show "$FM_HOME/data" "$key") || die "cannot read $key in the $BACKEND store of $FM_HOME; nothing was moved, and the sending home keeps every item in its outbox. Fix that store, then retry the handoff from the sending home"
+    title=$(printf '%s\n' "$incoming" | grep -m 1 '^  title:') || die "tasks-axi printed no title for $key in the delivered outbox; nothing was moved, and the sending home keeps every item in its outbox. Check that item there, then retry the handoff"
+    [ "$title" = "$(printf '%s\n' "$stored" | grep -m 1 '^  title:')" ] || die "$key is already in the $BACKEND store of $FM_HOME with a different title; nothing was moved, and the sending home keeps every item in its outbox. If they are different tasks, move $key back to the sending home's store; if they are the same task, make the titles match and retry the handoff"
     ALREADY+=("$key")
   else
     TO_MOVE+=("$key")
@@ -194,7 +194,7 @@ if [ "${#TO_MOVE[@]}" -gt 0 ]; then
         rm -f -- "$DEST"
       fi
       [ -z "$MOVE_OUT" ] || printf '%s\n' "$MOVE_OUT" >&2
-      die "tasks-axi mv failed during receipt; the sending home keeps every item in its outbox. Fix the cause, then retry the handoff from the sending home; items already in $FM_HOME are skipped"
+      die "tasks-axi mv failed during receipt; the sending home keeps every item in its outbox. Fix the cause, then retry the handoff from the sending home; items that already reached $FM_HOME are skipped"
     fi
   fi
 fi

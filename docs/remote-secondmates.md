@@ -641,18 +641,18 @@ Move already-judged queued work with the normal command:
 bin/fm-backlog-handoff.sh <id> <item-key>...
 ```
 
-Each home uses its [configured store](configuration.md#handoffs-between-homes), and a non-markdown store needs a newer `tasks-axi` on that home's machine.
-Update the remote checkout first and use separate Kata projects.
+Each home uses its [configured store](configuration.md#handoffs-between-homes), and a non-markdown store needs a `tasks-axi` on that home's machine that supports it.
+Update the remote Firstmate checkout first, and give each Kata home its own project.
 Before staging new items, the sender asks the receiver whether it can accept them.
-If the receiver refuses, or is too old to understand `--check`, the items stay in the sender's store.
-Fix the reported cause or update the older receiver, then rerun the handoff.
-If SSH cannot reach the receiver (exit 255), staging proceeds, and the outbox stays on the sender until delivery succeeds.
+If the receiver refuses, or is too old to understand the question, the items stay in the sender's store.
+Fix the reported cause or update the remote checkout, then rerun the handoff.
+If SSH cannot reach the receiver (exit 255), the items are staged anyway and wait in the sender's outbox until delivery succeeds.
 
 For a remote route, the handoff then takes these steps:
 
 1. `tasks-axi mv` moves the dependency-closed set from the primary's store into `data/handoff/<id>.outbox.md`, atomically when that store is markdown.
 2. The outbox is then copied to the remote handoff scratch directory.
-3. `fm-backlog-receive.sh` checks existing IDs before moving any new tasks. It skips matching titles and leaves the batch in the sender’s outbox if a title differs.
+3. `fm-backlog-receive.sh` moves the tasks into the remote home's store, skipping any already there with the same title. If an ID is there with a different title, it moves nothing and the batch stays in the sender's outbox.
 
 The [`bin/fm-backlog-handoff.sh`](../bin/fm-backlog-handoff.sh) header owns remote outbox release after receipt and stable wake-correlation retry behavior.
 Bootstrap retries pending outboxes and wakes, and emits `SECONDMATE_HANDOFF:` only when an outbox remains.

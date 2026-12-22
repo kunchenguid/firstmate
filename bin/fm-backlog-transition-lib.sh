@@ -1239,8 +1239,9 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
 }
 
 # Classify a single key by the section it lives under (## In flight /
-# ## Queued / ## Done), or return non-zero if no `- [ ] <key>` / `- [x] <key>`
-# header exists in the file. This reads only section headings and item header
+# ## Queued / ## Done). Return 1 if the file is absent or has no `- [ ] <key>` /
+# `- [x] <key>` header, and 2 if it cannot be read, so callers can tell a missing
+# key from a failed read. This reads only section headings and item header
 # lines - never item bodies - so it drives the fleet-level classification (in-
 # flight refusal, already-present idempotency, missing-key abort) without
 # re-implementing the block/body move semantics that tasks-axi mv owns.
@@ -1267,8 +1268,9 @@ fm_backlog_key_section() {
   ' "$file"
 }
 
-# Print the section that holds <key>, or nothing when the store has no such key.
-# Fail when the store cannot be read, so a failed read never counts as missing.
+# Print the section that holds <id> in the store of the home that owns <data-dir>,
+# or nothing when that store has no such task. Fail when the store cannot be read,
+# so a failed read never counts as missing.
 fm_backlog_home_section() { # <data-dir> <id>
   fm_backlog_tasks_axi_addressing "$1" || { echo "$FM_BACKLOG_TRANSITION_ERROR" >&2; return 1; }
   if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
@@ -1277,7 +1279,7 @@ fm_backlog_home_section() { # <data-dir> <id>
   fi
   if ! fm_backlog_row_probe "$1" "$2"; then
     [ "$FM_BACKLOG_ROW_RESULT" != not_found ] || return 0
-    echo "error: cannot look up $2 in $1: $FM_BACKLOG_ROW_ERROR" >&2
+    echo "error: cannot look up $2 in the store configured for $1: $FM_BACKLOG_ROW_ERROR. Fix that store, then rerun the handoff" >&2
     return 1
   fi
   case "${FM_BACKLOG_ROW_STATE%% *}" in

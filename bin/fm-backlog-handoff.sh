@@ -50,21 +50,22 @@
 # firstmate's own hand-editing of its own backlog, not this validated helper.
 #
 # A markdown home uses its `data/backlog.md`. Any other home uses the store its
-# tasks-axi configuration selects. Two homes must not share a store; a local
-# handoff between homes that do is refused. The caller's TASKS_AXI_BACKEND and
-# TASKS_AXI_FILE never choose the secondmate's store. The remote outbox is
-# always markdown.
+# tasks-axi configuration selects. Two homes must not share a store: a local
+# handoff between them is refused, but a remote one cannot detect it. The
+# caller's TASKS_AXI_BACKEND and TASKS_AXI_FILE never choose the secondmate's
+# store. The remote outbox is always markdown.
 # A home on a non-markdown store also needs a tasks-axi on its machine that
-# supports that backend and `mv --to-root`. Without `--to-root` the handoff
-# refuses and moves nothing.
-# A remote secondmate is asked through `fm-backlog-receive.sh --check` before new
-# items are staged. If SSH cannot reach it (exit 255), staging proceeds and the
-# outbox waits; older receivers reject the --configured-store argument.
+# supports that backend and `mv --to-root`. Moving into such a store uses
+# `--to-root`; a tasks-axi without it moves nothing.
+# Before staging new items, a remote secondmate is asked whether it can receive
+# them (`fm-backlog-receive.sh --check`). If SSH cannot reach it (exit 255), the
+# items are staged anyway and wait in the outbox. Delivery passes
+# --configured-store, which an older receiver rejects, so the outbox is kept.
 # Idempotent: re-running a local handoff skips keys that already moved, and
 # re-running an undelivered remote one delivers its outbox.
 # Atomic between markdown files: when tasks-axi reports a failed move, nothing
-# moved. With a non-markdown store on either side, a failed move can leave copies
-# at the destination.
+# moved. With a non-markdown store on either side, a failed move can leave some
+# tasks in both stores or already moved.
 # Every move out of a markdown file names that file and pins
 # `--backend markdown`, so a `.tasks.toml` in the caller's working directory
 # cannot redirect the move to another backend.
@@ -693,7 +694,7 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
     "$remote_rel" "$bytes" "$hash" "$generation" --configured-store </dev/null 2>&1); then
     [ -z "$receive_out" ] || printf '%s\n' "$receive_out" >&2
     echo "error: handoff receipt by $id was unavailable or completion is unknown; outbox preserved at $outbox" >&2
-    echo "If the store rejected the tasks, move them back with tasks-axi mv <ids> --file $outbox --backend markdown --to $DATA/backlog.md (Kata: use --to-root $FM_HOME instead of --to). Then delete the empty outbox." >&2
+    echo "Fix any cause shown above, then retry with bin/fm-backlog-handoff.sh --resume-pending. If the store at $id rejected the tasks, you can take them back instead: tasks-axi mv <ids> --file $outbox --backend markdown --to $DATA/backlog.md (if this home's store is not markdown, use --to-root $FM_HOME in place of --to). Delete the outbox once it is empty." >&2
     return 1
   fi
   marker="$STATE/.backlog-handoff-$id.wake-pending"
@@ -749,7 +750,7 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
       section=$(fm_backlog_home_section "$DATA" "$key") || return 1
       if [ -n "$section" ]; then
         if [ -z "$MAIN_BACKLOG" ] || [ "$section" != '## Queued' ]; then
-          echo "error: $key remains in $MAIN_LABEL ($section) and $outbox. Compare both copies and resolve the leftover before any further handoff. Remove the source copy only if its work is preserved." >&2
+          echo "error: $key is in both $MAIN_LABEL ($section) and $outbox, and this run did not send it. The next session start still sends the outbox copy. Compare the two copies now and keep the one with the current work; remove the other before any further handoff." >&2
           return 1
         fi
         remaining=$((remaining + 1))
@@ -840,7 +841,7 @@ remote_handoff() { # <secondmate-id> <keys...>
     if check_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-backlog-receive.sh --check 2>&1); then
       :
     elif [ "$?" -ne 255 ]; then
-      echo "error: secondmate $id did not confirm that it can receive this handoff; nothing new was staged and these items are still in $MAIN_LABEL: ${to_move[*]}. Fix the cause below, or update firstmate on its machine if it printed usage, then rerun this handoff. The check reported: $check_out" >&2
+      echo "error: secondmate $id did not confirm that it can receive this handoff. Nothing new was staged; these items are still in $MAIN_LABEL: ${to_move[*]}. Fix the cause below, or update the Firstmate checkout on its machine if it printed usage, then rerun this handoff. The check reported: $check_out" >&2
       return 1
     fi
   fi
@@ -848,7 +849,7 @@ remote_handoff() { # <secondmate-id> <keys...>
   if [ "${#to_move[@]}" -gt 0 ]; then
     if ! mv_out=$(move_from_main "${to_move[@]}" --to "$outbox" 2>&1); then
       [ -z "$mv_out" ] || printf '%s\n' "$mv_out" >&2
-      echo "error: staging failed. Follow the message above. Non-Markdown moves require mv --to-root. Compare any copies in $MAIN_LABEL and $outbox and remove preserved source duplicates before another handoff. The mate was not woken." >&2
+      echo "error: staging failed for the reason above; these items were not sent to $id: ${to_move[*]}. If $MAIN_LABEL is a markdown file, they are all still there. Otherwise some may be in $outbox, or in both: compare any duplicates and remove the $MAIN_LABEL copy only if the outbox copy is complete. Moving out of a non-markdown store needs a tasks-axi that supports it. Fix the cause, then rerun this handoff." >&2
       return 1
     fi
   fi
@@ -998,7 +999,7 @@ for key in "$@"; do
   dest_section=$(unset TASKS_AXI_BACKEND TASKS_AXI_FILE; fm_backlog_home_section "$SUB_HOME/data" "$key") || exit 1
   section=$(fm_backlog_home_section "$DATA" "$key") || exit 1
   if [ -n "$section" ] && [ -n "$dest_section" ]; then
-    echo "error: $key is in both $MAIN_LABEL and $SUB_LABEL. Nothing moved. Never remove a task’s only copy. If the homes share a store, remove nothing and separate the stores. Otherwise keep the store holding every requested task, remove the other copies (dependents first), then rerun. If nothing remains to move, wake $ID with bin/fm-send.sh." >&2
+    echo "error: $key is in both $MAIN_LABEL and $SUB_LABEL, so nothing was moved. If the homes share a store, remove nothing and give each home its own. Otherwise choose the store that holds every requested task, remove the copies in the other (dependents first), then rerun. Never remove a task's only copy. If the rerun finds nothing to move, wake $ID with bin/fm-send.sh." >&2
     exit 1
   elif [ -n "$dest_section" ]; then
     ALREADY+=("$key")
@@ -1109,7 +1110,7 @@ fi
 # Between markdown files that call is a single atomic transaction: on any failure
 # it reports, neither backlog's content changes, and the only cleanup is a
 # scaffold we just created. From a non-markdown store, a failed move can leave
-# copies at the destination, so remove the scaffold only while it is empty.
+# tasks at the destination, so remove the scaffold only while it is empty.
 # tasks-axi writes both its success and error output to stdout, so capture it and
 # surface it only on failure.
 if ! MV_OUT=$(move_from_main "${TO_MOVE[@]}" "${TARGET[@]}" 2>&1); then
@@ -1123,7 +1124,7 @@ if ! MV_OUT=$(move_from_main "${TO_MOVE[@]}" "${TARGET[@]}" 2>&1); then
   if [ -n "$MV_OUT" ]; then
     printf '%s\n' "$MV_OUT" >&2
   fi
-  echo "error: tasks-axi mv failed. Follow the message above. Non-Markdown moves require mv --to-root. The mate was not woken." >&2
+  echo "error: tasks-axi mv failed for the reason above, and $ID was not woken for these items: ${TO_MOVE[*]}. If both stores are markdown files, they are all still in $MAIN_LABEL. Otherwise some may be in $SUB_LABEL, or in both; check before rerunning. Moving into a non-markdown store needs a tasks-axi with mv --to-root. Fix the cause, then rerun this handoff." >&2
   exit 1
 fi
 
