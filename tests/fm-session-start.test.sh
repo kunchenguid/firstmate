@@ -2815,6 +2815,16 @@ SH
   # A launch flag outranks configuration in both directions.
   out=$(codex_truncation_report "$fakebin" "$root" 'codex --model gpt -c project_doc_max_bytes=131072 brief' 32768)
   [ -z "$out" ] || fail "a session launched with a sufficient limit was reported: $out"
+  # Prompt text is not configuration: the same flag inside the opening prompt, or
+  # after a worker launch's own options, must not hide the warning.
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex --model gpt "Check whether -c project_doc_max_bytes=131072 is needed"' 32768)
+  assert_contains "$out" "only the first 32768 of 40000 bytes" \
+    "a limit quoted in the opening prompt hid the truncation"
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex --model gpt -c model_reasoning_effort="high" --dangerously-bypass-approvals-and-sandbox --disable hooks -c notify=["bash","-c","if [ -e /x ]; then touch /y; fi"] -c project_doc_max_bytes=131072 brief' 32768)
+  [ -z "$out" ] || fail "a worker launch with its notify option before a sufficient limit was reported: $out"
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex -c model_reasoning_effort="high" brief -c project_doc_max_bytes=131072' 32768)
+  assert_contains "$out" "only the first 32768 of 40000 bytes" \
+    "a limit after the opening prompt hid the truncation"
   head -c 140000 /dev/zero | tr '\0' x > "$root/AGENTS.md"
   out=$(codex_truncation_report "$fakebin" "$root" 'codex -c project_doc_max_bytes=131072 brief' 999999)
   assert_contains "$out" "only the first 131072 of 140000 bytes" \

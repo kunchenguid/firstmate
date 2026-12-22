@@ -39,14 +39,56 @@ fm_codex_launch_doc_limit() {
     comm=$(ps -o comm= -p "$pid" 2>/dev/null) || comm=
     if [ "${comm##*/}" = codex ]; then
       args=$(ps -o args= -p "$pid" 2>/dev/null) || return 0
-      if [[ "$args" =~ (-c|--config)[\ =]project_doc_max_bytes=([0-9]+) ]]; then
-        printf '%s\n' "${BASH_REMATCH[2]}"
-      fi
+      _fm_codex_args_doc_limit "$args"
       return 0
     fi
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
     case "$pid" in '' | 0 | *[!0-9]*) return 0 ;; esac
   done
+}
+
+# Reads <args> (ps's flattened argv) option by option and stops at the first
+# positional argument, the opening prompt, so prompt text is never taken for
+# configuration. The last -c project_doc_max_bytes=N wins, as in Codex. An
+# option it cannot tell apart from the prompt ends the scan: the limit then
+# counts as not given on the command line.
+_fm_codex_args_doc_limit() {  # <ps args>
+  local -a words
+  local i=1 n word value limit=
+  set -f
+  # shellcheck disable=SC2206  # Splitting on whitespace is the point.
+  words=($1)
+  set +f
+  n=${#words[@]}
+  while [ "$i" -lt "$n" ]; do
+    word=${words[$i]}
+    case "$word" in
+      -c | --config)
+        i=$((i + 1))
+        [ "$i" -lt "$n" ] || break
+        value=${words[$i]}
+        case "$value" in
+          project_doc_max_bytes=*[!0-9]* | project_doc_max_bytes=) ;;
+          project_doc_max_bytes=*) limit=${value#*=} ;;
+          'notify=['*)
+            # The notify command holds spaces; its value ends at the first word closing the JSON array.
+            while [ "$i" -lt "$n" ]; do
+              case "${words[$i]}" in *'\"]') ;; *'"]') break ;; esac
+              i=$((i + 1))
+            done
+            [ "$i" -lt "$n" ] || break
+            ;;
+        esac
+        ;;
+      -m | --model | -s | --sandbox | -a | --ask-for-approval | -p | --profile | --disable | --enable)
+        i=$((i + 1))
+        ;;
+      -*) ;;
+      *) break ;;
+    esac
+    i=$((i + 1))
+  done
+  [ -z "$limit" ] || printf '%s\n' "$limit"
 }
 
 fm_codex_configured_doc_limit() {  # <dir>
