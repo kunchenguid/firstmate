@@ -3817,6 +3817,16 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
     echo "The report is the work product. Have the crewmate write it, or use --force after explicit discard approval." >&2
     exit 1
   fi
+  case "$(fm_meta_get "$META" sandbox)" in
+  '' | off) ;;
+  *)
+    if [ -L "$REPORT" ]; then
+      echo "REFUSED: scout task $ID report at $REPORT is a symlink in the sandboxed worker's writable data directory." >&2
+      echo "Replace it with a regular file, or use --force after explicit discard approval." >&2
+      exit 1
+    fi
+    ;;
+  esac
   if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-captain-hold.sh" verify "$ID" >/dev/null; then
     echo "REFUSED: scout task $ID has not passed the captain-call completion gate." >&2
@@ -4300,7 +4310,9 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/$ID.review-park" "$STATE/.review-park-closed-$ID" \
   "$STATE/$ID.pr-register-timed-out" \
   "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" \
-  "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
+  "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
+  "$STATE/.$ID.inbox-ring-state" "$STATE/.$ID.inbox-busy-state" \
+  "$STATE/.$ID.inbox-escalated" "$STATE/.$ID.inbox-retry-ring"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a
 # recursive removal rather than the file rm above.
@@ -4317,9 +4329,11 @@ chmod u+w "$STATE/$ID.git-hooks" 2>/dev/null || true
 # beside its sessions root), so they are removed recursively with the inbox
 # and the git-hooks dir rather than the flat file list above.
 # state/<id>.cortex-plugin is the per-task Cortex Code plugin directory
-# (bin/fm-cortex-plugin.sh) carrying the busy-state hooks.
+# (bin/fm-cortex-plugin.sh) carrying the busy-state hooks. state/<id>.sbx is a
+# sandboxed worker's relay spool and helper (bin/fm-sandbox-lib.sh); the relay
+# ends on its own once the directory is gone.
 rm -rf "$STATE/$ID.inbox" "$STATE/$ID.git-hooks" "$STATE/$ID.push-guard" \
-  "$STATE/$ID.cortex-plugin" "$STATE/$ID.hermes-hooks" \
+  "$STATE/$ID.cortex-plugin" "$STATE/$ID.hermes-hooks" "$STATE/$ID.sbx" \
   "$STATE/$ID.polytoken-config" \
   "$STATE/$ID.polytoken-sessions" "$STATE/$ID.polytoken-sessions-v1"
 # A presentation journal the close path left behind is orphaned once the

@@ -88,7 +88,8 @@ case "${1:-}" in
       fi
       # A concurrent fire-and-forget send marking its newer record mid-ring.
       if [ -n "${FM_RING_MARKS_RETRY:-}" ]; then
-        printf '%s\n' "${FM_RING_MARKS_RETRY##*/}" > "${FM_RING_MARKS_RETRY%/*}/.retry-ring"
+        inbox="${FM_RING_MARKS_RETRY%/*}"
+        printf '%s\n' "${FM_RING_MARKS_RETRY##*/}" > "${inbox%/*}/.${inbox##*/}-retry-ring"
       fi
     fi
     exit 0 ;;
@@ -920,6 +921,210 @@ test_ladder_writes_ignore_vanished_inbox() {
   pass "inbox: ladder bookkeeping ignores a concurrently removed inbox"
 }
 
+# bounded <inbox-dir> <out> <command...>: run a host inbox operation, failing
+# instead of hanging when it blocks on a FIFO the worker planted. On a timeout
+# every FIFO in the inbox is opened for writing so the blocked reader can end.
+bounded() {
+  local dir=$1 out=$2 pid waited=0 f
+  shift 2
+  "$@" >"$out" 2>/dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    for f in "$dir"/* "$dir"/.[!.]*; do
+      [ ! -p "$f" ] || { : >"$f"; } 2>/dev/null &
+    done
+    wait "$pid"
+    fail "a host inbox operation blocked on a worker-planted FIFO: $*"
+  fi
+  wait "$pid"
+}
+
+# A sandboxed worker can write its own inbox (bin/fm-spawn.sh binds it
+# read-write), so it can plant a FIFO, a symlink or an oversized file at any name
+# there. The host keeps its bookkeeping outside the inbox and reads a record
+# only as a bounded regular file: it never blocks on a planted FIFO (one stuck
+# watcher read stalls supervision for the whole fleet), never follows a planted
+# symlink to read or write a file outside the sandbox, and never reads past the
+# record bound.
+test_host_never_blocks_on_or_follows_planted_inbox_entries() {
+  local state dir rec victim victim_dir mark out
+  state="$TMP_ROOT/planted/state"; mkdir -p "$state"
+  out="$TMP_ROOT/planted/out"
+  victim="$TMP_ROOT/planted/victim"
+  victim_dir="$TMP_ROOT/planted/victim-dir"
+  printf 'schema=fm-task-inbox.v1\ndelivery=fire-and-forget\n--\nhost secret\n' > "$victim"
+  mkdir -p "$victim_dir"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "steer") || fail "write failed"
+  dir="$state/t1.inbox"
+  age_path "$rec"
+  for mark in .ring-state .busy-state .escalated .retry-ring; do
+    mkfifo "$dir/$mark"
+  done
+  mkfifo "$dir/002.msg"
+  ln -s "$victim" "$dir/003.msg"
+  dd if=/dev/zero of="$dir/004.msg" bs=1 count=0 seek=$((64 * 1024 * 1024)) 2>/dev/null
+
+  FM_TASK_INBOX_GRACE_SECS=0 bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_due_action "$state" t1 \
+    || fail "the due check failed beside planted entries"
+  [ "$(cat "$out")" = "ring $rec" ] || fail "the due check should ring the real record, got: $(cat "$out")"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_body "$dir/002.msg" \
+    && fail "a planted FIFO record read as a body"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_body "$dir/003.msg" \
+    && fail "a planted symlink record was followed"
+  ! grep -q 'host secret' "$out" || fail "the host read a file outside the sandbox through a planted symlink"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_is_fire_and_forget "$dir/003.msg" \
+    && fail "a planted symlink record's target decided its delivery mode"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_body "$dir/004.msg" \
+    && fail "an oversized planted record read as a body"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "steer" \
+    || fail "an idempotent enqueue failed beside planted entries"
+  [ "$(cat "$out")" = "$rec" ] || fail "an idempotent retry should land on the existing record, got: $(cat "$out")"
+
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_record_busy "$state" t1 "$rec" \
+    || fail "busy bookkeeping failed beside planted entries"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_record_ring "$state" t1 "$rec" \
+    || fail "ring bookkeeping failed beside planted entries"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_record_escalated "$state" t1 "$rec" \
+    || fail "escalation bookkeeping failed beside planted entries"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_mark_retry "$state" t1 "$rec" \
+    || fail "retry bookkeeping failed beside planted entries"
+  for mark in ring-state busy-state escalated retry-ring; do
+    [ ! -e "$dir/.$mark" ] || fail "the host left the worker-planted legacy .$mark in place"
+    [ -f "$state/.t1.inbox-$mark" ] && [ ! -L "$state/.t1.inbox-$mark" ] \
+      || fail "$mark bookkeeping is not a host-only regular file beside the inbox"
+    [ "$(cut -f1 "$state/.t1.inbox-$mark")" = "${rec##*/}" ] || fail "$mark lost its bookkeeping"
+  done
+  [ "$(cat "$victim")" = $'schema=fm-task-inbox.v1\ndelivery=fire-and-forget\n--\nhost secret' ] \
+    || fail "a host write reached a planted symlink's target"
+
+  ln -s "$victim_dir" "$dir/.seq.lock"
+  inbox_lib "$state" fm_task_inbox_write "$state" t1 "second steer" >/dev/null \
+    || fail "an enqueue failed over a planted lock symlink"
+  [ -d "$victim_dir" ] && [ -z "$(ls -A "$victim_dir")" ] \
+    || fail "the sequence lock wrote through or removed a planted symlink's target"
+  [ -z "$(find "$dir" -maxdepth 1 \( -name '.seq.lock.*' -o -name '.lock-probe.*' -o -name '.fm-task-inbox-write.*' \))" ] \
+    || fail "the host left its own files inside the worker-writable inbox: $(ls -A "$dir")"
+  pass "inbox: the host never blocks on, follows, or writes inside planted inbox entries"
+}
+
+# Before the marks moved beside the inbox they lived inside it as .<mark>. An
+# upgrade keeps a pending retry ring and each ladder mark, and drops the old file.
+test_legacy_inbox_marks_migrate_once() {
+  local state dir fire rec out mark
+  state="$TMP_ROOT/legacy-marks/state"; mkdir -p "$state" "$TMP_ROOT/legacy-marks/config"
+  out="$TMP_ROOT/legacy-marks/out"
+  : > "$TMP_ROOT/legacy-marks/config/wait-no-turns"
+  export FM_CONFIG_OVERRIDE="$TMP_ROOT/legacy-marks/config"
+  fire=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "one-shot steer" fire-and-forget)
+  dir="$state/t1.inbox"
+  age_path "$fire"
+  printf '%s\n' "${fire##*/}" > "$dir/.retry-ring"
+  FM_TASK_INBOX_GRACE_SECS=60 bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_due_action "$state" t1 \
+    || fail "the due check failed on a legacy retry mark"
+  [ ! -e "$dir/.retry-ring" ] || fail "the legacy retry mark was left in the inbox"
+  [ "$(cat "$state/.t1.inbox-retry-ring")" = "${fire##*/}" ] || fail "the legacy retry mark was not carried over"
+  age_path "$state/.t1.inbox-retry-ring"
+  [ "$(FM_TASK_INBOX_GRACE_SECS=60 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)" = "retry $fire" ] \
+    || fail "a retry ring owed before the upgrade was lost"
+  unset FM_CONFIG_OVERRIDE
+
+  mv "$fire" "$dir/handled/"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "steer")
+  printf '%s\t2\t100\n' "${rec##*/}" > "$dir/.ring-state"
+  printf '%s\t4\t100\n' "${rec##*/}" > "$dir/.busy-state"
+  printf '%s\n' "${rec##*/}" > "$dir/.escalated"
+  inbox_lib "$state" fm_task_inbox_due_action "$state" t1 >/dev/null
+  [ "$(cat "$state/.t1.inbox-ring-state")" = "${rec##*/}"$'\t2\t100' ] || fail "the legacy ring ladder was not carried over"
+  [ "$(cat "$state/.t1.inbox-busy-state")" = "${rec##*/}"$'\t4\t100' ] || fail "the legacy busy streak was not carried over"
+  [ "$(cat "$state/.t1.inbox-escalated")" = "${rec##*/}" ] || fail "the legacy escalation was not carried over"
+  for mark in ring-state busy-state escalated; do
+    [ ! -e "$dir/.$mark" ] || fail "the legacy .$mark was left in the inbox"
+  done
+  pass "inbox: legacy in-inbox marks are carried beside the inbox once"
+}
+
+# A legacy mark name inside the worker-writable inbox is never read through a
+# symlink or a FIFO: the host neither blocks nor copies a host file into its marks.
+test_planted_legacy_marks_are_dropped_unread() {
+  local state dir rec victim out mark
+  state="$TMP_ROOT/legacy-planted/state"; mkdir -p "$state"
+  out="$TMP_ROOT/legacy-planted/out"
+  victim="$TMP_ROOT/legacy-planted/victim"
+  printf 'host secret\n' > "$victim"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "steer")
+  dir="$state/t1.inbox"
+  ln -s "$victim" "$dir/.retry-ring"
+  ln -s "$victim" "$dir/.escalated"
+  mkfifo "$dir/.ring-state" "$dir/.busy-state"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_due_action "$state" t1 \
+    || fail "the due check failed beside planted legacy marks"
+  for mark in ring-state busy-state escalated retry-ring; do
+    [ ! -e "$dir/.$mark" ] && [ ! -L "$dir/.$mark" ] || fail "a planted legacy .$mark was left in the inbox"
+    [ ! -e "$state/.t1.inbox-$mark" ] || fail "a planted legacy .$mark was carried over"
+  done
+  [ "$(cat "$victim")" = "host secret" ] || fail "removing a planted legacy mark touched its symlink target"
+  pass "inbox: planted legacy marks are dropped without being read or followed"
+}
+
+# A sandboxed task never held a legacy mark, so its worker-writable inbox is not
+# consulted; an unsandboxed legacy value outside the host's own bounds is
+# dropped, so no carried count can break the watcher's arithmetic.
+test_legacy_marks_untrusted_values_are_not_carried() {
+  local state dir rec out bad
+  state="$TMP_ROOT/legacy-untrusted/state"; mkdir -p "$state"
+  out="$TMP_ROOT/legacy-untrusted/out"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "steer")
+  dir="$state/t1.inbox"
+  age_path "$rec"
+  printf 'sandbox=strict\n' > "$state/t1.meta"
+  printf '%s\t09999999999999999999999999\t1\n' "${rec##*/}" > "$dir/.ring-state"
+  FM_TASK_INBOX_GRACE_SECS=0 bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_due_action "$state" t1 \
+    || fail "the due check failed beside a sandboxed worker's planted legacy mark"
+  [ "$(cat "$out")" = "ring $rec" ] || fail "a planted legacy mark steered a sandboxed task's ladder: $(cat "$out")"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_record_ring "$state" t1 "$rec" \
+    || fail "ring bookkeeping died after a sandboxed worker planted a legacy mark"
+  [ "$(cut -f2 "$state/.t1.inbox-ring-state")" = 1 ] || fail "a sandboxed worker's planted count reached the ladder"
+  [ -f "$dir/.ring-state" ] || fail "the host touched a sandboxed task's legacy path"
+
+  rm -f "$state/t1.meta" "$state/.t1.inbox-ring-state"
+  for bad in "${rec##*/}"$'\t09999999999999999999999999\t1' "${rec##*/}"$'\t99999999999999999999\t1' \
+    "${rec##*/}"$'\t1\t1x' "${rec##*/}"$'\t-1\t1' 'x.msg'; do
+    printf '%s\n' "$bad" > "$dir/.ring-state"
+    FM_TASK_INBOX_GRACE_SECS=0 bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_due_action "$state" t1 \
+      || fail "the due check failed on legacy value: $bad"
+    [ "$(cat "$out")" = "ring $rec" ] || fail "legacy value $bad changed the due action: $(cat "$out")"
+    [ ! -e "$dir/.ring-state" ] || fail "an out-of-bounds legacy value was left in the inbox: $bad"
+    [ ! -e "$state/.t1.inbox-ring-state" ] || fail "an out-of-bounds legacy value was carried over: $bad"
+  done
+  pass "inbox: legacy marks are ignored for sandboxed tasks and bounded when carried"
+}
+
+# A mark a concurrent writer publishes while the legacy value is being read is
+# newer than the legacy one, so the migration keeps it and drops the legacy file.
+test_legacy_mark_never_replaces_a_concurrent_mark() {
+  local state dir old new
+  state="$TMP_ROOT/legacy-race/state"; mkdir -p "$state"
+  old=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "old" fire-and-forget)
+  new=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "new" fire-and-forget)
+  dir="$state/t1.inbox"
+  printf '%s\n' "${old##*/}" > "$dir/.retry-ring"
+  # shellcheck disable=SC2016 # the single-quoted script expands in its own shell
+  FM_STATE_OVERRIDE="$state" RACE_STATE="$state" RACE_REC="$new" timeout 10 bash -c '
+    . "$1"
+    eval "_orig$(declare -f _fm_task_inbox_read)"
+    _fm_task_inbox_read() { _orig_fm_task_inbox_read "$@"; fm_task_inbox_mark_retry "$RACE_STATE" t1 "$RACE_REC"; }
+    _fm_task_inbox_migrate_marks "$RACE_STATE" t1
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" || fail "the racing migration failed"
+  [ "$(cat "$state/.t1.inbox-retry-ring")" = "${new##*/}" ] || fail "the migration replaced a newer retry mark"
+  [ ! -e "$dir/.retry-ring" ] || fail "the superseded legacy mark was left in the inbox"
+  [ -z "$(find "$state" -maxdepth 1 -name '.fm-task-inbox-write.*')" ] || fail "the migration left its temp file"
+  pass "inbox: a migrated legacy mark never replaces a concurrently written mark"
+}
+
 test_fire_and_forget_records_never_enter_the_ladder() {
   local state fire tracked action
   state="$TMP_ROOT/fire-and-forget/state"; mkdir -p "$state"
@@ -948,7 +1153,7 @@ test_fire_and_forget_retry_is_owed_once() {
   inbox_lib "$state" fm_task_inbox_mark_retry "$state" t1 "$fire"
   action=$(FM_TASK_INBOX_GRACE_SECS=3600 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   [ "$action" = quiet ] || fail "a retry inside grace should be quiet, got: $action"
-  age_path "$state/t1.inbox/.retry-ring"
+  age_path "$state/.t1.inbox-retry-ring"
   action=$(FM_TASK_INBOX_GRACE_SECS=60 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   [ "$action" = "retry $fire" ] || fail "an aged retry mark should be due its ring, got: $action"
   # An ordinary record's ladder rings the same inbox, so the retry waits behind it.
@@ -966,11 +1171,11 @@ test_fire_and_forget_retry_is_owed_once() {
   [ "$action" = quiet ] || fail "a spent retry rang or escalated again: $action"
   # An acknowledged record drops its mark.
   inbox_lib "$state" fm_task_inbox_mark_retry "$state" t1 "$fire"
-  age_path "$state/t1.inbox/.retry-ring"
+  age_path "$state/.t1.inbox-retry-ring"
   mv "$fire" "$state/t1.inbox/handled/"
   action=$(FM_TASK_INBOX_GRACE_SECS=60 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   [ "$action" = quiet ] || fail "an acknowledged record's retry should be dropped, got: $action"
-  [ ! -e "$state/t1.inbox/.retry-ring" ] || fail "an acknowledged record kept its retry mark"
+  [ ! -e "$state/.t1.inbox-retry-ring" ] || fail "an acknowledged record kept its retry mark"
   unset FM_CONFIG_OVERRIDE
   pass "inbox: a fire-and-forget record whose ring did not land is owed exactly one retry"
 }
@@ -983,10 +1188,10 @@ test_fire_and_forget_retry_is_quiet_without_the_flag() {
   fire=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "one-shot steer" fire-and-forget)
   age_path "$fire"
   inbox_lib "$state" fm_task_inbox_mark_retry "$state" t1 "$fire"
-  age_path "$state/t1.inbox/.retry-ring"
+  age_path "$state/.t1.inbox-retry-ring"
   action=$(FM_TASK_INBOX_GRACE_SECS=60 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   [ "$action" = quiet ] || fail "an absent flag still owed a retry ring, got: $action"
-  [ -e "$state/t1.inbox/.retry-ring" ] || fail "an absent flag removed a retry mark it should have left"
+  [ -e "$state/.t1.inbox-retry-ring" ] || fail "an absent flag removed a retry mark it should have left"
   unset FM_CONFIG_OVERRIDE
   pass "inbox: without config/wait-no-turns a fire-and-forget retry mark stays quiet"
 }
@@ -1008,10 +1213,10 @@ test_ring_ladder_policy() {
   [ "$action" = quiet ] || fail "a ring within the spacing window should be quiet, got: $action"
   # Backdate the ladder: the next ring becomes due, and at the budget the
   # action turns into a single escalation.
-  printf '001.msg\t1\t100\n' > "$state/t1.inbox/.ring-state"
+  printf '001.msg\t1\t100\n' > "$state/.t1.inbox-ring-state"
   action=$(FM_TASK_INBOX_GRACE_SECS=60 FM_TASK_INBOX_RING_MAX=3 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   [ "$action" = "ring $rec" ] || fail "an aged ladder should ring again, got: $action"
-  printf '001.msg\t3\t100\n' > "$state/t1.inbox/.ring-state"
+  printf '001.msg\t3\t100\n' > "$state/.t1.inbox-ring-state"
   action=$(FM_TASK_INBOX_GRACE_SECS=60 FM_TASK_INBOX_RING_MAX=3 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   [ "$action" = "escalate $rec 3" ] || fail "a spent ring budget should escalate, got: $action"
   # Escalation fires at most once per message.
@@ -1022,7 +1227,7 @@ test_ring_ladder_policy() {
   mv "$rec" "$state/t1.inbox/handled/"
   action=$(FM_TASK_INBOX_GRACE_SECS=60 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   [ "$action" = quiet ] || fail "a handled inbox should be quiet, got: $action"
-  [ ! -e "$state/t1.inbox/.escalated" ] || fail "the ack should clear the escalation marker"
+  [ ! -e "$state/.t1.inbox-escalated" ] || fail "the ack should clear the escalation marker"
   rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "next thing")
   age_path "$rec"
   action=$(FM_TASK_INBOX_GRACE_SECS=60 FM_TASK_INBOX_RING_MAX=3 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
@@ -1124,7 +1329,7 @@ test_watcher_busy_bound_poll_loop() {
     FM_BUSY_REGEX=BUSYTOKEN FM_BUSY_TURN_MAX_SECS=3600 FM_SEND_LOG="$dir/send.log"
   pid=$!
   for ((i=0; i<200; i++)); do
-    count=$(cut -f2 "$state/t1.inbox/.busy-state" 2>/dev/null || true)
+    count=$(cut -f2 "$state/.t1.inbox-busy-state" 2>/dev/null || true)
     [ "${count:-0}" -lt 2 ] || break
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
@@ -1132,7 +1337,7 @@ test_watcher_busy_bound_poll_loop() {
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
   [ "${count:-0}" -ge 2 ] || fail "watcher did not defer two due doorbells"
   [ ! -s "$state/.wake-queue" ] || fail "watcher poll loop escalated before the busy time bound"
-  printf '001.msg\t%s\t%s\n' "$count" "$(( $(date +%s) - 3601 ))" > "$state/t1.inbox/.busy-state"
+  printf '001.msg\t%s\t%s\n' "$count" "$(( $(date +%s) - 3601 ))" > "$state/.t1.inbox-busy-state"
   watch_bg "$state" "$dir/fakebin" "$dir/watch.out" \
     FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_CONFIG_OVERRIDE="$dir/config" FM_FAKE_TMUX_CAPTURE="$dir/busy.capture" \
@@ -1199,14 +1404,14 @@ test_watcher_busy_time_legacy_record() {
   mkdir -p "$dir/config"
   : > "$dir/config/task-inbox-busy-bound"
   for old_since in '' invalid 0 9999999999 99999999999999999999999; do
-    printf '001.msg\t1\t%s\n' "$old_since" > "$dir/state/t1.inbox/.busy-state"
+    printf '001.msg\t1\t%s\n' "$old_since" > "$dir/state/.t1.inbox-busy-state"
     before=$(date +%s)
     busy_steer_check "$dir"
     after=$(date +%s)
     [ ! -s "$dir/state/.wake-queue" ] || fail "legacy or invalid busy start escalated immediately"
-    since=$(cut -f3 "$dir/state/t1.inbox/.busy-state")
+    since=$(cut -f3 "$dir/state/.t1.inbox-busy-state")
     [ "$since" -ge "$before" ] && [ "$since" -le "$after" ] || fail "busy start was not initialized durably"
-    [ "$(cut -f2 "$dir/state/t1.inbox/.busy-state")" = 2 ] || fail "initializing the busy start reset its count"
+    [ "$(cut -f2 "$dir/state/.t1.inbox-busy-state")" = 2 ] || fail "initializing the busy start reset its count"
   done
   pass "watcher: legacy or invalid busy timestamps start a durable time bound without resetting the count"
 }
@@ -1221,25 +1426,25 @@ test_watcher_busy_budget_resets_on_ring_and_ack() {
   busy_steer_check "$dir"
   busy_steer_check "$dir" "$(idle_capture "$dir")"
   grep -q 'Firstmate instruction waiting' "$dir/send.log" || fail "idle transition did not ring"
-  [ ! -e "$dir/state/t1.inbox/.busy-state" ] || fail "idle transition retained the busy record"
+  [ ! -e "$dir/state/.t1.inbox-busy-state" ] || fail "idle transition retained the busy record"
   busy_steer_check "$dir"
   [ ! -s "$dir/state/.wake-queue" ] || fail "delivered ring did not reset busy budget"
   rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "next steer")
   # An acknowledged predecessor must not donate an expired time bound.
-  printf '001.msg\t1\t1\n' > "$dir/state/t1.inbox/.busy-state"
+  printf '001.msg\t1\t1\n' > "$dir/state/.t1.inbox-busy-state"
   mv "$dir/state/t1.inbox/001.msg" "$dir/state/t1.inbox/handled/"
   busy_steer_check "$dir"
   [ ! -s "$dir/state/.wake-queue" ] || fail "ack did not reset busy budget for already queued successor"
   mv "$rec" "$dir/state/t1.inbox/handled/"
   busy_steer_check "$dir"
-  [ ! -e "$dir/state/t1.inbox/.busy-state" ] || fail "empty inbox retained busy budget"
+  [ ! -e "$dir/state/.t1.inbox-busy-state" ] || fail "empty inbox retained busy budget"
   pass "watcher: delivery and acknowledgement reset the durable busy $mode budget"
 }
 
 test_watcher_busy_bookkeeping_failure_surfaces() {
   local dir
   dir=$(busy_case busy-unwritable)
-  mkdir "$dir/state/t1.inbox/.busy-state"
+  mkdir "$dir/state/.t1.inbox-busy-state"
   busy_steer_check "$dir"
   grep -q 'bookkeeping unwritable' "$dir/state/.wake-queue" \
     || fail "unwritable busy budget silently deferred forever"
@@ -1255,7 +1460,7 @@ block_busy_reset() {  # <case-dir>
   cat > "$1/fakebin/rm" <<SH
 #!/usr/bin/env bash
 for arg in "\$@"; do
-  case "\$arg" in */t1.inbox/.busy-state) exit 1 ;; esac
+  case "\$arg" in */.t1.inbox-busy-state) exit 1 ;; esac
 done
 exec "$real_rm" "\$@"
 SH
@@ -1280,12 +1485,12 @@ test_watcher_successor_busy_reset_failure_surfaces() {
     [ "$(wc -l < "$dir/state/.wake-queue" 2>/dev/null | tr -d ' ')" = 1 ] \
       || fail "$mode successor must surface once, including check $check"
   done
-  [ "$(cat "$dir/state/t1.inbox/.escalated")" = "${rec##*/}" ] \
+  [ "$(cat "$dir/state/.t1.inbox-escalated")" = "${rec##*/}" ] \
     || fail "reset failure did not mark the successor as escalated"
   case "$mode" in
     idle)
       grep -q 'steering-inbox busy bookkeeping unwritable' "$dir/state/.wake-queue" || fail "successor lost the reset failure reason"
-      [ "$(cut -f1 "$dir/state/t1.inbox/.busy-state")" = 001.msg ] || fail "successor fixture did not retain predecessor state"
+      [ "$(cut -f1 "$dir/state/.t1.inbox-busy-state")" = 001.msg ] || fail "successor fixture did not retain predecessor state"
       ;;
     busy)
       grep -q 'stuck-busy after 2 consecutive' "$dir/state/.wake-queue" || fail "successor did not get its own busy budget"
@@ -1311,7 +1516,7 @@ test_watcher_nonbusy_reset_failure_escalates_once() {
     [ "$(grep -c 'steering-inbox busy bookkeeping unwritable' "$dir/state/.wake-queue" 2>/dev/null)" = 1 ] \
       || fail "$mode reset failure repeated or lost its wake on check $check"
   done
-  [ "$(cat "$dir/state/t1.inbox/.escalated")" = 001.msg ] || fail "$mode reset failure was not marked escalated"
+  [ "$(cat "$dir/state/.t1.inbox-escalated")" = 001.msg ] || fail "$mode reset failure was not marked escalated"
   [ ! -s "$dir/send.log" ] || fail "$mode reset failure typed into the pane"
   [ -f "$rec" ] || fail "$mode reset failure lost the unhandled instruction"
   # The marker belongs to this record, not the next one after repair and ack.
@@ -1320,7 +1525,7 @@ test_watcher_nonbusy_reset_failure_escalates_once() {
   rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "after repair")
   busy_steer_check "$dir" "$(idle_capture "$dir")"
   grep -q 'Firstmate instruction waiting' "$dir/send.log" || fail "$mode repair did not restore delivery"
-  [ "$(cut -f1 "$dir/state/t1.inbox/.ring-state")" = "${rec##*/}" ] || fail "$mode repair lost the delivery ladder"
+  [ "$(cut -f1 "$dir/state/.t1.inbox-ring-state")" = "${rec##*/}" ] || fail "$mode repair lost the delivery ladder"
   pass "watcher: persistent $mode busy-reset failure escalates once and later instructions still deliver"
 }
 
@@ -1355,8 +1560,8 @@ test_watcher_retry_ignores_busy_reset_failure() {
     [ ! -s "$dir/state/.wake-queue" ] || fail "fire-and-forget retry escalated a busy reset failure on check $check"
   done
   [ "$(grep -c 'Firstmate instruction waiting' "$dir/send.log")" = 1 ] || fail "fire-and-forget retry did not ring exactly once"
-  [ ! -e "$dir/state/t1.inbox/.retry-ring" ] || fail "fire-and-forget retry kept its retry mark"
-  [ ! -e "$dir/state/t1.inbox/.escalated" ] || fail "fire-and-forget retry entered escalation"
+  [ ! -e "$dir/state/.t1.inbox-retry-ring" ] || fail "fire-and-forget retry kept its retry mark"
+  [ ! -e "$dir/state/.t1.inbox-escalated" ] || fail "fire-and-forget retry entered escalation"
   [ -f "$rec" ] || fail "fire-and-forget retry lost its instruction"
   pass "watcher: unremovable obsolete busy state does not block or escalate a fire-and-forget retry"
 }
@@ -1375,7 +1580,7 @@ test_watcher_successor_escalation_stays_quiet() {
       ;;
     dead) agent=zsh ;;
     missing) missing=1 ;;
-    unwritable) mkdir "$dir/state/t1.inbox/.busy-state" ;;
+    unwritable) mkdir "$dir/state/.t1.inbox-busy-state" ;;
   esac
   FM_FAKE_TMUX_AGENT="$agent" FM_FAKE_TMUX_MISSING="$missing" busy_steer_check "$dir"
   grep -qF "$rec" "$dir/state/.wake-queue" || fail "$mode successor did not escalate"
@@ -1384,7 +1589,7 @@ test_watcher_successor_escalation_stays_quiet() {
     [ "$(wc -l < "$dir/state/.wake-queue" | tr -d ' ')" = 1 ] \
       || fail "$mode successor escalation repeated on check $check with stale predecessor ring history"
   done
-  [ "$(cut -f1 "$dir/state/t1.inbox/.ring-state")" = 001.msg ] \
+  [ "$(cut -f1 "$dir/state/.t1.inbox-ring-state")" = 001.msg ] \
     || fail "$mode successor changed the predecessor's delivery history"
   [ "$(wc -l < "$dir/send.log" | tr -d ' ')" = 1 ] || fail "$mode successor was typed into"
   [ -f "$rec" ] || fail "$mode successor lost its unhandled instruction"
@@ -1412,17 +1617,45 @@ test_watcher_nonbusy_attempt_resets_busy_streak() {
     protected) [ ! -s "$dir/send.log" ] || fail "protected composer was typed into" ;;
     failed) grep -q '^send failed$' "$dir/send.log" || fail "delivery failure was not exercised" ;;
   esac
-  [ "$(cut -f2 "$dir/state/t1.inbox/.ring-state")" = 1 ] \
+  [ "$(cut -f2 "$dir/state/.t1.inbox-ring-state")" = 1 ] \
     || fail "$mode delivery did not consume one ordinary attempt"
   busy_steer_check "$dir"
   [ ! -s "$dir/state/.wake-queue" ] || fail "$mode non-busy delivery did not reset the busy streak"
   busy_steer_check "$dir"
   grep -q 'stuck-busy after 2 consecutive' "$dir/state/.wake-queue" \
     || fail "$mode fresh busy streak did not escalate at the bound"
-  [ "$(cut -f2 "$dir/state/t1.inbox/.ring-state")" = 1 ] \
+  [ "$(cut -f2 "$dir/state/.t1.inbox-ring-state")" = 1 ] \
     || fail "$mode busy checks changed the ordinary attempt ladder"
   [ -f "$dir/state/t1.inbox/001.msg" ] || fail "$mode lost the unhandled instruction"
   pass "watcher: a non-busy $mode delivery breaks the busy streak and preserves the attempt ladder"
+}
+
+test_report_read_refuses_a_swapped_symlink_fifo_and_directory() {
+  local dir rc out
+  dir="$TMP_ROOT/report-read"
+  mkdir -p "$dir"
+  printf 'host secret\n' > "$dir/secret"
+  printf 'line one\nno trailing newline' > "$dir/report.md"
+  [ "$(timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" | od -An -c)" = "$(od -An -c < "$dir/report.md")" ] \
+    || fail "fm-report-read.sh did not print a regular report byte-exact"
+  [ -f "$dir/report.md" ] && [ ! -L "$dir/report.md" ] || fail "setup: report.md is not a regular file"
+  ln -s "$dir/secret" "$dir/swap"
+  mv -f "$dir/swap" "$dir/report.md"
+  set +e
+  out=$(timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" 2>/dev/null)
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "a symlink swapped in after the regular-file check was not refused (rc=$rc)"
+  case "$out" in *'host secret'*) fail "fm-report-read.sh followed a symlink to a host file" ;; esac
+  rm -f "$dir/report.md"
+  mkfifo "$dir/report.md"
+  set +e; timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" >/dev/null 2>&1; rc=$?; set -e
+  [ "$rc" -eq 1 ] || fail "a FIFO report was not refused promptly (rc=$rc)"
+  rm -f "$dir/report.md"
+  mkdir "$dir/report.md"
+  set +e; timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" >/dev/null 2>&1; rc=$?; set -e
+  [ "$rc" -eq 1 ] || fail "a directory report was not refused (rc=$rc)"
+  pass "fm-report-read.sh prints a regular report byte-exact and refuses a swapped-in symlink, a FIFO and a directory"
 }
 
 test_watcher_quiet_on_healthy_inbox() {
@@ -1448,7 +1681,7 @@ test_watcher_ack_silences_unwritable_ladder() {
   state="$dir/state"; out="$dir/watch.out"; log="$dir/send.log"; : > "$log"
   rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
   age_path "$rec"
-  mkdir "$state/t1.inbox/.ring-state"
+  mkdir "$state/.t1.inbox-ring-state"
   watch_bg "$state" "$dir/fakebin" "$out" \
     FM_SEND_LOG="$log" FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" \
     FM_ACK_RECORD="$rec" FM_TASK_INBOX_RING_MAX=99
@@ -1478,7 +1711,7 @@ test_watcher_surfaces_unwritable_ladder() {
   state="$dir/state"; out="$dir/watch.out"; log="$dir/send.log"; : > "$log"
   rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
   age_path "$rec"
-  mkdir "$state/t1.inbox/.ring-state"
+  mkdir "$state/.t1.inbox-ring-state"
   watch_bg "$state" "$dir/fakebin" "$out" \
     FM_SEND_LOG="$log" FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" \
     FM_TASK_INBOX_RING_MAX=99
@@ -1490,7 +1723,7 @@ test_watcher_surfaces_unwritable_ladder() {
   wakes=$(grep -cF 'steering-inbox ladder bookkeeping unwritable' "$state/.wake-queue" || true)
   [ "$wakes" = 1 ] \
     || fail "expected exactly one bookkeeping-unwritable stale wake, got $wakes:"$'\n'"$(cat "$state/.wake-queue" 2>/dev/null)"
-  grep -qF "$state/t1.inbox/.ring-state cannot be written" "$state/.wake-queue" \
+  grep -qF "$state/.t1.inbox-ring-state cannot be written" "$state/.wake-queue" \
     || fail "the stale wake did not identify the unwritable ladder:"$'\n'"$(cat "$state/.wake-queue")"
   [ -f "$rec" ] || fail "the unhandled record disappeared during bookkeeping failure"
   grep -qF 'stale:' "$out" \
@@ -1507,7 +1740,7 @@ test_watcher_pays_fire_and_forget_retry_once() {
   fire=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "one-shot steer" fire-and-forget)
   age_path "$fire"
   inbox_lib "$state" fm_task_inbox_mark_retry "$state" t1 "$fire"
-  age_path "$state/t1.inbox/.retry-ring"
+  age_path "$state/.t1.inbox-retry-ring"
   watch_bg "$state" "$dir/fakebin" "$out" \
     FM_CONFIG_OVERRIDE="$dir/config" \
     FM_SEND_LOG="$log" FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" \
@@ -1526,8 +1759,8 @@ test_watcher_pays_fire_and_forget_retry_once() {
   rings=$(grep -cF 'Firstmate instruction waiting' "$log" || true)
   [ "$rings" = 1 ] || fail "expected exactly one retry ring, got $rings:"$'\n'"$(cat "$log")"
   [ ! -s "$state/.wake-queue" ] || fail "a fire-and-forget retry queued a wake:"$'\n'"$(cat "$state/.wake-queue")"
-  [ ! -e "$state/t1.inbox/.retry-ring" ] || fail "the watcher did not spend the retry mark"
-  [ ! -e "$state/t1.inbox/.ring-state" ] || fail "a fire-and-forget retry entered the re-ring ladder"
+  [ ! -e "$state/.t1.inbox-retry-ring" ] || fail "the watcher did not spend the retry mark"
+  [ ! -e "$state/.t1.inbox-ring-state" ] || fail "a fire-and-forget retry entered the re-ring ladder"
   [ -f "$fire" ] || fail "the retry ring removed the durable record"
   pass "watcher: a fire-and-forget record's owed retry rings exactly once and never escalates"
 }
@@ -1550,19 +1783,19 @@ test_watcher_holds_retry_while_the_worker_decides() {
   fire=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "one-shot steer" fire-and-forget)
   age_path "$fire"
   inbox_lib "$state" fm_task_inbox_mark_retry "$state" t1 "$fire"
-  age_path "$state/t1.inbox/.retry-ring"
+  age_path "$state/.t1.inbox-retry-ring"
   printf 'needs-decision [key=pick]: ship alpha or beta?\n' > "$state/t1.status"
   steer_check_once "$dir"
   steer_check_once "$dir"
   [ ! -s "$log" ] || fail "the retry rang a worker waiting on its own decision:"$'\n'"$(cat "$log")"
-  [ -e "$state/t1.inbox/.retry-ring" ] || fail "the held retry lost its mark"
+  [ -e "$state/.t1.inbox-retry-ring" ] || fail "the held retry lost its mark"
 
   printf 'resolved [key=pick]: alpha\n' >> "$state/t1.status"
   steer_check_once "$dir"
   steer_check_once "$dir"
   rings=$(grep -cF 'Firstmate instruction waiting' "$log" || true)
   [ "$rings" = 1 ] || fail "expected exactly one retry ring once the decision closed, got $rings:"$'\n'"$(cat "$log")"
-  [ ! -e "$state/t1.inbox/.retry-ring" ] || fail "the watcher did not spend the retry mark"
+  [ ! -e "$state/.t1.inbox-retry-ring" ] || fail "the watcher did not spend the retry mark"
   unset FM_CONFIG_OVERRIDE
   pass "watcher: a fire-and-forget retry waits out the worker's own decision, then rings once"
 }
@@ -1577,18 +1810,18 @@ test_watcher_retry_keeps_a_newer_mark() {
   fire=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "one-shot steer" fire-and-forget)
   age_path "$fire"
   inbox_lib "$state" fm_task_inbox_mark_retry "$state" t1 "$fire"
-  age_path "$state/t1.inbox/.retry-ring"
+  age_path "$state/.t1.inbox-retry-ring"
   newer=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "newer steer" fire-and-forget)
   FM_RING_MARKS_RETRY="$newer" steer_check_once "$dir"
   rings=$(grep -cF 'Firstmate instruction waiting' "$log" || true)
   [ "$rings" = 1 ] || fail "expected the owed retry to ring once, got $rings:"$'\n'"$(cat "$log")"
-  [ "$(cat "$state/t1.inbox/.retry-ring" 2>/dev/null)" = "${newer##*/}" ] \
+  [ "$(cat "$state/.t1.inbox-retry-ring" 2>/dev/null)" = "${newer##*/}" ] \
     || fail "the spent retry removed a newer record's mark written during its ring"
-  age_path "$state/t1.inbox/.retry-ring"
+  age_path "$state/.t1.inbox-retry-ring"
   steer_check_once "$dir"
   rings=$(grep -cF 'Firstmate instruction waiting' "$log" || true)
   [ "$rings" = 2 ] || fail "the newer record's retry did not ring, got $rings:"$'\n'"$(cat "$log")"
-  [ ! -e "$state/t1.inbox/.retry-ring" ] || fail "the watcher did not spend the newer retry mark"
+  [ ! -e "$state/.t1.inbox-retry-ring" ] || fail "the watcher did not spend the newer retry mark"
   unset FM_CONFIG_OVERRIDE
   pass "watcher: spending a retry keeps a newer record's mark written during its ring"
 }
@@ -1636,9 +1869,9 @@ test_watcher_dead_pane_escalates_once_without_ringing() {
     || fail "the stale wake should say the agent has exited:"$'\n'"$(cat "$state/.wake-queue")"
   grep -qF "$rec" "$state/.wake-queue" || fail "the stale wake should name the record path"
   [ -f "$rec" ] || fail "the durable record must survive for recovery"
-  [ "$(cat "$state/t1.inbox/.escalated")" = "${rec##*/}" ] \
+  [ "$(cat "$state/.t1.inbox-escalated")" = "${rec##*/}" ] \
     || fail "the escalation marker should suppress further surfacing of this record"
-  [ ! -e "$state/t1.inbox/.ring-state" ] || fail "a dead pane must not enter the re-ring ladder"
+  [ ! -e "$state/.t1.inbox-ring-state" ] || fail "a dead pane must not enter the re-ring ladder"
   # The ladder is capped: nothing further is due for this record, so no later
   # poll rings the dead pane or queues a second wake.
   [ "$(inbox_lib "$state" fm_task_inbox_due_action "$state" t1)" = quiet ] \
@@ -1663,7 +1896,7 @@ test_watcher_dead_pane_ignores_stale_busy_state() {
   [ "$(grep -cF 'unread firstmate instruction' "$state/.wake-queue" 2>/dev/null || true)" = 1 ] \
     || fail "a busy-marked dead pane should surface exactly once:"$'\n'"$(cat "$state/.wake-queue" 2>/dev/null)"
   [ -f "$rec" ] || fail "the durable record must survive stale busy-state recovery"
-  [ "$(cat "$state/t1.inbox/.escalated")" = "${rec##*/}" ] \
+  [ "$(cat "$state/.t1.inbox-escalated")" = "${rec##*/}" ] \
     || fail "stale busy-state recovery should suppress repeated surfacing"
   pass "watcher: dead-pane recovery overrides stale busy state"
 }
@@ -1685,6 +1918,11 @@ test_handled_mv_dedups_by_sequence
 test_concurrent_writers_never_clobber
 test_writer_retries_after_a_vanished_lock_collision
 test_ladder_writes_ignore_vanished_inbox
+test_host_never_blocks_on_or_follows_planted_inbox_entries
+test_legacy_inbox_marks_migrate_once
+test_planted_legacy_marks_are_dropped_unread
+test_legacy_marks_untrusted_values_are_not_carried
+test_legacy_mark_never_replaces_a_concurrent_mark
 test_fire_and_forget_records_never_enter_the_ladder
 test_fire_and_forget_retry_is_owed_once
 test_fire_and_forget_retry_is_quiet_without_the_flag
@@ -1718,6 +1956,7 @@ test_watcher_successor_escalation_stays_quiet missing
 test_watcher_successor_escalation_stays_quiet unwritable
 test_watcher_nonbusy_attempt_resets_busy_streak protected
 test_watcher_nonbusy_attempt_resets_busy_streak failed
+test_report_read_refuses_a_swapped_symlink_fifo_and_directory
 test_watcher_quiet_on_healthy_inbox
 test_watcher_ack_silences_unwritable_ladder
 test_watcher_surfaces_unwritable_ladder
