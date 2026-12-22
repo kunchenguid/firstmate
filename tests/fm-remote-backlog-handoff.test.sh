@@ -27,7 +27,7 @@ mkdir -p "$PARENT/data" "$PARENT/state" "$REMOTE_ROOT/bin" \
 # before removing the tree, then retry rm -rf until the now-quiesced tree is gone.
 fm_remote_handoff_teardown() {
   local worker_pid i
-  touch "$TMP_ROOT/put.release" "$TMP_ROOT/route.release" 2>/dev/null || true
+  touch "$TMP_ROOT/put.release" "$TMP_ROOT/route.release" "$TMP_ROOT/serialize.release" 2>/dev/null || true
   if [ -f "$TMP_ROOT/remote-jobs/worker.pid" ]; then
     worker_pid=$(cat "$TMP_ROOT/remote-jobs/worker.pid" 2>/dev/null || true)
     if [ -n "$worker_pid" ]; then
@@ -53,6 +53,7 @@ printf 'fixture\n' > "$REMOTE_ROOT/AGENTS.md"
 cp "$ROOT/bin/fm-remote-entrypoint.sh" "$ROOT/bin/fm-remote-job-lib.sh" \
   "$ROOT/bin/fm-remote-job-worker.sh" "$ROOT/bin/fm-remote-file.sh" \
   "$ROOT/bin/fm-backlog-receive.sh" "$ROOT/bin/fm-tasks-axi-lib.sh" \
+  "$ROOT/bin/fm-backlog-transition-lib.sh" "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-pr-lib.sh" \
   "$ROOT/bin/fm-wake-lib.sh" "$ROOT/bin/fm-path-lib.sh" "$REMOTE_ROOT/bin/"
 ln -s "$(command -v tasks-axi)" "$REMOTE_ROOT/bin/tasks-axi"
 ln -s "$(command -v node)" "$REMOTE_ROOT/bin/node"
@@ -99,11 +100,22 @@ shift 2
 [ "$entry" = fm-remote-entrypoint.sh ] || exit 92
 argv_b64=$4
 command_name=$(perl -MMIME::Base64=decode_base64 -e '$d=decode_base64($ARGV[0]); ($c)=split(/\0/, $d); print $c' "$argv_b64")
+if [ "$command_name" = fm-backlog-receive.sh ] &&
+  perl -MMIME::Base64=decode_base64 -e 'exit((split(/\0/,decode_base64($ARGV[0])))[1] eq "--check" ? 0 : 1)' "$argv_b64"; then
+  case "${FM_FAKE_SSH_MODE:-normal}" in
+    serialize|after-receive) exec "$FM_FAKE_REMOTE_ENTRYPOINT" "$@" ;;
+    older) echo usage >&2; exit 2 ;;
+  esac
+fi
 case "${FM_FAKE_SSH_MODE:-normal}:$command_name" in
   *:fm-remote-secondmate-control.sh)
     printf '%s\n' "$command_name" >> "$FM_FAKE_REMOTE_WAKE_LOG"
     [ "${FM_FAKE_REMOTE_WAKE_RC:-0}" -eq 0 ] || printf 'remote receiver wake failed\n' >&2
     exit "${FM_FAKE_REMOTE_WAKE_RC:-0}"
+    ;;
+  older:fm-backlog-receive.sh)
+    perl -MMIME::Base64=decode_base64 -e 'exit((split(/\0/,decode_base64($ARGV[0])))[5] eq "--configured-store" ? 0 : 1)' "$argv_b64" && exit 2
+    exec "$FM_FAKE_REMOTE_ENTRYPOINT" "$@"
     ;;
   unreachable:*) exit 255 ;;
   serialize:fm-backlog-receive.sh)
@@ -215,6 +227,108 @@ $1
 EOF
 }
 
+echo 'backend = kata' > "$REMOTE/.tasks.toml"
+if FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check > "$TMP_ROOT/check.out" 2>&1; then
+  fail "accepted malformed backend"
+fi
+assert_grep 'cannot list the markdown' "$TMP_ROOT/check.out" "missing malformed config refusal"
+
+mkdir "$TMP_ROOT/legacy"
+printf '#!/usr/bin/env bash\nreal=%q\n' "$(command -v tasks-axi)" > "$TMP_ROOT/legacy/tasks-axi"
+cat >> "$TMP_ROOT/legacy/tasks-axi" <<'SH'
+if [ "$*" = 'mv --help' ]; then
+  echo 'mv [<id>...] --to <file>'
+  exit 0
+fi
+exec "$real" "$@"
+SH
+chmod +x "$TMP_ROOT/legacy/tasks-axi"
+echo 'backend = "kata"' > "$REMOTE/.tasks.toml"
+if PATH="$TMP_ROOT/legacy:$PATH" FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check > "$TMP_ROOT/check.out" 2>&1; then
+  fail "accepted receiver without --to-root"
+fi
+assert_grep 'mv --to-root' "$TMP_ROOT/check.out" "missing capability diagnostic"
+
+mkdir "$TMP_ROOT/hung"
+fm_fake_kata_tasks_axi "$TMP_ROOT/hung/kata"
+printf '#!/usr/bin/env bash\nreal=%q\n' "$TMP_ROOT/hung/kata/tasks-axi" > "$TMP_ROOT/hung/tasks-axi"
+cat >> "$TMP_ROOT/hung/tasks-axi" <<'SH'
+if [ "$1" = list ]; then
+  echo "${FM_TASKS_AXI_TIMEOUT:-unset}" > "$FM_HOME/list.timeout"
+  [ "${FM_TASKS_AXI_TIMEOUT:-}" = 1 ] || exit 1
+  exec sleep 6
+fi
+exec "$real" "$@"
+SH
+chmod +x "$TMP_ROOT/hung/tasks-axi"
+if PATH="$TMP_ROOT/hung:$PATH" FM_TASKS_AXI_TIMEOUT="" FM_HOME="$REMOTE" \
+  "$ROOT/bin/fm-backlog-receive.sh" --check > "$TMP_ROOT/check.out" 2>&1; then
+  fail "receiver accepted a failed list"
+fi
+assert_grep '30' "$REMOTE/list.timeout" "missing default receiver timeout"
+started=$SECONDS
+if PATH="$TMP_ROOT/hung:$PATH" FM_TASKS_AXI_TIMEOUT=1 FM_HOME="$REMOTE" \
+  "$ROOT/bin/fm-backlog-receive.sh" --check > "$TMP_ROOT/check.out" 2>&1; then
+  fail "receiver waited for a hung store to succeed"
+fi
+[ "$((SECONDS - started))" -lt 5 ] || fail "receiver exceeded the store timeout"
+assert_grep '1' "$REMOTE/list.timeout" "receiver ignored the timeout override"
+assert_grep 'cannot list' "$TMP_ROOT/check.out" "missing timeout refusal"
+assert_grep 'exceeded 1s' "$TMP_ROOT/check.out" "missing receiver timeout diagnostic"
+
+write_backlog '- [ ] stalled - keep queued'
+if PATH="$TMP_ROOT/hung:$PATH" FM_TASKS_AXI_TIMEOUT=1 handoff_env \
+  "$ROOT/bin/fm-backlog-handoff.sh" ios stalled > "$TMP_ROOT/check.out" 2>&1; then
+  fail "staged work after a hung source list"
+fi
+assert_grep 'exceeded 1s' "$TMP_ROOT/check.out" "missing sender timeout diagnostic"
+assert_grep stalled "$PARENT/data/backlog.md" "timed-out read lost work"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "staged after sender timeout"
+pass "sender and receiver bound their store checks"
+rm "$REMOTE/.tasks.toml"
+ln -s "$TMP_ROOT/other" "$REMOTE/data/backlog.md"
+if FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check; then
+  fail "accepted symlinked destination"
+fi
+unlink "$REMOTE/data/backlog.md"
+
+write_backlog $'- [ ] first - blocker\n- [ ] next - dependent blocked-by: first - waits'
+if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios next > "$TMP_ROOT/split" 2>&1; then
+  fail "staged split dependency"
+fi
+assert_grep 'staging failed' "$TMP_ROOT/split" "did not reach staging"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "refused staging left an empty outbox"
+
+# A move that reports failure after writing leaves the outbox holding the task.
+mkdir "$TMP_ROOT/partial"
+printf '#!/usr/bin/env bash\nreal=%q\n' "$(command -v tasks-axi)" > "$TMP_ROOT/partial/tasks-axi"
+cat >> "$TMP_ROOT/partial/tasks-axi" <<'SH'
+"$real" "$@" || exit
+[ "$1" != mv ] || [ "$2" = --help ]
+SH
+chmod +x "$TMP_ROOT/partial/tasks-axi"
+write_backlog '- [ ] partial - keep the staged copy'
+if PATH="$TMP_ROOT/partial:$PATH" handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios partial > "$TMP_ROOT/split" 2>&1; then
+  fail "ignored a failed move"
+fi
+assert_grep partial "$PARENT/data/handoff/ios.outbox.md" "removed an outbox that holds a task"
+rm -f "$PARENT/data/handoff/ios.outbox.md"
+
+other="$TMP_ROOT/other-home"
+mkdir -p "$other/data/handoff"
+cp "$PARENT/data/secondmates.md" "$other/data/"
+printf '## Queued\n- [ ] retry - same title\n  new instructions\n' > "$other/data/handoff/ios.outbox.md"
+for stored in 'same title\n  old instructions' 'another title\n  new instructions'; do
+  printf '## Queued\n- [ ] retry - %b\n' "$stored" > "$REMOTE/data/backlog.md"
+  if FM_DATA_OVERRIDE="$other/data" handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/collision" 2>&1; then
+    fail "accepted conflicting receipt for $stored"
+  fi
+  assert_grep 'different title or body' "$TMP_ROOT/collision" "missing conflict refusal"
+  assert_grep "to-root $other" "$TMP_ROOT/collision" "wrong move-back root"
+  assert_grep 'new instructions' "$other/data/handoff/ios.outbox.md" "collision lost outbox"
+done
+rm "$REMOTE/data/backlog.md"
+
 # Completion can become unknown after the remote atomic move. The local outbox
 # remains the whole recovery record, the primary dispatch queue is already
 # empty, and a blind retry is not performed inside the transport call.
@@ -238,7 +352,7 @@ if ! grep -F ios-a "$REMOTE/data/backlog.md" >/dev/null; then
   fail "remote atomic receipt did not deliver ios-a before the dropped acknowledgement"
 fi
 assert_grep 'ios-b' "$REMOTE/data/backlog.md" "remote atomic receipt did not deliver ios-b before the dropped acknowledgement"
-[ "$(cat "$SSH_COUNT")" -eq 2 ] || fail "transport retried an ambiguously completed command"
+[ "$(cat "$SSH_COUNT")" -eq 3 ] || fail "transport retried an ambiguously completed command"
 pass "ambiguous receipt leaves one durable outbox and no duplicate dispatchable source"
 
 out=$(handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending)
@@ -284,7 +398,8 @@ wait_for_serialization=0
 while [ ! -f "$TMP_ROOT/serialize.entered" ]; do
   kill -0 "$handoff_a" 2>/dev/null || fail "first serialized handoff exited before receipt"
   wait_for_serialization=$((wait_for_serialization + 1))
-  [ "$wait_for_serialization" -le 250 ] || fail "first serialized handoff never reached receipt"
+  # The sender now checks both stores before reaching the receipt barrier.
+  [ "$wait_for_serialization" -le 1500 ] || fail "first serialized handoff never reached receipt"
   sleep 0.02
 done
 write_backlog '- [ ] serialized-b - second concurrent handoff (repo: alpha)'
@@ -641,6 +756,71 @@ assert_present "$stale_wake_marker" "later handoff concealed the forced stale-ma
 rm -f -- "$stale_wake_marker"
 pass "undeletable invalid wake state cannot block remote handoffs"
 
+ln -sf "$TMP_ROOT/legacy/tasks-axi" "$REMOTE_ROOT/bin/tasks-axi"
+echo 'backend = "kata"' > "$REMOTE/.tasks.toml"
+write_backlog '- [ ] unsupported - keep queued'
+if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios unsupported > "$TMP_ROOT/check.out" 2>&1; then
+  fail "unsupported remote receipt succeeded"
+fi
+assert_grep 'mv --to-root' "$TMP_ROOT/check.out" "missing remote refusal"
+assert_grep unsupported "$PARENT/data/backlog.md" "remote refusal lost work"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "staged despite refusal"
+
+fm_fake_kata_tasks_axi "$TMP_ROOT/shim"
+ln -sf "$TMP_ROOT/shim/tasks-axi" "$REMOTE_ROOT/bin/tasks-axi"
+touch "$REMOTE/.fail-read"
+if PATH="$REMOTE_ROOT/bin:$PATH" FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check > "$TMP_ROOT/check.out" 2>&1; then
+  fail "unreadable store accepted"
+fi
+assert_grep 'cannot list' "$TMP_ROOT/check.out" "missing list refusal"
+rm "$REMOTE/.fail-read"
+ln -sf /usr/bin/false "$REMOTE_ROOT/bin/tasks-axi"
+if PATH="$REMOTE_ROOT/bin:$PATH" FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check > "$TMP_ROOT/check.out" 2>&1; then
+  fail "incompatible tool accepted"
+fi
+assert_grep 'compatible tasks-axi' "$TMP_ROOT/check.out" "missing compatibility refusal"
+ln -sf "$TMP_ROOT/shim/tasks-axi" "$REMOTE_ROOT/bin/tasks-axi"
+echo 'backend = "kata"' > "$PARENT/.tasks.toml"
+write_backlog '- [ ] interrupted - retry this'
+mv "$PARENT/data/backlog.md" "$PARENT/.kata.md"
+cp "$PARENT/.kata.md" "$TMP_ROOT/survivor"
+if TASKS_AXI_FILE="$PARENT/data/backlog.md" PATH="$TMP_ROOT/shim:$PATH" FM_FAKE_SSH_MODE=unreachable handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios interrupted; then
+  fail "unreachable handoff succeeded"
+fi
+assert_grep interrupted "$PARENT/data/handoff/ios.outbox.md" "missing staged task"
+assert_no_grep interrupted "$PARENT/.kata.md" "task still queued"
+if PATH="$TMP_ROOT/shim:$PATH" FM_FAKE_SSH_MODE=older handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending; then
+  fail "old receiver accepted pending delivery"
+fi
+assert_grep interrupted "$PARENT/data/handoff/ios.outbox.md" "old receiver lost pending work"
+assert_absent "$REMOTE/.kata.md" "sent to an old receiver"
+cp "$TMP_ROOT/survivor" "$PARENT/.kata.md"
+if PATH="$TMP_ROOT/shim:$PATH" handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios interrupted; then
+  fail "removed Kata leftover"
+fi
+PATH="$TMP_ROOT/shim:$PATH" handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending || fail "retry failed"
+assert_grep interrupted "$PARENT/.kata.md" "retry removed source copy"
+assert_grep interrupted "$REMOTE/.kata.md" "missing configured receipt"
+assert_no_grep interrupted "$REMOTE/data/backlog.md" "used leftover file"
+rm "$PARENT/.tasks.toml" "$REMOTE/.tasks.toml"
+write_backlog '- [ ] leftover - queued'
+mkdir -p "$PARENT/data/handoff"
+cp "$PARENT/data/backlog.md" "$PARENT/data/handoff/ios.outbox.md"
+printf '## In flight\n- [ ] leftover - started\n' > "$PARENT/data/backlog.md"
+if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios leftover; then fail "removed started task"; fi
+assert_grep started "$PARENT/data/backlog.md" "started copy gone"
+write_backlog '- [ ] leftover - queued'
+handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios leftover || fail "queued recovery failed"
+assert_no_grep leftover "$PARENT/data/backlog.md" "queued duplicate remains"
+# An older receiver returns usage (2), not an unreachable transport (255).
+write_backlog '- [ ] older - accepts receipt'
+if FM_FAKE_SSH_MODE=older handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios older; then
+  fail "old receiver accepted new work"
+fi
+assert_grep older "$PARENT/data/backlog.md" "old receiver lost work"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "staged for old receiver"
+pass "remote refusal, configured staging and receipt, interrupted removal and older receiver"
+
 write_backlog '- [ ] route-race - remains dispatchable through retirement (repo: alpha)'
 registry_lock="$PARENT/state/.secondmate-registry.lock"
 handoff_lock="$PARENT/state/.backlog-handoff-ios.lock"
@@ -696,7 +876,16 @@ RECV_HOME="$TMP_ROOT/decoy-receive-home"
 RECV_DECOY="$TMP_ROOT/decoy-receive-cwd"
 mkdir -p "$RECV_HOME/bin" "$RECV_HOME/data" "$RECV_HOME/state/handoff" "$RECV_DECOY"
 printf 'fixture\n' > "$RECV_HOME/AGENTS.md"
+if FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --check; then
+  fail "receiver accepted an unseeded home"
+fi
 printf 'ios\n' > "$RECV_HOME/.fm-secondmate-home"
+mkdir "$RECV_HOME/data/old-backlog.md"
+# A stale Markdown path must not override data/backlog.md.
+printf 'backend = "markdown"\n[markdown]\npath = "data/old-backlog.md"\n' > "$RECV_HOME/.tasks.toml"
+FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --check \
+  || fail "receiver probed the configured directory instead of the missing backlog"
+rm "$RECV_HOME/.tasks.toml"
 printf '## Queued\n\n## Done\n' > "$RECV_HOME/data/backlog.md"
 printf '## Queued\n- [ ] decoy-recv - received despite a cwd beads config (repo: alpha)\n\n## Done\n' \
   > "$RECV_HOME/state/handoff/ios.outbox.md"

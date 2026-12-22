@@ -1237,3 +1237,75 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   fi
   return 1
 }
+
+# Classify a single key by the section it lives under (## In flight /
+# ## Queued / ## Done). Return 1 if the file is absent or has no `- [ ] <key>` /
+# `- [x] <key>` header, and 2 if it cannot be read, so callers can tell a missing
+# key from a failed read. This reads only section headings and item header
+# lines - never item bodies - so it drives the fleet-level classification (in-
+# flight refusal, already-present idempotency, missing-key abort) without
+# re-implementing the block/body move semantics that tasks-axi mv owns.
+fm_backlog_key_section() {
+  local file=$1 key=$2
+  [ -e "$file" ] || return 1
+  [ -f "$file" ] && [ -r "$file" ] || return 2
+  awk -v key="$key" '
+    BEGIN { section = "## Queued" }
+    /^##[[:space:]]+/ {
+      section = $0
+      sub(/^##[[:space:]]+/, "## ", section)
+      sub(/[[:space:]]+$/, "", section)
+      next
+    }
+    /^- \[[ x]\] / {
+      rest = $0
+      sub(/^- \[[ x]\] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      if (id == key) { print section; found = 1; exit }
+    }
+    END { exit found ? 0 : 1 }
+  ' "$file"
+}
+
+# Fail unless tasks-axi can list the markdown store of the home that owns
+# <data-dir>. Call once before looking tasks up there, because the lookup reads
+# the file and the list rejects a malformed configuration that resolves as
+# markdown. A configured store needs no check: each lookup asks tasks-axi.
+fm_backlog_markdown_store_check() ( # <data-dir>
+  timeout=${FM_TASKS_AXI_TIMEOUT:-30}
+  fm_backlog_tasks_axi_addressing "$1" || { echo "$FM_BACKLOG_TRANSITION_ERROR" >&2; return 1; }
+  [ -n "$FM_BACKLOG_AXI_FILE" ] || return 0
+  (cd "$FM_BACKLOG_AXI_ROOT" && FM_TASKS_AXI_TIMEOUT="$timeout" fm_tasks_axi list --file "$FM_BACKLOG_AXI_FILE" >/dev/null) || {
+    if fm_tasks_axi_timeout_expired "$?"; then
+      echo "error: tasks-axi list exceeded ${timeout}s at $FM_BACKLOG_AXI_ROOT" >&2
+      return 1
+    fi
+    echo "error: cannot list the markdown store at $FM_BACKLOG_AXI_ROOT" >&2
+    return 1
+  }
+)
+
+# Print the section that holds <id> in the store of the home that owns <data-dir>,
+# or nothing when that store has no such task. Fail when the store cannot be read,
+# so a failed read never counts as missing.
+fm_backlog_home_section() ( # <data-dir> <id>
+  fm_backlog_tasks_axi_addressing "$1" || { echo "$FM_BACKLOG_TRANSITION_ERROR" >&2; return 1; }
+  if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
+    fm_backlog_key_section "$FM_BACKLOG_AXI_FILE" "$2" || [ "$?" -eq 1 ]
+    return
+  fi
+  # Match move_from_main for configured stores, including remote staging.
+  unset TASKS_AXI_FILE
+  if ! fm_backlog_row_probe "$1" "$2"; then
+    [ "$FM_BACKLOG_ROW_RESULT" != not_found ] || return 0
+    echo "error: cannot look up $2 in the store configured for $1: $FM_BACKLOG_ROW_ERROR. Fix that store, then rerun the handoff" >&2
+    return 1
+  fi
+  case "${FM_BACKLOG_ROW_STATE%% *}" in
+    queued) echo '## Queued' ;;
+    in_flight) echo '## In flight' ;;
+    done) echo '## Done' ;;
+    *) echo "## $FM_BACKLOG_ROW_STATE" ;;
+  esac
+)

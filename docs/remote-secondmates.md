@@ -641,15 +641,22 @@ Move already-judged queued work with the normal command:
 bin/fm-backlog-handoff.sh <id> <item-key>...
 ```
 
-For a remote route, the handoff takes these steps:
+Each home uses its [configured store](configuration.md#handoffs-between-homes), and a non-markdown store needs a `tasks-axi` on that home's machine that supports it.
+Update the remote Firstmate checkout first, and give each Kata home its own project.
+Before staging new items, the sender asks the receiver whether it can accept them.
+If the receiver refuses, or is too old to understand the question, the items stay in the sender's store.
+Fix the reported cause or update the remote checkout, then rerun the handoff.
+If SSH cannot reach the receiver (exit 255), the items are staged anyway and wait in the sender's outbox until delivery succeeds.
 
-1. `tasks-axi mv` first moves the dependency-closed set atomically from the primary backlog into `data/handoff/<id>.outbox.md`.
+For a remote route, the handoff then takes these steps:
+
+1. `tasks-axi mv` moves the dependency-closed set from the primary's store into `data/handoff/<id>.outbox.md`, atomically when that store is markdown.
 2. The outbox is then copied to the remote handoff scratch directory.
-3. `fm-backlog-receive.sh` atomically ingests every destination-absent key (a key the remote backlog does not already hold) under the remote backlog's own lock.
+3. `fm-backlog-receive.sh` moves the tasks into the remote home's store, skipping any already there with the same title and body. If an ID is there with a different title or body, it moves nothing and the batch stays in the sender's outbox.
 
 The [`bin/fm-backlog-handoff.sh`](../bin/fm-backlog-handoff.sh) header owns remote outbox release after receipt and stable wake-correlation retry behavior.
 Bootstrap retries pending outboxes and wakes, and emits `SECONDMATE_HANDOFF:` only when an outbox remains.
-There is no two-phase journal and no additional tasks-axi release requirement.
+There is no two-phase journal, and handoffs between markdown homes need no additional tasks-axi release.
 
 ## Sync, update, and retirement
 

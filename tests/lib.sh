@@ -1127,3 +1127,46 @@ fm_test_base_path_sans() {
   done
   printf '%s\n' "$dir"
 }
+
+# Write a tasks-axi shim to <dir> that runs the real tool, keeps the tasks of a
+# root configured for kata in <root>/.kata.md, and accepts `mv --to-root`.
+fm_fake_kata_tasks_axi() {  # <dir>
+  local dir=$1
+  mkdir -p "$dir"
+  cat > "$dir/tasks-axi" <<SH
+#!/usr/bin/env bash
+real=$(printf %q "$(command -v tasks-axi)")
+SH
+  cat >> "$dir/tasks-axi" <<'SH'
+if [ "$*" = 'mv --help' ]; then
+  echo '--to-root <dir>'
+fi
+if [ "${1:-}" = --version ] || [ "${2:-}" = --help ]; then
+  unset TASKS_AXI_BACKEND TASKS_AXI_FILE
+  exec "$real" "$@"
+fi
+args=()
+source_file=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --to-root)
+      [ -f "$2/.kata.md" ] || printf '## In flight\n\n## Queued\n\n## Done\n' > "$2/.kata.md"
+      args+=(--to "$2/.kata.md")
+      shift ;;
+    --file) source_file=$2; args+=("$1") ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+if [ -z "$source_file" ] && { [ "${TASKS_AXI_BACKEND:-}" = kata ] || grep -qs 'backend = "kata"' .tasks.toml; }; then
+  [ -z "${TASKS_AXI_FILE:-}" ] || { echo "unexpected file override: $TASKS_AXI_FILE" >&2; exit 1; }
+  [ ! -f .fail-read ] || { echo 'store unavailable' >&2; exit 1; }
+  [ -f .kata.md ] || [ "${args[0]}" != list ] || exit 0
+  [ -f .kata.md ] || { echo 'code: NOT_FOUND' >&2; exit 1; }
+  args+=(--file "$PWD/.kata.md" --backend markdown)
+fi
+unset TASKS_AXI_BACKEND TASKS_AXI_FILE
+exec "$real" "${args[@]}"
+SH
+  chmod +x "$dir/tasks-axi"
+}

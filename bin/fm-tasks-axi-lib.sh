@@ -135,11 +135,19 @@ fm_tasks_axi_update_has_archive_body() {
   printf '%s\n' "$output" | grep -F -- '--archive-body' >/dev/null
 }
 
-fm_tasks_axi_mv_has_multi_id() {
+fm_tasks_axi_mv_help_contains() {
   local output
   command -v tasks-axi >/dev/null 2>&1 || return 1
   output=$(tasks-axi mv --help 2>&1) || return 1
-  printf '%s\n' "$output" | grep -F -- '[<id>...]' >/dev/null
+  printf '%s\n' "$output" | grep -F -- "$1" >/dev/null
+}
+
+fm_tasks_axi_mv_has_multi_id() {
+  fm_tasks_axi_mv_help_contains '[<id>...]'
+}
+
+fm_tasks_axi_mv_has_to_root() {
+  fm_tasks_axi_mv_help_contains '--to-root'
 }
 
 # The reason the compatibility probe reached its verdict: "compatible", "version"
