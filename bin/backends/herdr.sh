@@ -328,8 +328,8 @@ fm_backend_herdr_presentation_default_supported() {  # <state-dir> [<session>]
 # and otherwise falls back to the flat layout with one warning. Sets
 # FM_BACKEND_HERDR_PRESENTATION_PREFERENCE for the new-projection boundary to
 # distinguish an unconfigured default from an explicit opt-in.
-fm_backend_herdr_presentation_enabled() {  # <config-dir> [<state-dir>]
-  local config_dir=${1:-} state_dir=${2:-} preference
+fm_backend_herdr_presentation_enabled() {  # <config-dir> [<state-dir>] [session]
+  local config_dir=${1:-} state_dir=${2:-} session=${3:-} preference
   preference=$(fm_backend_herdr_presentation_preference "$config_dir")
   # bin/fm-spawn.sh reads this out-parameter after sourcing this adapter.
   # shellcheck disable=SC2034
@@ -338,7 +338,7 @@ fm_backend_herdr_presentation_enabled() {  # <config-dir> [<state-dir>]
     off) return 1 ;;
     on) return 0 ;;
   esac
-  fm_backend_herdr_presentation_default_supported "$state_dir"
+  fm_backend_herdr_presentation_default_supported "$state_dir" "$session"
 }
 
 # fm_backend_herdr_workspace_label: the per-firstmate-HOME herdr workspace
@@ -691,6 +691,35 @@ fm_backend_herdr_projection_journal_snapshot() {  # <journal> <task-id>
 fm_backend_herdr_projection_journal_token() {  # <journal> <task-id>
   fm_backend_herdr_projection_journal_snapshot "$1" "$2" || return 1
   printf '%s' "$FM_BACKEND_HERDR_JOURNAL_PROJECTION_ID"
+}
+
+# Reset a version 2 journal only after both its exact endpoint/workspace and
+# its correlator are absent in the recorded session. Caller holds the task
+# metadata and session presentation locks. Return 2 preserves flat fallback
+# for unsupported or surviving bindings; 1 refuses invalid/unknown reads.
+fm_backend_herdr_projection_journal_reset_gone() {  # <session> <journal> <id> <home> <workspace> <tab> <pane>
+  local session=$1 journal=$2 id=$3 home=$4 workspace=$5 tab=$6 pane=$7 canonical_home state token tmp
+  fm_backend_herdr_projection_journal_snapshot "$journal" "$id" || return 1
+  [ "$FM_BACKEND_HERDR_JOURNAL_VERSION" = 2 ] || return 2
+  canonical_home=$(fm_backend_herdr_projection_home_identity "$home") || return 1
+  [ "$FM_BACKEND_HERDR_JOURNAL_HOME" = "$canonical_home" ] &&
+    [ "$FM_BACKEND_HERDR_JOURNAL_SESSION" = "$session" ] &&
+    [ "$FM_BACKEND_HERDR_JOURNAL_WORKSPACE_ID" = "$workspace" ] &&
+    [ "$FM_BACKEND_HERDR_JOURNAL_TAB_ID" = "$tab" ] &&
+    [ "$FM_BACKEND_HERDR_JOURNAL_PANE_ID" = "$pane" ] || return 2
+  state=$(fm_backend_herdr_workspace_presence_state "$session" "$workspace")
+  case "$state" in dead) ;; present) return 2 ;; *) return 1 ;; esac
+  [ "$(fm_backend_herdr_pane_presence_state "$session" "$pane")" = dead ] || return 1
+  fm_backend_herdr_projection_token_workspace_gone "$session" "$journal" "$id" || return 2
+  token=$(fm_backend_herdr_projection_id) || return 1
+  tmp=$(mktemp "${journal}.XXXXXX") || return 1
+  chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
+  if ! printf 'version=1\ntask_id=%s\nprojection_id=%s\n' "$id" "$token" > "$tmp" ||
+    ! mv -f "$tmp" "$journal"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  printf '%s' "$token"
 }
 
 fm_backend_herdr_projection_home_identity() {  # <home>
@@ -2195,6 +2224,7 @@ fm_backend_herdr_workspace_presence_state() {  # <session> <workspace_id>
   out=$(fm_backend_herdr_cli "$session" workspace list 2>&1)
   matches=$(printf '%s' "$out" | jq -r --arg workspace "$workspace_id" '
     select((.result.workspaces | type) == "array")
+    | select(all(.result.workspaces[]; type == "object" and (.workspace_id | type) == "string" and (.workspace_id | length) > 0))
     | [.result.workspaces[] | select(.workspace_id == $workspace)] | length
   ' 2>/dev/null) || matches=
   case "$matches" in
@@ -2743,8 +2773,8 @@ EOF
 # CLEANUP_SAFE becomes 1 only after both creates returned complete exact IDs.
 # A missing, failed, or malformed create response stays ambiguous and grants no
 # cleanup authority.
-fm_backend_herdr_projection_create_task() {  # <cwd> <workspace-label> <task-label>
-  local cwd=$1 workspace_label=$2 task_label=$3 session out tabs panes tab_count pane_count focus_before active_tab
+fm_backend_herdr_projection_create_task() {  # <cwd> <workspace-label> <task-label> [recorded-session]
+  local cwd=$1 workspace_label=$2 task_label=$3 session=${4:-} out tabs panes tab_count pane_count focus_before active_tab
   FM_BACKEND_HERDR_PROJECTION_SESSION=""
   FM_BACKEND_HERDR_PROJECTION_WORKSPACE_ID=""
   FM_BACKEND_HERDR_PROJECTION_SEEDED_TAB_ID=""
@@ -2754,7 +2784,7 @@ fm_backend_herdr_projection_create_task() {  # <cwd> <workspace-label> <task-lab
   FM_BACKEND_HERDR_PROJECTION_CLEANUP_SAFE=0
 
   fm_backend_herdr_version_check || return 1
-  session=$(fm_backend_herdr_session)
+  [ -n "$session" ] || session=$(fm_backend_herdr_session)
   fm_backend_herdr_server_ensure "$session" || return 1
   focus_before=$(fm_backend_herdr_projection_focus_snapshot "$session") || {
     echo "error: herdr presentation workspace create could not capture exact active workspace and tab; refusing a focus-unsafe projection" >&2

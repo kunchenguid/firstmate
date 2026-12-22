@@ -1507,6 +1507,28 @@ No reasoning-effort axis was found; `gemini --help` on 0.58.0 exposes no effort,
 
 ## Herdr
 
+### Lost projection recovery (2026-11-15)
+
+Verified on macOS arm64 with Herdr 0.9.5, protocol 22, using the guarded named-session lab helper:
+
+```sh
+bash tests/fm-backend-herdr-restart-recovery-e2e.test.sh
+bash tests/fm-backend-herdr.test.sh
+```
+
+```text
+ok - real Herdr restart: missing projection gets a fresh sidebar row and convergent binding
+ok - real Herdr restart: opt-out and existing flat endpoints keep their placement
+ok - herdr projection reset: exact gone binding renews atomically; foreign, surviving, and unknown shapes retain journal
+```
+
+The real server restart follows deliberate removal of the fixture's owned projection, since this release normally restores the surviving layout.
+The replacement projection binds its fresh correlator and exact endpoint to the current parent; a repeat relaunch retains it, opt-out stays flat, and an already existing flat endpoint is reused.
+The relaunch regression drives `fm-spawn.sh --relaunch` with an inert raw shell command, exercising the control plane's launch half without depending on any model runtime.
+Portable cases additionally preserve journals for legacy, foreign, mismatched, surviving or unreadable identities.
+This layout recovery is shared by every primary harness on Herdr; the other runtime backend arms are unchanged.
+The [presentation contract](../herdr-backend.md#restart-recovery) owns the recovery proof and fallbacks.
+
 The compatibility floor is protocol 14.
 The whole real-Herdr lane's latest active verification uses both Herdr 0.7.4 protocol 16 and Herdr 0.8.0 protocol 19 on macOS aarch64, while focused Herdr 0.7.5 protocol 17, earlier protocol-16, protocol-14, and 0.7.3 evidence is retained where it defines current behavior or fallbacks.
 Protocol 17 keeps every protocol-16 feature gate satisfied; the event and workspace-move floors remain 16.
