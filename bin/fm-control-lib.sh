@@ -489,10 +489,11 @@ fm_control_claude_live_session() {  # <claude-root> <worktree>
 # by the launch profile a task records. Firstmate passes a profile's exact
 # harness, model, and effort to fm-spawn, so the recorded triple names the
 # profile it came from; an absent model or effort matches `default`. Prints
-# `<model>\t<effort>` (either may be `default`) and returns 0 when the matching
-# profiles declare the phase, returns 1 when none does, and returns 2 with a
-# reason on stderr for an unreadable file or matching profiles whose maps for
-# the phase disagree. docs/configuration.md "Crew dispatch profiles" owns the
+# `<model>\t<effort>` (either may be `default`) and returns 0 when every
+# matching profile declares the same phase, returns 1 when none does, and
+# returns 2 with a reason on stderr for an unreadable file or matching profiles
+# that disagree, where a profile without the phase counts as a different
+# declaration. docs/configuration.md "Crew dispatch profiles" owns the
 # `phases` schema.
 fm_control_phase_profile() {  # <crew-dispatch.json> <phase> <harness> <model> <effort>
   local file=${1-} phase=${2-} out
@@ -505,10 +506,9 @@ fm_control_phase_profile() {  # <crew-dispatch.json> <phase> <harness> <model> <
     def axis($v): if ($v == null or $v == "") then "default" else $v end;
     [((.rules // [])[]? | profiles(.use?)[]?), profiles(.default?)[]?]
     | map(select(type == "object"
-        and .harness == $h and axis(.model) == $m and axis(.effort) == $e
-        and ((.phases? // {}) | type) == "object"
-        and ((.phases? // {}) | has($phase))))
-    | map(.phases[$phase] | "\(axis(.model?))\t\(axis(.effort?))")
+        and .harness == $h and axis(.model) == $m and axis(.effort) == $e))
+    | map((.phases? // {})[$phase]?
+        | if . == null then "none" else "\(axis(.model?))\t\(axis(.effort?))" end)
     | unique
     | if length == 0 then "none"
       elif length == 1 then .[0]

@@ -1252,9 +1252,8 @@ crew_dispatch_validate() {
     def axis($v): if $v == null then "default" else $v end;
     def phase_conflicts:
       configured_profiles
-      | map(select(has("phases")))
       | group_by([.harness, axis(.model), axis(.effort)])
-      | map(select((map(.phases) | unique | length) > 1)
+      | map(select((map(.phases // {}) | unique | length) > 1)
           | .[0] | "\(.harness)/\(axis(.model))/\(axis(.effort))");
     def bad_efforts:
       (configured_profiles

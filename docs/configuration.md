@@ -2514,6 +2514,7 @@ Dispatch and typed resolution ignore `phases`; firstmate applies it with `bin/fm
 Only Claude workers switch today, keeping their conversation; any other harness reports the switch unsupported and keeps its launch profile.
 Without `phases`, or with no profile matching the task's launch profile, nothing changes.
 Bootstrap reports an unknown phase name, a phase entry that is not such an object, a phase effort the harness does not accept, and profiles that share one harness, model, and effort but declare different phases, because the switch could not tell them apart.
+A profile without `phases` that shares a launch profile with one that has them counts as declaring different phases, so the switch refuses rather than downgrading a worker the plain profile launched.
 
 **Fields applied only by typed resolution**
 

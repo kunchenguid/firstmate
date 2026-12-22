@@ -83,10 +83,12 @@ case "${1:-}" in
       case "$payload" in
         /exit|/quit)
           printf 'zsh' > "$D/command"
+          [ ! -x "$D/on-exit" ] || "$D/on-exit"
           [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
           ;;
         *'encode launch-brief'* | *'Firstmate operational input waiting: read'*)
           cat "$D/becomes" > "$D/command"
+          [ ! -x "$D/on-launch" ] || "$D/on-launch" "$payload"
           [ -z "${FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START:-}" ] || exit 1
           ;;
       esac
@@ -3400,6 +3402,7 @@ test_rex_claude_resume_is_off_unless_the_home_opts_in() {
 # --- phase: a model switch that keeps the conversation ------------------------
 
 PHASE_SESSION=3c4d5e6f-7777-4888-9999-aaaabbbbcccc
+PHASE_FRESH_SESSION=4d5e6f70-8888-4999-aaaa-bbbbccccdddd
 # phase_case runs in a command substitution, so its sleepers are tracked in a
 # file the EXIT trap can still read.
 PHASE_SLEEPERS="$TMP_ROOT/phase-sleepers"
@@ -3414,12 +3417,30 @@ phase_cleanup() {
 }
 trap phase_cleanup EXIT
 
+# phase_claude_session <case-dir> <session-id> -> a live Claude session file
+# for the case worktree. Its pid is a sleeper whose command line reads
+# `claude`, the one property the live-session reader takes from the process
+# table.
+phase_claude_session() {
+  local dir=$1 sid=$2 pid
+  bash -c 'exec -a claude /bin/sleep 600' </dev/null >/dev/null 2>&1 &
+  # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
+  pid=$!
+  printf '%s\n' "$pid" >> "$PHASE_SLEEPERS"
+  mkdir -p "$dir/user-home/.claude/sessions" "$dir/user-home/.claude/projects/p"
+  printf '{"pid":%s,"cwd":"%s","sessionId":"%s","kind":"interactive"}\n' "$pid" "$dir/wt" "$sid" \
+    > "$dir/user-home/.claude/sessions/$pid.json"
+  : > "$dir/user-home/.claude/projects/p/$sid.jsonl"
+}
+
 # phase_case <name> <id> <dispatch-json|-> [harness] -> a live, idle ship task
-# whose Claude session file and transcript name PHASE_SESSION. The session's
-# pid is a sleeper whose command line reads `claude`, the one property the
-# live-session reader takes from the process table.
+# whose Claude session file and transcript name PHASE_SESSION. Exiting the
+# worker retires its process and session file; launching a replacement
+# publishes a new session file naming the conversation it opened: the
+# `--resume` one, fake/replacement-session when the case names another, or
+# none when fake/replacement-no-session exists.
 phase_case() {
-  local name=$1 id=$2 dispatch=$3 harness=${4:-claude} dir gen pid
+  local name=$1 id=$2 dispatch=$3 harness=${4:-claude} dir gen
   dir=$(new_case "$name" "$id")
   add_ship_task "$dir" "$id" "$harness"
   printf '%s' "$harness" > "$dir/fake/command"
@@ -3430,14 +3451,26 @@ phase_case() {
   printf 'busy_gen=%s\n' "$gen" >> "$dir/home/state/$id.meta"
   mkdir -p "$dir/home/config"
   [ "$dispatch" = - ] || printf '%s\n' "$dispatch" > "$dir/home/config/crew-dispatch.json"
-  bash -c 'exec -a claude /bin/sleep 600' </dev/null >/dev/null 2>&1 &
-  # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
-  pid=$!
-  printf '%s\n' "$pid" >> "$PHASE_SLEEPERS"
-  mkdir -p "$dir/user-home/.claude/sessions" "$dir/user-home/.claude/projects/p"
-  printf '{"pid":%s,"cwd":"%s","sessionId":"%s","kind":"interactive"}\n' "$pid" "$dir/wt" "$PHASE_SESSION" \
-    > "$dir/user-home/.claude/sessions/$pid.json"
-  : > "$dir/user-home/.claude/projects/p/$PHASE_SESSION.jsonl"
+  phase_claude_session "$dir" "$PHASE_SESSION"
+  cat > "$dir/fake/on-exit" <<SH
+#!/usr/bin/env bash
+for f in "$dir/user-home/.claude/sessions/"*.json; do
+  [ -f "\$f" ] || continue
+  kill "\$(jq -r .pid "\$f")" 2>/dev/null
+  rm -f "\$f"
+done
+SH
+  cat > "$dir/fake/on-launch" <<SH
+#!/usr/bin/env bash
+[ ! -e "$dir/fake/replacement-no-session" ] || exit 0
+sid=\$(printf '%s' "\$1" | sed -n "s/.*--resume '\\([^']*\\)'.*/\\1/p")
+[ ! -f "$dir/fake/replacement-session" ] || sid=\$(cat "$dir/fake/replacement-session")
+[ -n "\$sid" ] || sid=$PHASE_FRESH_SESSION
+PHASE_SLEEPERS="$PHASE_SLEEPERS"
+$(declare -f phase_claude_session)
+phase_claude_session "$dir" "\$sid"
+SH
+  chmod +x "$dir/fake/on-exit" "$dir/fake/on-launch"
   printf '%s\n' "$dir"
 }
 
@@ -3467,6 +3500,25 @@ test_phase_switch_resumes_the_conversation_on_the_landing_profile() {
   assert_contains "$out" "phase-unchanged ph1 phase=landing reason=already-applied" "a repeat should say it was applied"
   [ "$(grep -c '^/exit$' "$dir/fake/literal")" = 1 ] || fail "a repeated phase must not stop the worker again"
   pass "fm-control phase: landing reopens the same Claude conversation on the declared profile and records it once"
+}
+
+test_phase_switch_fails_when_the_replacement_does_not_keep_the_conversation() {
+  local dir out rc
+  # The replacement publishes no session file.
+  dir=$(phase_case phase-replacement-none ph23 "$PHASE_DISPATCH")
+  : > "$dir/fake/replacement-no-session"
+  out=$(run_control "$dir" ph23 phase landing); rc=$?
+  expect_code 1 "$rc" "a replacement with no session file must fail the switch"$'\n'"$out"
+  assert_contains "$out" "model_phase was not recorded" "the failure should say no phase was recorded"
+  [ -z "$(meta_field "$dir" ph23 model_phase)" ] || fail "a replacement with no session file must not record model_phase"
+  # The replacement opens a different conversation.
+  dir=$(phase_case phase-replacement-other ph24 "$PHASE_DISPATCH")
+  printf '%s' "$PHASE_FRESH_SESSION" > "$dir/fake/replacement-session"
+  out=$(run_control "$dir" ph24 phase landing); rc=$?
+  expect_code 1 "$rc" "a replacement on another session must fail the switch"$'\n'"$out"
+  assert_contains "$out" "model_phase was not recorded" "the failure should say no phase was recorded"
+  [ -z "$(meta_field "$dir" ph24 model_phase)" ] || fail "a replacement on another session must not record model_phase"
+  pass "fm-control phase: a replacement that publishes no session or another session fails without recording the phase"
 }
 
 test_relaunch_onto_another_profile_clears_the_recorded_phase() {
@@ -3577,6 +3629,15 @@ SH
   expect_code 1 "$rc" "conflicting declarations must refuse"
   assert_contains "$out" "declares different 'landing' phases" "the refusal should name the conflict"
   [ -z "$(cat "$dir/fake/literal")" ] || fail "a conflicting declaration must send nothing"
+  # A profile without the phase shares the launch profile: the task may have
+  # come from either, so the phase is a guess.
+  dir=$(phase_case phase-partial ph22 '{"rules":[{"when":"a","use":{"harness":"claude","model":"opus","effort":"high","phases":{"landing":{"model":"sonnet"}}}}],"default":{"harness":"claude","model":"opus","effort":"high"}}')
+  out=$(run_control "$dir" ph22 phase landing); rc=$?
+  expect_code 1 "$rc" "a launch profile declared with and without the phase must refuse"$'\n'"$out"
+  assert_contains "$out" "declares different 'landing' phases" "the refusal should name the conflict"
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "a partly declared phase must send nothing"
+  [ "$(meta_field "$dir" ph22 model)" = opus ] && [ -z "$(meta_field "$dir" ph22 model_phase)" ] \
+    || fail "a partly declared phase must leave the record on the launch profile"
   pass "fm-control phase: a busy worker, an unidentifiable session, a missing transcript, and conflicting declarations refuse before the worker stops"
 }
 
@@ -3965,6 +4026,7 @@ test_rex_pi_to_claude_relaunch_does_not_resume_an_old_claude_session
 test_rex_claude_relaunch_without_a_live_session_file_drops_the_old_id
 test_rex_claude_resume_is_off_unless_the_home_opts_in
 test_phase_switch_resumes_the_conversation_on_the_landing_profile
+test_phase_switch_fails_when_the_replacement_does_not_keep_the_conversation
 test_relaunch_onto_another_profile_clears_the_recorded_phase
 test_phase_without_a_declaration_changes_nothing
 test_phase_on_a_harness_that_cannot_switch_reports_unsupported

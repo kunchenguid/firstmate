@@ -120,6 +120,10 @@ captured_model_is() {  # <marker> <model-substring>
   return 1
 }
 
+captured_model_present() {  # <marker>
+  [ -n "$(captured_request "$1")" ]
+}
+
 # 1. The launch profile: a session file names the worktree and the session.
 launch launch --model sonnet --effort high --session-id "$SESSION"
 wait_for 30 live_session_is "$SESSION" \
@@ -139,7 +143,7 @@ launch landing --resume "$SESSION" --model haiku --effort low
 wait_for 30 live_session_is "$SESSION" \
   || fail "claude $CLAUDE_VERSION: the resumed launch's session file does not name $SESSION in $WT, so a phase switch could not prove it kept the conversation"
 submit landing 'phase marker beta'
-wait_for 30 captured_model_is 'phase marker beta' '' \
+wait_for 30 captured_model_present 'phase marker beta' \
   || fail "claude $CLAUDE_VERSION: the resumed session sent no request for its new prompt"
 captured_model_is 'phase marker beta' haiku \
   || fail "claude $CLAUDE_VERSION: the resumed session asked model '$(captured_request 'phase marker beta')', not the --model it was relaunched with"
