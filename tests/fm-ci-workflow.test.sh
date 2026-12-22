@@ -729,7 +729,7 @@ doc = YAML.load_file(ARGV[0])
 jobs = doc.fetch("jobs")
 lint = jobs.fetch("lint")
 raise "lint timeout-minutes must stay 30" unless lint.fetch("timeout-minutes") == 30
-raise "lint matrix must be four partitions" unless lint.fetch("strategy").fetch("matrix").fetch("partition") == [1, 2, 3, 4]
+raise "lint matrix must be sixteen partitions" unless lint.fetch("strategy").fetch("matrix").fetch("partition") == (1..16).to_a
 steps = lint.fetch("steps")
 raise "lint must cache pinned tools" unless steps.any? { |s| s["uses"].to_s.start_with?("actions/cache@") }
 cache = steps.find { |s| s["uses"].to_s.start_with?("actions/cache@") } or raise "lint cache step missing"
@@ -743,7 +743,7 @@ raise "lint checkout must fetch full history for --changed" unless steps.any? { 
 }
 lint_run = steps.find { |s| s["name"] == "Lint canonical partition" } or raise "lint step missing"
 raise "PR lint must pass --changed" unless lint_run.fetch("run").include?("--changed")
-raise "lint must keep FM_LINT_JOBS=1" unless lint_run.dig("env", "FM_LINT_JOBS") == "1"
+raise "lint must keep FM_LINT_JOBS=2" unless lint_run.dig("env", "FM_LINT_JOBS") == "2"
 
 serial = jobs.fetch("tests-portable-serial")
 raise "serial timeout-minutes must stay 30" unless serial.fetch("timeout-minutes") == 30

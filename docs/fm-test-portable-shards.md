@@ -82,7 +82,7 @@ The timing-aggregate job then runs `bin/fm-ci-budget-warn.sh`, which emits a Git
 
 ## Lint partitions and end-to-end latency
 
-`bin/fm-lint.sh` owns four canonical CI partitions.
+`bin/fm-lint.sh` splits the canonical set into the CI matrix's sixteen partitions, weighing each root by its own bytes plus those of every file it reaches through `# shellcheck source=` directives.
 Each partition attempts full source-aware ShellCheck analysis and runs workflow validation and backend-purity checks.
 Pull requests pass `--changed` so only the canonical-set files changed since the merge-base are analyzed, still with `--external-sources` and full dataflow.
 A change to lint definition files (`bin/fm-lint.sh`, `bin/fm-lint-workflows.sh`, the pinned installers, or `bin/fm-timeout-lib.sh`), including a delete or rename of any of those paths, upgrades that PR to the full canonical set.
@@ -90,7 +90,7 @@ A change to a file that another canonical script sources, found from `# shellche
 A delete or rename of that helper counts, including the old path of a rename.
 Main pushes keep the full canonical gate.
 CI caches the pinned ShellCheck and actionlint binaries and skips the download when the pin is already present.
-`FM_LINT_JOBS=1` stays in force because a second concurrent ShellCheck process does not fit the hosted runner's memory envelope.
+CI sets `FM_LINT_JOBS=2`; the per-root memory limit and serial fallback in the script header cover the roots that cannot run beside another.
 
 CI requires its per-root bounds, so an unenforceable deadline or address-space limit refuses lint rather than running uncapped; the script header owns the envelope, per-root execution contract, and memory fallback.
 Its `--list-files` interface exposes partition membership; `tests/fm-lint.test.sh` verifies complete/disjoint executed roots, `--changed` source-aware analysis, definition-file upgrades, and fallback reporting.
@@ -99,7 +99,7 @@ The workflow uploads each partition's quiet telemetry plus its per-root lifecycl
 The packing target is a complete green run under fifteen minutes including start delay.
 One indivisible serial suite (`tests/fm-remote-secondmate-lifecycle-e2e.test.sh`) currently measures above that target on its own; it occupies a singleton shard rather than raising the job timeout. It is one sequential fixture lifecycle, not independently invocable cases, so splitting it would re-run provision/seed/launch per file and change how the lifecycle is asserted.
 Job timeouts remain hang tripwires under the policy in [Timeouts](#timeouts) below; they are not the desired healthy duration.
-The layout uses nineteen serial jobs, two parallel jobs with `--jobs 2`, four lint partitions, Herdr, herdr-core, plus short checks and macOS.
+The layout uses nineteen serial jobs, two parallel jobs with `--jobs 2`, sixteen lint partitions, Herdr, herdr-core, plus short checks and macOS.
 The workflow retains per-PR supersession and keeps only the newest of close main pushes' runs, without changing the compliance workflow's event semantics.
 
 ## Local entry points
