@@ -993,7 +993,7 @@ test_host_never_blocks_on_or_follows_planted_inbox_entries() {
   bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_mark_retry "$state" t1 "$rec" \
     || fail "retry bookkeeping failed beside planted entries"
   for mark in ring-state busy-state escalated retry-ring; do
-    [ -p "$dir/.$mark" ] || fail "the host touched the worker-writable .$mark"
+    [ ! -e "$dir/.$mark" ] || fail "the host left the worker-planted legacy .$mark in place"
     [ -f "$state/.t1.inbox-$mark" ] && [ ! -L "$state/.t1.inbox-$mark" ] \
       || fail "$mark bookkeeping is not a host-only regular file beside the inbox"
     [ "$(cut -f1 "$state/.t1.inbox-$mark")" = "${rec##*/}" ] || fail "$mark lost its bookkeeping"
@@ -1009,6 +1009,65 @@ test_host_never_blocks_on_or_follows_planted_inbox_entries() {
   [ -z "$(find "$dir" -maxdepth 1 \( -name '.seq.lock.*' -o -name '.lock-probe.*' -o -name '.fm-task-inbox-write.*' \))" ] \
     || fail "the host left its own files inside the worker-writable inbox: $(ls -A "$dir")"
   pass "inbox: the host never blocks on, follows, or writes inside planted inbox entries"
+}
+
+# Before the marks moved beside the inbox they lived inside it as .<mark>. An
+# upgrade keeps a pending retry ring and each ladder mark, and drops the old file.
+test_legacy_inbox_marks_migrate_once() {
+  local state dir fire rec out mark
+  state="$TMP_ROOT/legacy-marks/state"; mkdir -p "$state" "$TMP_ROOT/legacy-marks/config"
+  out="$TMP_ROOT/legacy-marks/out"
+  : > "$TMP_ROOT/legacy-marks/config/wait-no-turns"
+  export FM_CONFIG_OVERRIDE="$TMP_ROOT/legacy-marks/config"
+  fire=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "one-shot steer" fire-and-forget)
+  dir="$state/t1.inbox"
+  age_path "$fire"
+  printf '%s\n' "${fire##*/}" > "$dir/.retry-ring"
+  FM_TASK_INBOX_GRACE_SECS=60 bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_due_action "$state" t1 \
+    || fail "the due check failed on a legacy retry mark"
+  [ ! -e "$dir/.retry-ring" ] || fail "the legacy retry mark was left in the inbox"
+  [ "$(cat "$state/.t1.inbox-retry-ring")" = "${fire##*/}" ] || fail "the legacy retry mark was not carried over"
+  age_path "$state/.t1.inbox-retry-ring"
+  [ "$(FM_TASK_INBOX_GRACE_SECS=60 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)" = "retry $fire" ] \
+    || fail "a retry ring owed before the upgrade was lost"
+  unset FM_CONFIG_OVERRIDE
+
+  mv "$fire" "$dir/handled/"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "steer")
+  printf '%s\t2\t100\n' "${rec##*/}" > "$dir/.ring-state"
+  printf '%s\t4\t100\n' "${rec##*/}" > "$dir/.busy-state"
+  printf '%s\n' "${rec##*/}" > "$dir/.escalated"
+  inbox_lib "$state" fm_task_inbox_due_action "$state" t1 >/dev/null
+  [ "$(cat "$state/.t1.inbox-ring-state")" = "${rec##*/}"$'\t2\t100' ] || fail "the legacy ring ladder was not carried over"
+  [ "$(cat "$state/.t1.inbox-busy-state")" = "${rec##*/}"$'\t4\t100' ] || fail "the legacy busy streak was not carried over"
+  [ "$(cat "$state/.t1.inbox-escalated")" = "${rec##*/}" ] || fail "the legacy escalation was not carried over"
+  for mark in ring-state busy-state escalated; do
+    [ ! -e "$dir/.$mark" ] || fail "the legacy .$mark was left in the inbox"
+  done
+  pass "inbox: legacy in-inbox marks are carried beside the inbox once"
+}
+
+# A legacy mark name inside the worker-writable inbox is never read through a
+# symlink or a FIFO: the host neither blocks nor copies a host file into its marks.
+test_planted_legacy_marks_are_dropped_unread() {
+  local state dir rec victim out mark
+  state="$TMP_ROOT/legacy-planted/state"; mkdir -p "$state"
+  out="$TMP_ROOT/legacy-planted/out"
+  victim="$TMP_ROOT/legacy-planted/victim"
+  printf 'host secret\n' > "$victim"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "steer")
+  dir="$state/t1.inbox"
+  ln -s "$victim" "$dir/.retry-ring"
+  ln -s "$victim" "$dir/.escalated"
+  mkfifo "$dir/.ring-state" "$dir/.busy-state"
+  bounded "$dir" "$out" inbox_lib "$state" fm_task_inbox_due_action "$state" t1 \
+    || fail "the due check failed beside planted legacy marks"
+  for mark in ring-state busy-state escalated retry-ring; do
+    [ ! -e "$dir/.$mark" ] && [ ! -L "$dir/.$mark" ] || fail "a planted legacy .$mark was left in the inbox"
+    [ ! -e "$state/.t1.inbox-$mark" ] || fail "a planted legacy .$mark was carried over"
+  done
+  [ "$(cat "$victim")" = "host secret" ] || fail "removing a planted legacy mark touched its symlink target"
+  pass "inbox: planted legacy marks are dropped without being read or followed"
 }
 
 test_fire_and_forget_records_never_enter_the_ladder() {
@@ -1805,6 +1864,8 @@ test_concurrent_writers_never_clobber
 test_writer_retries_after_a_vanished_lock_collision
 test_ladder_writes_ignore_vanished_inbox
 test_host_never_blocks_on_or_follows_planted_inbox_entries
+test_legacy_inbox_marks_migrate_once
+test_planted_legacy_marks_are_dropped_unread
 test_fire_and_forget_records_never_enter_the_ladder
 test_fire_and_forget_retry_is_owed_once
 test_fire_and_forget_retry_is_quiet_without_the_flag

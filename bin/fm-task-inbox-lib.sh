@@ -184,6 +184,22 @@ fm_task_inbox_mark_path() {  # <state-dir> <task-id> ring-state|busy-state|escal
   printf '%s/.%s.inbox-%s' "$1" "$2" "$3"
 }
 
+# Marks used to live inside the inbox as .<mark>. Carry each one over once and
+# drop it; that path is worker-writable, so it is read only as a bounded regular
+# file and anything else is unlinked unread.
+_fm_task_inbox_migrate_marks() {  # <state-dir> <task-id>
+  local m legacy mark bytes
+  for m in ring-state busy-state escalated retry-ring; do
+    legacy="$1/$2.inbox/.$m"
+    [ -e "$legacy" ] || [ -L "$legacy" ] || continue
+    mark=$(fm_task_inbox_mark_path "$1" "$2" "$m")
+    if [ ! -e "$mark" ] && bytes=$(_fm_task_inbox_read "$legacy" && printf x); then
+      _fm_task_inbox_put "$1" "$mark" "${bytes%x}" || continue
+    fi
+    rm -f "$legacy" 2>/dev/null || true
+  done
+}
+
 # Persist before returning "<count> <since-epoch>", so a fresh watcher continues
 # the same bounded wait. A removed or acknowledged record is a quiet no-op.
 fm_task_inbox_record_busy() {  # <state-dir> <task-id> <record-path>
@@ -587,6 +603,7 @@ fm_task_inbox_clear_retry() {  # <state-dir> <task-id> <record-path>
 fm_task_inbox_due_action() {  # <state-dir> <task-id>
   local dir oldest base now grace max ladder rec_base count last mark retry
   dir=$(fm_task_inbox_dir "$1" "$2")
+  _fm_task_inbox_migrate_marks "$1" "$2"
   if ! oldest=$(fm_task_inbox_oldest_unhandled "$1" "$2"); then
     # Normally all absent; test first so an idle poll forks no rm per task.
     for mark in ring-state escalated busy-state; do
