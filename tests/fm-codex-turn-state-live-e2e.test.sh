@@ -152,8 +152,16 @@ await() {  # <id> <crew-state fragment> <what>
   tmux capture-pane -p -t "lab:fm-$1" | grep -v '^[[:space:]]*$' | tail -12 >&2
   die "$3: expected '$2', got '$out'"
 }
-verdict() { ( . "$ROOT/bin/fm-backend.sh"; fm_busy_classify_meta "$LAB/state/$1.meta" "$1" "$LAB/state" ); }
-rings() ( . "$ROOT/bin/fm-watch.sh" >/dev/null 2>&1; secondmate_idle_ring_safe "lab:fm-$1" )
+verdict() (
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-backend.sh"
+  fm_busy_classify_meta "$LAB/state/$1.meta" "$1" "$LAB/state"
+)
+rings() (
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-watch.sh" >/dev/null 2>&1
+  secondmate_idle_ring_safe "lab:fm-$1"
+)
 
 exercise() {  # <id> <label>
   local id=$1 label=$2 out
