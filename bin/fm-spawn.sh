@@ -650,10 +650,10 @@
 # A --secondmate launch arms the same semantic busy contract (bin/fm-busy-lib.sh) in THIS
 # parent home for claude, opencode, pi, pi-signed, and omp, so the parent's active-turn
 # gate can read a busy verdict. Those hooks do not touch the parent's turn-ended marker:
-# a mate's completed turns stay in its own home. Codex stays unknown until a semantic
-# source exists. Grok keeps its rendered-tail fallback and is not given a parent
-# turn-end hook. Cursor's transcript binding is written for a secondmate the same way
-# as for a crewmate. Muse, gemini, devin, cortex, abacusai, and rovo are refused as secondmates.
+# a mate's completed turns stay in its own home. Grok keeps its rendered-tail
+# fallback and is not given a parent turn-end hook. Codex's rollout binding and
+# Cursor's transcript binding are written for a secondmate the same way as for a
+# crewmate. Muse, gemini, devin, cortex, abacusai, and rovo are refused as secondmates.
 # A raw launch command for a claude, pi, pi-signed, or omp secondmate is not armed
 # and retires any arm an earlier launch of that mate left, so its verdict is unknown:
 # the raw command carries no --settings or -e flag to load the wiring.
@@ -711,6 +711,8 @@
 # chat.disableTrustAllConfirmation into that per-task home's settings. kiro is
 # crewmate/scout only and refused for --secondmate. The kiro-hook record is its
 # only busy-state source (bin/fm-busy-lib.sh).
+# codex writes state/<id>.codex-session to bind the pane to the rollout file of the
+# session it starts, beside the notify= turn-end program on its launch command.
 # cursor installs no per-task hook either: it writes state/<id>.cursor-session to
 # bind the pane to cursor's own conversation transcript (projects root, the exact
 # workspace path cursor records in .workspace-trusted, and the conversations that
@@ -6794,14 +6796,6 @@ case "$WIRING_HARNESS" in
 esac
 BUSY_GEN=
   case "$WIRING_HARNESS" in
-  codex*)
-    if fm_busy_codex_semantic_source; then
-      echo "error: codex semantic busy-state wiring is not implemented; extend the probe only together with verified wiring" >&2
-      exit 1
-    fi
-    ;;
-  esac
-  case "$WIRING_HARNESS" in
   claude* | opencode* | pi | pi-signed | omp)
     # opencode arms on every detected major: OpenCode 2 and the OpenCode 1 /
     # undetected->1.x path both provision a busy-state plugin below that needs
@@ -7375,14 +7369,17 @@ export default function (pi: any) {
 EOF
     ;;
   codex*)
-    # Semantic busy-state source negotiation (bin/fm-busy-lib.sh owns the
-    # probes and the evidence). Neither Codex path is usable on the
-    # installed binary: a pane worker's turns are not observable through
-    # the app-server protocol, and its lifecycle hooks did not fire for a
-    # firstmate-launched worker. Codex therefore classifies unknown with
-    # an explicit reason rather than falling back to idle, and no busy
-    # wiring is installed. The turn-end NOTIFICATION marker still rides
+    # Codex writes its own durable rollout file per session and brackets every
+    # turn there (bin/fm-busy-lib.sh owns the binding and the fold). Like muse
+    # and cursor that is a PULL source with no writer, so nothing is armed; this
+    # sidecar is the whole binding. The turn-end NOTIFICATION marker still rides
     # the launch command via -c notify=[...] and __TURNEND__.
+    CODEX_SESSIONS_HOME=${CODEX_HOME:-$HOME/.codex}
+    [ -z "$WORKER_ACCOUNT" ] || CODEX_SESSIONS_HOME=${WORKER_ACCOUNT_ROOT:-$HOME/.codex}
+    fm_busy_codex_write_binding "$STATE" "$ID" "$CODEX_SESSIONS_HOME/sessions" "$WT" || {
+      echo "error: could not bind $ID to its Codex session records" >&2
+      exit 1
+    }
     ;;
   grok*)
     # Parent turn-end wiring only. A secondmate already classifies through the

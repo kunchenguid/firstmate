@@ -783,7 +783,7 @@ rewake 1790092386.979819188        block 1790092418.692480013
 ups    1790092387.025050498        stop  1790092419.717886938
 stop   1790092388.953108486
 ```
-Codex stays unverified.
+Codex binds its rollout file for a secondmate the same way it does for an ordinary worker ([evidence](supervision.md#codex-rollout-turn-records)).
 Grok keeps its rendered-tail verdict and gets no parent turn-end hook.
 Cursor's transcript sidecar is written for a secondmate the same way it is for an ordinary worker, and this host has no Cursor agent binary, so that path was not started.
 Kimi stays unarmed, and a secondmate still gets no parent turn-end token.
@@ -2711,7 +2711,7 @@ Every tool below printed `interrupt-delivered ... verified=agent-alive cancel=un
 | Tool and version | Model | Program status (OSC 7501) | Busy source read on Rex | Composer |
 | --- | --- | --- | --- | --- |
 | Claude Code 2.1.308 | `haiku` | `working`, `done`, `blocked` (`claude-code`) | `claude-hook` | `empty` idle and after each submit |
-| Codex 0.163.0 | `gpt-6-luna` | `working`, `idle` (`codex`) | `unknown codex-unverified`, the shared Codex contract | `empty` |
+| Codex 0.163.0 | `gpt-6-luna` | `working`, `idle` (`codex`) | `unknown`, from before the shared [rollout source](supervision.md#codex-rollout-turn-records) | `empty` |
 | Grok 1.0.67 | default | `working`, `done`, `blocked` (`grok-build`) | `rex-native` while working, `grok-regex` after | `empty` |
 | OpenCode 1.19.3 | `openai/gpt-6-luna-fast` | none | `opencode-plugin` | `empty` with the cursor-anchored read |
 | Pi 0.87.0 and Pi signed 0.87.0 | `openai-codex/gpt-6-luna` | none | `pi-ext` | `empty` |

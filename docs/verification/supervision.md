@@ -230,27 +230,45 @@ Each pass polled `state/<id>.busy-state` while a real turn ran.
 | omp | 18.1.11 | Extension `agent_start` / `agent_end` without `willContinue` | Live Herdr scout on `openai-codex/gpt-6-astra` (2026-09-05): the spawn seed `busy source=fm-spawn`, then `busy source=omp-ext event=agent-start`, then `idle source=omp-ext event=agent-end` at the natural end of the brief; a steer through `fm-send` reopened `busy … agent-start`, and a control-plane interrupt closed it with `idle … agent-end` (omp fires `agent_end` on an interrupted turn). `ctx.isIdle()` is deliberately not consulted because it reads false at a natural TUI `agent_end`. |
 | OpenCode | 2.0.21 | Plugin `session.execution.*` (OpenCode 1 `session.status`/`session.idle` retained as legacy inputs) | Verified on 2026-10-01 via `opencode run --standalone`: the live event stream delivered `session.execution.started` then `session.execution.succeeded` for a tool-using turn, and the plugin maps them to `busy`/`idle`; `tests/fm-busy-adapter-wiring.test.sh` pins both the legacy and the `session.execution.*` mappings and the latched-session scoping. |
 | Claude | 2.1.220 (Claude Code) | Hooks `UserPromptSubmit`, `Stop`, `StopFailure`, `SessionEnd` | `UserPromptSubmit` fired for the argv launch prompt and each steer, and `Stop` closed every completed turn. A mid-stream Escape interrupt fired no closing hook, which is why the firstmate-controlled clear exists. `StopFailure` was reproduced live on 2.1.317 (see [StopFailure auto-arm](#stopfailure-auto-arm)); `SessionEnd` remains wired from the hook names present in the installed binary without a live abnormal-path reproduction. |
-| Codex | codex-cli 0.145.0 | None usable | See below; classifies `unknown codex-unverified`. |
+| Codex | codex-cli 0.166.0 | Rollout file `task_started` / `task_complete` / `turn_aborted` | See [Codex rollout turn records](#codex-rollout-turn-records). |
 | Kimi (standalone) | not installed | None usable | No binary on `PATH`, so the gate stays closed and it classifies `unknown kimi-unverified`. |
 | Grok | 0.2.112 | Isolated rendered-tail fallback | Retained unconverted; the approved audit could not credit a live structured-lifecycle run. |
 
-Codex was probed two ways, both refused:
+### Codex rollout turn records
+
+Verified on 2026-12-22 with codex-cli 0.166.0 through a stand-in local model provider, so the run spent no model tokens:
 
 ```sh
-codex app-server daemon start
-codex exec --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust 'Reply with exactly PROBE2.'
+bash tests/fm-codex-turn-state-live-e2e.test.sh
+# ok - codex-cli 0.166.0, embedded: working, completed, interrupted, failed, and exited are told apart
+# ok - codex-cli 0.166.0, default launch in the same directory: working, completed, interrupted, failed, and exited are told apart
 ```
 
-The daemon refused with `managed standalone Codex install not found`, and an interactive TUI worker neither starts nor attaches to the app-server control socket, so no client can observe its turns.
-In this 2026-07-28 Codex 0.145.0 semantic-busy probe, Firstmate-written lifecycle project hooks under `<worktree>/.codex/hooks.json` fired for neither an interactive pane whose directory trust was granted nor `codex exec`, in both cases with `--dangerously-bypass-hook-trust`, while an untracked global probe fired in the same runs; Firstmate does not ship, install, recommend, or depend on that global path.
-Codex also exposes no `StopFailure` hook, so an API-error turn end would need separate coverage even after hook discovery works.
-The app-server protocol schema does define the required lifecycle (`turn/started`, plus a `turn/completed` status of `completed`, `interrupted`, `failed`, or `inProgress`), so the gate is a reachability problem rather than a protocol gap.
+Each turn wrote `task_started`, then exactly one close naming the same `turn_id`:
+
+```text
+{"type":"task_complete","error":null}
+{"type":"turn_aborted","reason":"interrupted"}
+{"type":"task_complete","error":{"codex_error_info":"usage_limit_exceeded","message":"You\u2019ve hit your usage limit. ..."}}
+```
+
+`bin/fm-crew-state.sh` read those as working, idle, idle, and blocked with the error named, and read the pane as `agent exited, pane shell remains` after `bin/fm-control.sh exit`.
+That exit interrupted the open turn before it typed `/quit`, which matters because a terminal UI attached to Codex's shared background server otherwise prints `Any running work continues.` and leaves the turn running.
+The watcher's ring gate refused during an open turn and allowed the ring once the turn closed.
+
+The same terminal UI records `source` as `cli` when it runs embedded and as `vscode` when it attaches to the background server, with `originator` `codex-tui` both times, so the binding compares the originator and not the source value.
+`codex exec` records `originator` `codex_exec`.
+
+Codex's app-server lifecycle and its hooks are not used.
+On codex-cli 0.145.0 (2026-07-28) project lifecycle hooks under `<worktree>/.codex/hooks.json` fired for neither an interactive pane whose directory trust was granted nor `codex exec`, and a pane worker launch now disables hooks altogether.
+Codex also exposes no `StopFailure` hook, so hooks alone could not report a failed turn.
 
 Deterministic entry points:
 
 ```sh
 tests/fm-busy-state.test.sh
 tests/fm-busy-adapter-wiring.test.sh
+tests/fm-codex-turn-state.test.sh
 tests/fm-crew-state.test.sh
 ```
 

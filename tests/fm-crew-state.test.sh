@@ -2618,7 +2618,7 @@ test_unpushed_ship_done_is_blocked() {
   pass "unpushed ship done: is current-state blocked"
 }
 
-# A Codex pane is unverified by design, so it never reads idle and the no-run
+# A Codex pane with no readable session file never reads idle, so the no-run
 # fallback used to stop at it, leaving a finished local-only Codex worker with
 # no latched head for bin/fm-merge-local.sh. A ship done: the named-head gate
 # proves now reads done and latches the head; every other Codex line, and every
@@ -2645,7 +2645,7 @@ test_codex_local_only_done_latches_head() {
   out=$(run_crew_state "$d" codexdone)
   assert_contains "$out" "state: done" "a proven Codex local-only done must read done"
   assert_contains "$out" "source: status-log" "the done verdict comes from the status log"
-  assert_contains "$out" "harness state unavailable (unknown codex-unverified)" \
+  assert_contains "$out" "harness state unavailable (unknown codex-rollout)" \
     "the Codex pane must still be named unverified"
   [ "$(grep '^local_done_head=' "$d/state/codexdone.meta")" = "local_done_head=$sha" ] \
     || fail "a proven Codex local-only done must latch its head: $(cat "$d/state/codexdone.meta")"
@@ -2679,7 +2679,7 @@ test_codex_unfinished_records_no_head() {
   out=$(run_crew_state "$d" codexwork)
   assert_contains "$out" "state: unknown" "an unfinished Codex worker stays unknown"
   assert_contains "$out" "source: pane" "an unfinished Codex worker keeps the pane source"
-  assert_contains "$out" "harness state unavailable (unknown codex-unverified)" \
+  assert_contains "$out" "harness state unavailable (unknown codex-rollout)" \
     "an unfinished Codex worker keeps the unverified reading"
   assert_not_contains "$out" "done claim refused" "a non-done line is not judged as a done claim"
   ! grep -q '^local_done_head=' "$d/state/codexwork.meta" \

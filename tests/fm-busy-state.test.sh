@@ -351,7 +351,7 @@ test_missing_record_unknown_not_idle() {
     [ "$out" = "unknown missing" ] || fail "$h with no record must be 'unknown missing', got '$out'"
   done
   out=$(fm_busy_classify tmux w1 codex t1 "$state")
-  [ "$out" = "unknown codex-unverified" ] || fail "codex with no verified source must be 'unknown codex-unverified', got '$out'"
+  [ "$out" = "unknown codex-rollout" ] || fail "codex with no bound session must be 'unknown codex-rollout', got '$out'"
   pass "a converted adapter with no record classifies unknown, never idle"
 }
 
@@ -413,7 +413,7 @@ Ctrl+c:cancel'
     [ "$out" = "unknown missing" ] || fail "$h must never classify from footer text, got '$out'"
   done
   out=$(fm_busy_classify tmux w1 codex t1 "$state" "$tail")
-  [ "$out" = "unknown codex-unverified" ] || fail "codex must never classify from footer text, got '$out'"
+  [ "$out" = "unknown codex-rollout" ] || fail "codex must never classify from footer text, got '$out'"
   pass "converted adapters never classify busy from rendered footer text"
 }
 
@@ -569,16 +569,14 @@ Ctrl+c:cancel')
 
 # --- kimi verification gate -----------------------------------------------------
 
-test_codex_unverified_gate() {
+test_codex_trusts_no_written_record() {
   local state gen out
-  state=$(new_state_dir codex-gate)
+  state=$(new_state_dir codex-record)
   gen=$("$EV" arm "$state" t1)
   "$EV" apply "$state" t1 busy --gen "$gen" --source codex-hook --event user-prompt-submit
   out=$(fm_busy_classify tmux w1 codex t1 "$state")
-  [ "$out" = "unknown codex-unverified" ] || fail "unverified codex must classify unknown, got '$out'"
-  [ -z "$(fm_busy_sources_for_harness codex)" ] \
-    || fail "codex must trust no semantic source until one is verified"
-  pass "codex classifies unknown until a semantic source passes its verification gate"
+  [ "$out" = "unknown codex-rollout" ] || fail "a written record must not classify codex, got '$out'"
+  pass "codex is classified only from its bound session file, never from a written record"
 }
 
 test_kimi_unverified_gate() {
@@ -871,7 +869,7 @@ test_launch_prompt_scoped_to_armed_harnesses
 test_launch_prompt_never_reclassifies_an_advanced_record
 test_launch_prompt_requires_a_captured_tail
 test_grok_regex_isolated
-test_codex_unverified_gate
+test_codex_trusts_no_written_record
 test_kimi_unverified_gate
 test_pi_stream_version_floor_accepts_verified_rejects_unverified
 test_cursor_ignores_rendered_and_native_signals
