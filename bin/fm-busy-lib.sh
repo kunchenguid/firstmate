@@ -14,7 +14,13 @@
 # Record file: state/<id>.busy-state - exactly one line, atomically replaced
 # by bin/fm-busy-event.sh (the only writer):
 #
-#   v1 gen=<token> seq=<uint> state=<busy|idle|unknown> source=<token> event=<token> ts=<epoch>
+#   v1 gen=<token> seq=<uint> state=<busy|idle|unknown> source=<token> event=<token> since=<epoch> ts=<epoch>
+#
+# ts is the time of the latest event. since is when the recorded state began:
+# the writer keeps it across events that repeat the same state within one gen,
+# except that a turn-opening event (user-prompt-submit, before-agent,
+# pre-user-prompt) always starts a new one, so a busy record's since is its
+# turn start. A record without since reads as since equal to ts.
 #
 # Gen sidecar: state/<id>.busy-gen - one token minted when the task's busy
 # wiring is armed (fm-spawn, or a documented recovery re-arm). Every event
@@ -373,15 +379,16 @@ fm_busy_source_trusted() {  # <harness> <source>
 }
 
 # fm_busy_record_read: parse and validate state/<id>.busy-state against the
-# armed gen. Prints "<state> <source> <event> <seq>" for a valid record.
+# armed gen. Prints "<state> <source> <event> <seq>" for a valid record, and
+# appends " <since>" when the third argument is with-since.
 # Non-zero returns name the reason on stdout instead:
 #   missing      no record file (or no armed gen and no record)
 #   malformed    unparseable line, bad tokens, or a missing armed gen for an
 #                existing record
 #   gen-mismatch a record from a stale incarnation
-fm_busy_record_read() {  # <state-dir> <id>
-  local state=$1 id=$2 rec gen line extra ver f
-  local r_gen='' r_seq='' r_state='' r_source='' r_event='' r_ts=''
+fm_busy_record_read() {  # <state-dir> <id> [with-since]
+  local state=$1 id=$2 with_since=${3:-} rec gen line extra ver f
+  local r_gen='' r_seq='' r_state='' r_source='' r_event='' r_ts='' r_since=''
   rec=$(fm_busy_record_path "$state" "$id")
   if [ ! -f "$rec" ]; then
     printf 'missing'
@@ -410,6 +417,7 @@ fm_busy_record_read() {  # <state-dir> <id>
       state=*) r_state=${f#state=} ;;
       source=*) r_source=${f#source=} ;;
       event=*) r_event=${f#event=} ;;
+      since=*) r_since=${f#since=} ;;
       ts=*) r_ts=${f#ts=} ;;
       *) printf 'malformed'; return 1 ;;
     esac
@@ -419,12 +427,16 @@ fm_busy_record_read() {  # <state-dir> <id>
   fm_busy_token_valid "$r_event" || { printf 'malformed'; return 1; }
   case "$r_seq" in ''|*[!0-9]*) printf 'malformed'; return 1 ;; esac
   case "$r_ts" in ''|*[!0-9]*) printf 'malformed'; return 1 ;; esac
+  [ -n "$r_since" ] || r_since=$r_ts
+  # Bash interprets a leading zero as octal in the watcher's age arithmetic.
+  case "$r_since" in *[!0-9]*) printf 'malformed'; return 1 ;; 0|[1-9]*) : ;; *) printf 'malformed'; return 1 ;; esac
   case "$r_state" in busy|idle|unknown) : ;; *) printf 'malformed'; return 1 ;; esac
   if [ "$r_gen" != "$gen" ]; then
     printf 'gen-mismatch'
     return 1
   fi
   printf '%s %s %s %s' "$r_state" "$r_source" "$r_event" "$r_seq"
+  [ "$with_since" != with-since ] || printf ' %s' "$r_since"
 }
 
 # ---------------------------------------------------------------------------

@@ -304,9 +304,21 @@ prime_turnend_seen() {  # <file>
   printf '%s' "$(seen_sig "$f")" > "$(dirname "$f")/.seen-$base"
 }
 
+# Busy-turn-age fixtures age a turn through its completed-turn, progress, or
+# spawn markers, so the recorded busy turn is backdated to have opened long ago
+# and never supplies a fresher turn start than those markers.
 record_pi_busy() {  # <state-dir> <id>
   local state=$1 id=$2 gen
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$id")
   "$ROOT/bin/fm-busy-event.sh" apply "$state" "$id" busy --gen "$gen" \
     --source pi-ext --event agent-start
+  backdate_busy_turn_start "$state" "$id" 946684800
+}
+
+# Rewrite the busy record's since to <epoch>, modelling a turn that the real
+# writer opened at that time.
+backdate_busy_turn_start() {  # <state-dir> <id> <epoch>
+  local rec="$1/$2.busy-state" line
+  line=$(cat "$rec")
+  printf '%s since=%s ts=%s\n' "${line%% since=*}" "$3" "${line##* ts=}" > "$rec"
 }

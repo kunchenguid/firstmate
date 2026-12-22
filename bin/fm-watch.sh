@@ -98,12 +98,14 @@
 #                          escalation that ends the run names the guard.
 #                          A genuinely busy pane
 #                          (window_is_busy true) is exempt from the above, but
-#                          only up to BUSY_TURN_MAX_SECS with no completed turn,
-#                          explicit native-harness progress, or opted-in model
-#                          progress (state/<id>.turn-ended, the native progress
-#                          marker beside it, or the spawn record before either
-#                          exists); an opted-in Pi model stream silent past
-#                          FM_STREAM_SILENT_MAX_SECS crosses that bound early.
+#                          only up to BUSY_TURN_MAX_SECS into its current turn
+#                          (when the trusted busy record turned busy) with no
+#                          completed turn, explicit native-harness progress, or
+#                          opted-in model progress (state/<id>.turn-ended, the
+#                          native progress marker beside it, or the spawn record
+#                          before either exists); an opted-in Pi model stream
+#                          silent past FM_STREAM_SILENT_MAX_SECS crosses that
+#                          bound early.
 #                          Past that bound, a declared external
 #                          wait or verified captain-held transfer uses the long
 #                          pause recheck cadence; under daemon-backed afk an
@@ -465,9 +467,9 @@ STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provabl
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
 # so a hung foreground call can remain hidden even while its rendered busy
 # footer changes every poll. BUSY_TURN_MAX_SECS bounds how long any busy pane
-# may go without a completed turn, explicit native-harness progress, or - in an
-# opted-in home only - model progress (the marker-selection contract is in
-# busy_turn_over_age below). Once this bound is crossed, busy_turn_over_age
+# may go into its current turn without a completed turn, explicit native-harness
+# progress, or - in an opted-in home only - model progress (the marker-selection
+# contract is in busy_turn_over_age below). Once this bound is crossed, busy_turn_over_age
 # routes the pane through busy_turn_bound_check, which hands a crossed bound to
 # the same STALE_ESCALATE_SECS-paced wedge_timer_check used for a
 # provably-working non-busy stale - so it escalates via the existing stale
@@ -2573,14 +2575,20 @@ wedge_defer_t3code_running() {  # <window> <since-file> <triage-label> <idle-age
 }
 
 # busy_turn_over_age: 0 iff current opted-in stream silence crosses its bound,
-# or the general busy-age bound is crossed. The latter uses completed turns,
-# native-harness progress, and - only when opted in - model progress under the
-# fm-busy-lib.sh contract; without markers it ages the spawn record.
+# or the general busy-age bound is crossed. The latter uses the current busy
+# turn's start, completed turns, native-harness progress, and - only when opted
+# in - model progress under the fm-busy-lib.sh contract; without markers it ages
+# the spawn record. The current turn's start is the since of this incarnation's
+# trusted busy record (fm_busy_record_read), which repeated busy events within
+# the turn do not advance, so a turn opened after a long idle gap is aged from
+# its own start rather than from the previous turn's end; an idle, malformed,
+# stale-gen, or untrusted record supplies nothing.
 # Progress is actual observed activity, never a timer or a busy footer.
 # This probe does not emit a wake or change semantic busy state.
 # The caller checks busy state and routes a crossed bound through inspection.
 busy_turn_over_age() {  # <task>
   local task=$1 f progress harness snapshot gen request rev ts age model_ts model_age
+  local rec r_state r_source turn_ts now
   BUSY_STREAM_SNAPSHOT=
   if [ "$STREAM_SILENT_MAX_SECS" -gt 0 ]; then
     harness=$(grep '^harness=' "$STATE/$task.meta" 2>/dev/null | cut -d= -f2- || true)
@@ -2603,6 +2611,17 @@ busy_turn_over_age() {  # <task>
     model_age=$(( $(date +%s) - model_ts ))
     if [ "$model_age" -ge 0 ] && [ "$model_age" -lt "$age" ]; then
       age=$model_age
+    fi
+  fi
+  if rec=$(fm_busy_record_read "$STATE" "$task" with-since); then
+    r_state=${rec%% *}
+    r_source=${rec#* }
+    r_source=${r_source%% *}
+    turn_ts=${rec##* }
+    fm_epoch_seconds_to now
+    if [ "$r_state" = busy ] && [ "$turn_ts" -le "$now" ] && [ $(( now - turn_ts )) -lt "$age" ] \
+      && fm_busy_source_trusted "$(fm_meta_get "$STATE/$task.meta" harness)" "$r_source"; then
+      age=$(( now - turn_ts ))
     fi
   fi
   [ "$age" -ge "$BUSY_TURN_MAX_SECS" ]

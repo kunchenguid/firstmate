@@ -56,6 +56,70 @@ test_apply_advances_seq_and_source() {
   pass "apply advances seq under the armed gen and attributes the writing source"
 }
 
+# The record's since is when its state began. Rewrite the stored since to an
+# old epoch, as a turn opened that long ago would have left it, then apply
+# events.
+backdate_record_since() {  # <state-dir> <id> <epoch>
+  local rec="$1/$2.busy-state" line head
+  line=$(cat "$rec")
+  head=${line%% since=*}
+  printf '%s since=%s ts=%s\n' "$head" "$3" "${line##* ts=}" > "$rec"
+}
+
+record_since() {  # <state-dir> <id>
+  fm_busy_record_read "$1" "$2" with-since | awk '{print $5}'
+}
+
+test_apply_keeps_turn_start_across_repeated_busy() {
+  local state gen since line
+  state=$(new_state_dir apply-turn-start)
+  gen=$("$EV" arm "$state" oc)
+  "$EV" apply "$state" oc busy --gen "$gen" --source opencode-plugin --event session-busy
+  backdate_record_since "$state" oc 1000
+  "$EV" apply "$state" oc busy --gen "$gen" --source opencode-plugin --event session-retry \
+    || fail "repeated busy apply failed"
+  since=$(record_since "$state" oc)
+  [ "$since" = 1000 ] || fail "a repeated busy status moved the turn start to '$since'"
+  line=$(cat "$state/oc.busy-state")
+  [ "${line##* ts=}" -gt 1000 ] || fail "a repeated busy status did not record its own event time: $line"
+  [ "$(fm_busy_record_read "$state" oc)" = 'busy opencode-plugin session-retry 3' ] \
+    || fail "the default record read changed shape: $(fm_busy_record_read "$state" oc)"
+  "$EV" apply "$state" oc idle --gen "$gen" --source opencode-plugin --event session-idle
+  since=$(record_since "$state" oc)
+  [ "$since" -gt 1000 ] || fail "a busy->idle transition kept the busy start '$since'"
+
+  gen=$("$EV" arm "$state" cl)
+  "$EV" apply "$state" cl busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  backdate_record_since "$state" cl 1000
+  "$EV" apply "$state" cl busy --gen "$gen" --source claude-hook --event user-prompt-submit \
+    || fail "turn-opening busy apply failed"
+  since=$(record_since "$state" cl)
+  [ "$since" -gt 1000 ] || fail "a new UserPromptSubmit after an interrupted busy turn kept its start '$since'"
+
+  gen=$("$EV" arm "$state" pt)
+  "$EV" apply "$state" pt busy --gen "$gen" --source polytoken-hook --event pre-user-prompt
+  backdate_record_since "$state" pt 1000
+  "$EV" apply "$state" pt busy --gen "$gen" --source polytoken-hook --event pre-model-turn \
+    || fail "polytoken pre-model-turn apply failed"
+  since=$(record_since "$state" pt)
+  [ "$since" = 1000 ] || fail "a polytoken pre-model-turn moved the turn start to '$since'"
+  "$EV" apply "$state" pt busy --gen "$gen" --source polytoken-hook --event pre-user-prompt \
+    || fail "polytoken pre-user-prompt apply failed"
+  since=$(record_since "$state" pt)
+  [ "$since" -gt 1000 ] || fail "a polytoken pre-user-prompt after an interrupted busy turn kept its start '$since'"
+
+  # A record written before since existed reads as since equal to its ts, and
+  # the next same-state event carries that start forward.
+  gen=$("$EV" arm "$state" old)
+  printf 'v1 gen=%s seq=4 state=busy source=opencode-plugin event=session-busy ts=2000\n' "$gen" > "$state/old.busy-state"
+  [ "$(record_since "$state" old)" = 2000 ] || fail "a record without since did not read its ts as the start"
+  "$EV" apply "$state" old busy --gen "$gen" --source opencode-plugin --event session-retry
+  [ "$(record_since "$state" old)" = 2000 ] || fail "a record without since lost its start on the next busy event"
+  printf 'v1 gen=%s seq=6 state=busy source=opencode-plugin event=session-busy since=0123 ts=2000\n' "$gen" > "$state/old.busy-state"
+  ! fm_busy_record_read "$state" old with-since >/dev/null || fail "a zero-padded since was accepted"
+  pass "repeated busy status keeps the turn start while a turn-opening event starts a new one"
+}
+
 test_apply_current_gen_reset() {
   local state out
   state=$(new_state_dir apply-current)
@@ -846,6 +910,7 @@ test_turn_ended_notification_is_generation_bound
 test_arm_seeds_busy_spawn
 test_apply_advances_seq_and_source
 test_apply_current_gen_reset
+test_apply_keeps_turn_start_across_repeated_busy
 test_apply_if_seq_never_overwrites_a_newer_event
 test_apply_unarmed_refused
 test_retire_serializes_and_rejects_stale_gen
