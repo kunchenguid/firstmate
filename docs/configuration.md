@@ -1740,6 +1740,8 @@ Pick whichever one matches your subscription and workflow.
 Oh My Pi (`omp`), a Pi fork, is verified as a primary with the same extension-owned watcher model as Pi and a stronger turn-end guard: its blocking `session_stop` hook compels a continuation instead of requesting one.
 Codex and OpenCode are also verified and supported as primary harnesses.
 Codex uses bounded foreground checkpoints by default and offers a [model-free native Stop park](configuration.md#codex-native-stop-park-configcodex-stop-park).
+Codex loads only the first 32768 bytes of a project's `AGENTS.md` by default, less than this repository's file, and drops the rest without notice, so put `project_doc_max_bytes = 131072` at the top of `~/.codex/config.toml` before launching a Codex primary.
+Session start reports a primary whose limit still cuts the file off, and workers and second mates that Firstmate launches in a terminal need no setting.
 OpenCode uses a TUI plugin.
 Cursor Agent CLI is verified as a primary too, using a tracked project-scope `.cursor/hooks.json` whose `stop` hook parks on the watcher between turns, closest in shape to Claude Code's.
 Launch it with `--trust`, or none of its project hooks load; it also has no turn-end hook in headless `cursor-agent -p`, so run the primary session interactively.
