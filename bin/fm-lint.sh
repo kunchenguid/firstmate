@@ -57,7 +57,8 @@
 # or exit selection.
 # --partition <k>of<n> splits the selected inventory across n CI runners,
 # each with those same concurrency-limited workers. Partitions of the full
-# canonical set are complete, disjoint, and weight balanced (a root's bytes plus its sourced files'); --list-files
+# canonical set are complete, disjoint, and weight balanced, a root weighing its
+# bytes plus those of the files it sources; --list-files
 # exposes their actual roots. --changed --partition splits only the changed
 # roots the same way, and an empty partition is a successful no-op for
 # ShellCheck while still running workflow lint and backend-purity checks.
