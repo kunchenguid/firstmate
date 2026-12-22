@@ -594,7 +594,6 @@ It moves in-scope `## Queued` items only and refuses `## In flight` and historic
 Each home uses its own `data/backlog.md` by default, or the store its `tasks-axi` configuration selects, such as a Kata project set in `.tasks.toml`.
 Give each Kata home its own project, even across machines: a remote handoff cannot detect a shared one.
 A handoff out of Kata leaves labels, parent links and comments behind. Comments, including bodies saved with `--archive-body`, remain on the soft-deleted source issue, so put any notes the receiver needs in the task body before handoff and do not run `kata restore` on that issue.
-A remote handoff passes through a markdown outbox.
 Bootstrap requires a compatible `tasks-axi` on every profile, which is enough for handoffs between markdown homes.
 A home on a non-markdown store needs a `tasks-axi` on its machine that supports that backend and `mv --to-root`.
 For a [remote handoff](remote-secondmates.md#backlog-handoff), update the secondmate's Firstmate checkout first.

@@ -43,6 +43,15 @@ sha256_file() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; else sha256sum "$1" | awk '{print $1}'; fi
 }
 
+list_keys() { # <file>
+  awk '
+    /^- \[[ x]\] / {
+      rest=$0; sub(/^- \[[ x]\] +/, "", rest); id=rest; sub(/[ \t].*/, "", id)
+      if (id != "" && !seen[id]++) print id
+    }
+  ' "$1"
+}
+
 lock_age() {
   local modified now
   if [ "$(uname 2>/dev/null)" = Darwin ]; then
@@ -84,7 +93,7 @@ destination_present() { # <key>
 
 unset TASKS_AXI_BACKEND TASKS_AXI_FILE
 fm_tasks_axi_compatible || die "a compatible tasks-axi is required to receive a handoff. Run bin/fm-bootstrap.sh for the required version"
-BACKEND=$(fm_tasks_axi_backend "$FM_HOME") || exit 3
+BACKEND=$(fm_tasks_axi_backend "$FM_HOME")
 if [ "$BACKEND" != markdown ]; then
   fm_tasks_axi_mv_has_to_root || die "the $BACKEND store at $FM_HOME needs a tasks-axi with mv --to-root. Update tasks-axi on this machine, then retry the handoff from the sending home"
 else
@@ -97,10 +106,8 @@ fi
 LIST_OUTPUT=$(fm_backlog_row_list "$FM_HOME/data") || die "cannot list the $BACKEND store at $FM_HOME. Fix that store, then retry the handoff from the sending home: $LIST_OUTPUT"
 if [ "$#" -eq 1 ] && [ "$1" = --check ]; then exit 0; fi
 TARGET=(--to-root "$FM_HOME")
-LOCKS=()
 if [ "$BACKEND" = markdown ]; then
   TARGET=(--to "$DEST")
-  LOCKS=("$DEST.lock")
 fi
 
 [ "$#" -eq 4 ] || { [ "$#" -eq 5 ] && [ "$5" = --configured-store ]; } || usage
@@ -155,7 +162,7 @@ ACTUAL_HASH=$(sha256_file "$DELIVERED") || die "cannot hash delivered outbox"
 KEYS=()
 while IFS= read -r key; do
   [ -n "$key" ] && KEYS+=("$key")
-done < <(fm_backlog_list_keys "$DELIVERED")
+done < <(list_keys "$DELIVERED")
 for key in "${KEYS[@]}"; do
   section=$(fm_backlog_key_section "$DELIVERED" "$key") || die "delivered key disappeared during classification: $key"
   [ "$section" = '## Queued' ] || die "delivered outbox contains non-Queued item $key under $section"
@@ -185,13 +192,11 @@ done
 if [ "${#TO_MOVE[@]}" -gt 0 ]; then
   if ! MOVE_OUT=$(run_move "${TO_MOVE[@]}" 2>&1); then
     recovered=0
-    for lock in "$DELIVERED.lock" ${LOCKS[@]+"${LOCKS[@]}"}; do
+    for lock in "$DELIVERED.lock" "$DEST.lock"; do
       if remove_dead_stale_lock "$lock"; then recovered=1; fi
     done
     if [ "$recovered" -ne 1 ] || ! MOVE_OUT=$(run_move "${TO_MOVE[@]}" 2>&1); then
-      if [ "$DEST_CREATED" -eq 1 ] && ! grep -q '^- \[[ x]\] ' "$DEST"; then
-        rm -f -- "$DEST"
-      fi
+      [ "$DEST_CREATED" -eq 0 ] || rm -f -- "$DEST"
       [ -z "$MOVE_OUT" ] || printf '%s\n' "$MOVE_OUT" >&2
       die "tasks-axi mv failed during receipt; the sending home keeps every item in its outbox. Fix the cause, then retry the handoff from the sending home; items that already reached $FM_HOME are skipped"
     fi

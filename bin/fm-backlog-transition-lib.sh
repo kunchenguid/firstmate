@@ -1297,12 +1297,3 @@ fm_backlog_home_section() { # <data-dir> <id>
     *) echo "## $FM_BACKLOG_ROW_STATE" ;;
   esac
 }
-
-fm_backlog_list_keys() { # <file>
-  awk '
-    /^- \[[ x]\] / {
-      rest=$0; sub(/^- \[[ x]\] +/, "", rest); id=rest; sub(/[ \t].*/, "", id)
-      if (id != "" && !seen[id]++) print id
-    }
-  ' "$1"
-}

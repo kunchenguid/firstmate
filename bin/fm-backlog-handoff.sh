@@ -53,7 +53,7 @@
 # tasks-axi configuration selects. Two homes must not share a store: a local
 # handoff between them is refused, but a remote one cannot detect it. The
 # caller's TASKS_AXI_BACKEND and TASKS_AXI_FILE never choose the secondmate's
-# store. The remote outbox is always markdown.
+# store.
 # A home on a non-markdown store also needs a tasks-axi on its machine that
 # supports that backend and `mv --to-root`. Moving into such a store uses
 # `--to-root`; a tasks-axi without it moves nothing.
