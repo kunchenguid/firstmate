@@ -1181,11 +1181,10 @@ ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # demand for the heaviest roots is near 5.5-6 GiB: the 8 GiB address-space
 # cap's ~5.33 GiB wall caught bin/fm-spawn.sh, bin/fm-teardown.sh,
 # tests/fm-pending-reply.test.sh, and
-# tests/fm-launch-prompt-signals-live-e2e.test.sh. CI runs one root per
-# lint job, so worst-case resident demand is ~8 GiB plus runner overhead,
-# inside the 16 GiB runner. Local lint defaults to two workers; two such
-# caps allow ~16 GiB resident plus host overhead, so use FM_LINT_JOBS=1 on
-# smaller local machines. A root that exceeds its cap fails by name.
+# tests/fm-launch-prompt-signals-live-e2e.test.sh. CI and local lint default
+# to two workers, so two such roots at once can need ~16 GiB resident plus
+# host overhead: a 16 GiB hosted runner covers that only with its swap. Use
+# FM_LINT_JOBS=1 on smaller local machines. A root that exceeds its cap fails by name.
 # Never disable, narrow, or redirect source-following to fit a root under
 # the cap. The roots sidecar records each root's peak RSS; roots peaking
 # above about 3 GiB resident are reduction candidates,
