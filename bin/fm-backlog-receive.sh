@@ -11,7 +11,7 @@
 #
 # The delivered file must be a non-symlink backlog-format scratch file confined
 # to FM_HOME/state/handoff. Every item must be Queued. A key already in this
-# home's store is skipped if its title matches; a different title fails the receipt
+# home's store is skipped if its title and body match; a difference fails the receipt
 # before anything moves. The remaining keys move in one `tasks-axi mv` call, which
 # refuses to separate a blocker from its dependents. Into a markdown backlog that
 # call is one transaction under tasks-axi's own locks; into any other store a
@@ -87,8 +87,11 @@ fm_tasks_axi_compatible || die "a compatible tasks-axi is required to receive a 
 BACKEND=$(fm_tasks_axi_backend "$FM_HOME") || exit 3
 if [ "$BACKEND" != markdown ]; then
   fm_tasks_axi_mv_has_to_root || die "the $BACKEND store at $FM_HOME needs a tasks-axi with mv --to-root. Update tasks-axi on this machine, then retry the handoff from the sending home"
-  (cd "$FM_HOME" && fm_tasks_axi list >/dev/null) || die "cannot list the $BACKEND store at $FM_HOME. Fix that store, then retry the handoff from the sending home"
+else
+  [ ! -L "$DEST" ] || die "destination backlog must not be a symlink"
+  if [ -e "$DEST" ] && [ ! -f "$DEST" ]; then die "destination backlog is not a regular file"; fi
 fi
+(cd "$FM_HOME" && fm_tasks_axi list >/dev/null) || die "cannot list the $BACKEND store at $FM_HOME. Fix that store, then retry the handoff from the sending home"
 if [ "$#" -eq 1 ] && [ "$1" = --check ]; then exit 0; fi
 TARGET=(--to-root "$FM_HOME")
 LOCKS=()
@@ -149,11 +152,6 @@ ACTUAL_BYTES=$(LC_ALL=C wc -c < "$DELIVERED" | tr -d ' ')
 [ "$ACTUAL_BYTES" -eq "$EXPECTED_BYTES" ] || die "delivered outbox length does not match its commitment"
 ACTUAL_HASH=$(sha256_file "$DELIVERED") || die "cannot hash delivered outbox"
 [ "$ACTUAL_HASH" = "$EXPECTED_HASH" ] || die "delivered outbox digest does not match its commitment"
-if [ "$BACKEND" = markdown ]; then
-  [ ! -L "$DEST" ] || die "destination backlog must not be a symlink"
-  if [ -e "$DEST" ] && [ ! -f "$DEST" ]; then die "destination backlog is not a regular file"; fi
-fi
-
 KEYS=()
 while IFS= read -r key; do
   [ -n "$key" ] && KEYS+=("$key")
@@ -173,10 +171,11 @@ TO_MOVE=()
 ALREADY=()
 for key in "${KEYS[@]}"; do
   if destination_present "$key"; then
-    incoming=$(tasks-axi show "$key" --file "$DELIVERED" --backend markdown) || die "cannot read $key in the delivered outbox; nothing was moved, and the sending home keeps every item in its outbox. Retry the handoff from the sending home"
-    stored=$(fm_backlog_row_show "$FM_HOME/data" "$key") || die "cannot read $key in the $BACKEND store of $FM_HOME; nothing was moved, and the sending home keeps every item in its outbox. Fix that store, then retry the handoff from the sending home"
-    title=$(printf '%s\n' "$incoming" | grep -m 1 '^  title:') || die "tasks-axi printed no title for $key in the delivered outbox; nothing was moved, and the sending home keeps every item in its outbox. Check that item there, then retry the handoff"
-    [ "$title" = "$(printf '%s\n' "$stored" | grep -m 1 '^  title:')" ] || die "$key is already in the $BACKEND store of $FM_HOME with a different title; nothing was moved, and the sending home keeps every item in its outbox. If they are different tasks, move $key back to the sending home's store; if they are the same task, make the titles match and retry the handoff"
+    incoming=$(tasks-axi show "$key" --full --file "$DELIVERED" --backend markdown) || die "cannot read $key in the delivered outbox; nothing was moved, and the sending home keeps every item in its outbox. Retry the handoff from the sending home"
+    stored=$(fm_backlog_row_show "$FM_HOME/data" "$key" --full) || die "cannot read $key in the $BACKEND store of $FM_HOME; nothing was moved, and the sending home keeps every item in its outbox. Fix that store, then retry the handoff from the sending home"
+    content=$(printf '%s\n' "$incoming" | grep -E '^  (title|body):')
+    [[ "$content" == "  title:"*$'\n  body:'* ]] || die "tasks-axi did not print both title and body for $key in the delivered outbox; nothing was moved, and the sending home keeps every item in its outbox. Check that item there, then retry the handoff"
+    [ "$content" = "$(printf '%s\n' "$stored" | grep -E '^  (title|body):')" ] || die "$key is already in the $BACKEND store of $FM_HOME with a different title or body; nothing was moved, and the sending home keeps every item in its outbox. If they are different tasks, move $key back to the sending home's store; if they are the same task, make the titles and bodies match and retry the handoff"
     ALREADY+=("$key")
   else
     TO_MOVE+=("$key")

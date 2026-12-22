@@ -1268,13 +1268,21 @@ fm_backlog_key_section() {
   ' "$file"
 }
 
+fm_backlog_markdown_home_section() { # <id>
+  (cd "$FM_BACKLOG_AXI_ROOT" && fm_tasks_axi list >/dev/null) || {
+    echo "error: cannot list the markdown store at $FM_BACKLOG_AXI_ROOT" >&2
+    return 1
+  }
+  fm_backlog_key_section "$FM_BACKLOG_AXI_FILE" "$1" || [ "$?" -eq 1 ]
+}
+
 # Print the section that holds <id> in the store of the home that owns <data-dir>,
 # or nothing when that store has no such task. Fail when the store cannot be read,
 # so a failed read never counts as missing.
 fm_backlog_home_section() { # <data-dir> <id>
   fm_backlog_tasks_axi_addressing "$1" || { echo "$FM_BACKLOG_TRANSITION_ERROR" >&2; return 1; }
   if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
-    fm_backlog_key_section "$FM_BACKLOG_AXI_FILE" "$2" || [ "$?" -eq 1 ]
+    fm_backlog_markdown_home_section "$2"
     return
   fi
   if ! fm_backlog_row_probe "$1" "$2"; then

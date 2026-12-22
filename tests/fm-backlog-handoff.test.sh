@@ -1409,6 +1409,16 @@ test_unsupported_destination() {
 }
 
 test_unsupported_destination
+home="$TMP_ROOT/bad-main"
+sub="$TMP_ROOT/bad-sub"
+setup_homes "$home" "$sub"
+printf '## Queued\n- [ ] keep - keep here\n' > "$home/data/backlog.md"
+echo 'backend = kata' > "$sub/.tasks.toml"
+if FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design keep > "$home/out" 2>&1; then
+  fail "moved into a malformed destination"
+fi
+assert_grep keep "$home/data/backlog.md" "bad configuration lost task"
+
 test_configured_handoff() {
   local from=$1 to=$2 home="$TMP_ROOT/$1-$2-main" sub="$TMP_ROOT/$1-$2-sub" src dst key
   local PATH="$TMP_ROOT/shim:$PATH"

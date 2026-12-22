@@ -694,7 +694,7 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
     "$remote_rel" "$bytes" "$hash" "$generation" --configured-store </dev/null 2>&1); then
     [ -z "$receive_out" ] || printf '%s\n' "$receive_out" >&2
     echo "error: handoff receipt by $id was unavailable or completion is unknown; outbox preserved at $outbox" >&2
-    echo "Fix any cause shown above, then retry with bin/fm-backlog-handoff.sh --resume-pending. If the store at $id rejected the tasks, you can take them back instead: tasks-axi mv <ids> --file $outbox --backend markdown --to $DATA/backlog.md (if this home's store is not markdown, use --to-root $FM_HOME in place of --to). Delete the outbox once it is empty." >&2
+    echo "Fix any cause shown above, then retry with bin/fm-backlog-handoff.sh --resume-pending. If the store at $id rejected the tasks, you can take them back instead: tasks-axi mv <ids> --file $outbox --backend markdown --to $DATA/backlog.md (if this home's store is not markdown, use --to-root $(fm_backlog_root "$DATA") in place of --to). Delete the outbox once it is empty." >&2
     return 1
   fi
   marker="$STATE/.backlog-handoff-$id.wake-pending"
@@ -770,13 +770,12 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
 }
 
 remote_handoff() { # <secondmate-id> <keys...>
-  local id=$1 outbox section main_section out_section key mv_out
+  local id=$1 outbox section main_section out_section key mv_out check_out created=0
   local -a requested to_move already missing in_flight done_items not_queued
   shift
   requested=("$@")
   outbox=$(fm_backlog_data_absolute "$DATA") || return 1
   outbox="$outbox/handoff/$id.outbox.md"
-  local check_out
   validate_backlog_file "remote handoff outbox" "$outbox" || return 1
   if [ ! -e "$outbox" ] && [ ! -L "$outbox" ]; then
     receiver_wake_clear_confirmed "$id" || {
@@ -838,18 +837,18 @@ remote_handoff() { # <secondmate-id> <keys...>
     }
   fi
   if [ "${#to_move[@]}" -gt 0 ]; then
-    if check_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-backlog-receive.sh --check 2>&1); then
-      :
-    elif [ "$?" -ne 255 ]; then
+    check_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-backlog-receive.sh --check 2>&1) || [ "$?" -eq 255 ] || {
       echo "error: secondmate $id did not confirm that it can receive this handoff. Nothing new was staged; these items are still in $MAIN_LABEL: ${to_move[*]}. Fix the cause below, or update the Firstmate checkout on its machine if it printed usage, then rerun this handoff. The check reported: $check_out" >&2
       return 1
-    fi
-  fi
-  seed_backlog_scaffold "$outbox"
-  if [ "${#to_move[@]}" -gt 0 ]; then
+    }
+    [ -f "$outbox" ] || created=1
+    seed_backlog_scaffold "$outbox" || return 1
     if ! mv_out=$(move_from_main "${to_move[@]}" --to "$outbox" 2>&1); then
       [ -z "$mv_out" ] || printf '%s\n' "$mv_out" >&2
-      echo "error: staging failed for the reason above; these items were not sent to $id: ${to_move[*]}. If $MAIN_LABEL is a markdown file, they are all still there. Otherwise some may be in $outbox, or in both: compare any duplicates and remove the $MAIN_LABEL copy only if the outbox copy is complete. Moving out of a non-markdown store needs a tasks-axi that supports it. Fix the cause, then rerun this handoff." >&2
+      if [ "$created" = 1 ] && [ "$(outbox_item_count "$outbox")" = 0 ]; then
+        rm -f -- "$outbox"
+      fi
+      echo "error: staging failed for the reason above; these items were not sent to $id: ${to_move[*]}. For a markdown source, all items remain in $MAIN_LABEL. Otherwise some may be in $outbox, or in both: compare any duplicates and remove the $MAIN_LABEL copy only if the outbox copy is complete. Moving out of a non-markdown store needs a tasks-axi that supports it. Fix the cause, then rerun this handoff." >&2
       return 1
     fi
   fi

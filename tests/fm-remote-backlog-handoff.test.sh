@@ -227,10 +227,50 @@ $1
 EOF
 }
 
+echo 'backend = kata' > "$REMOTE/.tasks.toml"
+if FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check; then
+  fail "accepted malformed backend"
+fi
+echo 'backend = "kata"' > "$REMOTE/.tasks.toml"
+if FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check > "$TMP_ROOT/check.out" 2>&1; then
+  fail "accepted receiver without --to-root"
+fi
+assert_grep 'mv --to-root' "$TMP_ROOT/check.out" "missing capability diagnostic"
+rm "$REMOTE/.tasks.toml"
+ln -s "$TMP_ROOT/other" "$REMOTE/data/backlog.md"
+if FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check; then
+  fail "accepted symlinked destination"
+fi
+unlink "$REMOTE/data/backlog.md"
+
+write_backlog $'- [ ] first - blocker\n- [ ] next - dependent blocked-by: first - waits'
+if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios next > "$TMP_ROOT/split" 2>&1; then
+  fail "staged split dependency"
+fi
+assert_grep 'staging failed' "$TMP_ROOT/split" "did not reach staging"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "refused staging left an empty outbox"
+
+other="$TMP_ROOT/other-home"
+mkdir -p "$other/data/handoff"
+cp "$PARENT/data/secondmates.md" "$other/data/"
+echo 'backend = "kata"' > "$other/.tasks.toml"
+printf '## Queued\n- [ ] retry - same title\n  new instructions\n' > "$other/data/handoff/ios.outbox.md"
+printf '## Queued\n- [ ] retry - same title\n  old instructions\n' > "$REMOTE/data/backlog.md"
+if FM_FAKE_SSH_MODE=older FM_DATA_OVERRIDE="$other/data" handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/rejected" 2>&1; then
+  fail "old receiver accepted override delivery"
+fi
+assert_grep "to-root $other" "$TMP_ROOT/rejected" "wrong move-back root"
+if FM_DATA_OVERRIDE="$other/data" handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/body" 2>&1; then
+  fail "accepted different body"
+fi
+assert_grep 'different title or body' "$TMP_ROOT/body" "missing body refusal"
+assert_grep 'new instructions' "$other/data/handoff/ios.outbox.md" "lost different body"
+rm "$REMOTE/data/backlog.md"
+
 # Completion can become unknown after the remote atomic move. The local outbox
 # remains the whole recovery record, the primary dispatch queue is already
 # empty, and a blind retry is not performed inside the transport call.
-write_backlog $'- [ ] ios-a - first iOS task (repo: alpha)\n- [ ] ios-b - dependent iOS task (repo: alpha) blocked-by: ios-a - waits'
+write_backlog $'- [ ] ios-a - first iOS task (repo: alpha)\n  first line\n  second line\n- [ ] ios-b - dependent iOS task (repo: alpha) blocked-by: ios-a - waits'
 : > "$SSH_COUNT"
 set +e
 FM_FAKE_SSH_MODE=after-receive handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios ios-a ios-b \

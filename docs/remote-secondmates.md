@@ -652,7 +652,7 @@ For a remote route, the handoff then takes these steps:
 
 1. `tasks-axi mv` moves the dependency-closed set from the primary's store into `data/handoff/<id>.outbox.md`, atomically when that store is markdown.
 2. The outbox is then copied to the remote handoff scratch directory.
-3. `fm-backlog-receive.sh` moves the tasks into the remote home's store, skipping any already there with the same title. If an ID is there with a different title, it moves nothing and the batch stays in the sender's outbox.
+3. `fm-backlog-receive.sh` moves the tasks into the remote home's store, skipping any already there with the same title and body. If an ID is there with a different title or body, it moves nothing and the batch stays in the sender's outbox.
 
 The [`bin/fm-backlog-handoff.sh`](../bin/fm-backlog-handoff.sh) header owns remote outbox release after receipt and stable wake-correlation retry behavior.
 Bootstrap retries pending outboxes and wakes, and emits `SECONDMATE_HANDOFF:` only when an outbox remains.
