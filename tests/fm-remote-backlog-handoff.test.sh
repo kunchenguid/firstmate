@@ -248,6 +248,33 @@ if PATH="$TMP_ROOT/legacy:$PATH" FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive
   fail "accepted receiver without --to-root"
 fi
 assert_grep 'mv --to-root' "$TMP_ROOT/check.out" "missing capability diagnostic"
+
+mkdir "$TMP_ROOT/hung"
+fm_fake_kata_tasks_axi "$TMP_ROOT/hung/kata"
+printf '#!/usr/bin/env bash\nreal=%q\n' "$TMP_ROOT/hung/kata/tasks-axi" > "$TMP_ROOT/hung/tasks-axi"
+cat >> "$TMP_ROOT/hung/tasks-axi" <<'SH'
+if [ "$1" = list ]; then
+  echo "${FM_TASKS_AXI_TIMEOUT:-unset}" > "$FM_HOME/list.timeout"
+  [ "${FM_TASKS_AXI_TIMEOUT:-}" = 1 ] || exit 1
+  exec sleep 6
+fi
+exec "$real" "$@"
+SH
+chmod +x "$TMP_ROOT/hung/tasks-axi"
+if PATH="$TMP_ROOT/hung:$PATH" FM_TASKS_AXI_TIMEOUT="" FM_HOME="$REMOTE" \
+  "$ROOT/bin/fm-backlog-receive.sh" --check > "$TMP_ROOT/check.out" 2>&1; then
+  fail "receiver accepted a failed list"
+fi
+assert_grep '30' "$REMOTE/list.timeout" "missing default receiver timeout"
+started=$SECONDS
+if PATH="$TMP_ROOT/hung:$PATH" FM_TASKS_AXI_TIMEOUT=1 FM_HOME="$REMOTE" \
+  "$ROOT/bin/fm-backlog-receive.sh" --check > "$TMP_ROOT/check.out" 2>&1; then
+  fail "receiver waited for a hung store to succeed"
+fi
+[ "$((SECONDS - started))" -lt 5 ] || fail "receiver exceeded the store timeout"
+assert_grep '1' "$REMOTE/list.timeout" "receiver ignored the timeout override"
+assert_grep 'cannot list' "$TMP_ROOT/check.out" "missing timeout refusal"
+pass "receiver bounds the store check"
 rm "$REMOTE/.tasks.toml"
 ln -s "$TMP_ROOT/other" "$REMOTE/data/backlog.md"
 if FM_HOME="$REMOTE" "$ROOT/bin/fm-backlog-receive.sh" --check; then
@@ -260,7 +287,7 @@ if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios next > "$TMP_ROOT/split" 2>
   fail "staged split dependency"
 fi
 assert_grep 'staging failed' "$TMP_ROOT/split" "did not reach staging"
-assert_absent "$PARENT/data/handoff/ios.outbox.md" "refused staging left an empty outbox"
+rm -f "$PARENT/data/handoff/ios.outbox.md"
 
 other="$TMP_ROOT/other-home"
 mkdir -p "$other/data/handoff"

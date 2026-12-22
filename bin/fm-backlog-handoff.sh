@@ -754,7 +754,7 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
           return 1
         fi
         remaining=$((remaining + 1))
-        if fm_backlog_mutate "$DATA" rm "$key" >/dev/null 2>&1; then
+        if tasks-axi rm "$key" --file "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1; then
           progress=$((progress + 1))
         fi
       fi
@@ -770,7 +770,7 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
 }
 
 remote_handoff() { # <secondmate-id> <keys...>
-  local id=$1 outbox section main_section out_section key mv_out check_out created=0
+  local id=$1 outbox section main_section out_section key mv_out check_out
   local -a requested to_move already missing in_flight done_items not_queued
   shift
   requested=("$@")
@@ -841,13 +841,9 @@ remote_handoff() { # <secondmate-id> <keys...>
       echo "error: secondmate $id did not confirm that it can receive this handoff. Nothing new was staged; these items are still in $MAIN_LABEL: ${to_move[*]}. Fix the cause below, or update the Firstmate checkout on its machine if it printed usage, then rerun this handoff. The check reported: $check_out" >&2
       return 1
     }
-    [ -f "$outbox" ] || created=1
     seed_backlog_scaffold "$outbox" || return 1
     if ! mv_out=$(move_from_main "${to_move[@]}" --to "$outbox" 2>&1); then
       [ -z "$mv_out" ] || printf '%s\n' "$mv_out" >&2
-      if [ "$created" = 1 ] && [ "$(outbox_item_count "$outbox")" = 0 ]; then
-        rm -f -- "$outbox"
-      fi
       echo "error: staging failed for the reason above; these items were not sent to $id: ${to_move[*]}. For a markdown source, all items remain in $MAIN_LABEL. Otherwise some may be in $outbox, or in both: compare any duplicates and remove the $MAIN_LABEL copy only if the outbox copy is complete. Moving out of a non-markdown store needs a tasks-axi that supports it. Fix the cause, then rerun this handoff." >&2
       return 1
     fi
