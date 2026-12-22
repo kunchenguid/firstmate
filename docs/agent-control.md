@@ -196,6 +196,7 @@ Its in-session `/model` command also saves the new model as the user's default f
 A Claude switch is an ordinary [transactional relaunch](#transactional-relaunch) with three additions, all checked before the worker is stopped:
 
 - The worker must be alive and its busy state idle, because a phase switch never interrupts a turn.
+  A worker that starts a turn after that check but before the exit is sent makes the switch refuse with nothing sent, restoring the instructions and the record, rather than interrupting that turn.
 - Exactly one live interactive Claude session file in the worker's Claude store must name the task's worktree, so the conversation to keep is identified without reading the pane, and Claude must still hold that session's transcript.
 - The replacement launches through `fm-spawn --relaunch --claude-resume <session-id>`, which refuses rather than starting a fresh session, and the progress note appended to the instructions tells the worker its phase changed.
 
