@@ -209,10 +209,15 @@ for marker in "$2"/*; do
   if [ "$(wc -l < "$marker" | tr -d '[:space:]')" = 1 ] \
     && [ "$(tail -c 1 "$marker" | wc -l | tr -d '[:space:]')" = 1 ] \
     && IFS= read -r line < "$marker"; then
-    case "$line" in
-      pending:handling:*|pending:downtime:*|announced:handling:*|announced:downtime:*|acked:handling:*|acked:downtime:*)
-        case "${line#*:*:}" in ''|*[!A-Za-z0-9._-]*) ;; *) want="accept:$line" ;; esac ;;
-    esac
+    # Count the fields instead of stripping a prefix the way the helper does:
+    # exactly state, phase, and one generation drawn from the token charset.
+    if printf '%s\n' "$line" | awk -F: '
+      NF != 3 { exit 1 }
+      $1 !~ /^(pending|announced|acked)$/ { exit 1 }
+      $2 !~ /^(handling|downtime)$/ { exit 1 }
+      $3 !~ /^[A-Za-z0-9._-]+$/ { exit 1 }'; then
+      want="accept:$line"
+    fi
   fi
   if fm_recovery_marker_read "$marker"; then got="accept:$FM_RECOVERY_MARKER_TOKEN"; else got=reject; fi
   [ "$got" = "$want" ] || printf 'marker %s: helper %q, reference %q\n' "${marker##*/}" "$got" "$want"
