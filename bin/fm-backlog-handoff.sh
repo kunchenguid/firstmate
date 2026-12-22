@@ -770,7 +770,7 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
 }
 
 remote_handoff() { # <secondmate-id> <keys...>
-  local id=$1 outbox section main_section out_section key mv_out check_out
+  local id=$1 outbox section main_section out_section key mv_out check_out created=0
   local -a requested to_move already missing in_flight done_items not_queued
   shift
   requested=("$@")
@@ -793,6 +793,7 @@ remote_handoff() { # <secondmate-id> <keys...>
   in_flight=()
   done_items=()
   not_queued=()
+  fm_backlog_markdown_store_check "$DATA" || return 1
   for key in "${requested[@]}"; do
     out_section=$(fm_backlog_key_section "$outbox" "$key" 2>/dev/null || true)
     main_section=$(fm_backlog_home_section "$DATA" "$key") || return 1
@@ -841,9 +842,13 @@ remote_handoff() { # <secondmate-id> <keys...>
       echo "error: secondmate $id did not confirm that it can receive this handoff. Nothing new was staged; these items are still in $MAIN_LABEL: ${to_move[*]}. Fix the cause below, or update the Firstmate checkout on its machine if it printed usage, then rerun this handoff. The check reported: $check_out" >&2
       return 1
     }
+    [ -f "$outbox" ] || created=1
     seed_backlog_scaffold "$outbox" || return 1
     if ! mv_out=$(move_from_main "${to_move[@]}" --to "$outbox" 2>&1); then
       [ -z "$mv_out" ] || printf '%s\n' "$mv_out" >&2
+      if [ "$created" = 1 ] && [ "$(outbox_item_count "$outbox")" = 0 ]; then
+        rm -f -- "$outbox"
+      fi
       echo "error: staging failed for the reason above; these items were not sent to $id: ${to_move[*]}. For a markdown source, all items remain in $MAIN_LABEL. Otherwise some may be in $outbox, or in both: compare any duplicates and remove the $MAIN_LABEL copy only if the outbox copy is complete. Moving out of a non-markdown store needs a tasks-axi that supports it. Fix the cause, then rerun this handoff." >&2
       return 1
     fi
@@ -990,11 +995,13 @@ MISSING=()
 IN_FLIGHT=()
 DONE=()
 NOT_QUEUED=()
+(unset TASKS_AXI_BACKEND TASKS_AXI_FILE; fm_backlog_markdown_store_check "$SUB_HOME/data") || exit 1
+fm_backlog_markdown_store_check "$DATA" || exit 1
 for key in "$@"; do
   dest_section=$(unset TASKS_AXI_BACKEND TASKS_AXI_FILE; fm_backlog_home_section "$SUB_HOME/data" "$key") || exit 1
   section=$(fm_backlog_home_section "$DATA" "$key") || exit 1
   if [ -n "$section" ] && [ -n "$dest_section" ]; then
-    echo "error: $key is in both $MAIN_LABEL and $SUB_LABEL, so nothing was moved. If the homes share a store, remove nothing and give each home its own. Otherwise choose the store that holds every requested task, remove the copies in the other (dependents first), then rerun. Never remove a task's only copy. If the rerun finds nothing to move, wake $ID with bin/fm-send.sh." >&2
+    echo "error: $key is in both $MAIN_LABEL and $SUB_LABEL, so nothing was moved. If the homes share a store, remove nothing and give each home its own. Otherwise check they are the same task; if not, remove neither. Then choose the store that holds every requested task, remove the copies in the other (dependents first), then rerun. Never remove a task's only copy. If the rerun finds nothing to move, wake $ID with bin/fm-send.sh." >&2
     exit 1
   elif [ -n "$dest_section" ]; then
     ALREADY+=("$key")

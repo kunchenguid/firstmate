@@ -297,6 +297,21 @@ if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios next > "$TMP_ROOT/split" 2>
   fail "staged split dependency"
 fi
 assert_grep 'staging failed' "$TMP_ROOT/split" "did not reach staging"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "refused staging left an empty outbox"
+
+# A move that reports failure after writing leaves the outbox holding the task.
+mkdir "$TMP_ROOT/partial"
+printf '#!/usr/bin/env bash\nreal=%q\n' "$(command -v tasks-axi)" > "$TMP_ROOT/partial/tasks-axi"
+cat >> "$TMP_ROOT/partial/tasks-axi" <<'SH'
+"$real" "$@" || exit
+[ "$1" != mv ] || [ "$2" = --help ]
+SH
+chmod +x "$TMP_ROOT/partial/tasks-axi"
+write_backlog '- [ ] partial - keep the staged copy'
+if PATH="$TMP_ROOT/partial:$PATH" handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios partial > "$TMP_ROOT/split" 2>&1; then
+  fail "ignored a failed move"
+fi
+assert_grep partial "$PARENT/data/handoff/ios.outbox.md" "removed an outbox that holds a task"
 rm -f "$PARENT/data/handoff/ios.outbox.md"
 
 other="$TMP_ROOT/other-home"

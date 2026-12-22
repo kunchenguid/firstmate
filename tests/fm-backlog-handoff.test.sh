@@ -1368,8 +1368,27 @@ EOF
   pass "a cwd .tasks.toml for another backend does not redirect a markdown handoff"
 }
 
+# The store check costs a full `tasks-axi list`, so it runs once per home.
+test_markdown_handoff_lists_each_store_once() {
+  local home="$TMP_ROOT/lists-main" sub="$TMP_ROOT/lists-sub" shim="$TMP_ROOT/lists-shim" out
+  setup_homes "$home" "$sub"
+  printf '## Queued\n- [ ] one - a\n- [ ] two - b\n- [ ] three - c\n' > "$home/data/backlog.md"
+  mkdir -p "$shim"
+  # shellcheck disable=SC2016  # The shim expands these when it runs.
+  printf '#!/usr/bin/env bash\n[ "$1" != list ] || echo >> %q\nexec %q "$@"\n' \
+    "$shim/lists" "$(command -v tasks-axi)" > "$shim/tasks-axi"
+  chmod +x "$shim/tasks-axi"
+
+  out=$(PATH="$shim:$PATH" FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design one two three 2>&1) \
+    || fail "handoff of several keys failed: $out"
+  [ "$(grep -c '' "$shim/lists")" = 2 ] \
+    || fail "expected one list per home, got $(grep -c '' "$shim/lists")"
+  pass "a markdown handoff lists each store once, however many keys it moves"
+}
+
 test_handoff_wakes_live_local_receiver
 test_cwd_tasks_toml_does_not_redirect_handoff
+test_markdown_handoff_lists_each_store_once
 test_failed_wake_retries_when_the_item_is_already_present
 test_known_receiver_failure_remains_retryable_after_grace
 test_known_failure_restores_retry_after_reconciliation_race
