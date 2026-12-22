@@ -10,7 +10,10 @@
 # unique commits, a dirty tree, or a diverged default - may hold real work, so it
 # is left untouched and reported as a quantified, loud "STUCK: ... N commits behind
 # ... - needs attention" warning rather than a quiet drift. Nothing is ever forced,
-# stashed, or discarded.
+# stashed, or discarded. A dirty default branch that looks like the leftover of a
+# fast-forward cut off mid-checkout is reported as "STUCK: interrupted
+# fast-forward" with the reset that finishes it (see interrupted_ff_target), and
+# a started fast-forward defers TERM until it completes (see run_fast_forward).
 # Still skips (benignly) local-only/no-origin projects, missing remotes/branches,
 # and fetch failures. A project whose registry entry bin/fm-project-mode.sh
 # refuses is skipped too, naming that command so its refusal is readable, rather
@@ -299,6 +302,117 @@ report_stuck() {
   echo "$label: STUCK: on $state, $behind commits behind $BASE - needs attention"
 }
 
+# Run `git merge --ff-only "$BASE"` so a TERM cannot cut it off mid-checkout.
+# Killing git while it writes the working tree leaves HEAD and the index on the
+# old commit and the tree half updated, which every later sync then sees as a
+# dirty clone. Git installs its own TERM handler, so ignoring the signal is not
+# enough: git runs in its own process group (out of reach of bootstrap's group
+# kill) and this shell defers a TERM sent to itself until the merge returns.
+# Sets merge_output; the deferred TERM ends the run after this project.
+FF_TERM_PENDING=0
+run_fast_forward() {
+  local out pid seen rc=0
+  merge_output=""
+  out=$(mktemp "${TMPDIR:-/tmp}/fm-fleet-sync-ff.XXXXXX") || return 1
+  trap 'FF_TERM_PENDING=$((FF_TERM_PENDING + 1))' TERM
+  set -m 2>/dev/null || true
+  git -C "$PROJ" merge --ff-only "$BASE" >"$out" 2>&1 &
+  pid=$!
+  set +m 2>/dev/null || true
+  while :; do
+    seen=$FF_TERM_PENDING
+    rc=0
+    wait "$pid" || rc=$?
+    # A trapped TERM interrupts `wait` with status >128 while git keeps running.
+    if [ "$FF_TERM_PENDING" != "$seen" ] && [ "$rc" -gt 128 ]; then
+      continue
+    fi
+    break
+  done
+  trap - TERM
+  merge_output=$(cat "$out" 2>/dev/null || true)
+  rm -f "$out"
+  return "$rc"
+}
+
+# Print the commit a `git merge --ff-only` was moving to when it was cut off,
+# when the dirty default-branch tree is exactly that leftover: HEAD equals
+# ORIG_HEAD, nothing is staged, and every changed, deleted, or untracked path
+# already matches a fetched origin/<default> commit that descends from HEAD.
+# One file may hold a prefix of its target content (the file being written when
+# git died), so a hand truncation can also match: this only reports, asking for
+# a git status / git diff check before the reset; any other dirty state is left
+# to the ordinary STUCK report.
+# Candidates are recent origin/<default> reflog entries, newest first, since
+# origin may have moved since the interrupted run.
+interrupted_ff_target() {
+  local head orig entry xy path cand oids i n partial plen tlen
+  local -a written=() deleted=() hashes=() expect=()
+  head=$(git -C "$PROJ" rev-parse --verify --quiet HEAD) || return 1
+  orig=$(git -C "$PROJ" rev-parse --verify --quiet ORIG_HEAD) || return 1
+  [ "$head" = "$orig" ] || return 1
+  while IFS= read -r -d '' entry; do
+    xy=${entry:0:2}
+    path=${entry:3}
+    case "$path" in *$'\n'*) return 1 ;; esac
+    case "$xy" in
+      ' M'|'??') written+=("$path") ;;
+      ' D') deleted+=("$path") ;;
+      *) return 1 ;;
+    esac
+  done < <(git -C "$PROJ" status --porcelain=v1 -z -uall --no-renames 2>/dev/null)
+  [ $((${#written[@]} + ${#deleted[@]})) -gt 0 ] || return 1
+  if [ "${#written[@]}" -gt 0 ]; then
+    oids=$(printf '%s\n' "${written[@]}" | git -C "$PROJ" hash-object --stdin-paths 2>/dev/null) || return 1
+    while IFS= read -r entry; do hashes+=("$entry"); done <<<"$oids"
+    [ "${#hashes[@]}" -eq "${#written[@]}" ] || return 1
+  fi
+
+  while IFS= read -r cand; do
+    if [ -z "$cand" ] || [ "$cand" = "$head" ]; then continue; fi
+    git -C "$PROJ" merge-base --is-ancestor "$head" "$cand" 2>/dev/null || continue
+    expect=()
+    while IFS= read -r entry; do expect+=("$entry"); done < <(
+      { [ "${#written[@]}" -eq 0 ] || printf '%s\n' "${written[@]}"
+        [ "${#deleted[@]}" -eq 0 ] || printf '%s\n' "${deleted[@]}"
+      } | sed "s/^/$cand:/" | git -C "$PROJ" cat-file --batch-check='%(objectname)' 2>/dev/null)
+    n=${#written[@]}
+    [ "${#expect[@]}" -eq $((n + ${#deleted[@]})) ] || continue
+    partial=""
+    for ((i = 0; i < n; i++)); do
+      [ "${expect[i]}" != "${hashes[i]}" ] || continue
+      case "${expect[i]}" in *' missing') partial=bad; break ;; esac
+      [ -z "$partial" ] || { partial=bad; break; }
+      partial=$i
+    done
+    [ "$partial" != bad ] || continue
+    for ((i = n; i < ${#expect[@]}; i++)); do
+      case "${expect[i]}" in *' missing') ;; *) partial=bad; break ;; esac
+    done
+    [ "$partial" != bad ] || continue
+    if [ -n "$partial" ]; then
+      path=${written[partial]}
+      if [ ! -f "$PROJ/$path" ] || [ -L "$PROJ/$path" ]; then continue; fi
+      plen=$(wc -c <"$PROJ/$path" | tr -d ' ') || continue
+      # Compare in checkout form so eol/autocrlf conversion matches what git wrote.
+      tlen=$(git -C "$PROJ" cat-file --filters "$cand:$path" 2>/dev/null | wc -c | tr -d ' ')
+      [ -n "$tlen" ] && [ "$plen" -lt "$tlen" ] || continue
+      cmp -s -n "$plen" "$PROJ/$path" <(git -C "$PROJ" cat-file --filters "$cand:$path" 2>/dev/null) || continue
+    fi
+    printf '%s\n' "$cand"
+    return 0
+  done < <({ git -C "$PROJ" rev-parse --verify --quiet "$BASE"
+             git -C "$PROJ" log -g -n 100 --format=%H "refs/remotes/$BASE" 2>/dev/null
+           } | awk '!seen[$0]++')
+  return 1
+}
+
+report_interrupted_ff() {
+  local target=$1 behind
+  behind=$(git -C "$PROJ" rev-list --count "HEAD..$BASE" 2>/dev/null) || behind="?"
+  echo "$label: STUCK: interrupted fast-forward on $DEFAULT: the working tree looks like a cut-off fast-forward to $(git -C "$PROJ" rev-parse --short "$target"), $behind commits behind $BASE - check git status and git diff, then finish it with: git -C $(printf '%q' "$proj_abs") reset --hard $target"
+}
+
 sync_project() {
   PROJ=$1
   label=$(project_label)
@@ -393,6 +507,10 @@ sync_project() {
     fi
   elif [ "$dirty" = yes ]; then
     # On the default branch but with uncommitted changes we must not disturb.
+    if ff_target=$(interrupted_ff_target); then
+      report_interrupted_ff "$ff_target"
+      return 0
+    fi
     report_stuck "$(stuck_state)"
     return 0
   fi
@@ -427,7 +545,7 @@ sync_project() {
     echo "$label: skipped: cannot read local $DEFAULT"
     return 0
   }
-  if ! merge_output=$(git -C "$PROJ" merge --ff-only "$BASE" 2>&1); then
+  if ! run_fast_forward; then
     reason="fast-forward failed"
     if [ -n "$merge_output" ]; then
       reason="$reason: $(first_line "$merge_output")"
@@ -449,6 +567,7 @@ sync_project() {
 
 if [ $# -eq 1 ]; then
   sync_project "$(resolve_project_arg "$1")"
+  [ "$FF_TERM_PENDING" -eq 0 ] || exit 143
   exit 0
 fi
 
@@ -462,4 +581,5 @@ for proj in "$PROJECTS"/*; do
   __fm_timing_stamp=$(fm_timing_now_ms)
   sync_project "$proj"
   fm_timing_record clone sync "$__fm_timing_stamp" "$(basename "$proj")"
+  [ "$FF_TERM_PENDING" -eq 0 ] || exit 143
 done

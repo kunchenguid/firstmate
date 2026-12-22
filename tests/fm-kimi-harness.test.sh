@@ -1257,6 +1257,38 @@ test_kimi_230_prompt_that_pages_its_disclosure_receives_no_key() {
   pass "fm-spawn: a recorded Kimi 2.3.0 prompt that pages its disclosure receives no key, because the announcement can sit on a hidden page"
 }
 
+test_kimi_hook_honors_fast_wake_env_override() {
+  local id rec out rc hook target
+  id=kimi-fast-wake-env-z9
+  rec=$(make_spawn_case fast-wake-env "$id")
+  read_spawn_record "$rec"
+  out=$(run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id")
+  rc=$?
+  expect_code 0 "$rc" "Kimi spawn should succeed for fast-wake env override test"
+  hook="$HOME_DIR/.kimi-code/fm-turn-end.sh"
+  target="$HOME_DIR/state/$id.turn-ended"
+
+  assert_absent "$HOME_DIR/config/watch-fast-wake" "watch-fast-wake flag must start absent"
+  rm -f "$target" "$HOME_DIR/state/.watch-doorbell"
+  out=$(printf '{"hook_event_name":"Stop","session_id":"crew","cwd":"%s","stop_hook_active":false}\n' "$WT_DIR" \
+    | FM_WATCH_FAST_WAKE=1 HOME="$HOME_DIR" bash "$hook" 2>&1)
+  rc=$?
+  expect_code 0 "$rc" "Kimi hook under FM_WATCH_FAST_WAKE=1 must exit zero"
+  [ -z "$out" ] || fail "Kimi hook under FM_WATCH_FAST_WAKE=1 printed output: $out"
+  assert_present "$target" "Kimi hook under FM_WATCH_FAST_WAKE=1 did not touch turn-end marker"
+  assert_present "$HOME_DIR/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=1 must ring doorbell from Kimi hook without config/watch-fast-wake"
+
+  rm -f "$HOME_DIR/state/.watch-doorbell"
+  : > "$HOME_DIR/config/watch-fast-wake"
+  out=$(printf '{"hook_event_name":"Stop","session_id":"crew","cwd":"%s","stop_hook_active":false}\n' "$WT_DIR" \
+    | FM_WATCH_FAST_WAKE=0 HOME="$HOME_DIR" bash "$hook" 2>&1)
+  rc=$?
+  expect_code 0 "$rc" "Kimi hook under FM_WATCH_FAST_WAKE=0 must exit zero"
+  [ -z "$out" ] || fail "Kimi hook under FM_WATCH_FAST_WAKE=0 printed output: $out"
+  assert_absent "$HOME_DIR/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=0 must suppress Kimi hook doorbell even with config/watch-fast-wake"
+  pass "Kimi hook honors FM_WATCH_FAST_WAKE=1/0 overrides without requiring config/watch-fast-wake"
+}
+
 test_kimi_hook_install_is_surgical_idempotent_and_removable
 test_kimi_hook_remove_preserves_owned_newline_boundary
 test_kimi_hook_fails_closed_on_missing_malformed_or_partial_config
@@ -1264,6 +1296,7 @@ test_kimi_hook_install_refuses_without_jq
 test_kimi_launch_then_send_is_verified
 test_kimi_spawn_refuses_shared_task_temp_root
 test_kimi_hook_is_silent_and_requires_registered_workspace_token
+test_kimi_hook_honors_fast_wake_env_override
 test_kimi_spawn_refuses_unsafe_global_config_before_pane_creation
 test_kimi_teardown_removes_pointer_and_registry_token
 test_kimi_falls_back_to_expanded_home_binary

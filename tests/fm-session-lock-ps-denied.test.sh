@@ -45,6 +45,7 @@ lib_eval_denied() {  # <fakebin> <provider-table-file> <expression>
     FM_PROVIDER_FILE="$2" PATH="$1:$PATH" bash -c "
     . \"\$0\"
     kill() { return \${FM_TEST_KILL_RC:-0}; }
+    fm_pid_is_secondary_thread() { return 1; }
     _emit_row() {  # <row>
       local ppid rest comm args
       ppid=\${1#*|}; ppid=\${ppid%%|*}

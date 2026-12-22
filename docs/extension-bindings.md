@@ -114,7 +114,8 @@ Each JSON envelope is limited to 65,536 bytes, extension stderr is limited to 8,
 The parser rejects malformed UTF-8, a byte-order mark, duplicate object keys, unknown fields, unescaped controls, unpaired surrogates, multiple documents, and trailing bytes.
 A tracked static core launch barrier publishes one exact host-created process group before the host releases package code, without `eval`, generated source, a shell, or a package-controlled bootstrap.
 A timeout, output-bound violation, failed response, host interruption, or successful parent that leaves that group live sends `TERM`, escalates to `KILL`, and rejects the invocation until that exact group is proved gone.
-If the host dies first, its private identity-bound cleanup record keeps source reconciliation, home cleanup, and binding retirement from releasing ownership until a later core invocation proves that exact group extinct; an uncertain or reused live identity is retained and never signalled.
+If the host dies first, its private identity-bound cleanup record keeps source reconciliation, a `start` replacing a dead runner, home cleanup, and binding retirement from releasing ownership until a later core invocation proves that exact group extinct; an uncertain or reused live identity is retained and never signalled.
+A process-event invocation's cleanup record, including the one for its opening handshake, names the source it serves, so cleanup scoped to that source reclaims both.
 An ownerless readiness record carries no source or binding authority and never authorizes signalling.
 Cleanup reclaims it only after validating its private file and exact filename-bound barrier token, proving both its PID and process group gone, and rechecking that the record is unchanged and its owner is still absent.
 This check applies even during source- or binding-filtered cleanup because the readiness record cannot establish either association; unsafe or unprovable residue remains a refusal.

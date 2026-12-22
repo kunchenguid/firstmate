@@ -52,6 +52,7 @@ Deeper decode-required obfuscation beyond the coupled marker set stays the class
 
 Malformed or empty stdin, invalid JSON, missing `jq` for stdin transport, missing Node, a missing classifier, or an invalid classifier response fail open with exit 0 and no output.
 This transport behavior prevents a broken hook from denying every shell tool call.
+When `FM_TASK_ID` marks the pane a task worker, the script allows with exit 0 and no output in every harness mode before reading any payload, because a firstmate-repo task worktree inherits the primary's registrations; Antigravity's ungated `.agents/hooks.json` entry relies on this check, not on the shared primary-scope lib ([`tests/fm-arm-pretool-check.test.sh`](../tests/fm-arm-pretool-check.test.sh)).
 Malformed or unsupported shell syntax that contains a protected command is a semantic classification result and fails closed.
 
 ## Command-position classification

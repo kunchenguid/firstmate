@@ -851,7 +851,7 @@ case "${1:-}" in
           launch=${launch%"'"}
           [ -f "$launch" ] || exit 0
           cat "$launch" >>"${PTFAKE_LAUNCH_LINE_LOG:?}"
-          AGENT=1 CLAUDECODE=1 ORCA_X=1 FM_FOO=1 FM_TASK_ID=seeded-task FM_TASK_INBOX=seeded-inbox \
+          AGENT=1 CLAUDECODE=1 ORCA_X=1 FM_FOO=1 FM_HOME=/synthetic/foreign-home FM_TASK_ID=seeded-task FM_TASK_INBOX=seeded-inbox \
             bash -c "$(cat "$launch")" >>"${PTFAKE_LAUNCH_STDOUT:-/dev/null}" 2>&1 || true
           ;;
       esac
@@ -924,6 +924,7 @@ test_polytoken_launch_carries_the_hybrid_contract() {
   ! grep -q '^AGENT=' "$envlog" || fail "the launch must clear an inherited generic AGENT marker"
   ! grep -q '^ORCA_X=' "$envlog" || fail "the launch must clear inherited ORCA_ markers"
   ! grep -q '^FM_FOO=' "$envlog" || fail "the launch must clear inherited FM_ markers"
+  grep -Fqx -- "FM_HOME=$HOME_DIR" "$envlog" || fail "the launch must keep the launch-owned FM_HOME instead of clearing or inheriting a foreign home"
   grep -qx 'FM_TASK_ID=seeded-task' "$envlog" || fail "the launch must keep the launch-owned FM_TASK_ID"
   grep -qx "FM_TASK_INBOX=.*/$id\.inbox" "$envlog" || fail "the launch must keep its own FM_TASK_INBOX export"
   assert_not_contains "$raw" "--accept-license-terms" \

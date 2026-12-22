@@ -16,7 +16,7 @@ FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
 # confirm and 0.5s attach polls, and forking uname per call is a measurable cost on
 # the platform (Git Bash/MSYS) that already pays the highest fork price.
 _FM_UNAME=$(uname 2>/dev/null || echo unknown)
-mkdir -p "$STATE"
+[ -d "$STATE" ] || mkdir -p "$STATE"
 
 # Most wake-library consumers need only queue and lock primitives, including
 # deliberately minimal recovery fixtures and remote installations.
@@ -44,6 +44,33 @@ _fm_wake_require_session_lock() {
   . "$FM_WAKE_LIB_DIR/fm-session-lock-lib.sh"
 }
 
+# Ring the opt-in fast-wake doorbell after a durable wake row is committed.
+# Lazy-loaded so minimal recovery or remote fixtures that stage only wake-queue
+# primitives pay nothing and need no extra file when fast-wake is off.
+_fm_wake_ring_doorbell() {
+  local cfg=${CONFIG:-${FM_CONFIG_OVERRIDE:-${FM_HOME:+$FM_HOME/config}}}
+  if ! declare -F fm_watcher_ring_doorbell >/dev/null 2>&1; then
+    [ -f "$FM_WAKE_LIB_DIR/fm-watch-doorbell.sh" ] || return 0
+    # shellcheck source=bin/fm-watch-doorbell.sh
+    . "$FM_WAKE_LIB_DIR/fm-watch-doorbell.sh" || return 0
+  fi
+  fm_watcher_ring_doorbell "$STATE" "$cfg" || true
+}
+
+# `rm -f <path>...` that skips the exec when no path exists, for per-poll
+# clean-ups of markers that are normally absent. Same status as rm -f: 0 when
+# nothing exists, otherwise rm's own. A dangling symlink still counts as present.
+fm_rm_present() {  # <path>...
+  local fm_rm_path
+  for fm_rm_path in "$@"; do
+    if [ -e "$fm_rm_path" ] || [ -L "$fm_rm_path" ]; then
+      rm -f "$@"
+      return
+    fi
+  done
+  return 0
+}
+
 # Pass a variable name to capture this frame's pid without forking it in $().
 # On Bash 3.2, exec a child shell so its PPID identifies this frame, unlike $$.
 fm_current_pid() {  # [output-variable]
@@ -59,9 +86,13 @@ fm_current_pid() {  # [output-variable]
 
 # Fork-free stand-in for `$(date +%s)` on the watcher, drain, and lock paths
 # that read the clock every cycle.
-# printf's %(...)T is a bash 4.2 builtin; stock macOS Bash 3.2 still forks date.
-if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then
-  fm_epoch_seconds_to() { printf -v "$1" '%(%s)T' -1; }
+# EPOCHREALTIME (Bash 5.0+) reads the realtime clock like date; printf's
+# %(%s)T -1 does not before Bash 5.3: it reads time(3), which lags file
+# mtimes just after a second boundary. Older Bash, stock macOS 3.2 included,
+# still forks date. EPOCHREALTIME's decimal separator follows the locale
+# (".", ",", or the multibyte Arabic U+066B), so keep only the leading digits.
+if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then
+  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%%[!0-9]*}"; }
 else
   fm_epoch_seconds_to() { printf -v "$1" '%s' "$(date +%s)"; }
 fi
@@ -91,8 +122,31 @@ _fm_proc_starttime_to() {  # <output-variable> <proc-root> <pid>
   printf -v "$1" '%s' "$_fm_pst_value"
 }
 
+# On macOS ps intermittently reports a signal status (139) right after printing
+# a complete answer for a just-started process (issue #9056), so its exit status
+# alone must not discard that answer. fm_pid_start_time shares the rule because
+# the lock records read it on the same watcher-start path.
+# Succeeds only when the reported status is above 128 and the output is exactly
+# one well-formed line: an lstart, followed by a command when the caller asked
+# for one. The helper cannot prove how ps ended, only what status it reported.
+# A real ps exits non-zero with no output for a missing pid, so that case still
+# fails because there is no line to keep. A garbage line and a line cut off
+# before its command also fail. A command cut off partway through cannot be told
+# from a shorter one, so it would be read as a different identity.
+_fm_ps_signal_salvage() {  # <ps-status> <output> <lstart|lstart-command>
+  local re='^[[:space:]]*[[:upper:]][[:lower:]]{2} [[:upper:]][[:lower:]]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}'
+  [ "$1" -gt 128 ] 2>/dev/null || return 1
+  case "$2" in ''|*$'\n'*) return 1 ;; esac
+  if [ "$3" = lstart-command ]; then
+    re="${re}[[:space:]]+[^[:space:]]"
+  else
+    re="${re}[[:space:]]*\$"
+  fi
+  [[ $2 =~ $re ]]
+}
+
 fm_pid_identity() {
-  local pid=$1 out proc_root starttime cmdline_hex identity_key
+  local pid=$1 out proc_root starttime cmdline_hex identity_key ps_rc=0
   case "$pid" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -132,9 +186,13 @@ fm_pid_identity() {
   # the one-extra-continuation residual docs/turnend-guard.md describes. Only the
   # supervise-daemon lock (fm_afk_daemon_owns_supervision, daemon_pid_matches)
   # keeps the residual by design.
-  out=$(COLUMNS=10000 LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= -o command= 2>/dev/null) || return 1
+  out=$(COLUMNS=10000 LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= -o command= 2>/dev/null) || ps_rc=$?
+  if [ "$ps_rc" -ne 0 ]; then
+    _fm_ps_signal_salvage "$ps_rc" "$out" lstart-command || return 1
+  fi
   [ -n "$out" ] || return 1
-  printf '%s\n' "$out" | sed 's/^[[:space:]]*//'
+  out=${out#"${out%%[![:space:]]*}"}
+  printf '%s\n' "$out"
 }
 
 # fm_pid_start_time <pid>
@@ -142,7 +200,7 @@ fm_pid_identity() {
 # exec keeps a process's pid and start time but replaces its command, so a
 # record that must keep naming its holder across an exec compares this instead.
 fm_pid_start_time() {
-  local pid=$1 proc_root starttime out
+  local pid=$1 proc_root starttime out ps_rc=0
   case "$pid" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -152,7 +210,10 @@ fm_pid_start_time() {
     printf 'proc-starttime=%s\n' "$starttime"
     return 0
   fi
-  out=$(LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= 2>/dev/null) || return 1
+  out=$(LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= 2>/dev/null) || ps_rc=$?
+  if [ "$ps_rc" -ne 0 ]; then
+    _fm_ps_signal_salvage "$ps_rc" "$out" lstart || return 1
+  fi
   out=${out#"${out%%[![:space:]]*}"}
   out=${out%"${out##*[![:space:]]}"}
   [ -n "$out" ] || return 1
@@ -176,10 +237,11 @@ fm_path_age() {
 
 # fm_poll_derived_grace [poll-seconds]
 # Default guard-grace derivation: max(300, poll + 60). A watcher touches its
-# liveness beacon once per poll cycle, so a fixed 300s grace stops correctly
-# bounding staleness once the poll cadence reaches or exceeds it; growing the
-# default with the cadence while keeping the historical 300s floor for the
-# common short-poll case fixes that without a caller-specific constant.
+# liveness beacon at least once per poll cycle, with optional mid-cycle
+# checkpoints, so a fixed 300s grace stops correctly bounding staleness once the
+# poll cadence reaches or exceeds it; growing the default with the cadence while
+# keeping the historical 300s floor for the common short-poll case fixes that
+# without a caller-specific constant.
 # Defaults to $FM_POLL (fm-watch.sh's own poll env var) when no argument is
 # given, so a caller with no independent notion of the poll cadence still
 # derives the same default fm-watch.sh itself would use.
@@ -282,22 +344,28 @@ fm_watcher_reclaim_is_planned() {  # <stale-pid> <confirmed-pid:identity>
 
 FM_WATCHER_HEALTHY_PID=
 FM_WATCHER_HEALTHY_IDENTITY=
+FM_WATCHER_HEALTHY_BEAT_EPOCH=
 fm_watcher_healthy() {
-  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir beat pid identity age
+  local state=$1 watch_path=$2 grace=${3:-${FM_GUARD_GRACE:-300}} home=${4:-$FM_HOME} lockdir pid identity beat_epoch now
   FM_WATCHER_HEALTHY_PID=
   FM_WATCHER_HEALTHY_IDENTITY=
+  FM_WATCHER_HEALTHY_BEAT_EPOCH=
   lockdir="$state/.watch.lock"
-  beat="$state/.last-watcher-beat"
   pid=$(cat "$lockdir/pid" 2>/dev/null || true)
   fm_pid_alive "$pid" || return 1
   fm_watcher_lock_matches_pid "$state" "$watch_path" "$pid" "$home" || return 1
   identity=$FM_WATCHER_MATCHED_IDENTITY
-  age=$(fm_path_age "$beat")
-  [ "$age" -lt "$grace" ] || return 1
+  beat_epoch=$(fm_path_mtime "$state/.last-watcher-beat") || return 1
+  [ "$(cat "$lockdir/pid" 2>/dev/null)" = "$pid" ] || return 1
+  [ "$(cat "$lockdir/pid-identity" 2>/dev/null)" = "$identity" ] || return 1
+  fm_epoch_seconds_to now
+  [ "$((now - beat_epoch))" -lt "$grace" ] || return 1
   # shellcheck disable=SC2034 # Read by callers after fm_watcher_healthy returns.
   FM_WATCHER_HEALTHY_PID=$pid
   # shellcheck disable=SC2034 # Read by callers after fm_watcher_healthy returns.
   FM_WATCHER_HEALTHY_IDENTITY=$identity
+  # shellcheck disable=SC2034
+  FM_WATCHER_HEALTHY_BEAT_EPOCH=$beat_epoch
   return 0
 }
 
@@ -594,6 +662,7 @@ fm_lock_clean_known_files() {
     "$lockdir/pid".tmp.* \
     "$lockdir/fm-home" \
     "$lockdir/pid-identity" \
+    "$lockdir/doorbell-identity" \
     "$lockdir/pid-start" \
     "$lockdir/role" \
     "$lockdir/watcher-path" \
@@ -2924,6 +2993,7 @@ fm_wake_append_locked() {
   else
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
     FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
+    _fm_wake_ring_doorbell
   fi
   return "$status"
 }
@@ -3090,7 +3160,7 @@ fm_wake_queue_prune_task() {  # <state> <task-id> [target]
     NF >= 5 {
       if ($3 == "stale" && target != "" && $4 == target) next
       if ($3 == "signal" && ($4 == task || $4 == task ".status" || $4 == task ".turn-ended" || $4 == state "/" task ".status" || $4 == state "/" task ".turn-ended")) next
-      if ($3 == "check" && $4 == state "/" task ".check.sh") next
+      if ($3 == "check" && ($4 == state "/" task ".check.sh" || (index($4, "parked-gate-" task "-") == 1 && index($5, "task=" task " run=") > 0))) next
     }
     { print }
   ' "$queue" > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
@@ -3210,6 +3280,57 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   printf '%s\n' "$count"
 }
 
+# The session-lock identity a main presentation is bound to: line 1 of
+# state/.lock (the owning session's anchor pid) and the trusted session id in
+# state/.lock-session (see bin/fm-lock.sh). A new session rewrites one or both,
+# including a /clear that keeps the process but drops the conversation, so a
+# stamp written by an earlier session no longer matches. An absent file reads
+# as empty on both sides of the comparison.
+fm_wake_main_session_stamp() {
+  local lock_pid='' session_id=''
+  [ ! -f "$STATE/.lock" ] || IFS= read -r lock_pid < "$STATE/.lock" || true
+  [ ! -f "$STATE/.lock-session" ] || IFS= read -r session_id < "$STATE/.lock-session" || true
+  printf 'lock=%s\nsession=%s\n' "$lock_pid" "$session_id"
+}
+
+# 0 when state/.main-presented-session holds the stamp of the current session.
+fm_wake_main_presented_session_current() {
+  local recorded
+  [ -f "$STATE/.main-presented-session" ] || return 1
+  recorded=$(cat -- "$STATE/.main-presented-session" 2>/dev/null) || return 1
+  [ "$recorded" = "$(fm_wake_main_session_stamp)" ]
+}
+
+# How many still-queued rows main has already been shown and not yet
+# acknowledged: rows in both main's claim (state/.main-eligible-rows) and the
+# record fm-wake-drain.sh writes only after printing their WAKE_ACK_REQUIRED
+# line (state/.main-presented-rows). The claim alone is written before
+# presentation, so it is not proof main saw a row. A drain would only present
+# these rows again, so callers report them as awaiting acknowledgement rather
+# than as undrained. The record counts only for the session that saw it: its
+# stamp (state/.main-presented-session, see fm_wake_main_session_stamp) must
+# still match the current session lock, so a new main session after an
+# unacknowledged presentation gets the ordinary drain warning, and that drain
+# presents the rows to it again. An absent, malformed, unreadable, or
+# mismatched file counts 0, which keeps callers on the ordinary drain warning.
+fm_wake_main_presented_count() {  # [<main-rows-file> <presented-rows-file>]
+  local rows=${1:-$STATE/.main-eligible-rows} shown=${2:-$STATE/.main-presented-rows} count=''
+  [ -f "$FM_WAKE_QUEUE" ] || { printf '0\n'; return 0; }
+  fm_wake_main_presented_session_current || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$rows" 2>/dev/null || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$shown" 2>/dev/null || { printf '0\n'; return 0; }
+  count=$(awk -F '\t' -v seqs="$rows" -v shown="$shown" '
+    BEGIN {
+      while ((getline line < seqs) > 0) claimed[line] = 1
+      while ((getline line < shown) > 0) if (line in claimed) keep[line] = 1
+    }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in keep) { n++ }
+    END { print n + 0 }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null) || count=''
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  printf '%s\n' "$count"
+}
+
 # Print which of the given sequence numbers are still queued, one per line.
 # Read without the queue lock, like the count above, so it answers for a
 # caller that asks only after the actor that could consume those rows is done.
@@ -3280,9 +3401,11 @@ fm_wake_signal_seen_size() {  # <state> <file>
 # This predicate never consults the owned-append ledger, which is what makes it
 # the safe gate for a captain-facing surface: a line must never be withheld from
 # presentation merely because this home is the writer that appended it.
-fm_wake_signal_reported_current() {  # <state> <file>
-  local sig marker
-  sig=$(fm_wake_signal_sig "$2") || return 1
+# A caller that has just computed <file>'s signature may pass it as <sig> so the
+# file is not signed twice in one check.
+fm_wake_signal_reported_current() {  # <state> <file> [<sig>]
+  local sig=${3-} marker
+  [ -n "$sig" ] || sig=$(fm_wake_signal_sig "$2") || return 1
   [ -n "$sig" ] || return 1
   marker=$(fm_wake_signal_seen_path "$1" "$2")
   case "$2" in
@@ -3303,10 +3426,10 @@ fm_wake_signal_reported_current() {  # <state> <file>
 # without owned growth is not a match, so uncertainty still reads as unreported.
 # This is the wake-scan predicate and answers only "should this wake the home?".
 # Presentation asks the different question and uses
-# fm_wake_signal_reported_current.
-fm_wake_signal_seen_current() {  # <state> <file>
+# fm_wake_signal_reported_current. An optional <sig> is passed through to it.
+fm_wake_signal_seen_current() {  # <state> <file> [<sig>]
   local classified size
-  fm_wake_signal_reported_current "$1" "$2" && return 0
+  fm_wake_signal_reported_current "$1" "$2" "${3-}" && return 0
   case "$2" in *.status) ;; *) return 1 ;; esac
   _fm_wake_require_classify || return 1
   classified=$(fm_wake_signal_seen_size "$1" "$2")
