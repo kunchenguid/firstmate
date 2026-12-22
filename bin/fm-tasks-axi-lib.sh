@@ -142,6 +142,13 @@ fm_tasks_axi_mv_has_multi_id() {
   printf '%s\n' "$output" | grep -F -- '[<id>...]' >/dev/null
 }
 
+fm_tasks_axi_mv_has_to_root() {
+  local output
+  command -v tasks-axi >/dev/null 2>&1 || return 1
+  output=$(tasks-axi mv --help 2>&1) || return 1
+  printf '%s\n' "$output" | grep -F -- '--to-root' >/dev/null
+}
+
 # The reason the compatibility probe reached its verdict: "compatible", "version"
 # for an absent, unparseable, or below-floor build, or the capability probes the
 # build fails. It reuses the probe's own results and runs the probe only when

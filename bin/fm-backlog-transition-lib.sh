@@ -1237,3 +1237,62 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   fi
   return 1
 }
+
+# Classify a single key by the section it lives under (## In flight /
+# ## Queued / ## Done), or return non-zero if no `- [ ] <key>` / `- [x] <key>`
+# header exists in the file. This reads only section headings and item header
+# lines - never item bodies - so it drives the fleet-level classification (in-
+# flight refusal, already-present idempotency, missing-key abort) without
+# re-implementing the block/body move semantics that tasks-axi mv owns.
+fm_backlog_key_section() {
+  local file=$1 key=$2
+  [ -e "$file" ] || return 1
+  [ -f "$file" ] && [ -r "$file" ] || return 2
+  awk -v key="$key" '
+    BEGIN { section = "## Queued" }
+    /^##[[:space:]]+/ {
+      section = $0
+      sub(/^##[[:space:]]+/, "## ", section)
+      sub(/[[:space:]]+$/, "", section)
+      next
+    }
+    /^- \[[ x]\] / {
+      rest = $0
+      sub(/^- \[[ x]\] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      if (id == key) { print section; found = 1; exit }
+    }
+    END { exit found ? 0 : 1 }
+  ' "$file"
+}
+
+# Print the section that holds <key>, or nothing when the store has no such key.
+# Fail when the store cannot be read, so a failed read never counts as missing.
+fm_backlog_home_section() { # <data-dir> <id>
+  fm_backlog_tasks_axi_addressing "$1" || { echo "$FM_BACKLOG_TRANSITION_ERROR" >&2; return 1; }
+  if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
+    fm_backlog_key_section "$FM_BACKLOG_AXI_FILE" "$2" || [ "$?" -eq 1 ]
+    return
+  fi
+  if ! fm_backlog_row_probe "$1" "$2"; then
+    [ "$FM_BACKLOG_ROW_RESULT" != not_found ] || return 0
+    echo "error: cannot look up $2 in $1: $FM_BACKLOG_ROW_ERROR" >&2
+    return 1
+  fi
+  case "${FM_BACKLOG_ROW_STATE%% *}" in
+    queued) echo '## Queued' ;;
+    in_flight) echo '## In flight' ;;
+    done) echo '## Done' ;;
+    *) echo "## $FM_BACKLOG_ROW_STATE" ;;
+  esac
+}
+
+fm_backlog_list_keys() { # <file>
+  awk '
+    /^- \[[ x]\] / {
+      rest=$0; sub(/^- \[[ x]\] +/, "", rest); id=rest; sub(/[ \t].*/, "", id)
+      if (id != "" && !seen[id]++) print id
+    }
+  ' "$1"
+}

@@ -2,13 +2,21 @@
 # Receive one delivered remote-secondmate outbox into this home's backlog.
 #
 # Usage:
-#   fm-backlog-receive.sh state/handoff/<secondmate-id>.outbox.md <bytes> <sha256> <generation>
+#   fm-backlog-receive.sh state/handoff/<secondmate-id>.outbox.md <bytes> <sha256> <generation> [--configured-store]
+#   fm-backlog-receive.sh --check
+#
+# --check verifies tasks-axi compatibility without writing a delivery. For a
+# non-Markdown store it also checks mv --to-root and lists the store.
+# A receipt makes the same checks first.
 #
 # The delivered file must be a non-symlink backlog-format scratch file confined
 # to FM_HOME/state/handoff. Every item must be Queued. Keys already present in
-# data/backlog.md are skipped; every remaining key moves in one dependency-closed
-# `tasks-axi mv` transaction under tasks-axi's own locks. On an ambiguous caller
-# retry, destination-present classification makes this operation idempotent.
+# this home's store are skipped only if their titles match. Every remaining key moves in one
+# `tasks-axi mv` call, because tasks-axi refuses to separate a blocker from its
+# dependents. Into a markdown backlog that call is one transaction under
+# tasks-axi's own locks; into a non-markdown store a failed call can leave some
+# keys already copied. On an ambiguous caller retry, destination-present
+# classification makes this operation idempotent.
 #
 # If tasks-axi reports a lock failure, this host may remove and retry once only
 # for its own backlog or delivered lock whose pid is dead and whose mtime is at
@@ -24,34 +32,15 @@ LOCK_STALE_SECS=30
 
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-backlog-transition-lib.sh
+. "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; else sha256sum "$1" | awk '{print $1}'; fi
-}
-
-backlog_key_section() { # <file> <key>
-  awk -v key="$2" '
-    BEGIN { section = "## Queued" }
-    /^##[[:space:]]+/ { section=$0; sub(/^##[[:space:]]+/, "## ", section); sub(/[[:space:]]+$/, "", section); next }
-    /^- \[[ x]\] / {
-      rest=$0; sub(/^- \[[ x]\] +/, "", rest); id=rest; sub(/[ \t].*/, "", id)
-      if (id == key) { print section; found=1; exit }
-    }
-    END { exit found ? 0 : 1 }
-  ' "$1"
-}
-
-list_keys() { # <file>
-  awk '
-    /^- \[[ x]\] / {
-      rest=$0; sub(/^- \[[ x]\] +/, "", rest); id=rest; sub(/[ \t].*/, "", id)
-      if (id != "" && !seen[id]++) print id
-    }
-  ' "$1"
 }
 
 lock_age() {
@@ -79,11 +68,36 @@ remove_dead_stale_lock() { # <lock-path>
 }
 
 run_move() { # <keys...>
-  # Pin the markdown backend so a .tasks.toml in the caller's directory cannot redirect the move.
-  tasks-axi mv "$@" --file "$DELIVERED" --to "$DEST" --backend markdown
+  # The delivered outbox is always markdown. Pin that backend so a .tasks.toml in
+  # the caller's directory cannot redirect the move.
+  tasks-axi mv "$@" --file "$DELIVERED" "${TARGET[@]}" --backend markdown
 }
 
-[ "$#" -eq 4 ] || usage
+# A failed read of a non-markdown store stops the receipt instead of counting as
+# absent.
+destination_present() { # <key>
+  local section
+  section=$(fm_backlog_home_section "$FM_HOME/data" "$1") ||
+    die "cannot tell whether $1 is in the $BACKEND store of $FM_HOME; the sending home keeps every item in its outbox. Fix that store, then retry the handoff from the sending home"
+  [ -n "$section" ]
+}
+
+unset TASKS_AXI_BACKEND TASKS_AXI_FILE
+fm_tasks_axi_compatible || die "a compatible tasks-axi is required to receive a handoff. Run bin/fm-bootstrap.sh for the required version"
+BACKEND=$(fm_tasks_axi_backend "$FM_HOME") || exit 3
+if [ "$BACKEND" != markdown ]; then
+  fm_tasks_axi_mv_has_to_root || die "$BACKEND handoffs require tasks-axi mv --to-root"
+  (cd "$FM_HOME" && fm_tasks_axi list >/dev/null) || die "cannot list the $BACKEND store at $FM_HOME"
+fi
+if [ "$#" -eq 1 ] && [ "$1" = --check ]; then exit 0; fi
+TARGET=(--to-root "$FM_HOME")
+LOCKS=()
+if [ "$BACKEND" = markdown ]; then
+  TARGET=(--to "$DEST")
+  LOCKS=("$DEST.lock")
+fi
+
+[ "$#" -eq 4 ] || { [ "$#" -eq 5 ] && [ "$5" = --configured-store ]; } || usage
 REL=$1
 EXPECTED_BYTES=$2
 EXPECTED_HASH=$3
@@ -135,28 +149,34 @@ ACTUAL_BYTES=$(LC_ALL=C wc -c < "$DELIVERED" | tr -d ' ')
 [ "$ACTUAL_BYTES" -eq "$EXPECTED_BYTES" ] || die "delivered outbox length does not match its commitment"
 ACTUAL_HASH=$(sha256_file "$DELIVERED") || die "cannot hash delivered outbox"
 [ "$ACTUAL_HASH" = "$EXPECTED_HASH" ] || die "delivered outbox digest does not match its commitment"
-[ ! -L "$DEST" ] || die "destination backlog must not be a symlink"
-if [ -e "$DEST" ] && [ ! -f "$DEST" ]; then die "destination backlog is not a regular file"; fi
+if [ "$BACKEND" = markdown ]; then
+  [ ! -L "$DEST" ] || die "destination backlog must not be a symlink"
+  if [ -e "$DEST" ] && [ ! -f "$DEST" ]; then die "destination backlog is not a regular file"; fi
+fi
 
 KEYS=()
 while IFS= read -r key; do
   [ -n "$key" ] && KEYS+=("$key")
-done < <(list_keys "$DELIVERED")
+done < <(fm_backlog_list_keys "$DELIVERED")
 for key in "${KEYS[@]}"; do
-  section=$(backlog_key_section "$DELIVERED" "$key") || die "delivered key disappeared during classification: $key"
+  section=$(fm_backlog_key_section "$DELIVERED" "$key") || die "delivered key disappeared during classification: $key"
   [ "$section" = '## Queued' ] || die "delivered outbox contains non-Queued item $key under $section"
 done
 
 mkdir -p "$FM_HOME/data"
 DEST_CREATED=0
-if [ ! -f "$DEST" ]; then
+if [ "$BACKEND" = markdown ] && [ ! -f "$DEST" ]; then
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$DEST"
   DEST_CREATED=1
 fi
 TO_MOVE=()
 ALREADY=()
 for key in "${KEYS[@]}"; do
-  if backlog_key_section "$DEST" "$key" >/dev/null 2>&1; then
+  if destination_present "$key"; then
+    incoming=$(tasks-axi show "$key" --file "$DELIVERED" --backend markdown) || die "cannot read delivered $key"
+    stored=$(fm_backlog_row_show "$FM_HOME/data" "$key") || die "cannot read stored $key"
+    title=$(printf '%s\n' "$incoming" | grep -m 1 '^  title:') || die "missing title for $key"
+    [ "$title" = "$(printf '%s\n' "$stored" | grep -m 1 '^  title:')" ] || die "$key already exists with a different title"
     ALREADY+=("$key")
   else
     TO_MOVE+=("$key")
@@ -164,22 +184,23 @@ for key in "${KEYS[@]}"; do
 done
 
 if [ "${#TO_MOVE[@]}" -gt 0 ]; then
-  fm_tasks_axi_compatible || die "a compatible tasks-axi is required for atomic backlog receipt; run bin/fm-bootstrap.sh for the required version"
   if ! MOVE_OUT=$(run_move "${TO_MOVE[@]}" 2>&1); then
     recovered=0
-    for lock in "$DELIVERED.lock" "$DEST.lock"; do
+    for lock in "$DELIVERED.lock" ${LOCKS[@]+"${LOCKS[@]}"}; do
       if remove_dead_stale_lock "$lock"; then recovered=1; fi
     done
     if [ "$recovered" -ne 1 ] || ! MOVE_OUT=$(run_move "${TO_MOVE[@]}" 2>&1); then
-      [ "$DEST_CREATED" -eq 0 ] || rm -f -- "$DEST"
+      if [ "$DEST_CREATED" -eq 1 ] && ! grep -q '^- \[[ x]\] ' "$DEST"; then
+        rm -f -- "$DEST"
+      fi
       [ -z "$MOVE_OUT" ] || printf '%s\n' "$MOVE_OUT" >&2
-      die "atomic backlog receipt failed; delivered outbox is preserved for retry"
+      die "tasks-axi mv failed during receipt; the sending home keeps every item in its outbox. Fix the cause, then retry the handoff from the sending home; items already in $FM_HOME are skipped"
     fi
   fi
 fi
 
 for key in "${KEYS[@]}"; do
-  backlog_key_section "$DEST" "$key" >/dev/null 2>&1 \
+  destination_present "$key" \
     || die "receipt verification failed for $key; delivered outbox is preserved"
 done
 rm -f -- "$DELIVERED" || die "receipt succeeded but delivered scratch cleanup failed"

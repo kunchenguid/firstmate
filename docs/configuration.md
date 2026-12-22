@@ -591,8 +591,16 @@ An unreadable backend configuration can refuse lifecycle work before the no-back
 Secondmate handoffs bypass that routine-backend choice: `fm-backlog-handoff.sh` keeps only its own fleet-level validation and delegates the item move to `tasks-axi mv`; its [script header](../bin/fm-backlog-handoff.sh) owns route-specific wake outcomes and remote outbox release.
 It moves in-scope `## Queued` items only and refuses `## In flight` and historical `## Done` records, which stay with their home for pruning or archiving.
 
-Handoff item bodies must use at least two leading spaces, and the helper refuses a selected item with a single-space or tab-indented continuation rather than risk orphaning it.
-Because bootstrap requires `tasks-axi` on `PATH` on every profile, that delegation works fleet-wide, and the `config/backlog-backend=manual` knob governs firstmate's own hand-editing of its backlog, not this validated helper.
+Each home uses its own `data/backlog.md` by default or the store selected in its `.tasks.toml`.
+Give each Kata home a separate project, even across machines.
+A remote handoff passes through a markdown outbox.
+Bootstrap requires a compatible `tasks-axi` on every profile, which is enough for handoffs between markdown homes.
+A home on a non-markdown store needs a newer `tasks-axi` on its machine that supports that backend and `mv --to-root`.
+For a [remote handoff](remote-secondmates.md#backlog-handoff), update the secondmate’s Firstmate checkout first.
+A move between markdown files is atomic, but a failed move into or out of a non-markdown store can leave copies at the destination.
+
+Markdown item bodies must use at least two leading spaces, and the helper refuses a selected item with a single-space or tab-indented continuation rather than risk orphaning it.
+The `config/backlog-backend=manual` knob governs firstmate's own hand-editing of its backlog, not this validated helper.
 
 ### Required tools and manual mode
 

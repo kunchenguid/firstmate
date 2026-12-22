@@ -53,6 +53,7 @@ printf 'fixture\n' > "$REMOTE_ROOT/AGENTS.md"
 cp "$ROOT/bin/fm-remote-entrypoint.sh" "$ROOT/bin/fm-remote-job-lib.sh" \
   "$ROOT/bin/fm-remote-job-worker.sh" "$ROOT/bin/fm-remote-file.sh" \
   "$ROOT/bin/fm-backlog-receive.sh" "$ROOT/bin/fm-tasks-axi-lib.sh" \
+  "$ROOT/bin/fm-backlog-transition-lib.sh" "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-pr-lib.sh" \
   "$ROOT/bin/fm-wake-lib.sh" "$ROOT/bin/fm-path-lib.sh" "$REMOTE_ROOT/bin/"
 ln -s "$(command -v tasks-axi)" "$REMOTE_ROOT/bin/tasks-axi"
 ln -s "$(command -v node)" "$REMOTE_ROOT/bin/node"
@@ -99,11 +100,22 @@ shift 2
 [ "$entry" = fm-remote-entrypoint.sh ] || exit 92
 argv_b64=$4
 command_name=$(perl -MMIME::Base64=decode_base64 -e '$d=decode_base64($ARGV[0]); ($c)=split(/\0/, $d); print $c' "$argv_b64")
+if [ "$command_name" = fm-backlog-receive.sh ] &&
+  perl -MMIME::Base64=decode_base64 -e 'exit((split(/\0/,decode_base64($ARGV[0])))[1] eq "--check" ? 0 : 1)' "$argv_b64"; then
+  case "${FM_FAKE_SSH_MODE:-normal}" in
+    serialize|after-receive) exec "$FM_FAKE_REMOTE_ENTRYPOINT" "$@" ;;
+    older) echo usage >&2; exit 2 ;;
+  esac
+fi
 case "${FM_FAKE_SSH_MODE:-normal}:$command_name" in
   *:fm-remote-secondmate-control.sh)
     printf '%s\n' "$command_name" >> "$FM_FAKE_REMOTE_WAKE_LOG"
     [ "${FM_FAKE_REMOTE_WAKE_RC:-0}" -eq 0 ] || printf 'remote receiver wake failed\n' >&2
     exit "${FM_FAKE_REMOTE_WAKE_RC:-0}"
+    ;;
+  older:fm-backlog-receive.sh)
+    perl -MMIME::Base64=decode_base64 -e 'exit((split(/\0/,decode_base64($ARGV[0])))[5] eq "--configured-store" ? 0 : 1)' "$argv_b64" && exit 2
+    exec "$FM_FAKE_REMOTE_ENTRYPOINT" "$@"
     ;;
   unreachable:*) exit 255 ;;
   serialize:fm-backlog-receive.sh)
@@ -238,7 +250,7 @@ if ! grep -F ios-a "$REMOTE/data/backlog.md" >/dev/null; then
   fail "remote atomic receipt did not deliver ios-a before the dropped acknowledgement"
 fi
 assert_grep 'ios-b' "$REMOTE/data/backlog.md" "remote atomic receipt did not deliver ios-b before the dropped acknowledgement"
-[ "$(cat "$SSH_COUNT")" -eq 2 ] || fail "transport retried an ambiguously completed command"
+[ "$(cat "$SSH_COUNT")" -eq 3 ] || fail "transport retried an ambiguously completed command"
 pass "ambiguous receipt leaves one durable outbox and no duplicate dispatchable source"
 
 out=$(handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending)
@@ -640,6 +652,79 @@ assert_contains "$(cat "$TMP_ROOT/after-stale-wake.out")" "stale wake marker rem
 assert_present "$stale_wake_marker" "later handoff concealed the forced stale-marker removal failure"
 rm -f -- "$stale_wake_marker"
 pass "undeletable invalid wake state cannot block remote handoffs"
+
+echo 'backend = "kata"' > "$REMOTE/.tasks.toml"
+write_backlog '- [ ] unsupported - keep queued'
+if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios unsupported > "$TMP_ROOT/check.out" 2>&1; then
+  fail "unsupported remote receipt succeeded"
+fi
+assert_grep kata "$TMP_ROOT/check.out" "missing remote refusal"
+assert_grep unsupported "$PARENT/data/backlog.md" "remote refusal lost work"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "staged despite refusal"
+
+fm_fake_kata_tasks_axi "$TMP_ROOT/shim"
+ln -sf "$TMP_ROOT/shim/tasks-axi" "$REMOTE_ROOT/bin/tasks-axi"
+touch "$REMOTE/.fail-read"
+if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios unsupported > "$TMP_ROOT/check.out" 2>&1; then
+  fail "unreadable store accepted"
+fi
+assert_grep 'cannot list' "$TMP_ROOT/check.out" "missing list refusal"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "staged for unreadable store"
+rm "$REMOTE/.fail-read"
+ln -sf /usr/bin/false "$REMOTE_ROOT/bin/tasks-axi"
+if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios unsupported > "$TMP_ROOT/check.out" 2>&1; then
+  fail "incompatible tool accepted"
+fi
+assert_grep 'compatible tasks-axi' "$TMP_ROOT/check.out" "missing compatibility refusal"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "staged for incompatible tool"
+ln -sf "$TMP_ROOT/shim/tasks-axi" "$REMOTE_ROOT/bin/tasks-axi"
+echo 'backend = "kata"' > "$PARENT/.tasks.toml"
+write_backlog '- [ ] interrupted - retry this'
+mv "$PARENT/data/backlog.md" "$PARENT/.kata.md"
+cp "$PARENT/.kata.md" "$TMP_ROOT/survivor"
+if PATH="$TMP_ROOT/shim:$PATH" FM_FAKE_SSH_MODE=unreachable handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios interrupted; then
+  fail "unreachable handoff succeeded"
+fi
+assert_grep interrupted "$PARENT/data/handoff/ios.outbox.md" "missing staged task"
+assert_no_grep interrupted "$PARENT/.kata.md" "task still queued"
+if PATH="$TMP_ROOT/shim:$PATH" FM_FAKE_SSH_MODE=older handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending; then
+  fail "old receiver accepted pending delivery"
+fi
+assert_grep interrupted "$PARENT/data/handoff/ios.outbox.md" "old receiver lost pending work"
+assert_absent "$REMOTE/.kata.md" "sent to an old receiver"
+cp "$TMP_ROOT/survivor" "$PARENT/.kata.md"
+if PATH="$TMP_ROOT/shim:$PATH" handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios interrupted; then
+  fail "removed Kata leftover"
+fi
+printf '## Queued\n- [ ] interrupted - another task\n' > "$REMOTE/.kata.md"
+if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/collision" 2>&1; then
+  fail "accepted another title"
+fi
+assert_grep 'different title' "$TMP_ROOT/collision" "wrong collision reason"
+assert_grep interrupted "$PARENT/data/handoff/ios.outbox.md" "collision lost outbox"
+rm "$REMOTE/.kata.md"
+touch "$PARENT/.fail-read"
+PATH="$TMP_ROOT/shim:$PATH" handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending || fail "retry failed"
+assert_grep interrupted "$PARENT/.kata.md" "retry removed source copy"
+assert_grep interrupted "$REMOTE/.kata.md" "missing configured receipt"
+assert_no_grep interrupted "$REMOTE/data/backlog.md" "used leftover file"
+rm "$PARENT/.tasks.toml" "$REMOTE/.tasks.toml"
+write_backlog '- [ ] leftover - queued'
+mkdir -p "$PARENT/data/handoff"
+cp "$PARENT/data/backlog.md" "$PARENT/data/handoff/ios.outbox.md"
+printf '## In flight\n- [ ] leftover - started\n' > "$PARENT/data/backlog.md"
+if handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios leftover; then fail "removed started task"; fi
+assert_grep started "$PARENT/data/backlog.md" "started copy gone"
+write_backlog '- [ ] leftover - queued'
+handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios leftover || fail "queued recovery failed"
+assert_no_grep leftover "$PARENT/data/backlog.md" "queued duplicate remains"
+write_backlog '- [ ] older - accepts receipt'
+if FM_FAKE_SSH_MODE=older handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios older; then
+  fail "old receiver accepted new work"
+fi
+assert_grep older "$PARENT/data/backlog.md" "old receiver lost work"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "staged for old receiver"
+pass "remote refusal, configured staging and receipt, interrupted removal and older receiver"
 
 write_backlog '- [ ] route-race - remains dispatchable through retirement (repo: alpha)'
 registry_lock="$PARENT/state/.secondmate-registry.lock"
