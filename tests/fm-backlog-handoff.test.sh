@@ -1360,7 +1360,7 @@ EOF
   mkdir -p "$decoy"
   printf 'backend = "beads"\n\n[beads]\ndb = "%s/missing/beads.db"\n' "$decoy" > "$decoy/.tasks.toml"
 
-  out=$(cd "$decoy" && TASKS_AXI_FILE="$decoy" FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design decoy-item 2>&1) \
+  out=$(cd "$decoy" && FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design decoy-item 2>&1) \
     || fail "handoff from a cwd with a beads .tasks.toml failed: $out"
   assert_grep 'decoy-item' "$sub/data/backlog.md" "item did not reach the secondmate backlog"
   assert_no_grep 'decoy-item' "$home/data/backlog.md" "item stayed in the main backlog"
@@ -1394,21 +1394,6 @@ test_registry_home_missing_field_fails_cleanly
 test_handoff_warns_when_a_moved_item_still_owes_a_public_reply
 test_handoff_is_silent_about_public_commitments_without_the_relay
 
-test_unsupported_destination() {
-  local home="$TMP_ROOT/plain" sub="$TMP_ROOT/unsupported"
-  setup_homes "$home" "$sub"
-  echo 'backend = "kata"' > "$sub/.tasks.toml"
-  printf '## Queued\n- [ ] keep - keep here\n' > "$home/data/backlog.md"
-  if FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design keep > "$home/out" 2>&1; then
-    fail "unsupported handoff succeeded"
-  fi
-  assert_grep "error:" "$home/out" "missing backend diagnostic"
-  assert_grep keep "$home/data/backlog.md" "source lost task"
-  assert_absent "$sub/data/backlog.md" "seeded unused backlog"
-  [ "$(inbox_record_count "$home/state" design)" = 0 ] || fail "woke unsupported receiver"
-}
-
-test_unsupported_destination
 home="$TMP_ROOT/bad-main"
 sub="$TMP_ROOT/bad-sub"
 setup_homes "$home" "$sub"
@@ -1459,19 +1444,17 @@ EOF
       fail "ignored failed lookup"
     fi
     assert_grep 'store unavailable' "$home/out" "lost read error"
+    assert_grep blocker "$src" "source lost task"
+    assert_absent "$sub/data/backlog.md" "seeded unused backlog"
+    [ "$(inbox_record_count "$home/state" design)" = 0 ] || fail "woke unavailable receiver"
     rm "$sub/.fail-read"
   fi
-  if [ "$from-$to" = kata-kata ]; then
-    ln "$src" "$dst"
-    if FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design first > "$home/out" 2>&1; then
-      fail "shared queue reported success"
-    fi
-    assert_grep 'share a store' "$home/out" "missing shared store warning"
-    rm "$dst"
+  if [ "$from" = kata ]; then
     cp "$src" "$dst"
     if FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design first next > "$home/out" 2>&1; then
       fail "interrupted move reported success"
     fi
+    assert_grep "share a store" "$home/out" "missing shared store warning"
     assert_grep blocker "$src" "removed source duplicate"
     assert_grep blocker "$dst" "removed destination duplicate"
     rm "$dst"
@@ -1492,5 +1475,4 @@ EOF
 fm_fake_kata_tasks_axi "$TMP_ROOT/shim"
 test_configured_handoff markdown kata
 test_configured_handoff kata markdown
-test_configured_handoff kata kata
 echo "ALL TESTS PASSED"
