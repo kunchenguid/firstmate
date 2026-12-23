@@ -1264,8 +1264,7 @@ Pi 0.87.1 was installed but not verified: its configured model returned an accou
 
 ## Waiting-worker command ceilings
 
-The `# Waiting` section of the ship and scout briefs (`bin/fm-brief.sh`) has a worker hold every external wait inside one blocking shell command, bounded by what its harness lets one command run.
-That section is generated only when `config/wait-no-turns` is present.
+The [waiting-worker configuration](../configuration.md#waiting-worker-spends-no-turns-configwait-no-turns) links to the generated `# Waiting` section and its rules for harness command bounds.
 Those bounds were read from the installed vendor code on 2026-09-11, macOS arm64, with Pi 0.85.1, codex-cli 0.154.0, and Claude Code 2.1.268.
 
 ```sh
