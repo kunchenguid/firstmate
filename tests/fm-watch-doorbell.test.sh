@@ -415,8 +415,9 @@ test_env_override_without_flag_file_across_generated_commands() {
   fm_git_worktree "$proj" "$wt_codex" "fm/env-codex"
   fm_git_worktree "$proj_grok" "$wt_grok" "fm/env-grok"
 
-  # 1. bin/fm-brief.sh generated status command.
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" FM_DATA_OVERRIDE="$home/data" \
+  # 1. bin/fm-brief.sh generated status command, scaffolded under an
+  # environment-only opt-in so it carries the doorbell.
+  FM_WATCH_FAST_WAKE=1 FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" FM_DATA_OVERRIDE="$home/data" \
     "$ROOT/bin/fm-brief.sh" env-brief-1 "repo" --project "$proj" --mode direct-PR >/dev/null \
     || fail "fm-brief.sh failed"
   # shellcheck disable=SC2016 # The backticks match literal Markdown in brief.md.

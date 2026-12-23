@@ -1498,6 +1498,7 @@ When enabled, an inbox arrival from `fm-inbox.sh` or a crew completion from a st
 The watcher then checks its durable queue and local signals using the usual wake classification.
 A brief settle window lets related status and turn-end signals travel together.
 An unsettled task can stay pending while another task's ready completion or queued inbox work surfaces.
+A worker's status command rings the watcher only when fast wake was on as its instructions were written.
 `FM_POLL` remains the fallback for writes that do not notify the watcher, and `FM_SIGNAL_GRACE` still supplies the wait budget for unsettled signals.
 The doorbell requires no additional dependencies on macOS or Linux.
 
