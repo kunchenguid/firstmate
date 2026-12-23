@@ -1377,7 +1377,22 @@ test_workers_wait_without_spending_turns() {
     assert_grep "end your turn at once" "$brief" "$id: a decision wait must end the turn"
     assert_grep "with ONE blocking shell command that returns when the state changes" "$brief" \
       "$id: an external wait must sleep in one blocking shell command"
-    assert_grep "gh pr checks <pr> --watch --fail-fast" "$brief" "$id: the CI wait primitive is missing"
+    assert_grep "For other GitHub PR waits, use \`gh pr checks <pr> --watch --fail-fast\` if \`gh pr checks --help\` lists \`--fail-fast\`" "$brief" \
+      "$id: the fail-fast watch must depend on CLI support"
+    assert_grep "Otherwise use \`gh pr checks <pr> --watch\`" "$brief" \
+      "$id: the plain watch for older gh is missing"
+    assert_grep "enforce the harness limit above as an elapsed command deadline, with a ten-minute budget for poll-based shell sessions" "$brief" \
+      "$id: the watch must have an elapsed deadline"
+    assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$brief" \
+      "$id: a poll-based wait must stop the watch at the deadline"
+    assert_grep "returns with pending checks or reaches its time limit, inspect the underlying check conclusions with \`gh pr view <pr> --json statusCheckRollup\` before repeating the watch" "$brief" \
+      "$id: a pending or timed-out watch must inspect raw conclusions before repeating"
+    assert_grep "Act immediately only on a confirmed terminal failure on the current attempt, including \`STARTUP_FAILURE\`, even when other checks are pending" "$brief" \
+      "$id: only a current terminal failure may take precedence over pending checks"
+    assert_grep "Use the selected watcher's existing check identity rules. If the identity or current attempt is unclear, confirm it with the selected watcher or the check details before acting." "$brief" \
+      "$id: ambiguous check identity or attempt must be confirmed before acting"
+    assert_grep "For other waits, when the bound passes" "$brief" \
+      "$id: the general rewait rule must exclude PR watches"
     assert_grep "a \`timeout\` of at most 2700 seconds" "$brief" "$id: the Pi ceiling is missing"
     assert_grep "its maximum \`timeout\` of 600000 ms" "$brief" "$id: the Claude Code ceiling is missing"
     assert_grep "empty \`write_stdin\` polls of up to 300000 ms" "$brief" "$id: the Codex ceiling is missing"
