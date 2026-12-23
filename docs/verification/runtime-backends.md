@@ -919,6 +919,34 @@ The live parser accepts both empty output and `{}`, rejects mixed diagnostics/JS
 The real copied supervision guard blocks once with its stderr reason, then allows the continuation's Stop; the fixture asserts both native hook verdicts and the two-request bound.
 These checks refresh the Codex adapter evidence; [the integration owner](../turnend-guard.md#harness-integrations) describes its current behavior.
 
+## Codex project instruction limit
+
+Verified 2026-12-22 on Linux x86_64 with codex-cli 0.166.0.
+`codex debug prompt-input` renders the prompt without a model request, so its output shows how much of `AGENTS.md` a session receives.
+
+```sh
+CODEX_HOME=<empty directory> codex debug prompt-input hi
+CODEX_HOME=<empty directory> codex -c project_doc_max_bytes=131072 debug prompt-input hi
+```
+
+For this repository's 52420-byte `AGENTS.md`, the first command renders 32768 bytes of the file and stops mid-sentence at the start of section 8, with no warning.
+The second renders the whole file.
+Codex joins the `AGENTS.md` files from the project root to the working directory under one limit, while a global `$CODEX_HOME/AGENTS.md` does not count against it.
+A project's own `.codex/config.toml` can raise the limit only once Codex trusts the project, a `-c` flag outranks every file, and the app-server's `config/read` returns the resolved value for a directory without starting a thread.
+
+```sh
+bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+```text
+ok - codex codex-cli 0.166.0 loads all of AGENTS.md from a firstmate launch and reports its configured limit
+ok - codex codex-cli 0.166.0: the SessionStart hook digest detects the installed Codex and renders its protocol
+```
+
+The first case renders the prompt from the flags `bin/fm-spawn.sh` really builds and from none, and checks the limit Codex resolves in an untrusted and a trusted project.
+The second requires the digest of a session left at the default limit to report the truncation.
+`tests/fm-session-start.test.sh` covers the report portably, and `tests/fm-spawn-dispatch-profile.test.sh` pins the flag on worker and secondmate launches.
+
 ## Codex automatic approval review
 
 Verified 2026-10-06 with codex-cli 0.160.1.
