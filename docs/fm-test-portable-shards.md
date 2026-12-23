@@ -90,7 +90,7 @@ A change to a file that another canonical script sources, found from `# shellche
 A delete or rename of that helper counts, including the old path of a rename.
 Main pushes keep the full canonical gate.
 CI caches the pinned ShellCheck and actionlint binaries and skips the download when the pin is already present.
-CI sets `FM_LINT_JOBS=2`; the per-root memory limit and serial fallback in the script header cover the roots that cannot run beside another.
+CI sets `FM_LINT_JOBS=2`; the script's memory sizing comment beside `ROOT_MEMORY_KIB` records what two concurrent roots can demand of the hosted runner.
 
 CI requires its per-root bounds, so an unenforceable deadline or address-space limit refuses lint rather than running uncapped; the script header owns the envelope, per-root execution contract, and memory fallback.
 Its `--list-files` interface exposes partition membership; `tests/fm-lint.test.sh` verifies complete/disjoint executed roots, `--changed` source-aware analysis, definition-file upgrades, and fallback reporting.
