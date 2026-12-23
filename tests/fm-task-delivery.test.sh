@@ -693,7 +693,7 @@ EOF
 # registry token is carried into the brief's contract line, the pipeline's pr and
 # ci steps are skipped, and the worker writes and publishes the text itself.
 test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
-  local home brief plain based
+  local home brief plain based manual_dod
   home="$TMP_ROOT/pr-manual-brief/home"
   mkdir -p "$home/data" "$home/state" "$home/config"
   : > "$home/config/wait-no-turns"
@@ -702,44 +702,48 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
   brief="$home/data/pr-manual-b1/brief.md"
   grep -qx "Delivery contract: mode=no-mistakes pr=manual" "$brief" \
     || fail "the brief did not record pr=manual on its delivery contract line"
-  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  assert_grep 'Pass `--skip pr,ci` on every `no-mistakes axi run` for this task' "$brief" \
-    "the worker was not told to skip the pr and ci steps"
-  assert_grep 'skip nothing else' "$brief" "nothing stopped the worker skipping validation or the push"
-  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  assert_grep 'gh-axi pr edit <number> --title' "$brief" "the worker was not told to update an existing PR's text itself"
-  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  assert_grep 'gh-axi pr create' "$brief" "the worker was not told to open the PR itself"
-  assert_grep 'Never post a comment or review' "$brief" "the worker was not kept from posting comments"
   assert_grep 'For manual PR delivery, follow the Definition of done for watcher selection, deadline, and recheck. For other GitHub PR waits, use' "$brief" \
     "the general wait section must defer to the manual PR step"
-  assert_grep "Consult \`gh-axi pr --help\` for the flags supported by \`pr checks\`" "$brief" \
+  manual_dod="$TMP_ROOT/pr-manual-brief/definition-of-done.md"
+  awk '/^# Definition of done$/ { section = 1; next } section && /^# / { exit } section' "$brief" > "$manual_dod"
+  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
+  assert_grep 'Pass `--skip pr,ci` on every `no-mistakes axi run` for this task' "$manual_dod" \
+    "the worker was not told to skip the pr and ci steps"
+  assert_grep 'skip nothing else' "$manual_dod" "nothing stopped the worker skipping validation or the push"
+  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
+  assert_grep 'gh-axi pr edit <number> --title' "$manual_dod" "the worker was not told to update an existing PR's text itself"
+  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
+  assert_grep 'gh-axi pr create' "$manual_dod" "the worker was not told to open the PR itself"
+  assert_grep 'Never post a comment or review' "$manual_dod" "the worker was not kept from posting comments"
+  assert_grep "Consult \`gh-axi pr --help\` for the flags supported by \`pr checks\`" "$manual_dod" \
     "the manual watch must check its CLI's capabilities"
-  assert_grep "\`gh-axi pr checks <number> --watch --fail-fast\` if both flags are supported, or \`gh-axi pr checks <number> --watch\` if only \`--watch\` is supported" "$brief" \
+  assert_grep "\`gh-axi pr checks <number> --watch --fail-fast\` if both flags are supported, or \`gh-axi pr checks <number> --watch\` if only \`--watch\` is supported" "$manual_dod" \
     "the manual watch must keep a capable gh-axi"
-  assert_grep "Fall back to \`gh\` only if \`gh-axi\` lacks \`--watch\`" "$brief" \
+  assert_grep "Fall back to \`gh\` only if \`gh-axi\` lacks \`--watch\`" "$manual_dod" \
     "the worker must use gh only if gh-axi cannot watch"
-  assert_grep "For that fallback, use \`gh pr checks <number> --watch --fail-fast\` if \`gh pr checks --help\` lists \`--fail-fast\`" "$brief" \
+  assert_grep "For that fallback, use \`gh pr checks <number> --watch --fail-fast\` if \`gh pr checks --help\` lists \`--fail-fast\`" "$manual_dod" \
     "the fallback fail-fast watch must depend on CLI support"
-  assert_grep "Otherwise use \`gh pr checks <number> --watch\`" "$brief" \
+  assert_grep "Otherwise use \`gh pr checks <number> --watch\`" "$manual_dod" \
     "the plain watch for older gh is missing"
-  assert_grep 'ten-minute elapsed command budget, or the harness limit if shorter' "$brief" \
+  assert_grep 'ten-minute elapsed command budget, or the harness limit if shorter' "$manual_dod" \
     "the manual watch must keep its elapsed budget"
-  assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$brief" \
+  assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$manual_dod" \
     "a poll-based manual wait must stop the watch at the deadline"
-  assert_grep "returns with pending checks or reaches its time limit, inspect the underlying check conclusions with \`gh pr view <number> --json statusCheckRollup\` before repeating the watch" "$brief" \
+  assert_grep "returns with pending checks or reaches its time limit, inspect the underlying check conclusions with \`gh pr view <number> --json statusCheckRollup\` before repeating the watch" "$manual_dod" \
     "a pending or timed-out watch must inspect raw conclusions before repeating"
-  assert_grep "Act immediately only on a confirmed terminal failure on the current attempt, including \`STARTUP_FAILURE\`, even when other checks are pending" "$brief" \
+  assert_grep "Act immediately only on a confirmed terminal failure on the current attempt, including \`STARTUP_FAILURE\`, even when other checks are pending" "$manual_dod" \
     "only a current terminal failure may take precedence over pending checks"
-  assert_grep "Use the selected watcher's existing check identity rules. If the identity or current attempt is unclear, confirm it with the selected watcher or the check details before acting." "$brief" \
+  assert_grep "Use the selected watcher's existing check identity rules. If the identity or current attempt is unclear, confirm it with the selected watcher or the check details before acting." "$manual_dod" \
     "ambiguous check identity or attempt must be confirmed before acting"
-  assert_grep 'Repeat the watch only while checks are pending and no current attempt has a confirmed failure' "$brief" \
-    "a known failure must take precedence over pending checks"
-  assert_grep 'done [at=<epoch>]: PR {url} checks green' "$brief" "the CI-green ready report was lost"
-  assert_grep 'is one the /no-mistakes run pushed' "$brief" "the named-head rule was lost"
-  assert_grep 'ask-user findings are never yours to answer' "$brief" "the ask-user escalation rule was lost"
-  assert_no_grep 'checks-passed' "$brief" "the worker was told to wait for a return its skipped ci step never gives"
-  assert_no_grep 'Pass `--skip push' "$brief" "the worker was told to skip the push the named-head rule depends on"
+  assert_grep 'If checks are pending or the result is inconclusive, repeat the bounded watch or recheck until the outcome is confirmed' "$manual_dod" \
+    "pending or inconclusive checks must keep the wait unresolved"
+  assert_grep 'Proceed to the PR readback only after confirming that all checks passed or that the watcher explicitly reports no checks' "$manual_dod" \
+    "the manual PR readback must require confirmed check success"
+  assert_grep 'done [at=<epoch>]: PR {url} checks green' "$manual_dod" "the CI-green ready report was lost"
+  assert_grep 'is one the /no-mistakes run pushed' "$manual_dod" "the named-head rule was lost"
+  assert_grep 'ask-user findings are never yours to answer' "$manual_dod" "the ask-user escalation rule was lost"
+  assert_no_grep 'checks-passed' "$manual_dod" "the worker was told to wait for a return its skipped ci step never gives"
+  assert_no_grep 'Pass `--skip push' "$manual_dod" "the worker was told to skip the push the named-head rule depends on"
 
   FM_HOME="$home" "$BRIEF" pr-manual-b3 proj --mode no-mistakes --pr manual --base-branch release/2 >/dev/null \
     || fail "a pr=manual brief with a base branch should scaffold"
