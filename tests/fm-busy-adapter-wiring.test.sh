@@ -691,21 +691,57 @@ test_claude_hooks_stale_incarnation_harmless() {
   pass "claude hook events from a superseded incarnation are rejected without breaking the hook"
 }
 
-test_codex_unverified_until_a_semantic_source_exists() {
-  local rec id=busy-cx-1 out state
-  rec=$(make_spawn_case codex-unverified codex "$id")
+test_codex_spawn_binds_its_session_file() {
+  local rec id=busy-cx-1 out state root day
+  rec=$(make_spawn_case codex-rollout codex "$id")
   read_case_record "$rec"
-  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  root="$HOME_DIR/codex-home"
+  out=$(CODEX_HOME="$root" run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
   expect_code 0 $? "codex spawn should succeed: $out"
   state="$HOME_DIR/state"
-  assert_absent "$state/$id.busy-gen" "codex must not arm a busy contract with no verified semantic source"
-  assert_absent "$WT_DIR/.codex/hooks.json" "codex must not install unverified busy hooks"
+  assert_absent "$state/$id.busy-gen" "codex has no busy writer, so nothing may be armed"
+  assert_absent "$WT_DIR/.codex/hooks.json" "codex must not install busy hooks"
   assert_contains "$out" 'spawned '"$id"' harness=codex' "codex spawn did not complete normally"
   out=$(classify codex "$id" "$state")
-  [ "$out" = "unknown codex-unverified" ] || fail "codex must classify 'unknown codex-unverified', got '$out'"
-  out=$(fm_busy_classify tmux fake:w codex "$id" "$state" '• Working (6s • esc to interrupt)')
-  [ "$out" = "unknown codex-unverified" ] || fail "codex must not fall back to footer text, got '$out'"
-  pass "codex classifies unknown until a semantic source is verified, never idle or footer-matched"
+  [ "$out" = "unknown codex-rollout" ] || fail "codex must stay unknown before its session file exists, got '$out'"
+  day="$root/sessions/2026/12/22"
+  mkdir -p "$day"
+  sleep 1
+  {
+    printf '{"type":"session_meta","payload":{"originator":"codex-tui","source":"cli","timestamp":"%s","cwd":"%s"}}\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$(cd "$WT_DIR" && pwd -P)"
+    printf '{"type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n'
+  } > "$day/rollout-one.jsonl"
+  out=$(classify codex "$id" "$state")
+  [ "$out" = "busy codex-rollout" ] || fail "a spawned codex must read its own session file, got '$out'"
+  pass "a codex spawn binds the task to the session file its launch writes"
+}
+
+test_codex_spawn_launches_with_the_home_it_binds() {
+  local rec id=busy-cx-2 out root launch
+  rec=$(make_spawn_case codex-launch-home codex "$id")
+  read_case_record "$rec"
+  root="$HOME_DIR/codex-home"
+  : > "$CASE_DIR/launch.log"
+  out=$(FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" CODEX_HOME="$root" run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "codex spawn should succeed: $out"
+  assert_contains "$(cat "$HOME_DIR/state/$id.codex-session")" "sessions_root=$root/sessions" \
+    "the binding must read the caller's Codex home"
+  launch=$(cat "$CASE_DIR/launch.log")
+  assert_contains "$launch" "CODEX_HOME='$root'" "the launch must hand the worker the home the binding reads"
+
+  id=busy-cx-3
+  rec=$(make_spawn_case codex-launch-default codex "$id")
+  read_case_record "$rec"
+  : > "$CASE_DIR/launch.log"
+  out=$(unset CODEX_HOME; FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "codex spawn without CODEX_HOME should succeed: $out"
+  root="$HOME_DIR/user-home/.codex"
+  assert_contains "$(cat "$HOME_DIR/state/$id.codex-session")" "sessions_root=$root/sessions" \
+    "an unset CODEX_HOME must bind the default Codex home"
+  assert_not_contains "$(cat "$CASE_DIR/launch.log")" "CODEX_HOME" \
+    "an unset CODEX_HOME must leave the launch's Codex home alone"
+  pass "a codex spawn launches the worker under the Codex home its binding reads"
 }
 
 # Gemini's hooks are PROJECT hooks in the worktree's own .gemini/settings.json,
@@ -1300,11 +1336,12 @@ test_secondmate_codex_and_grok_do_not_arm_a_parent_turnend() {
     || fail "codex secondmate spawn failed: $out"
   state="$case_dir/primary/state"
   launch=$(cat "$case_dir/launch.log")
-  assert_absent "$state/$id.busy-gen" "codex secondmate must not arm a busy contract with no verified source"
+  assert_absent "$state/$id.busy-gen" "codex has no busy writer, so a secondmate must not be armed"
   assert_not_contains "$launch" "turn-ended" "codex secondmate launch referenced a parent turn-ended signal"
   assert_not_contains "$launch" "notify=" "codex secondmate launch included the parent turn-end notify hook"
   out=$(classify codex "$id" "$state")
-  [ "$out" = "unknown codex-unverified" ] || fail "codex secondmate must stay unknown, got '$out'"
+  [ "$out" = "unknown codex-rollout" ] || fail "codex secondmate must stay unknown before its session file exists, got '$out'"
+  assert_present "$state/$id.codex-session" "codex secondmate must be bound to its session file"
 
   case_dir="$TMP_ROOT/sm-grok"
   id='sm-grok'
@@ -1347,6 +1384,7 @@ test_gemini_is_refused_as_a_secondmate
 test_kiro_hooks_semantic_lifecycle
 test_kiro_hooks_stale_incarnation_harmless
 test_raw_kiro_launch_has_no_semantic_wiring
-test_codex_unverified_until_a_semantic_source_exists
+test_codex_spawn_binds_its_session_file
+test_codex_spawn_launches_with_the_home_it_binds
 
 echo "all fm-busy-adapter-wiring tests passed"
