@@ -831,6 +831,93 @@ test_status_first_opening_is_off_by_default() {
   pass "fm-brief.sh: status-then-work opening is off without config/brief-status-first"
 }
 
+STATUS_HOOK_ID='status-hooks'
+
+# Scaffold STATUS_HOOK_ID in <home> with the given scaffold environment and
+# print its status command, filled the way a worker fills it.
+status_hook_command() {  # <home> [VAR=value ...]
+  local home=$1 cmd
+  shift
+  rm -rf "${home:?}/data/$STATUS_HOOK_ID"
+  env -u FM_WATCH_FAST_WAKE -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    FM_HOME="$home" "$@" "$ROOT/bin/fm-brief.sh" "$STATUS_HOOK_ID" sample --mode no-mistakes >/dev/null \
+    || fail "brief scaffold failed ($*)"
+  # shellcheck disable=SC2016 # Match literal backticks in the generated brief.
+  cmd=$(sed -n '/`echo "{state}/s/.*`\(echo .*\)`.*/\1/p' "$home/data/$STATUS_HOOK_ID/brief.md" | head -1)
+  [ -n "$cmd" ] || fail "the brief carries no status command ($*)"
+  cmd=${cmd//\{state\}/done}
+  cmd=${cmd//<epoch>/1790000000}
+  printf '%s\n' "${cmd//\{one short line\}/ready}"
+}
+
+# Run a filled status command as a worker does, from outside the home with no
+# firstmate environment, on a fresh state directory.
+run_status_hook_command() {  # <home> <command>
+  rm -rf "${1:?}/state"
+  mkdir -p "$1/state"
+  (cd "$TMP_ROOT" && env -i PATH="$PATH" HOME="$TMP_ROOT" bash -c "$2") \
+    || fail "the worker status command failed: $2"
+  assert_equals "done [at=1790000000]: ready" "$(cat "$1/state/$STATUS_HOOK_ID.status")" "status log"
+}
+
+# Under permissions.blockReadsOutsideWorkingDirectories a Claude worker stops
+# on a prompt at a quoted brace group naming home paths, but runs a plain
+# append. Each opt-in hook therefore follows its own option at scaffold time.
+test_status_command_carries_only_enabled_hooks() {
+  local home quoted plain ledger wake both
+  home="$TMP_ROOT/status hooks o'hara/home"
+  mkdir -p "$home/data" "$home/config"
+  quoted="'${home//\'/\'\\\'\'}/state/$STATUS_HOOK_ID.status'"
+  plain="echo \"done [at=1790000000]: ready\" >> $quoted"
+
+  assert_equals "$plain" "$(status_hook_command "$home")" "status command with both options off"
+  run_status_hook_command "$home" "$plain"
+  assert_equals "" "$(cd "$home/state" && find . -name '*fleet-ledger*' -o -name '.watch-doorbell')" \
+    "hook records with both options off"
+
+  : > "$home/config/fleet-ledger"
+  ledger=$(status_hook_command "$home")
+  run_status_hook_command "$home" "$ledger"
+  assert_present "$home/state/fleet-ledger.jsonl" "ledger-only command did not record the line"
+  assert_absent "$home/state/.watch-doorbell" "ledger-only command rang the doorbell"
+
+  rm "$home/config/fleet-ledger"
+  : > "$home/config/watch-fast-wake"
+  wake=$(status_hook_command "$home")
+  run_status_hook_command "$home" "$wake"
+  assert_present "$home/state/.watch-doorbell" "fast-wake-only command did not ring the doorbell"
+  assert_absent "$home/state/fleet-ledger.jsonl" "fast-wake-only command recorded a ledger line"
+
+  : > "$home/config/fleet-ledger"
+  both=$(status_hook_command "$home")
+  run_status_hook_command "$home" "$both"
+  assert_present "$home/state/fleet-ledger.jsonl" "both-on command did not record the line"
+  assert_present "$home/state/.watch-doorbell" "both-on command did not ring the doorbell"
+  case "$ledger$wake" in
+    "$plain"*"$plain"*) ;;
+    *) fail "a one-hook status command does not start with the plain append" ;;
+  esac
+  assert_equals "$ledger${wake#"$plain"}" "$both" \
+    "both-on command is not the plain append plus each hook's own text"
+
+  # FM_WATCH_FAST_WAKE at scaffold time overrides the flag file either way.
+  rm "$home/config/fleet-ledger" "$home/config/watch-fast-wake"
+  assert_equals "$wake" "$(status_hook_command "$home" FM_WATCH_FAST_WAKE=1)" \
+    "FM_WATCH_FAST_WAKE=1 without the flag file"
+  : > "$home/config/watch-fast-wake"
+  assert_equals "$plain" "$(status_hook_command "$home" FM_WATCH_FAST_WAKE=0)" \
+    "FM_WATCH_FAST_WAKE=0 with the flag file"
+
+  # A relative config override is read from the scaffold's directory.
+  : > "$home/config/fleet-ledger"
+  assert_equals "$both" "$(cd "$home" && status_hook_command "$home" FM_CONFIG_OVERRIDE=config)" \
+    "both options on under a relative config override"
+  rm "$home/config/fleet-ledger" "$home/config/watch-fast-wake"
+  assert_equals "$plain" "$(cd "$home" && status_hook_command "$home" FM_CONFIG_OVERRIDE=config)" \
+    "both options off under a relative config override"
+  pass "fm-brief.sh: the status command carries only the hooks enabled at scaffold time"
+}
+
 # Regression (issue #2575): AGENTS.md section 11 and this script's own help tell
 # firstmate to fill `{TASK}` and `{FIRSTMATE_SPEC}`. The unguarded Herdr gate used
 # to quote `{TASK}` in its own prose, so that documented global replace spliced
@@ -1951,5 +2038,6 @@ test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
 test_crewmate_scaffolds_open_with_status_then_work
 test_status_first_opening_is_off_by_default
+test_status_command_carries_only_enabled_hooks
 test_repository_positional_is_scout_optional_and_ship_required
 test_missing_task_id_is_refused
