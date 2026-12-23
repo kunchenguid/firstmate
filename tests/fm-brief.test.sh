@@ -1385,14 +1385,14 @@ test_workers_wait_without_spending_turns() {
       "$id: the watch must have an elapsed deadline"
     assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$brief" \
       "$id: a poll-based wait must stop the watch at the deadline"
-    assert_grep "returns with pending checks or reaches its time limit, inspect the underlying check conclusions with \`gh pr view <pr> --json statusCheckRollup\` before repeating the watch" "$brief" \
-      "$id: a pending or timed-out watch must inspect raw conclusions before repeating"
-    assert_grep "Act immediately only on a confirmed terminal failure on the current attempt, including \`STARTUP_FAILURE\`, even when other checks are pending" "$brief" \
-      "$id: only a current terminal failure may take precedence over pending checks"
-    assert_grep "Use the selected watcher's existing check identity rules. If the identity or current attempt is unclear, confirm it with the selected watcher or the check details before acting." "$brief" \
-      "$id: ambiguous check identity or attempt must be confirmed before acting"
-    assert_grep 'If checks are pending or the result is inconclusive, repeat the bounded watch or recheck until the outcome is confirmed' "$brief" \
-      "$id: pending or inconclusive checks must keep the wait unresolved"
+    assert_grep 'Use the selected bounded watch as the sole source of the PR check verdict, with its existing classification and coverage limits' "$brief" \
+      "$id: the watch must own the verdict"
+    assert_no_grep 'gh pr view <pr> --json statusCheckRollup' "$brief" \
+      "$id: the wait must not require a separate rollup read"
+    assert_grep 'Act immediately on a failure the watch reports for the current attempt, even when other checks are pending' "$brief" \
+      "$id: a reported current failure must take precedence over pending checks"
+    assert_grep 'Otherwise, repeat the same bounded watch if it is interrupted, reports pending checks, or leaves the outcome inconclusive.' "$brief" \
+      "$id: an unresolved watch must return to the same bounded command"
     assert_grep "Accept the selected watcher's confirmed settled success, including optional cancelled jobs it treats as settled, or its explicit report of no checks" "$brief" \
       "$id: the wait must preserve the watcher's settled success and explicit no-checks outcomes"
     assert_grep "For other waits, when the bound passes" "$brief" \

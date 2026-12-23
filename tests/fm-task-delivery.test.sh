@@ -702,7 +702,7 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
   brief="$home/data/pr-manual-b1/brief.md"
   grep -qx "Delivery contract: mode=no-mistakes pr=manual" "$brief" \
     || fail "the brief did not record pr=manual on its delivery contract line"
-  assert_grep 'For manual PR delivery, follow the Definition of done for watcher selection, deadline, and recheck. For other GitHub PR waits, use' "$brief" \
+  assert_grep 'For manual PR delivery, follow the Definition of done for watcher selection, deadline, and outcome. For other GitHub PR waits, use' "$brief" \
     "the general wait section must defer to the manual PR step"
   manual_dod="$TMP_ROOT/pr-manual-brief/definition-of-done.md"
   awk '/^# Definition of done$/ { section = 1; next } section && /^# / { exit } section' "$brief" > "$manual_dod"
@@ -729,18 +729,16 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
     "the manual watch must keep its elapsed budget"
   assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$manual_dod" \
     "a poll-based manual wait must stop the watch at the deadline"
-  assert_grep 'If the selected watch returns with pending checks or reaches its time limit, take a snapshot before repeating the watch' "$manual_dod" \
-    "a pending or timed-out watch must take a snapshot before repeating"
-  assert_grep "When watching with \`gh-axi\`, use \`gh-axi pr checks <number>\` without \`--watch\`" "$manual_dod" \
-    "the capable watcher must also supply the snapshot"
-  assert_grep "Only when watching with the \`gh\` fallback, inspect the underlying check conclusions with \`gh pr view <number> --json statusCheckRollup\`" "$manual_dod" \
-    "raw conclusion inspection must be limited to the fallback"
-  assert_grep "Act immediately only on a confirmed terminal failure on the current attempt, including \`STARTUP_FAILURE\`, even when other checks are pending" "$manual_dod" \
-    "only a current terminal failure may take precedence over pending checks"
-  assert_grep "Use the selected watcher's existing check identity rules. If the identity or current attempt is unclear, confirm it with the selected watcher or the check details before acting." "$manual_dod" \
-    "ambiguous check identity or attempt must be confirmed before acting"
-  assert_grep 'If checks are pending or the result is inconclusive, repeat the bounded watch or recheck until the outcome is confirmed' "$manual_dod" \
-    "pending or inconclusive checks must keep the wait unresolved"
+  assert_grep 'Use the selected bounded watch as the sole source of the PR check verdict, with its existing classification and coverage limits' "$manual_dod" \
+    "the manual watch must own the verdict"
+  assert_no_grep 'gh pr view <number> --json statusCheckRollup' "$manual_dod" \
+    "the manual watch must not require a separate rollup read"
+  assert_no_grep "\`gh-axi pr checks <number>\`" "$manual_dod" \
+    "the manual watch must not require a one-shot checks command"
+  assert_grep 'Act immediately on a failure the watch reports for the current attempt, even when other checks are pending' "$manual_dod" \
+    "a reported current failure must take precedence over pending checks"
+  assert_grep 'Otherwise, repeat the same bounded watch if it is interrupted, reports pending checks, or leaves the outcome inconclusive.' "$manual_dod" \
+    "an unresolved manual watch must return to the same bounded command"
   assert_grep 'Proceed to the PR readback only after the selected watcher confirms settled success, including optional cancelled jobs it treats as settled, or explicitly reports no checks' "$manual_dod" \
     "the manual PR readback must preserve settled success and explicit no-checks outcomes"
   assert_grep 'done [at=<epoch>]: PR {url} checks green' "$manual_dod" "the CI-green ready report was lost"
