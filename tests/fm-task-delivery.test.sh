@@ -729,18 +729,18 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
     "the manual watch must keep its elapsed budget"
   assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$manual_dod" \
     "a poll-based manual wait must stop the watch at the deadline"
-  assert_grep 'Use the selected bounded watch as the sole source of the PR check verdict, with its existing classification and coverage limits' "$manual_dod" \
-    "the manual watch must own the verdict"
-  assert_no_grep 'gh pr view <number> --json statusCheckRollup' "$manual_dod" \
-    "the manual watch must not require a separate rollup read"
+  assert_grep 'Check the raw conclusion for the current head and attempt at the watch outcome boundary before retrying' "$manual_dod" \
+    "the manual outcome boundary must allow a raw conclusion check"
+  assert_grep 'An empty rollup is inconclusive unless the project is confirmed to have no checks' "$manual_dod" \
+    "an empty manual rollup requires confirmation that no checks are configured"
   assert_no_grep "\`gh-axi pr checks <number>\`" "$manual_dod" \
     "the manual watch must not require a one-shot checks command"
   assert_grep 'Act immediately on a failure the watch reports for the current attempt, even when other checks are pending' "$manual_dod" \
     "a reported current failure must take precedence over pending checks"
   assert_grep 'Otherwise, repeat the same bounded watch if it is interrupted, reports pending checks, or leaves the outcome inconclusive.' "$manual_dod" \
     "an unresolved manual watch must return to the same bounded command"
-  assert_grep 'Proceed to the PR readback only after the selected watcher confirms settled success, including optional cancelled jobs it treats as settled, or explicitly reports no checks' "$manual_dod" \
-    "the manual PR readback must preserve settled success and explicit no-checks outcomes"
+  assert_grep 'Proceed to the PR readback only after the selected watcher confirms settled success, including optional cancelled jobs it treats as settled' "$manual_dod" \
+    "the manual PR readback must preserve settled success"
   assert_grep 'done [at=<epoch>]: PR {url} checks green' "$manual_dod" "the CI-green ready report was lost"
   assert_grep 'is one the /no-mistakes run pushed' "$manual_dod" "the named-head rule was lost"
   assert_grep 'ask-user findings are never yours to answer' "$manual_dod" "the ask-user escalation rule was lost"
