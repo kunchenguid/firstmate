@@ -1385,16 +1385,16 @@ test_workers_wait_without_spending_turns() {
       "$id: the watch must have an elapsed deadline"
     assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$brief" \
       "$id: a poll-based wait must stop the watch at the deadline"
-    assert_grep 'Check the raw conclusion for the current head and attempt at the watch outcome boundary before retrying' "$brief" \
-      "$id: the outcome boundary must allow a raw conclusion check"
-    assert_grep 'An empty rollup is inconclusive and requires another bounded watch' "$brief" \
-      "$id: an empty rollup must not count as success"
+    assert_grep "leaves a specific check apparently stuck pending when the bounded watch returns, you may inspect that check's raw forge conclusion for the current head and attempt." "$brief" \
+      "$id: raw inspection must be optional and limited to the stuck current check"
+    assert_grep "the watch explicitly reports no checks for a project known to have no applicable checks" "$brief" \
+      "$id: an explicit no-checks result must settle the wait for a known check-free project"
     assert_grep 'Act immediately on a failure the watch reports for the current attempt, even when other checks are pending' "$brief" \
       "$id: a reported current failure must take precedence over pending checks"
-    assert_grep 'Otherwise, repeat the same bounded watch if it is interrupted, reports pending checks, or leaves the outcome inconclusive.' "$brief" \
-      "$id: an unresolved watch must return to the same bounded command"
-    assert_grep "Accept the selected watcher's confirmed settled success, including optional cancelled jobs it treats as settled" "$brief" \
-      "$id: the wait must preserve the watcher's settled success"
+    assert_grep "On a confirmed nonretryable CLI error, such as invalid flags or authentication failure, stop watching and report it for recovery. Otherwise, repeat the same bounded watch after a deadline interruption, while checks are pending, while any known expected check is missing, or if the watch reports no checks and the project is not known to be check-free." "$brief" \
+      "$id: retryable outcomes must repeat and terminal errors must be reported"
+    assert_grep "Finish the wait when the watch confirms settled success (including optional cancelled jobs it treats as settled) and all known expected checks are present" "$brief" \
+      "$id: settled success must require all known expected checks"
     assert_grep "For other waits, when the bound passes" "$brief" \
       "$id: the general rewait rule must exclude PR watches"
     assert_grep "a \`timeout\` of at most 2700 seconds" "$brief" "$id: the Pi ceiling is missing"

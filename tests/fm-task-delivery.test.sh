@@ -729,18 +729,18 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
     "the manual watch must keep its elapsed budget"
   assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$manual_dod" \
     "a poll-based manual wait must stop the watch at the deadline"
-  assert_grep 'Check the raw conclusion for the current head and attempt at the watch outcome boundary before retrying' "$manual_dod" \
-    "the manual outcome boundary must allow a raw conclusion check"
-  assert_grep 'An empty rollup is inconclusive unless the project is confirmed to have no checks' "$manual_dod" \
-    "an empty manual rollup requires confirmation that no checks are configured"
+  assert_grep "leaves a specific check apparently stuck pending when the bounded watch returns, you may inspect that check's raw forge conclusion for the current head and attempt." "$manual_dod" \
+    "raw inspection must be optional and limited to the stuck current check"
+  assert_grep "the watch explicitly reports no checks for a project known to have no applicable checks" "$manual_dod" \
+    "an explicit no-checks result must settle the wait for a known check-free project"
   assert_no_grep "\`gh-axi pr checks <number>\`" "$manual_dod" \
     "the manual watch must not require a one-shot checks command"
   assert_grep 'Act immediately on a failure the watch reports for the current attempt, even when other checks are pending' "$manual_dod" \
     "a reported current failure must take precedence over pending checks"
-  assert_grep 'Otherwise, repeat the same bounded watch if it is interrupted, reports pending checks, or leaves the outcome inconclusive.' "$manual_dod" \
-    "an unresolved manual watch must return to the same bounded command"
-  assert_grep 'Proceed to the PR readback only after the selected watcher confirms settled success, including optional cancelled jobs it treats as settled' "$manual_dod" \
-    "the manual PR readback must preserve settled success"
+  assert_grep "On a confirmed nonretryable CLI error, such as invalid flags or authentication failure, stop watching and report it for recovery. Otherwise, repeat the same bounded watch after a deadline interruption, while checks are pending, while any known expected check is missing, or if the watch reports no checks and the project is not known to be check-free." "$manual_dod" \
+    "retryable outcomes must repeat and terminal errors must be reported"
+  assert_grep "Proceed to the PR readback when the watch confirms settled success (including optional cancelled jobs it treats as settled) and all known expected checks are present" "$manual_dod" \
+    "settled success must require all known expected checks"
   assert_grep 'done [at=<epoch>]: PR {url} checks green' "$manual_dod" "the CI-green ready report was lost"
   assert_grep 'is one the /no-mistakes run pushed' "$manual_dod" "the named-head rule was lost"
   assert_grep 'ask-user findings are never yours to answer' "$manual_dod" "the ask-user escalation rule was lost"
