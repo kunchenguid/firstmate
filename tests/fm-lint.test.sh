@@ -1129,6 +1129,30 @@ test_changed_flag_upgrades_when_lint_definition_changes() {
   pass "fm-lint.sh --changed upgrades to full lint when lint definition files change"
 }
 
+# Intent: the Lint partitions must finish together. ShellCheck follows source
+# directives, so a short script over a large library is a slow one.
+test_partitions_weigh_the_files_a_root_sources() {
+  local tmp name first
+  tmp=$(fm_test_tmproot fm-lint-source-weight)
+  mkdir -p "$tmp/bin/support" "$tmp/tests"
+  cp "$LINT" "$tmp/bin/fm-lint.sh"
+  awk 'BEGIN { for (i = 0; i < 10000; i++) print "# filler filler filler filler filler filler" }' \
+    >"$tmp/bin/support/large-lib.sh"
+  awk 'BEGIN { for (i = 0; i < 6000; i++) print "# filler filler filler filler filler filler" }' \
+    >"$tmp/bin/plain-a.sh"
+  cp "$tmp/bin/plain-a.sh" "$tmp/bin/plain-b.sh"
+  for name in user-a user-b; do
+    printf '# shellcheck source=bin/support/large-lib.sh\n. bin/support/large-lib.sh\n' \
+      >"$tmp/bin/$name.sh"
+  done
+
+  first=$(CI=true "$tmp/bin/fm-lint.sh" --partition 1of2 --list-files) \
+    || fail "the fixture partition could not be listed"
+  [ "$(printf '%s\n' "$first" | grep -c '^bin/user-')" -eq 1 ] \
+    || fail "both users of the large library share a partition:"$'\n'"$first"
+  pass "lint partitions weigh each root by the files it sources"
+}
+
 test_empty_changed_partition_is_a_successful_noop() {
   local tmp fakebin diff_file out rc telemetry roots_log
   tmp=$(fm_test_tmproot fm-lint-empty-partition)
@@ -2504,5 +2528,6 @@ test_changed_flag_upgrades_when_a_sourced_helper_changes
 test_changed_flag_upgrades_when_a_sourced_helper_is_deleted
 test_changed_flag_upgrades_when_a_sourced_helper_is_renamed
 test_changed_flag_upgrades_when_a_lint_definition_is_renamed
+test_partitions_weigh_the_files_a_root_sources
 test_empty_changed_partition_is_a_successful_noop
 test_local_exclusion_list_covers_every_no_external_sources_code

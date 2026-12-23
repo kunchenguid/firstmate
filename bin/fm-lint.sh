@@ -57,7 +57,8 @@
 # or exit selection.
 # --partition <k>of<n> splits the selected inventory across n CI runners,
 # each with those same concurrency-limited workers. Partitions of the full
-# canonical set are complete, disjoint, and byte-weight balanced; --list-files
+# canonical set are complete, disjoint, and weight balanced, a root weighing its
+# bytes plus those of the files it sources; --list-files
 # exposes their actual roots. --changed --partition splits only the changed
 # roots the same way, and an empty partition is a successful no-op for
 # ShellCheck while still running workflow lint and backend-purity checks.
@@ -1037,9 +1038,12 @@ if [ "$CHANGED_MODE" -eq 1 ] && [ "$FAST" -eq 0 ] && [ "$FORCE_CHANGED" -eq 0 ];
 fi
 # Stable largest-first packing is shared by cross-runner partition selection
 # and the two local workers. Weights are a scheduling proxy, never a skip rule.
+# A root weighs its own bytes plus those of every file it reaches through
+# `# shellcheck source=` directives, because source-following analysis spends
+# its time on that whole set: a small script over large libraries is slow.
 TAB=$(printf '\t')
 fm_lint_root_weights() {
-  local index=1 path weight
+  local path
   for path in "${ROOTS[@]}"; do
     case "$path" in
       *"$TAB"*|*$'\n'*)
@@ -1047,14 +1051,45 @@ fm_lint_root_weights() {
         return 2
         ;;
     esac
-    weight=1
-    if [ -f "$path" ]; then
-      weight=$(wc -c < "$path" 2>/dev/null | tr -d '[:space:]')
-    fi
-    case "$weight" in ''|*[!0-9]*) weight=1 ;; esac
-    printf '%s\t%s\t%s\n' "$weight" "$index" "$path"
-    index=$((index + 1))
   done
+  printf '%s\n' "${ROOTS[@]}" | LC_ALL=C awk '
+    function scan(file,    line, target, dir) {
+      if (file in size) return
+      size[file] = 0
+      deps[file] = ""
+      dir = "."
+      if (file ~ /\//) { dir = file; sub(/\/[^\/]*$/, "", dir) }
+      while ((getline line < file) > 0) {
+        size[file] += length(line) + 1
+        if (line !~ /^[[:space:]]*# shellcheck source=/) continue
+        target = line
+        sub(/^[[:space:]]*# shellcheck source=/, "", target)
+        sub(/[[:space:]].*$/, "", target)
+        if (target == "" || target ~ /^\//) continue
+        if (target !~ /\//) target = dir "/" target
+        deps[file] = deps[file] target "\n"
+      }
+      close(file)
+    }
+    function weigh(root,    seen, queue, head, tail, file, parts, n, i, total) {
+      queue[tail = 1] = root
+      seen[root] = 1
+      for (head = 1; head <= tail; head++) {
+        file = queue[head]
+        scan(file)
+        total += size[file]
+        n = split(deps[file], parts, "\n")
+        for (i = 1; i < n; i++) {
+          if (!(parts[i] in seen)) { seen[parts[i]] = 1; queue[++tail] = parts[i] }
+        }
+      }
+      return total
+    }
+    {
+      weight = weigh($0)
+      printf "%d\t%d\t%s\n", (weight > 0 ? weight : 1), NR, $0
+    }
+  '
 }
 
 if [ -n "$PARTITION" ] && [ "${#ROOTS[@]}" -gt 0 ]; then
@@ -1146,11 +1181,10 @@ ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # demand for the heaviest roots is near 5.5-6 GiB: the 8 GiB address-space
 # cap's ~5.33 GiB wall caught bin/fm-spawn.sh, bin/fm-teardown.sh,
 # tests/fm-pending-reply.test.sh, and
-# tests/fm-launch-prompt-signals-live-e2e.test.sh. CI runs one root per
-# lint job, so worst-case resident demand is ~8 GiB plus runner overhead,
-# inside the 16 GiB runner. Local lint defaults to two workers; two such
-# caps allow ~16 GiB resident plus host overhead, so use FM_LINT_JOBS=1 on
-# smaller local machines. A root that exceeds its cap fails by name.
+# tests/fm-launch-prompt-signals-live-e2e.test.sh. CI and local lint default
+# to two workers, so two such roots at once can need ~16 GiB resident plus
+# host overhead: a 16 GiB hosted runner covers that only with its swap. Use
+# FM_LINT_JOBS=1 on smaller local machines. A root that exceeds its cap fails by name.
 # Never disable, narrow, or redirect source-following to fit a root under
 # the cap. The roots sidecar records each root's peak RSS; roots peaking
 # above about 3 GiB resident are reduction candidates,
@@ -1290,8 +1324,8 @@ if [ "$ROOT_COUNT" -gt 0 ]; then
   fm_lint_root_weights > "$WEIGHTS" || exit $?
 
   # Largest-first deterministic greedy assignment balances the two worker
-  # queues without affecting replay order. Direct bytes are a stable portable
-  # proxy after the expensive dynamic adapter source fan-out is cut.
+  # queues without affecting replay order. The weights are sourced-set bytes (each
+  # root plus every file it reaches through shellcheck source directives).
   LC_ALL=C sort -t "$TAB" -k1,1nr -k2,2n "$WEIGHTS" > "$WEIGHTS.sorted"
   while IFS="$TAB" read -r weight index path; do
     worker=0
