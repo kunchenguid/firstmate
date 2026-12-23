@@ -6,6 +6,9 @@
 # (persistent-Enter-swallow, max-defer wedge alarms, fm-send typed-plane swallow
 # reporting, composer-pending ANSI parsing). The operator-visible inject flow
 # lives in fm-afk-inject-e2e and fm-wake-daemon-lifecycle-e2e.
+# The production roots are linted separately; fixture globals and callback
+# overrides below are consumed by those sourced functions at runtime.
+# shellcheck disable=SC2034,SC2329
 set -u
 
 # shellcheck source=tests/wake-helpers.sh
@@ -18,7 +21,8 @@ AFK_START="$ROOT/bin/fm-afk-start.sh"
 # pane/submit helpers become defined.
 if [ -z "${FM_TEST_DAEMON_SOURCED:-}" ]; then
   export FM_TEST_DAEMON_SOURCED=1
-  # shellcheck source=bin/fm-supervise-daemon.sh
+  # The daemon is linted as its own canonical production root.
+  # shellcheck source=/dev/null
   . "$DAEMON"
 fi
 
@@ -1494,6 +1498,7 @@ test_housekeeping_overdue_pause_opens_one_decision_in_away_mode() {
   fm_write_meta "$state/$task.meta" "window=$win" "worktree=$dir/wt" "kind=ship" "harness=pi"
   printf '%s\n' "$(( $(date +%s) - 5000 ))" > "$state/.subsuper-paused-$key"
   sleep 2
+  # shellcheck source=/dev/null
   FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
 
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
@@ -1586,6 +1591,7 @@ test_housekeeping_overdue_queue_failure_leaves_decision_open() {
   FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words 'fixture words' >/dev/null 2>&1 || fail "fixture: could not record away posture"
   echo $(( $(date +%s) - 5000 )) > "$state/.subsuper-paused-$task"
   sleep 2
+  # shellcheck source=/dev/null
   FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
   real_escalate_add=$(declare -f escalate_add)
   escalate_add() { return 1; }
@@ -1613,6 +1619,7 @@ test_watcher_overdue_marker_does_not_hide_blocker_from_daemon() {
   printf 'blocked [key=paused-overdue-%s]: paused 90s, wait overdue - decide or release\n' "$task" >> "$statusf"
   fm_write_meta "$state/$task.meta" "window=$win" "worktree=$dir/wt" "kind=ship" "harness=pi"
   (
+    # shellcheck source=/dev/null
     FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999999 . "$ROOT/bin/fm-wake-lib.sh"
     if [ "$(uname)" = Darwin ]; then identity=$(/usr/bin/stat -f '%d %i' "$statusf"); else identity=$(stat -c '%d %i' "$statusf"); fi
     printf '%s:%s\n' "$identity" "$size" > "$state/.paused-overdue-$task"
@@ -1635,6 +1642,7 @@ test_overdue_open_decision_without_marker_is_not_repeated() {
   printf '%s\n' "$(( $(date +%s) - 5000 ))" > "$state/.subsuper-paused-$task"
   sleep 2
   (
+    # shellcheck source=/dev/null
     FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_PAUSE_UNDATED_MAX_SECS=1 FM_ESCALATE_BATCH_SECS=999999 . "$ROOT/bin/fm-wake-lib.sh"
     housekeeping "$state"
     [ "$(grep -cF "blocked [key=paused-overdue-$task]" "$statusf")" -eq 1 ] || fail "an interrupted emission opened a second decision"
@@ -1659,6 +1667,7 @@ test_housekeeping_overdue_queue_failure_resume_discards() {
         FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words fixture >/dev/null 2>&1 || fail "fixture: away posture"
         printf '%s\n' "$(( $(date +%s) - 5000 ))" > "$state/.subsuper-paused-$task"
         sleep 2
+        # shellcheck source=/dev/null
         . "$ROOT/bin/fm-wake-lib.sh"
         # Prefix assignments on a sourced file last only while it is sourced, so each
         # daemon call carries the fixture environment itself.
@@ -1720,6 +1729,7 @@ test_overdue_reconcile_ignores_unrelated_and_repeated_pause() {
       configured-resolve) printf 'working: resumed\n' >> "$statusf" ;;
     esac
     (
+      # shellcheck source=/dev/null
       FM_HOME="$dir" FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
       if [ "$event" = custom ]; then
         FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CLASSIFY_PAUSED_VERB=holding reconcile_overdue_pause "$state" "$task"
@@ -1757,6 +1767,7 @@ test_housekeeping_overdue_initial_publication_reconciles_resume() {
       FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words fixture >/dev/null 2>&1 || fail "fixture: away posture"
       printf '%s\n' "$(( $(date +%s) - 5000 ))" > "$state/.subsuper-paused-$task"
       sleep 2
+      # shellcheck source=/dev/null
       FM_HOME="$dir" FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
       original_append=$(declare -f fm_wake_status_append_self_announced)
       eval "${original_append/fm_wake_status_append_self_announced ()/original_append_impl ()}"
@@ -1792,6 +1803,7 @@ test_housekeeping_quiet_overdue_pause_opens_decision() {
   FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter --words 'fixture words' >/dev/null 2>&1 \
     || fail "fixture: could not record the quiet posture"
   sleep 2
+  # shellcheck source=/dev/null
   FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
     FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_PAUSE_UNDATED_MAX_SECS=1 \
@@ -1817,6 +1829,7 @@ test_housekeeping_overdue_pause_preserves_prior_actionable_event() {
   echo $(( $(date +%s) - 5000 )) > "$state/.subsuper-paused-$task"
   echo $(( $(date +%s) - 5000 )) > "$state/.subsuper-last-scan"
   sleep 2
+  # shellcheck source=/dev/null
   FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
 
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \

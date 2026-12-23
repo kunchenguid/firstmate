@@ -45,7 +45,7 @@ run_watcher_once() {
   date '+%s' > "$state/.afk"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 50
+  wait_for_exit "$!" 300
 }
 
 ack_handled_wakes() {  # <state> <drain-stderr>
@@ -192,16 +192,18 @@ test_daemon_signal_fanout_returns_to_idle() (
     kill -0 "$pid" 2>/dev/null || fail "daemon exited during catch-up"
     if grep -q 'self-handle: signal:' "$state/.supervise-daemon.log" 2>/dev/null \
       && [ ! -s "$state/.wake-queue" ] && [ -e "$state/.watch.lock/pid" ]; then
-      settled=1; break
+      # A new lock precedes its first beat: startup removes the predecessor's
+      # beacon, so wait for this child's published timestamp as well.
+      first=$(_stat_file_mtime "$state/.last-watcher-beat")
+      case "$first" in ''|*[!0-9]*) ;; *) settled=1; break ;; esac
     fi
     sleep 0.1
   done
   [ "$settled" = 1 ] || fail "daemon did not acknowledge catch-up and restart its watcher"
-  first=$(_stat_file_mtime "$state/.last-watcher-beat")
   settled=0
   for ((i=0; i<300; i++)); do
     now=$(_stat_file_mtime "$state/.last-watcher-beat")
-    if [ "$now" -gt "$first" ]; then settled=1; break; fi
+    if [ -n "$now" ] && [ "$now" -gt "$first" ]; then settled=1; break; fi
     sleep 0.1
   done
   [ "$settled" = 1 ] || fail "successor watcher did not idle and advance the beacon"

@@ -786,7 +786,7 @@ tests/fm-claude-stop-autoarm.test.sh
 
 ## Daemon signal catch-up
 
-Verified on 2026-12-04 with GNU Bash 5.3.9 on Linux, using isolated temporary homes and shimmed tmux, without a live model or a physical reboot.
+Verified on 2026-12-23 with GNU Bash 5.3.9 on Linux, using isolated temporary homes and shimmed tmux, without a live model or a physical reboot.
 `bin/fm-supervise-daemon.sh` owns the batch-local signal deduplication and progress-beacon contract.
 The unit fixture supplies 105 task-keyed rows carrying one signal payload; the end-to-end fixture runs the real daemon and watcher over three initially unreported status logs, after the catch-all has already escalated them.
 
@@ -805,7 +805,7 @@ ok - daemon catches up one multi-file signal once, resumes idle beats, and still
 
 The tests preserve distinct payloads, decision-owned prefixes, non-signal rows, and generation-bound acknowledgement, and prove that a later drain classifies the same paths again.
 Disabling only signal coalescing makes the end-to-end assertion fail with `one multi-file wake was handled repeatedly per task-keyed row`, even with the progress-beacon refresh retained.
-This batch handling is independent of primary harness and worker backend; the daemon's supported supervisor backends remain tmux and Herdr, and its transport/busy/composer adapters are unchanged.
+This batch handling is independent of primary harness and worker backend; supervisor admission still follows `fm_backend_capable` in `bin/fm-backend.sh`, and transport/busy/composer adapters are unchanged.
 No new live-harness or live-Herdr claim is made by these fixtures.
 
 ## Supervision host
