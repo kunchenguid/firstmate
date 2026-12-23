@@ -7374,8 +7374,9 @@ EOF
     # and cursor that is a PULL source with no writer, so nothing is armed; this
     # sidecar is the whole binding. The turn-end NOTIFICATION marker still rides
     # the launch command via -c notify=[...] and __TURNEND__.
-    # The home resolved here is the one the launch below hands the worker, so
-    # the binding and the rollouts Codex writes cannot disagree.
+    # The binding reads the same home the launch below hands the worker: a
+    # pinned account root, else the spawn's CODEX_HOME when set (forwarded to
+    # the launch), else the default ~/.codex that Codex itself falls back to.
     CODEX_SESSIONS_HOME=${CODEX_HOME:-$HOME/.codex}
     [ -z "$WORKER_ACCOUNT" ] || CODEX_SESSIONS_HOME=${WORKER_ACCOUNT_ROOT:-$HOME/.codex}
     fm_busy_codex_write_binding "$STATE" "$ID" "$CODEX_SESSIONS_HOME/sessions" "$WT" || {
