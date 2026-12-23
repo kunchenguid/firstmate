@@ -1393,8 +1393,8 @@ test_workers_wait_without_spending_turns() {
       "$id: ambiguous check identity or attempt must be confirmed before acting"
     assert_grep 'If checks are pending or the result is inconclusive, repeat the bounded watch or recheck until the outcome is confirmed' "$brief" \
       "$id: pending or inconclusive checks must keep the wait unresolved"
-    assert_grep 'Treat the wait as successful only after confirming that all checks passed or that the watcher explicitly reports no checks' "$brief" \
-      "$id: PR check success must be confirmed"
+    assert_grep "Accept the selected watcher's confirmed settled success, including optional cancelled jobs it treats as settled, or its explicit report of no checks" "$brief" \
+      "$id: the wait must preserve the watcher's settled success and explicit no-checks outcomes"
     assert_grep "For other waits, when the bound passes" "$brief" \
       "$id: the general rewait rule must exclude PR watches"
     assert_grep "a \`timeout\` of at most 2700 seconds" "$brief" "$id: the Pi ceiling is missing"

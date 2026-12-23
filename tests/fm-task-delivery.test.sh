@@ -729,16 +729,20 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
     "the manual watch must keep its elapsed budget"
   assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$manual_dod" \
     "a poll-based manual wait must stop the watch at the deadline"
-  assert_grep "returns with pending checks or reaches its time limit, inspect the underlying check conclusions with \`gh pr view <number> --json statusCheckRollup\` before repeating the watch" "$manual_dod" \
-    "a pending or timed-out watch must inspect raw conclusions before repeating"
+  assert_grep 'If the selected watch returns with pending checks or reaches its time limit, take a snapshot before repeating the watch' "$manual_dod" \
+    "a pending or timed-out watch must take a snapshot before repeating"
+  assert_grep "When watching with \`gh-axi\`, use \`gh-axi pr checks <number>\` without \`--watch\`" "$manual_dod" \
+    "the capable watcher must also supply the snapshot"
+  assert_grep "Only when watching with the \`gh\` fallback, inspect the underlying check conclusions with \`gh pr view <number> --json statusCheckRollup\`" "$manual_dod" \
+    "raw conclusion inspection must be limited to the fallback"
   assert_grep "Act immediately only on a confirmed terminal failure on the current attempt, including \`STARTUP_FAILURE\`, even when other checks are pending" "$manual_dod" \
     "only a current terminal failure may take precedence over pending checks"
   assert_grep "Use the selected watcher's existing check identity rules. If the identity or current attempt is unclear, confirm it with the selected watcher or the check details before acting." "$manual_dod" \
     "ambiguous check identity or attempt must be confirmed before acting"
   assert_grep 'If checks are pending or the result is inconclusive, repeat the bounded watch or recheck until the outcome is confirmed' "$manual_dod" \
     "pending or inconclusive checks must keep the wait unresolved"
-  assert_grep 'Proceed to the PR readback only after confirming that all checks passed or that the watcher explicitly reports no checks' "$manual_dod" \
-    "the manual PR readback must require confirmed check success"
+  assert_grep 'Proceed to the PR readback only after the selected watcher confirms settled success, including optional cancelled jobs it treats as settled, or explicitly reports no checks' "$manual_dod" \
+    "the manual PR readback must preserve settled success and explicit no-checks outcomes"
   assert_grep 'done [at=<epoch>]: PR {url} checks green' "$manual_dod" "the CI-green ready report was lost"
   assert_grep 'is one the /no-mistakes run pushed' "$manual_dod" "the named-head rule was lost"
   assert_grep 'ask-user findings are never yours to answer' "$manual_dod" "the ask-user escalation rule was lost"
