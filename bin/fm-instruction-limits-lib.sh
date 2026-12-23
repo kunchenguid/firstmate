@@ -80,6 +80,8 @@ _fm_codex_args_doc_limit() {  # <ps args>
             ;;
         esac
         ;;
+      -c=project_doc_max_bytes=*[!0-9]* | --config=project_doc_max_bytes=*[!0-9]* | -c=project_doc_max_bytes= | --config=project_doc_max_bytes=) ;;
+      -c=project_doc_max_bytes=* | --config=project_doc_max_bytes=*) limit=${word#*project_doc_max_bytes=} ;;
       -m | --model | -s | --sandbox | -a | --ask-for-approval | -p | --profile | --disable | --enable)
         i=$((i + 1))
         ;;

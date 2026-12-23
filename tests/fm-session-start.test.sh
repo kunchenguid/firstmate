@@ -2825,6 +2825,15 @@ SH
   out=$(codex_truncation_report "$fakebin" "$root" 'codex -c model_reasoning_effort="high" brief -c project_doc_max_bytes=131072' 32768)
   assert_contains "$out" "only the first 32768 of 40000 bytes" \
     "a limit after the opening prompt hid the truncation"
+  # The equals spelling of the same option counts, in both directions.
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex --config=project_doc_max_bytes=32768 brief' 131072)
+  assert_contains "$out" "only the first 32768 of 40000 bytes" \
+    "a launch limit given as --config=... was ignored in favor of the configured one"
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex -c=project_doc_max_bytes=32768 brief' 131072)
+  assert_contains "$out" "only the first 32768 of 40000 bytes" \
+    "a launch limit given as -c=... was ignored in favor of the configured one"
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex --config=project_doc_max_bytes=131072 brief' 32768)
+  [ -z "$out" ] || fail "a session launched with --config=<sufficient limit> was reported: $out"
   head -c 140000 /dev/zero | tr '\0' x > "$root/AGENTS.md"
   out=$(codex_truncation_report "$fakebin" "$root" 'codex -c project_doc_max_bytes=131072 brief' 999999)
   assert_contains "$out" "only the first 131072 of 140000 bytes" \
