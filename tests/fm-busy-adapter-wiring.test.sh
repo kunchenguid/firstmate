@@ -739,8 +739,8 @@ test_codex_spawn_launches_with_the_home_it_binds() {
   root="$HOME_DIR/user-home/.codex"
   assert_contains "$(cat "$HOME_DIR/state/$id.codex-session")" "sessions_root=$root/sessions" \
     "an unset CODEX_HOME must bind the default Codex home"
-  assert_contains "$(cat "$CASE_DIR/launch.log")" "CODEX_HOME='$root'" \
-    "the launch must hand the worker the default home the binding reads"
+  assert_not_contains "$(cat "$CASE_DIR/launch.log")" "CODEX_HOME" \
+    "an unset CODEX_HOME must leave the launch's Codex home alone"
   pass "a codex spawn launches the worker under the Codex home its binding reads"
 }
 

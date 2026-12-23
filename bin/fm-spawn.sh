@@ -8073,10 +8073,11 @@ if [ -n "$WORKER_ACCOUNT" ]; then
   esac
 elif [ "$HARNESS" = claude ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
   LAUNCH="CLAUDE_CONFIG_DIR=$(shell_quote "$CLAUDE_CONFIG_DIR") $LAUNCH"
-elif [ "$HARNESS" = codex ] && [ -n "${CODEX_SESSIONS_HOME:-}" ]; then
-  # Like muse's resolved XDG_DATA_HOME: the pane's own environment must not
-  # decide where Codex writes the rollouts the binding reads.
-  LAUNCH="CODEX_HOME=$(shell_quote "$CODEX_SESSIONS_HOME") $LAUNCH"
+elif [ "$HARNESS" = codex ] && [ -n "${CODEX_HOME:-}" ]; then
+  # Like CLAUDE_CONFIG_DIR: a set home is forwarded so the pane's own
+  # environment cannot decide where Codex writes the rollouts the binding
+  # reads. An unset home is the default store and needs no prefix.
+  LAUNCH="CODEX_HOME=$(shell_quote "$CODEX_HOME") $LAUNCH"
 fi
 # Like CLAUDE_CONFIG_DIR above, FM_HOME cannot be left to pane inheritance:
 # every worker gets its home explicitly, or its bin/*.sh scripts fall back to
