@@ -1391,8 +1391,8 @@ test_workers_wait_without_spending_turns() {
       "$id: an explicit no-checks result must settle the wait for a known check-free project"
     assert_grep 'Act immediately on a failure the watch reports for the current attempt, even when other checks are pending' "$brief" \
       "$id: a reported current failure must take precedence over pending checks"
-    assert_grep "On a confirmed nonretryable CLI error, such as invalid flags or authentication failure, stop watching and report it for recovery. Otherwise, repeat the same bounded watch after a deadline interruption, while checks are pending, while any known expected check is missing, or if the watch reports no checks and the project is not known to be check-free." "$brief" \
-      "$id: retryable outcomes must repeat and terminal errors must be reported"
+    assert_grep "On a confirmed nonretryable CLI error, such as invalid flags or authentication failure, stop watching and report it for recovery. Otherwise, repeat the same bounded watch after a deadline interruption or a confirmed transient CLI error, while checks are pending, while any known expected check is missing, or if the watch reports no checks and the project is not known to be check-free. Space watch starts at least one native polling interval apart when retrying." "$brief" \
+      "$id: retryable outcomes must repeat at the watch cadence and terminal errors must be reported"
     assert_grep "Finish the wait when the watch confirms settled success (including optional cancelled jobs it treats as settled) and all known expected checks are present" "$brief" \
       "$id: settled success must require all known expected checks"
     assert_grep "For other waits, when the bound passes" "$brief" \

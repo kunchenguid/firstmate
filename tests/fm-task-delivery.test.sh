@@ -737,8 +737,8 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
     "the manual watch must not require a one-shot checks command"
   assert_grep 'Act immediately on a failure the watch reports for the current attempt, even when other checks are pending' "$manual_dod" \
     "a reported current failure must take precedence over pending checks"
-  assert_grep "On a confirmed nonretryable CLI error, such as invalid flags or authentication failure, stop watching and report it for recovery. Otherwise, repeat the same bounded watch after a deadline interruption, while checks are pending, while any known expected check is missing, or if the watch reports no checks and the project is not known to be check-free." "$manual_dod" \
-    "retryable outcomes must repeat and terminal errors must be reported"
+  assert_grep "On a confirmed nonretryable CLI error, such as invalid flags or authentication failure, stop watching and report it for recovery. Otherwise, repeat the same bounded watch after a deadline interruption or a confirmed transient CLI error, while checks are pending, while any known expected check is missing, or if the watch reports no checks and the project is not known to be check-free. Space watch starts at least one native polling interval apart when retrying." "$manual_dod" \
+    "retryable outcomes must repeat at the watch cadence and terminal errors must be reported"
   assert_grep "Proceed to the PR readback when the watch confirms settled success (including optional cancelled jobs it treats as settled) and all known expected checks are present" "$manual_dod" \
     "settled success must require all known expected checks"
   assert_grep 'done [at=<epoch>]: PR {url} checks green' "$manual_dod" "the CI-green ready report was lost"
