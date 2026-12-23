@@ -164,6 +164,10 @@
 #          SIGTERM/SIGINT shut down within ~1s, flush escalations, release the
 #          lock. A crashing fm-watch.sh is logged and restarted, never killing
 #          the daemon; a tight crash-restart spin is detected and backed off.
+#          While handling a drained batch, identical signal payloads are classified
+#          once per successful handling, not once per task-keyed queue row. Each
+#          successful handling refreshes .last-watcher-beat while the child is
+#          between cycles; failure or merely staying alive never refreshes it.
 set -u
 
 FM_DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -2031,7 +2035,8 @@ handle_wake() {  # <reason> <state>
 
 handle_durable_wakes() {  # <watcher-reason> <state>
   local fallback_reason=$1 state=$2 out err tab epoch sequence kind key payload rest
-  local handled=0 failed=0 ack_through ack_generation
+  local handled=0 failed=0 ack_through ack_generation prior cache_signal
+  local handled_signals=()
   out=$(mktemp "$state/.subsuper-wake-drain.XXXXXX") || return 1
   err=$(mktemp "$state/.subsuper-wake-drain.XXXXXX") || { rm -f "$out"; return 1; }
   if ! "$FM_DAEMON_DIR/fm-wake-drain.sh" > "$out" 2> "$err"; then
@@ -2045,10 +2050,37 @@ handle_durable_wakes() {  # <watcher-reason> <state>
     case "$epoch" in ''|*[!0-9]*) continue ;; esac
     case "$sequence" in ''|*[!0-9]*) continue ;; esac
     case "$kind" in signal|stale|check|heartbeat) ;; *) continue ;; esac
-    handle_wake "$payload" "$state" || failed=1
     handled=$((handled + 1))
+    cache_signal=0
+    case "$kind:$payload" in
+      signal:signal:*|signal:needs-decision:*)
+        # The watcher queues one row per changed file, but each row carries
+        # the WHOLE coalesced file list. Reclassifying that list for every key
+        # makes a restart catch-up quadratic and strands the next child (and
+        # its beacon) while the daemon repeatedly handles the same batch.
+        # Cache only successful identical signal payloads in THIS drain. A
+        # different payload, decision-owned prefix, or subsequent drain still
+        # classifies normally; failed handling never earns suppression.
+        for prior in "${handled_signals[@]:-}"; do
+          [ "$prior" != "$payload" ] || continue 2
+        done
+        cache_signal=1
+        ;;
+    esac
+    if handle_wake "$payload" "$state"; then
+      [ "$cache_signal" -eq 0 ] || handled_signals+=("$payload")
+      touch "$state/.last-watcher-beat" || failed=1
+    else
+      failed=1
+    fi
   done < "$out"
-  if [ "$handled" -eq 0 ]; then handle_wake "$fallback_reason" "$state" || failed=1; fi
+  if [ "$handled" -eq 0 ]; then
+    if handle_wake "$fallback_reason" "$state"; then
+      touch "$state/.last-watcher-beat" || failed=1
+    else
+      failed=1
+    fi
+  fi
 
   ack_through=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' "$err" | tail -1)
   ack_generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' "$err" | tail -1)
