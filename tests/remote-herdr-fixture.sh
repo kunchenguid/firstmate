@@ -20,14 +20,14 @@
 # Usage:
 #   . "$(dirname "${BASH_SOURCE[0]}")/remote-herdr-fixture.sh"
 #   install_remote_herdr_fixture <remote-root> <state-file> <log-file> \
-#     <send-fail-flag> <socket-path>
+#     <send-fail-flag> <socket-path> [<remote-session>]
 #
 # Every invocation is appended verbatim to <log-file>, so a test reads back what
 # the remote pane received. Creating <send-fail-flag> makes every pane write
 # fail, which is how a test simulates an endpoint that cannot be reached.
 
-install_remote_herdr_fixture() { # <remote-root> <state> <log> <send-fail> <socket>
-  local remote_root=$1 state=$2 log=$3 send_fail=$4 socket=$5 script="$1/bin/herdr"
+install_remote_herdr_fixture() { # <remote-root> <state> <log> <send-fail> <socket> [<remote-session>]
+  local remote_root=$1 state=$2 log=$3 send_fail=$4 socket=$5 session=${6:-fm-remote} script="$1/bin/herdr"
   mkdir -p "$remote_root/bin"
   cat > "$script" <<SH
 #!/usr/bin/env bash
@@ -36,6 +36,7 @@ STATE='$state'
 LOG='$log'
 SEND_FAIL='$send_fail'
 SOCKET='$socket'
+SESSION='$session'
 SH
   cat >> "$script" <<'SH'
 printf '%s\n' "$*" >> "$LOG"
@@ -113,7 +114,7 @@ case "${1:-} ${2:-}" in
     fi
     ;;
   "session list"*)
-    printf '{"sessions":[{"name":"default","running":true,"socket_path":"%s"},{"name":"fm-remote","running":true,"socket_path":"%s"}]}\n' "$SOCKET" "$SOCKET" ;;
+    printf '{"sessions":[{"name":"default","running":true,"socket_path":"%s"},{"name":"%s","running":true,"socket_path":"%s"}]}\n' "$SOCKET" "$SESSION" "$SOCKET" ;;
 esac
 exit 0
 SH
