@@ -1065,7 +1065,7 @@ fm_lint_root_weights() {
         target = line
         sub(/^[[:space:]]*# shellcheck source=/, "", target)
         sub(/[[:space:]].*$/, "", target)
-        if (target == "" || target == "/dev/null") continue
+        if (target == "" || target ~ /^\//) continue
         if (target !~ /\//) target = dir "/" target
         deps[file] = deps[file] target "\n"
       }
