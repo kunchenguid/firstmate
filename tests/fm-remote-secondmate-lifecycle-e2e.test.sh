@@ -16,10 +16,6 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 TMP_ROOT=$(fm_test_tmproot fm-remote-secondmate-e2e)
 mkdir -p "$TMP_ROOT"
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
-# The remote Herdr session identity is read from the account's home, so a
-# fixture account keeps the runner's own Firstmate install out of scope.
-export HOME="$TMP_ROOT/account-home"
-mkdir -p "$HOME"
 PARENT="$TMP_ROOT/parent"
 REMOTE_ROOT="$TMP_ROOT/remote-root"
 REMOTE_HOME="$TMP_ROOT/remote-home"
@@ -109,8 +105,31 @@ esac
 exit 0
 SH
 chmod +x "$REMOTE_ROOT/bin/tmux"
+# The remote entrypoint unsets HOME and resolves the real account home, so a
+# fixture HOME has no effect on the session; the test only reads that home's
+# owner record. One expected name comes from the identity library's own rule.
+expected_remote_session=$(
+  unset HOME
+  account_home=$(CDPATH='' cd ~ && pwd -P) || exit 1
+  HOME=$account_home FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux
+  # shellcheck source=bin/fm-remote-herdr-identity-lib.sh
+  . "$ROOT/bin/fm-remote-herdr-identity-lib.sh"
+  fm_remote_herdr_identity "$REMOTE_ROOT" || exit 1
+  printf '%s' "$FM_REMOTE_HERDR_SESSION"
+) || fail "could not compute the expected remote Herdr session"
+# Independent check of the documented contract: fm-remote, or fm-remote plus
+# the first 16 hex digits of the SHA-256 of this code root's path.
+if command -v shasum >/dev/null 2>&1; then
+  remote_root_id=$(printf '%s' "$REMOTE_ROOT" | shasum -a 256 | cut -c1-16)
+else
+  remote_root_id=$(printf '%s' "$REMOTE_ROOT" | sha256sum | cut -c1-16)
+fi
+case "$expected_remote_session" in
+  fm-remote|"fm-remote-$remote_root_id") ;;
+  *) fail "expected remote Herdr session is not pinned to this code root: '$expected_remote_session'" ;;
+esac
 install_remote_herdr_fixture "$REMOTE_ROOT" "$HERDR_STATE" "$HERDR_LOG" \
-  "$TMP_ROOT/herdr-send-fail" "$TMP_ROOT/herdr.sock"
+  "$TMP_ROOT/herdr-send-fail" "$TMP_ROOT/herdr.sock" "$expected_remote_session"
 git -C "$REMOTE_ROOT" init -q -b main
 git -C "$REMOTE_ROOT" config user.email test@example.com
 git -C "$REMOTE_ROOT" config user.name Test
@@ -928,10 +947,13 @@ out=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate)
 assert_contains "$out" 'remote=remote-mac backend=herdr' "remote spawn did not report separate host and backend dimensions"
 assert_grep 'remote_host=remote-mac' "$PARENT/state/ios.meta" "parent metadata omitted the remote host"
 assert_grep 'remote_backend=herdr' "$PARENT/state/ios.meta" "parent metadata omitted the remote-local backend"
-assert_grep 'remote_herdr_session=fm-remote' "$PARENT/state/ios.meta" "parent metadata omitted the pinned remote Herdr session"
-assert_grep 'remote_target=fm-remote:' "$PARENT/state/ios.meta" "parent metadata did not record an fm-remote endpoint"
-assert_grep 'herdr_session=fm-remote' "$REMOTE_HOME/state/parent-route/ios.meta" "remote metadata did not record the pinned Herdr session"
-assert_grep '--session fm-remote' "$HERDR_LOG" "remote launch did not target the fm-remote session"
+grep -Fxq "remote_herdr_session=$expected_remote_session" "$PARENT/state/ios.meta" \
+  || fail "parent metadata omitted the pinned remote Herdr session"
+assert_grep "remote_target=$expected_remote_session:" "$PARENT/state/ios.meta" "parent metadata did not record an endpoint in the pinned Herdr session"
+grep -Fxq "herdr_session=$expected_remote_session" "$REMOTE_HOME/state/parent-route/ios.meta" \
+  || fail "remote metadata did not record the pinned Herdr session"
+grep -Eq -- "--session $expected_remote_session( |\$)" "$HERDR_LOG" \
+  || fail "remote launch did not target the pinned Herdr session"
 assert_no_grep '--session default' "$HERDR_LOG" "remote launch targeted the interactive default session"
 assert_grep 'window=remote:ios' "$PARENT/state/ios.meta" "parent metadata pretended the endpoint was local"
 assert_present "$PARENT/state/procevent/remote-reply-ios.source" "remote spawn did not arm its reply source"
@@ -1396,8 +1418,8 @@ tabs_after=$(grep -c '^tab create' "$HERDR_LOG" || true)
   || fail "the remote relaunch did not create a fresh remote endpoint ($tabs_before -> $tabs_after)"
 assert_grep 'remote_host=remote-mac' "$WATCH_STATE/ios.meta" \
   "the watcher relaunch dropped the remote host route"
-assert_grep 'herdr_session=fm-remote' "$remote_route_meta" \
-  "the watcher relaunch did not re-record the pinned remote Herdr session"
+grep -Fxq "herdr_session=$expected_remote_session" "$remote_route_meta" \
+  || fail "the watcher relaunch did not re-record the pinned remote Herdr session"
 assert_grep '- ios ' "$PARENT/data/secondmates.md" \
   "the watcher relaunch changed the registry route"
 [ "$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh state ios)" = alive ] \
@@ -1744,7 +1766,7 @@ pass "unreachable no-ledger remote state remains explicit with no local respawn 
 publish_healthy_watcher_identity "$PARENT/state" "$PARENT" "$REMOTE_ROOT/bin/fm-watch.sh"
 resolve_ios_pending
 SIBLING_CREATE=$("$REMOTE_ROOT/bin/herdr" workspace create --cwd "$REMOTE_ROOT" \
-  --label 2ndmate-macos --no-focus --session fm-remote)
+  --label 2ndmate-macos --no-focus --session "$expected_remote_session")
 SIBLING_WORKSPACE=$(printf '%s' "$SIBLING_CREATE" | jq -r '.result.workspace.workspace_id')
 SIBLING_PANE=$(printf '%s' "$SIBLING_CREATE" | jq -r '.result.root_pane.pane_id')
 [ -n "$SIBLING_WORKSPACE" ] && [ "$SIBLING_WORKSPACE" != null ] \
