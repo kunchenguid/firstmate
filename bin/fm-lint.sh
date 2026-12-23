@@ -1324,8 +1324,8 @@ if [ "$ROOT_COUNT" -gt 0 ]; then
   fm_lint_root_weights > "$WEIGHTS" || exit $?
 
   # Largest-first deterministic greedy assignment balances the two worker
-  # queues without affecting replay order. Direct bytes are a stable portable
-  # proxy after the expensive dynamic adapter source fan-out is cut.
+  # queues without affecting replay order. The weights are sourced-set bytes (each
+  # root plus every file it reaches through shellcheck source directives).
   LC_ALL=C sort -t "$TAB" -k1,1nr -k2,2n "$WEIGHTS" > "$WEIGHTS.sorted"
   while IFS="$TAB" read -r weight index path; do
     worker=0
