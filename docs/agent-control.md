@@ -159,7 +159,7 @@ What a reclaim is not:
 - It does **not** cover a secondmate. A secondmate whose endpoint is gone already has one recovery path - `bin/fm-spawn.sh <id> --secondmate`, driven by the session-start sweep or the watcher's liveness tick - so control-plane reclaim refuses and names it rather than becoming a second path to the same outcome.
 
 A Rex reclaim opens the new block in the exact Rex session the record names, without taking focus, and falls back to ordinary placement only when that session is itself gone.
-It uses a [split pane](rex-backend.md#split-panes) only when enabled and the launcher is in that session.
+[Split panes](rex-backend.md#split-panes) owns when that block is a split pane or a tab, and when the reclaim refuses instead.
 If a previous reclaim left a bare shell with the same block label, the next reclaim closes it first.
 A non-shell program there blocks the reclaim instead.
 
