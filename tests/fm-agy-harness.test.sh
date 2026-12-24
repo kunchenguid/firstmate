@@ -279,11 +279,17 @@ test_agy_busy_tail_needs_the_pinned_status_row() {
     && fail "echoed worker output naming Generating must not read busy" || true
   printf 'idle\n? for shortcuts\n>\n' | fm_busy_agy_tail_busy \
     && fail "an idle footer must not read busy" || true
+  printf 'idle\n? for shortcuts                                                         Gemini 4 Hydrogen · medium\n' | fm_busy_agy_tail_idle \
+    || fail "the pinned ? for shortcuts status row must read idle"
+  printf 'reply line\nPress ? for shortcuts later\n' | fm_busy_agy_tail_idle \
+    && fail "echoed prose naming ? for shortcuts mid-line must not read idle" || true
   printf 'Generating report...\ndone\n? for shortcuts\n>\n' | fm_busy_lines_match agy \
     && fail "the delivery guard must not acknowledge on echoed Generating output" || true
   FM_BUSY_AGY_REGEX='idle' bash -c '. "$0/bin/fm-busy-lib.sh"; printf "idle\n" | fm_busy_agy_tail_busy' "$ROOT" \
     && fail "an environment override must not change the agy busy signature" || true
-  pass "fm-busy-lib: only the pinned esc-to-cancel row carries the agy busy verdict"
+  FM_BUSY_AGY_REGEX='reply' bash -c '. "$0/bin/fm-busy-lib.sh"; printf "reply\n" | fm_busy_agy_tail_idle' "$ROOT" \
+    && fail "an environment override must not change the agy idle signature" || true
+  pass "fm-busy-lib: pinned status rows carry the agy busy and idle verdicts"
 }
 
 test_agy_busy_signatures_are_harness_scoped() {
@@ -301,15 +307,34 @@ test_agy_busy_signatures_are_harness_scoped() {
 }
 
 test_agy_classify_reports_unknown_when_the_marker_scrolls_out() {
-  local statedir busy idle
+  local statedir busy busy_shadowed idle scrolled_out
   statedir="$TMP_ROOT/classify"; mkdir -p "$statedir"
   busy=$(fm_busy_classify tmux fake:win agy agy-case-1 "$statedir" 'turn running
 esc to cancel                                                           Gemini 3.8 Flash · low')
   [ "$busy" = "busy agy-regex" ] || fail "a busy tail must classify busy agy-regex, got '$busy'"
-  idle=$(fm_busy_classify tmux fake:win agy agy-case-2 "$statedir" 'reply landed
-? for shortcuts                                                         Gemini 3.8 Flash · low')
-  [ "$idle" = "unknown agy-regex" ] || fail "a scrolled-out marker must classify unknown, got '$idle'"
-  pass "fm-busy-lib: agy classifies busy on its marker and unknown without it"
+  busy_shadowed=$(fm_busy_classify tmux fake:win agy agy-case-2 "$statedir" 'quoting ? for shortcuts
+esc to cancel                                                           Gemini 4 Hydrogen · medium')
+  [ "$busy_shadowed" = "busy agy-regex" ] || fail "a busy tail must beat an echoed idle line, got '$busy_shadowed'"
+  idle=$(fm_busy_classify tmux fake:win agy agy-case-3 "$statedir" 'reply landed
+? for shortcuts                                                         Gemini 4 Hydrogen · medium')
+  [ "$idle" = "idle agy-regex" ] || fail "an idle footer must classify idle agy-regex, got '$idle'"
+  scrolled_out=$(fm_busy_classify tmux fake:win agy agy-case-4 "$statedir" 'line 1
+? for shortcuts                                                         Gemini 4 Hydrogen · medium
+l01
+l02
+l03
+l04
+l05
+l06
+l07
+l08
+l09
+l10
+l11
+l12
+unmarked tail')
+  [ "$scrolled_out" = "unknown agy-regex" ] || fail "a scrolled-out marker must classify unknown, got '$scrolled_out'"
+  pass "fm-busy-lib: agy classifies busy and idle on pinned footers and unknown without them"
 }
 
 test_agy_tmux_names_the_native_binary_an_agent() {
@@ -688,6 +713,9 @@ fake_screen() {
       printf 'esc to cancel                                Gemini 3.8 Flash · low\n'
       printf 'dialog\n' > "$FM_FAKE_AGY_STATE"
       ;;
+    idle)
+      printf 'reply landed\n>\n────────────────────────────────────────\n? for shortcuts                                Gemini 4 Hydrogen · medium\n'
+      ;;
     *)
       printf 'shell starting\n$ \n'
       ;;
@@ -701,6 +729,7 @@ fake_path_trusted() {
 }
 case "$*" in
   *"#{pane_current_path}"*) printf '%s\n' "$FM_FAKE_PANE_PATH"; exit 0 ;;
+  *"#{pane_current_command}"*) printf 'agy\n'; exit 0 ;;
   *"#{cursor_y}"*) printf '1\n'; exit 0 ;;
 esac
 case "${1:-}" in
@@ -1136,6 +1165,44 @@ test_agy_spawn_arms_no_busy_wiring() {
   pass "fm-spawn: agy arms no busy wiring and writes no sidecar"
 }
 
+test_agy_crew_state_idle_footer_latches_local_done_head() {
+  local id rec out rc cs_out head_sha branch
+  id="agy-done-z8-$$"
+  rec=$(make_agy_spawn_case crewstate "$id")
+  read_agy_spawn_record "$rec"
+  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
+    --model gemini-3.8-flash-low)
+  rc=$?
+  expect_code 0 "$rc" "agy spawn should succeed: $out"
+  git -C "$WT_DIR" config user.email "test@example.com"
+  git -C "$WT_DIR" config user.name "Test"
+  printf 'done\n' > "$WT_DIR/work.txt"
+  git -C "$WT_DIR" add work.txt
+  git -C "$WT_DIR" commit -q -m "work commit"
+  head_sha=$(git -C "$WT_DIR" rev-parse HEAD)
+  branch=$(git -C "$WT_DIR" rev-parse --abbrev-ref HEAD)
+  sed 's/^mode=.*/mode=local-only/' "$HOME_DIR/state/$id.meta" > "$HOME_DIR/state/$id.meta.tmp" \
+    && mv -f -- "$HOME_DIR/state/$id.meta.tmp" "$HOME_DIR/state/$id.meta"
+  printf 'idle\n' > "$CASE_DIR/agy.state"
+  printf 'done [at=2026-11-14T00:52:00Z]: ready in branch %s\n' "$branch" >> "$HOME_DIR/state/$id.status"
+  cs_out=$(PATH="$FAKEBIN_DIR:$BASE_PATH" \
+    FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
+    FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_FAKE_TMUX_CALL_LOG="$CASE_DIR/tmux.calls" \
+    FM_FAKE_AGY_STATE="$CASE_DIR/agy.state" \
+    FM_FAKE_PANE_PATH="$WT_DIR" \
+    FM_FAKE_AGY_SETTINGS="$CASE_DIR/home/.gemini/antigravity-cli/settings.json" \
+    "$ROOT/bin/fm-crew-state.sh" "$id" 2>&1) || fail "fm-crew-state.sh exited non-zero: $cs_out"
+  case "$cs_out" in
+    *"state: done"*) ;;
+    *) fail "agy crew with pinned idle footer and done status must report state: done, got: $cs_out" ;;
+  esac
+  grep -Fq "local_done_head=$head_sha" "$HOME_DIR/state/$id.meta" \
+    || fail "expected local_done_head=$head_sha pinned in $HOME_DIR/state/$id.meta"
+  pass "fm-crew-state.sh: agy idle footer allows done state and pins local_done_head"
+}
+
 test_agy_ancestry_detects_the_native_command_name
 test_agy_ancestry_detects_the_antigravity_binary_and_sandbox_init
 test_agy_ancestry_detects_the_antigravity_command_name
@@ -1171,3 +1238,4 @@ test_agy_pre_trusted_path_that_never_turns_busy_fails_the_spawn
 test_agy_missing_binary_refuses_before_pane_creation
 test_agy_secondmate_launch_pre_trusts_home_and_records_meta
 test_agy_spawn_arms_no_busy_wiring
+test_agy_crew_state_idle_footer_latches_local_done_head
