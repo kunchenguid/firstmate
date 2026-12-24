@@ -740,8 +740,10 @@ Use the explicit guarded cleanup path described in [`docs/herdr-backend.md`](her
 
 ### Rex layout
 
-`config/rex-layout` selects `tabs` (default) or `splits` for newly opened Rex workers.
-`FM_REX_LAYOUT` overrides the file for one launch. For example, run `FM_REX_LAYOUT=splits claude` directly in a Rex pane.
+The local `config/rex-layout` file selects `tabs` (default) or `splits` for newly opened Rex workers.
+Secondmate homes do not inherit this file.
+`FM_REX_LAYOUT` overrides the file for one launch.
+For example, run `FM_REX_LAYOUT=splits claude` directly in a Rex pane.
 See [Rex split panes](rex-backend.md#split-panes) for placement, requirements and fallback behavior.
 
 ### Rex attention marks

@@ -346,6 +346,55 @@ test_split_layout_policy() {
   pass "rex splits: configuration, malformed result safety, focus-safe targeting, secondmate and reclaim isolation"
 }
 
+test_split_layout_follows_config_override() {
+  local dir main
+  dir=$(new_case splits-config-override)
+  fake_rex "$dir" new captain --window main --cwd /tmp --json >/dev/null
+  main=$(state_json "$dir" '.sessions[0].windows[0].blocks[0].block_id')
+  mkdir -p "$dir/home/config" "$dir/override"
+  printf 'splits\n' >"$dir/home/config/rex-layout"
+  rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$main" "FM_CONFIG_OVERRIDE=$dir/override" \
+    'fm_backend_rex_create_task fm-tab /tmp' >/dev/null || fail "tab launch failed"
+  assert_equals 2 "$(state_json "$dir" '.sessions[0].windows | length')" \
+    "an override directory without the file must keep the default tabs"
+  rm "$dir/home/config/rex-layout"
+  printf 'splits\n' >"$dir/override/rex-layout"
+  rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$main" "FM_CONFIG_OVERRIDE=$dir/override" \
+    'fm_backend_rex_create_task fm-split /tmp' >/dev/null || fail "split launch failed"
+  assert_equals "2 2" "$(state_json "$dir" '.sessions[0].windows | "\(length) \(.[0].blocks | length)"')" \
+    "an override directory that selects splits must open a pane in the launcher window"
+  pass "rex splits: the layout comes from the effective config directory"
+}
+
+test_split_refusals_name_their_cause() {
+  local dir sid main
+  dir=$(new_case splits-refusals)
+  fake_rex "$dir" new captain --window main --cwd /tmp --json >/dev/null
+  sid=$(state_json "$dir" '.sessions[0].session_id')
+  main=$(state_json "$dir" '.sessions[0].windows[0].blocks[0].block_id')
+  rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$main" FM_REX_LAYOUT=splits \
+    "fm_backend_rex_create_task_in_session '$sid' fm-x /tmp" >/dev/null || fail "first reclaim failed"
+  touch "$dir/fake/close-breaks-view"
+  rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$main" FM_REX_LAYOUT=splits \
+    "fm_backend_rex_create_task_in_session '$sid' fm-x /tmp" >/dev/null 2>"$dir/error" \
+    && fail "an unreadable session after closing the leftover pane must refuse"
+  assert_grep "could not re-read rex session $sid" "$dir/error" "the refusal must name the failed read"
+  assert_equals "$main" "$(state_json "$dir" '[.sessions[].windows[].blocks[].block_id] | join(" ")')" \
+    "the refusal must open no pane or tab"
+  rm "$dir/fake/view-fail"
+  jq '.sessions[0].windows[0].window_id = "bogus"' "$dir/fake/state.json" >"$dir/state.new"
+  mv "$dir/state.new" "$dir/fake/state.json"
+  rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$main" FM_REX_LAYOUT=splits \
+    'fm_backend_rex_create_task fm-y /tmp' >/dev/null 2>"$dir/error" && fail "an invalid window id must refuse"
+  assert_grep 'invalid window or block id' "$dir/error" "the refusal must name the invalid id"
+  assert_equals "$main" "$(state_json "$dir" '[.sessions[].windows[].blocks[].block_id] | join(" ")')" \
+    "the refusal must open no pane or tab"
+  rex_env "$dir" 'fm_backend_rex_create_task_in_session bogus fm-x /tmp' 2>"$dir/error" \
+    && fail "an invalid session id must refuse"
+  assert_grep 'not a valid rex session id' "$dir/error" "the refusal must name the invalid session"
+  pass "rex splits: each refusal names its cause and opens nothing"
+}
+
 test_create_task_refusals() {
   local dir label sid
   dir=$(new_case refusals)
@@ -1229,6 +1278,8 @@ test_create_task_per_home_session_create_then_adopt
 test_launcher_session_resolution
 test_create_task_uses_confirmed_launcher_session
 test_split_layout_policy
+test_split_layout_follows_config_override
+test_split_refusals_name_their_cause
 test_create_secondmate_orders_new_session_after_launcher
 test_create_secondmate_warns_when_launcher_unresolved
 test_discover_rex_supervisor

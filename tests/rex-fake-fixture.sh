@@ -18,6 +18,7 @@
 # (0.1.0-preview.25, commit b070aae) do; without it the fake rejects one the
 # way Rex build 1758, commit d018d2d, does),
 # `split-old-id` (malformed split response repeats the anchor),
+# `close-breaks-view` (every session.view after the next close fails),
 # `view-no-session-id` (session.view omits session_id), `view-garbled`
 # (holding a session id: that session's view exits 0 with truncated JSON), `close-noop`
 # (a close that leaves the block alive), and `do-fail` (`do` exits 3 before
@@ -150,6 +151,7 @@ case "$cmd:$sub" in
             ;;
         esac
         has_session "$sid" || notfound "session"
+        [ ! -f "$D/view-fail" ] || exit 1
         if [ "$(cat "$D/view-garbled" 2>/dev/null)" = "$sid" ]; then
           printf '{"session_id":"%s","windows":[' "$sid"
           exit 0
@@ -201,6 +203,7 @@ case "$cmd:$sub" in
   block:close)
     has_block "$sid" "$p0" || notfound "block"
     [ ! -f "$D/close-noop" ] || exit 0
+    [ ! -f "$D/close-breaks-view" ] || mv "$D/close-breaks-view" "$D/view-fail"
     save --arg s "$sid" --arg b "$p0" \
       '(.sessions[] | select(.session_id == $s) | .windows) |= ([.[] | .blocks |= map(select(.block_id != $b))]
         | map(select(.blocks | length > 0)))' ;;

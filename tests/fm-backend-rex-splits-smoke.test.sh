@@ -126,4 +126,40 @@ fm_backend_rex_kill "$(target "$worker")" || fail "closing race winner"
 fm_backend_rex_cli block close -s "$REX_SESSION" "$other" >/dev/null || fail "closing neighbor"
 check_layout 0
 pass "real rex: simultaneous duplicates, unrelated pane geometry and focus preserved"
+
+# The captain may split the launcher or a worker while a worker is open. The
+# next worker must still halve the open worker, and nothing else may move.
+rect() {
+  view | jq -ec --arg b "$1" '.windows[0].layers[0].layout | .. | objects | select(.block_id == $b) | .rect'
+}
+joins_column() {  # <launcher|worker> <right|below>
+  local anchor first second captain first_rect launcher_rect captain_rect
+  read -r _ _ first <<<"$(spawn first)"
+  [ -n "$first" ] || fail "opening the first worker"
+  anchor=$REX_BLOCK
+  [ "$1" = launcher ] || anchor=$first
+  captain=$(fm_backend_rex_cli split -s "$REX_SESSION" -b "$anchor" --split="$2" --label captain --json |
+    jq -er '.block_ids[0]') || fail "splitting the $1 $2"
+  first_rect=$(rect "$first") && launcher_rect=$(rect "$REX_BLOCK") && captain_rect=$(rect "$captain") ||
+    fail "reading the layout after splitting the $1 $2"
+  read -r _ _ second <<<"$(spawn second)"
+  [ -n "$second" ] || fail "opening the second worker after splitting the $1 $2"
+  jq -en --argjson was "$first_rect" --argjson top "$(rect "$first")" --argjson new "$(rect "$second")" '
+    ($was[3] / 2) as $half
+    | $top == [$was[0], $was[1], $was[2], $half] and $new == [$was[0], $was[1] + $half, $was[2], $half]' >/dev/null || {
+    view >&2
+    fail "after splitting the $1 $2, the next worker left the worker column"
+  }
+  [ "$(rect "$REX_BLOCK") $(rect "$captain")" = "$launcher_rect $captain_rect" ] ||
+    fail "after splitting the $1 $2, the next worker moved a captain pane"
+  [ "$(view | jq -r '.windows[0].focused_block_id')" = "$captain" ] ||
+    fail "after splitting the $1 $2, the next worker took focus"
+  fm_backend_rex_kill "$(target "$second")" && fm_backend_rex_kill "$(target "$first")" || fail "closing the workers"
+  fm_backend_rex_cli block close -s "$REX_SESSION" "$captain" >/dev/null || fail "closing the captain pane"
+  check_layout 0
+}
+joins_column worker right
+joins_column launcher below
+joins_column launcher right
+pass "real rex: workers keep one column after the captain splits the launcher or a worker"
 rex_test_assert_isolated

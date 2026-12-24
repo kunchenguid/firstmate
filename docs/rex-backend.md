@@ -45,19 +45,25 @@ mkdir -p config
 printf 'splits\n' > config/rex-layout
 ```
 
-The first worker splits the launcher to the right. Further workers split the tallest worker pane in that column, below it (bottommost wins ties).
+The first worker splits the launcher to the right.
+Further workers split the tallest worker pane to the launcher's right, below it (bottommost wins ties), also after you split the launcher pane yourself.
+Firstmate never splits a pane that is not the launcher or a worker of this home.
 Firstmate targets the launcher by ID, not the active pane, and uses `rex split --focus=false`.
-Closing a worker removes only its block. Rex expands the remaining panes; Firstmate does not rearrange existing panes.
+Closing a worker removes only its block.
+Rex expands the remaining panes; Firstmate does not rearrange existing panes.
 For large crews, choose `tabs` instead to give each worker a full window.
 
 Set `config/rex-layout` to `tabs` to restore the default, or use `FM_REX_LAYOUT=tabs` or `FM_REX_LAYOUT=splits` to override the file.
-Existing workers stay put. Launches outside Rex, secondmate home creation and reclaims in a different session still use tabs.
+Secondmate homes do not inherit `config/rex-layout`.
+Existing workers stay put.
+Launches outside Rex, secondmate home creation and reclaims in a different session still use tabs.
 Splits require `rex split` and a tiled `session.view` layout (tested on Rex 1.0.1, API 31).
 If the launcher layout cannot be resolved or the split fails, the launch fails rather than targeting the focused pane or silently opening a tab.
 
 ## Task shape and metadata
 
-Rex's hierarchy is server > session > window (a tab) > block (a pane). Each task gets one block, in a dedicated tab by default.
+Rex's hierarchy is server > session > window (a tab) > block (a pane).
+Each task gets one block, in a dedicated tab by default.
 When Firstmate runs directly inside Rex, it opens task blocks in the session that holds `REX_BLOCK`, and only after the server's view of that session shows the block exactly once.
 When `REX_SESSION` is set, that session alone is checked, and a session that does not hold the block refuses the launch without searching further.
 Otherwise Firstmate walks the session list and uses the single session holding the block; no match or several matches refuse.

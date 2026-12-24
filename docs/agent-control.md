@@ -160,7 +160,8 @@ What a reclaim is not:
 
 A Rex reclaim opens the new block in the exact Rex session the record names, without taking focus, and falls back to ordinary placement only when that session is itself gone.
 It uses a [split pane](rex-backend.md#split-panes) only when enabled and the launcher is in that session.
-If a previous reclaim left a bare shell with the same block label, the next reclaim closes it first. A non-shell program there blocks the reclaim instead.
+If a previous reclaim left a bare shell with the same block label, the next reclaim closes it first.
+A non-shell program there blocks the reclaim instead.
 
 The re-created tab is opened in the herdr session the record names, never in whichever session the recovering seat happens to sit in - relocating a task onto another herdr server would be an identity change published as a self-consistent but wrong record.
 A seat that *claims* a herdr launcher pane belonging to a different session is refused rather than allowed to place the endpoint somewhere else, so reclaim such a task from a seat in the recorded session.
