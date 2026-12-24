@@ -38,7 +38,8 @@ Spawned workers keep the `REX_*` variables and `TERM_PROGRAM`, so a secondmate l
 
 ## Split panes
 
-Run Firstmate directly in a tiled Rex terminal. From the Firstmate home:
+Run Firstmate directly in a tiled Rex terminal.
+From the Firstmate home:
 
 ```sh
 mkdir -p config
@@ -57,8 +58,11 @@ Set `config/rex-layout` to `tabs` to restore the default, or use `FM_REX_LAYOUT=
 Secondmate homes do not inherit `config/rex-layout`.
 Existing workers stay put.
 Launches outside Rex, secondmate home creation and reclaims in a different session still use tabs.
+A reclaim counts as in a different session when `REX_SESSION` names another session, or when `REX_SESSION` is unset and the recorded session does not hold the launcher pane.
 Splits require `rex split` and a tiled `session.view` layout (tested on Rex 1.0.1, API 31).
 If the launcher layout cannot be resolved or the split fails, the launch fails rather than targeting the focused pane or silently opening a tab.
+This includes a reclaim when `REX_SESSION` names the recorded session but the launcher pane is gone from it.
+Firstmate checks the launcher before it closes a leftover pane, so this refusal closes nothing.
 
 ## Task shape and metadata
 

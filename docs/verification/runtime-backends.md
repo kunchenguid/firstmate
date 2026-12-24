@@ -2749,6 +2749,34 @@ ok - real rex: no state-changing call left the test sessions and every other ses
 
 Use the [Rex regression entry points](../rex-backend.md#regression-entry-points) to refresh this record after a Rex upgrade, and the opt-in live composer guard after any tool upgrade.
 
+### Split panes
+
+Split panes were verified on 2026-12-24 on macOS 26.6.2 with jq 1.7.1-apple against a private server (the [`tests/rex-test-safety.sh`](../../tests/rex-test-safety.sh) contract), using the CLI the Rex 1.0.1 server bundle ships.
+No client was attached, so this run does not show how an attached app sizes a new split.
+
+```text
+$ rex --autostart=false version
+rex 1.0.1
+commit: fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
+built: 2026-12-03T16:21:45Z
+api: revision 31 (supports 0 to 31)
+$ FM_REX_STRESS_ROUNDS=10 bash tests/fm-backend-rex-splits-smoke.test.sh
+ok - real rex: scoped input, cwd, duplicate refusal, reclaim, gone-launcher refusal and idempotent close
+ok - real rex: round 1, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: round 2, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: round 3, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: round 4, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: round 5, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: round 6, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: round 7, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: round 8, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: round 9, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: round 10, concurrent opens, out-of-order closes, refill and full cleanup
+ok - real rex: simultaneous duplicates, unrelated pane geometry and focus preserved
+ok - real rex: workers keep one column after the captain splits the launcher or a worker
+ok - real rex: all state-changing calls stayed within this run's private server
+```
+
 ### Remote second mate durability on Linux
 
 Verified on 2026-10-30 against `rex 0.1.0-preview.12` (commit `e6592f7`, API revision 8) installed through the public `install.sh --tarball` inside a disposable Apple `container` VM: Debian GNU/Linux 12, glibc 2.36, aarch64, 2 CPUs, 4 GB.
@@ -2767,32 +2795,6 @@ Every check passed:
 - `rex server start` is a detached persistent daemon (`exit_empty: false`) that survives SSH disconnection, and it binds only the default personal socket (`$HOME/.local/state/rex/run/server.sock`); `start` has no `--listen` flag.
 - Sessions restore across a server stop when the restarted server binds the same endpoint and state directory: after `server stop` plus `server start`, the sessions returned with the same ids, each block as a fresh login shell preserving its cwd.
 - A server started on a different socket with the same state directory restored nothing (`session_count: 0`), so restore is keyed to the server's endpoint identity, not merely its state directory.
-
-Split panes were verified on 2026-12-24 on macOS 26.6.2 with jq 1.7.1-apple against a private server (the [`tests/rex-test-safety.sh`](../../tests/rex-test-safety.sh) contract), using the CLI the Rex 1.0.1 server bundle ships.
-No client was attached, so this run does not show how an attached app sizes a new split.
-
-```text
-$ rex --autostart=false version
-rex 1.0.1
-commit: fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
-built: 2026-12-03T16:21:45Z
-api: revision 31 (supports 0 to 31)
-$ FM_REX_STRESS_ROUNDS=10 bash tests/fm-backend-rex-splits-smoke.test.sh
-ok - real rex: scoped input, cwd, duplicate refusal, reclaim and idempotent close
-ok - real rex: round 1, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: round 2, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: round 3, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: round 4, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: round 5, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: round 6, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: round 7, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: round 8, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: round 9, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: round 10, concurrent opens, out-of-order closes, refill and full cleanup
-ok - real rex: simultaneous duplicates, unrelated pane geometry and focus preserved
-ok - real rex: workers keep one column after the captain splits the launcher or a worker
-ok - real rex: all state-changing calls stayed within this run's private server
-```
 
 ## T3 Code
 

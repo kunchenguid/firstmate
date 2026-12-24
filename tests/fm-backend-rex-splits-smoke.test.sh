@@ -58,9 +58,16 @@ read -r sid wid fresh <<<"$replacement"
 [ "$sid $wid" = "$REX_SESSION $WID" ] && [ "$fresh" != "$worker" ] || fail "reclaim reused old block"
 fm_backend_rex_kill "$t" || fail "idempotent close of replaced block"
 check_layout 1
+(
+  REX_BLOCK=block:00000000-0000-7000-8000-000000000000
+  fm_backend_rex_create_task_in_session "$sid" fm-test-alpha "$REX_TEST_WORK"
+) >/dev/null 2>"$REX_TEST_WORK/gone.err" && fail "reclaim accepted a launcher pane that is gone"
+grep -q 'cannot locate a tiled Rex launcher' "$REX_TEST_WORK/gone.err" || fail "expected the launcher refusal"
+[ "$(fm_backend_rex_block_presence "$(target "$fresh")")" = present ] || fail "a refused reclaim closed the worker pane"
+check_layout 1
 fm_backend_rex_kill "$(target "$fresh")" || fail "closing replacement"
 check_layout 0
-pass "real rex: scoped input, cwd, duplicate refusal, reclaim and idempotent close"
+pass "real rex: scoped input, cwd, duplicate refusal, reclaim, gone-launcher refusal and idempotent close"
 
 wave() { # Positive numbers open workers, negative numbers close them.
   local op i pid block file pids=() failed=0

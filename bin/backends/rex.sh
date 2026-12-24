@@ -534,6 +534,16 @@ fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd>
   fm_backend_rex_finish_block "$sid" "$FM_BACKEND_REX_NEW_WINDOW" "$FM_BACKEND_REX_NEW_BLOCK" "$label"
 }
 
+# fm_backend_rex_launcher_elsewhere: this launcher runs in a session other than
+# <session-id>. REX_SESSION decides when set; only without it does the view.
+fm_backend_rex_launcher_elsewhere() {  # <session-id> <view>
+  if [ -n "${REX_SESSION:-}" ]; then
+    [ "$REX_SESSION" != "$1" ]
+    return
+  fi
+  ! fm_backend_rex_view_holds_block "$2" "$1" "$REX_BLOCK"
+}
+
 # Only a launcher in this exact session can opt into splitting. A relaunch
 # from another session must stay in its recorded session, in a fresh tab.
 fm_backend_rex_layout() {  # <session-id> <view> <relationship>
@@ -548,7 +558,7 @@ fm_backend_rex_layout() {  # <session-id> <view> <relationship>
   case "${choice:-tabs}" in
     tabs) printf tabs ;;
     splits)
-      if [ "$3" = recorded ] && { [ "${REX_SESSION:-$1}" != "$1" ] || ! fm_backend_rex_view_holds_block "$2" "$1" "$REX_BLOCK"; }; then
+      if [ "$3" = recorded ] && fm_backend_rex_launcher_elsewhere "$1" "$2"; then
         printf tabs
       else
         printf splits
@@ -557,12 +567,13 @@ fm_backend_rex_layout() {  # <session-id> <view> <relationship>
   esac
 }
 
-# Split only this home's workers to the launcher's right, else the launcher,
-# never the focused pane. Bisect the tallest worker (bottommost on ties) so
-# repeated spawns don't keep halving the last pane. Rex reports rect as
-# [x,y,width,height].
-fm_backend_rex_split_locked() {  # <session-id> <view> <scoped-name> <cwd>
-  local sid=$1 view=$2 name=$3 cwd=$4 plan wid anchor direction out bid
+# fm_backend_rex_split_plan: print "<window-id> <anchor-block-id> <direction>"
+# for the next split, or refuse, changing nothing. Split only this home's
+# workers to the launcher's right, else the launcher, never the focused pane.
+# Bisect the tallest worker (bottommost on ties) so repeated spawns don't keep
+# halving the last pane. Rex reports rect as [x,y,width,height].
+fm_backend_rex_split_plan() {  # <session-id> <view> <scoped-name>
+  local sid=$1 view=$2 name=$3 plan wid anchor direction
   plan=$(jq -er --arg s "$sid" --arg b "$REX_BLOCK" --arg prefix "fm-$(fm_backend_rex_home_label)-" '
     select(.session_id == $s)
     | [.windows[] as $w | $w.layers[] | select(any(.blocks[]; .block_id == $b))
@@ -583,6 +594,12 @@ fm_backend_rex_split_locked() {  # <session-id> <view> <scoped-name> <cwd>
     echo "error: rex session $sid reported an invalid window or block id; refusing to split for '$name'" >&2
     return 1
   fi
+  printf '%s %s %s' "$wid" "$anchor" "$direction"
+}
+
+fm_backend_rex_split_locked() {  # <session-id> <view> <scoped-name> <cwd> <plan>
+  local sid=$1 view=$2 name=$3 cwd=$4 wid anchor direction out bid
+  read -r wid anchor direction <<<"$5"
   out=$(fm_backend_rex_cli split -s "$sid" -w "$wid" -b "$anchor" --split="$direction" \
     --label "$name" --focus=false --cwd "$cwd" --json) || {
     echo "error: rex could not split $anchor for '$name'; check rex split support or use FM_REX_LAYOUT=tabs" >&2
@@ -610,7 +627,7 @@ fm_backend_rex_split_locked() {  # <session-id> <view> <scoped-name> <cwd>
 # there is closed first, and anything else refuses. Call it directly, not in a
 # command substitution, so the globals reach the caller.
 fm_backend_rex_open_block_locked() {  # <session-id> <label> <cwd> <spawn|reclaim> <relationship>
-  local sid=$1 label=$2 cwd=$3 mode=$4 name view err rc husk state out layout
+  local sid=$1 label=$2 cwd=$3 mode=$4 name view err rc husk state out layout plan
   FM_BACKEND_REX_NEW_WINDOW=
   FM_BACKEND_REX_NEW_BLOCK=
   name=$(fm_backend_rex_scoped_name "$label")
@@ -632,6 +649,9 @@ fm_backend_rex_open_block_locked() {  # <session-id> <label> <cwd> <spawn|reclai
     return 1
   }
   layout=$(fm_backend_rex_layout "$sid" "$view" "$5") || return 1
+  if [ "$layout" = splits ]; then
+    plan=$(fm_backend_rex_split_plan "$sid" "$view" "$name") || return 1
+  fi
   while IFS= read -r husk; do
     [ -n "$husk" ] || continue
     if [ "$mode" != reclaim ] || [ "$husk" = "${REX_BLOCK:-}" ]; then
@@ -662,8 +682,9 @@ EOF
         echo "error: could not re-read rex session $sid before splitting for '$name'; retry the relaunch" >&2
         return 1
       }
+      plan=$(fm_backend_rex_split_plan "$sid" "$view" "$name") || return 1
     fi
-    fm_backend_rex_split_locked "$sid" "$view" "$name" "$cwd"
+    fm_backend_rex_split_locked "$sid" "$view" "$name" "$cwd" "$plan"
     return $?
   fi
   out=$(fm_backend_rex_cli window new -s "$sid" "$label" --focus=false --cwd "$cwd" --json) || {

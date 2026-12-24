@@ -395,6 +395,38 @@ test_split_refusals_name_their_cause() {
   pass "rex splits: each refusal names its cause and opens nothing"
 }
 
+test_split_reclaim_confirms_the_launcher() {
+  local dir recorded launcher main gone before
+  gone=block:00000000-0000-7000-8000-0000000000ff
+  dir=$(new_case splits-reclaim-launcher)
+  fake_rex "$dir" new recorded --window main --cwd /tmp --json >/dev/null
+  fake_rex "$dir" new launcher --window main --cwd /tmp --json >/dev/null
+  recorded=$(state_json "$dir" '.sessions[0].session_id')
+  launcher=$(state_json "$dir" '.sessions[1].session_id')
+  main=$(state_json "$dir" '.sessions[1].windows[0].blocks[0].block_id')
+  mkdir -p "$dir/home/config"
+  printf 'splits\n' >"$dir/home/config/rex-layout"
+
+  rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$main" "REX_SESSION=$launcher" \
+    "fm_backend_rex_create_task_in_session '$recorded' fm-named /tmp" >/dev/null \
+    || fail "a launcher that names another session must reclaim into a tab"
+  assert_equals "2 1" "$(state_json "$dir" '[.sessions[].windows | length] | join(" ")')" \
+    "a launcher that names another session must get a tab in the recorded session"
+  rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$main" \
+    "fm_backend_rex_create_task_in_session '$recorded' fm-unnamed /tmp" >/dev/null \
+    || fail "a launcher outside the recorded session must reclaim into a tab"
+  assert_equals "3 1" "$(state_json "$dir" '[.sessions[].windows | length] | join(" ")')" \
+    "a launcher outside the recorded session must get a tab in the recorded session"
+
+  before=$(state_json "$dir" .)
+  rex_env "$dir" TERM_PROGRAM=rex "REX_BLOCK=$gone" "REX_SESSION=$recorded" \
+    "fm_backend_rex_create_task_in_session '$recorded' fm-named /tmp" >/dev/null 2>"$dir/error" \
+    && fail "a launcher pane gone from the recorded session must refuse"
+  assert_grep 'cannot locate a tiled Rex launcher' "$dir/error" "the refusal must name the missing launcher"
+  assert_equals "$before" "$(state_json "$dir" .)" "the refusal must open nothing and keep the leftover pane"
+  pass "rex splits: reclaim opens a tab for a launcher elsewhere and refuses, closing nothing, when its pane is gone"
+}
+
 test_create_task_refusals() {
   local dir label sid
   dir=$(new_case refusals)
@@ -1280,6 +1312,7 @@ test_create_task_uses_confirmed_launcher_session
 test_split_layout_policy
 test_split_layout_follows_config_override
 test_split_refusals_name_their_cause
+test_split_reclaim_confirms_the_launcher
 test_create_secondmate_orders_new_session_after_launcher
 test_create_secondmate_warns_when_launcher_unresolved
 test_discover_rex_supervisor
