@@ -2588,6 +2588,7 @@ Live adapter and control-plane evidence on that build:
 ```sh
 tests/fm-backend-rex.test.sh
 tests/fm-backend-rex-smoke.test.sh
+FM_REX_STRESS_ROUNDS=10 tests/fm-backend-rex-splits-smoke.test.sh
 tests/fm-backend-rex-eventwait-smoke.test.sh
 FM_REX_COMPOSER_LIVE=1 tests/fm-backend-rex-composer-live-e2e.test.sh
 tests/fm-afk-launch.test.sh

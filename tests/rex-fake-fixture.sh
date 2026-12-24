@@ -17,6 +17,7 @@
 # block id as its session target, as early Rex 0.1.0 previews and build 2181
 # (0.1.0-preview.25, commit b070aae) do; without it the fake rejects one the
 # way Rex build 1758, commit d018d2d, does),
+# `split-old-id` (malformed split response repeats the anchor),
 # `view-no-session-id` (session.view omits session_id), `view-garbled`
 # (holding a session id: that session's view exits 0 with truncated JSON), `close-noop`
 # (a close that leaves the block alive), and `do-fail` (`do` exits 3 before
@@ -109,11 +110,13 @@ has_block() {
 cmd=${1:-}; shift
 sub=
 case "$cmd" in window|block|api|session) sub=${1:-}; shift ;; esac
-sid=; bid=; fmt=text; wlabel=; after=; pos=()
+sid=; bid=; wid=; fmt=text; wlabel=; after=; pos=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -s) sid=$2; shift 2 ;;
     -b) bid=$2; shift 2 ;;
+    -w) wid=$2; shift 2 ;;
+    --label) wlabel=$2; shift 2 ;;
     --format=*) fmt=${1#--format=}; shift ;;
     --window) wlabel=$2; shift 2 ;;
     --after) after=$2; shift 2 ;;
@@ -155,7 +158,8 @@ case "$cmd:$sub" in
           '.sessions[] | select(.session_id == $s)
           | if ((.windows // []) | length) == 0 then {session_id, label}
             else {session_id, label, windows: [.windows[] | {window_id, label,
-              layers: [{blocks: [.blocks[] | {block_id, label}]}]}]} end
+              layers: [{kind:"tiled", layout:{block_id:.blocks[0].block_id},
+                blocks: [.blocks[] | {block_id, label}]}]}]} end
           | if $omit then del(.session_id) else . end' "$S" ;;
       *) exit 2 ;;
     esac ;;
@@ -177,6 +181,19 @@ case "$cmd:$sub" in
       '(.sessions[] | select(.session_id == $s) | .windows) += [{window_id: $w, label: $l,
         blocks: [{block_id: $b, label: "shell", columns: 80, rows: 24}]}]'
     printf '{"window_id":"%s","block_ids":["%s"]}\n' "$w" "$b" ;;
+  split:)
+    # Model the first split only. The private-server suite tests layout trees.
+    jq -e --arg s "$sid" --arg w "$wid" --arg a "$bid" '
+      any(.sessions[] | select(.session_id == $s) | .windows[];
+        .window_id == $w and .blocks[0].block_id == $a)' "$S" >/dev/null || notfound "anchor"
+    b=$bid
+    if [ ! -f "$D/split-old-id" ]; then
+      b=$(newid block)
+      save --arg s "$sid" --arg w "$wid" --arg b "$b" --arg l "$wlabel" \
+        '(.sessions[] | select(.session_id == $s) | .windows[] | select(.window_id == $w) | .blocks)
+         += [{block_id:$b, label:$l, columns:80, rows:24}]'
+    fi
+    printf '{"anchor_id":"%s","block_ids":["%s"]}\n' "$bid" "$b" ;;
   block:rename)
     has_block "$sid" "$p0" || notfound "block"
     save --arg s "$sid" --arg b "$p0" --arg l "$p1" \

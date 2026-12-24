@@ -35,7 +35,7 @@ rex_env() {  # <dir> [VAR=value...] <snippet>
   local dir=$1
   shift
   (
-    unset TERM_PROGRAM REX_SESSION REX_BLOCK REX_SERVER
+    unset TERM_PROGRAM REX_SESSION REX_BLOCK REX_SERVER FM_REX_LAYOUT
     export FM_REX_FAKE_DIR="$dir/fake" REX_BIN_DIR="$dir/bin" FM_HOME="$dir/home" \
       STATE="$dir/home/state" FM_REX_FAKE_DEAD_PID="$DEAD_PID" \
       FM_BACKEND_REX_BUNDLE_BIN="$dir/no-bundle/rex"
@@ -65,7 +65,7 @@ home_label() {  # <dir>
 # Every call that names a session-scoped object must carry an explicit -s.
 assert_scoped_calls() {  # <dir> <msg>
   local bad
-  bad=$(grep -E '^rex( --autostart=false)? (window new|block |capture|send|send-key)' "$1/fake/log" | grep -v -- ' -s ' || true)
+  bad=$(grep -E '^rex( --autostart=false)? (window new|split |block |capture|send|send-key)' "$1/fake/log" | grep -v -- ' -s ' || true)
   [ -z "$bad" ] || fail "$2: unscoped call(s):"$'\n'"$bad"
 }
 
@@ -307,6 +307,43 @@ test_discover_rex_supervisor() {
   fi
   assert_equals "" "$out" "an unresolvable Rex supervisor block must produce no target"
   pass "Rex supervisor discovery resolves the block on the server and refuses a missing block"
+}
+
+test_split_layout_policy() {
+  local dir sid wid main out worker other launcher
+  dir=$(new_case splits)
+  fake_rex "$dir" new captain --window main --cwd /tmp --json >/dev/null
+  sid=$(state_json "$dir" '.sessions[0].session_id')
+  wid=$(state_json "$dir" '.sessions[0].windows[0].window_id')
+  main=$(state_json "$dir" '.sessions[0].windows[0].blocks[0].block_id')
+  launcher=(TERM_PROGRAM=rex "REX_BLOCK=$main")
+  mkdir -p "$dir/home/config"
+  printf '# layout\nsplits\n' >"$dir/home/config/rex-layout"
+  rex_env "$dir" "${launcher[@]}" FM_REX_LAYOUT=bogus 'fm_backend_rex_create_task fm-x /tmp' 2>"$dir/error" \
+    && fail "invalid layout must refuse"
+  assert_grep 'tabs or splits' "$dir/error" "invalid layout must say how to fix it"
+  touch "$dir/fake/split-old-id"
+  rex_env "$dir" "${launcher[@]}" 'fm_backend_rex_create_task fm-x /tmp' 2>"$dir/error" \
+    && fail "a split returning the launcher id must refuse"
+  assert_grep 'fresh block' "$dir/error" "split must validate the response"
+  assert_no_regex 'block (rename|close|call)|window new' "$dir/fake/log" "never touch the launcher or silently open a tab"
+  rm -f "$dir/fake/split-old-id"
+  out=$(rex_env "$dir" "${launcher[@]}" 'fm_backend_rex_create_task fm-alpha /tmp') || fail "split failed"
+  read -r _ _ worker <<<"$out"
+  assert_equals "$sid $wid $worker" "$out" "split must reuse the launcher window"
+  assert_not_equals "$main" "$worker" "each worker needs its own block"
+  assert_grep "split -s $sid -w $wid -b $main --split=right --label fm-$(home_label "$dir")-alpha --focus=false" "$dir/fake/log" "split placement"
+  rex_env "$dir" "${launcher[@]}" FM_REX_LAYOUT=tabs 'fm_backend_rex_create_task fm-beta /tmp' >/dev/null \
+    || fail "environment tabs override failed"
+  assert_equals 2 "$(state_json "$dir" '.sessions[0].windows | length')" "tabs override must create a separate window"
+  out=$(rex_env "$dir" "${launcher[@]}" 'fm_backend_rex_create_task fm-mate /tmp other-home') || fail "other home"
+  read -r other _ _ <<<"$out"
+  assert_not_equals "$sid" "$other" "a secondmate cannot split the launcher's tab"
+  rex_env "$dir" "${launcher[@]}" "fm_backend_rex_create_task_in_session '$other' fm-retry /tmp" >/dev/null \
+    || fail "reclaim in another session must use a tab"
+  assert_equals 2 "$(state_json "$dir" '.sessions[1].windows | length')" "recorded session must be respected"
+  assert_scoped_calls "$dir" splits
+  pass "rex splits: configuration, malformed result safety, focus-safe targeting, secondmate and reclaim isolation"
 }
 
 test_create_task_refusals() {
@@ -1191,6 +1228,7 @@ test_parse_target_restores_prefixes
 test_create_task_per_home_session_create_then_adopt
 test_launcher_session_resolution
 test_create_task_uses_confirmed_launcher_session
+test_split_layout_policy
 test_create_secondmate_orders_new_session_after_launcher
 test_create_secondmate_warns_when_launcher_unresolved
 test_discover_rex_supervisor

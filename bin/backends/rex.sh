@@ -10,8 +10,9 @@
 # source it directly. docs/rex-backend.md owns the user-facing contract and
 # docs/verification/runtime-backends.md#rex the live evidence.
 #
-# Container shape: ONE window (tab) PER TASK, created focus-safe with
-# `window new --focus=false`. When Firstmate itself runs directly inside a Rex
+# Container shape: one block per task. By default each gets a new tab;
+# config/rex-layout=splits shares the launcher's tab without taking focus.
+# When Firstmate itself runs directly inside a Rex
 # block (TERM_PROGRAM=rex with REX_BLOCK, resolved by the server), every task
 # tab goes into that launcher session. Otherwise, and for a secondmate's own
 # home, the tab goes into ONE session per home labeled with the home tag
@@ -396,11 +397,9 @@ fm_backend_rex_launcher_session() {
 
 # fm_backend_rex_session_lock / _unlock: one home-wide lock (the shared
 # stale-owner lock from bin/fm-wake-lib.sh, loaded on demand) that serializes
-# choosing or creating the per-home session plus opening a tab against killing
-# an emptied per-home session, so cleanup can never kill a session a
-# concurrent spawn has just opened a tab in, and two spawns never both create
-# the per-home session. Bounded: a spawn that cannot get it refuses, cleanup
-# skips the session retirement.
+# session creation, opening blocks, closing possible split anchors and
+# retiring empty sessions. Spawn and close refuse on timeout; retirement
+# is best effort.
 FM_BACKEND_REX_LOCK_ATTEMPTS="${FM_BACKEND_REX_LOCK_ATTEMPTS:-300}"
 fm_backend_rex_session_lock_path() {
   printf '%s/.rex-session.lock' "${STATE:-$FM_HOME/state}"
@@ -434,16 +433,16 @@ fm_backend_rex_home_sessions() {  # <label>
   printf '%s' "$list" | jq -r --arg want "$1" '.sessions[] | select(.label == $want) | .session_id'
 }
 
-# fm_backend_rex_create_task: open the task's tab and print
+# fm_backend_rex_create_task: open the task's block and print
 # "<session-id> <window-id> <block-id>". <relationship> is launcher-home for a
 # crewmate or scout of THIS home (the launcher's own Rex session when there is
 # one) and other-home for a --secondmate launch, which always uses that other
 # home's own per-home session (the caller shadows FM_HOME, FM_ROOT, and STATE).
-# The window label
-# is the task label the captain reads in the tab bar; the block label is the
-# home-scoped name. <mode> is spawn or reclaim and decides what a block
+# A dedicated tab gets the task label; splits preserve the launcher's
+# window label. The block label is always home-scoped. <mode> is spawn or
+# reclaim and decides what a block
 # already carrying that name in the chosen session means
-# (fm_backend_rex_open_tab_locked).
+# (fm_backend_rex_open_block_locked).
 fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spawn|reclaim]
   local label=$1 cwd=$2 relationship=${3:-launcher-home} mode=${4:-spawn} home_label sid wid bid
   local sessions count out launcher_sid launcher_rc=2
@@ -498,8 +497,8 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
     esac
   fi
   if [ -z "$bid" ]; then
-    fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" "$mode" || {
-      [ "$?" -ne 2 ] || echo "error: rex session $sid disappeared before a tab for '$label' could be opened" >&2
+    fm_backend_rex_open_block_locked "$sid" "$label" "$cwd" "$mode" "$relationship" || {
+      [ "$?" -ne 2 ] || echo "error: rex session $sid disappeared before a block for '$label' could be opened" >&2
       fm_backend_rex_session_unlock
       return 1
     }
@@ -511,10 +510,10 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
     fi
   fi
   fm_backend_rex_session_unlock
-  fm_backend_rex_finish_tab "$sid" "$wid" "$bid" "$label"
+  fm_backend_rex_finish_block "$sid" "$wid" "$bid" "$label"
 }
 
-# fm_backend_rex_create_task_in_session: open a fresh tab for a task in an
+# fm_backend_rex_create_task_in_session: open a fresh block for a task in an
 # EXACT existing session, the relaunch reclaim path for a task whose recorded
 # block is proven gone. Prints the same triple. Returns 2, creating nothing,
 # when that session is itself gone (a structured not-found), and 1 on any
@@ -526,14 +525,76 @@ fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd>
     echo "error: could not take the rex session lock; refusing to reclaim '$label'" >&2
     return 1
   }
-  fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" reclaim || rc=$?
+  fm_backend_rex_open_block_locked "$sid" "$label" "$cwd" reclaim recorded || rc=$?
   fm_backend_rex_session_unlock
   [ "$rc" -eq 0 ] || return "$rc"
-  fm_backend_rex_finish_tab "$sid" "$FM_BACKEND_REX_NEW_WINDOW" "$FM_BACKEND_REX_NEW_BLOCK" "$label"
+  fm_backend_rex_finish_block "$sid" "$FM_BACKEND_REX_NEW_WINDOW" "$FM_BACKEND_REX_NEW_BLOCK" "$label"
 }
 
-# fm_backend_rex_open_tab_locked: the one tab-opening boundary, run under the
-# session lock. Opens the task's tab focus-safe in EXACT session <sid> and sets
+# Only a launcher in this exact session can opt into splitting. A relaunch
+# from another session must stay in its recorded session, in a fresh tab.
+fm_backend_rex_layout() {  # <session-id> <view> <relationship>
+  local choice=${FM_REX_LAYOUT:-} file="$FM_HOME/config/rex-layout"
+  if [ "$3" = other-home ] || [ "${TERM_PROGRAM:-}" != rex ] || [ -z "${REX_BLOCK:-}" ]; then
+    printf tabs
+    return 0
+  fi
+  if [ -z "$choice" ] && [ -f "$file" ]; then
+    choice=$(awk 'NF && $1 !~ /^#/ {print $1; exit}' "$file") || return 1
+  fi
+  case "${choice:-tabs}" in
+    tabs) printf tabs ;;
+    splits)
+      if [ "$3" = recorded ] && { [ "${REX_SESSION:-$1}" != "$1" ] || ! fm_backend_rex_view_holds_block "$2" "$1" "$REX_BLOCK"; }; then
+        printf tabs
+      else
+        printf splits
+      fi ;;
+    *) echo "error: expected tabs or splits in FM_REX_LAYOUT or $file" >&2; return 1 ;;
+  esac
+}
+
+# Split only the launcher's right-hand sibling subtree, never the focused
+# pane. Bisect the tallest worker (bottommost on ties) so repeated spawns
+# don't keep halving the last pane. Rex reports rect as [x,y,width,height].
+fm_backend_rex_split_locked() {  # <session-id> <view> <scoped-name> <cwd>
+  local sid=$1 view=$2 name=$3 cwd=$4 plan wid anchor direction out bid
+  plan=$(jq -er --arg s "$sid" --arg b "$REX_BLOCK" --arg prefix "fm-$(fm_backend_rex_home_label)-" '
+    select(.session_id == $s)
+    | [.windows[] as $w | $w.layers[] | select(any(.blocks[]; .block_id == $b))
+       | {wid: $w.window_id, layer: .}]
+    | select(length == 1) | .[0] | .wid as $wid | .layer
+    | select(.kind == "tiled" and ([.layout | .. | objects | select(.block_id == $b)] | length == 1))
+    | [.blocks[] | select((.label // "") | startswith($prefix)) | .block_id] as $workers
+    | [.layout | .. | objects | .split?
+       | select(.direction == "horizontal" and .before.block_id == $b)
+       | .after | .. | objects | select(.block_id and (.block_id as $id | $workers | index($id)))
+       | select(.rect[3] > 0)] | max_by([.rect[3], .rect[1]])
+    | if . then [$wid, .block_id, "below"] else [$wid, $b, "right"] end | @tsv' <<<"$view") || {
+    echo "error: cannot locate a tiled Rex launcher for '$name'; use FM_REX_LAYOUT=tabs" >&2
+    return 1
+  }
+  read -r wid anchor direction <<<"$plan"
+  fm_backend_rex_id_valid window "$wid" && fm_backend_rex_id_valid block "$anchor" || return 1
+  out=$(fm_backend_rex_cli split -s "$sid" -w "$wid" -b "$anchor" --split="$direction" \
+    --label "$name" --focus=false --cwd "$cwd" --json) || {
+    echo "error: rex could not split $anchor for '$name'; check rex split support or use FM_REX_LAYOUT=tabs" >&2
+    return 1
+  }
+  # split returns anchor_id and block_ids, NOT window_id. Never hand spawn
+  # the launcher or another pre-existing block, even on a bad CLI response.
+  if ! bid=$(jq -er --arg a "$anchor" 'select(.anchor_id == $a and (.block_ids | length) == 1) | .block_ids[0]' <<<"$out") ||
+    ! fm_backend_rex_id_valid block "$bid" ||
+    ! jq -e --arg b "$bid" 'all(.windows[].layers[].blocks[]; .block_id != $b)' <<<"$view" >/dev/null; then
+    echo "error: rex split did not return a fresh block for '$name'" >&2
+    return 1
+  fi
+  FM_BACKEND_REX_NEW_WINDOW=$wid
+  FM_BACKEND_REX_NEW_BLOCK=$bid
+}
+
+# fm_backend_rex_open_block_locked: the one block-opening boundary, run under the
+# session lock. Opens the task's block focus-safe in EXACT session <sid> and sets
 # FM_BACKEND_REX_NEW_WINDOW and FM_BACKEND_REX_NEW_BLOCK. Returns 2, creating
 # nothing, when that session is gone (a structured not-found), and 1 on any
 # other failure. A block already carrying the task's scoped label refuses a
@@ -541,8 +602,8 @@ fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd>
 # its record was republished, wherever that reclaim placed it: a bare shell
 # there is closed first, and anything else refuses. Call it directly, not in a
 # command substitution, so the globals reach the caller.
-fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim>
-  local sid=$1 label=$2 cwd=$3 mode=$4 name view err rc husk state out
+fm_backend_rex_open_block_locked() {  # <session-id> <label> <cwd> <spawn|reclaim> <relationship>
+  local sid=$1 label=$2 cwd=$3 mode=$4 name view err rc husk state out layout
   FM_BACKEND_REX_NEW_WINDOW=
   FM_BACKEND_REX_NEW_BLOCK=
   name=$(fm_backend_rex_scoped_name "$label")
@@ -563,9 +624,10 @@ fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim>
     echo "error: could not read rex session $sid" >&2
     return 1
   }
+  layout=$(fm_backend_rex_layout "$sid" "$view" "$5") || return 1
   while IFS= read -r husk; do
     [ -n "$husk" ] || continue
-    if [ "$mode" != reclaim ]; then
+    if [ "$mode" != reclaim ] || [ "$husk" = "${REX_BLOCK:-}" ]; then
       echo "error: rex block '$name' already exists in session $sid" >&2
       return 1
     fi
@@ -574,7 +636,7 @@ fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim>
       missing) continue ;;
       dead) ;;
       *)
-        echo "error: rex block $husk already carries '$name' and is not a bare shell ($state); refusing to open a second tab for it" >&2
+        echo "error: rex block $husk already carries '$name' and is not a bare shell ($state); refusing to open a second block for it" >&2
         return 1
         ;;
     esac
@@ -586,6 +648,14 @@ fm_backend_rex_open_tab_locked() {  # <session-id> <label> <cwd> <spawn|reclaim>
   done <<EOF
 $(printf '%s' "$view" | jq -r --arg n "$name" '(.windows // [])[]?.layers[]?.blocks[]? | select(.label == $n) | .block_id' 2>/dev/null)
 EOF
+  if [ "$layout" = splits ]; then
+    # Closing a reclaim husk can change the entire split tree.
+    if [ "$mode" = reclaim ]; then
+      view=$(fm_backend_rex_session_view "$sid") || return 1
+    fi
+    fm_backend_rex_split_locked "$sid" "$view" "$name" "$cwd"
+    return $?
+  fi
   out=$(fm_backend_rex_cli window new -s "$sid" "$label" --focus=false --cwd "$cwd" --json) || {
     echo "error: rex could not open a tab for '$label' in session $sid" >&2
     return 1
@@ -594,10 +664,10 @@ EOF
   FM_BACKEND_REX_NEW_BLOCK=$(printf '%s' "$out" | jq -r '.block_ids[0] // empty' 2>/dev/null)
 }
 
-# fm_backend_rex_finish_tab: validate a freshly opened tab's ids, label its
+# fm_backend_rex_finish_block: validate a freshly opened task's ids, label its
 # block with the home-scoped name, size it, and print
 # "<session-id> <window-id> <block-id>".
-fm_backend_rex_finish_tab() {  # <session-id> <window-id> <block-id> <label>
+fm_backend_rex_finish_block() {  # <session-id> <window-id> <block-id> <label>
   local sid=$1 wid=$2 bid=$3 label=$4 name
   if ! fm_backend_rex_id_valid session "$sid" || ! fm_backend_rex_id_valid window "$wid" \
     || ! fm_backend_rex_id_valid block "$bid"; then
@@ -1110,7 +1180,14 @@ fm_backend_rex_kill() {  # <target> [unused] [expected-label]
     return 1
   }
   sid=$FM_BACKEND_REX_SESSION
+  # Do not invalidate a concurrent spawn's anchor between session.view
+  # and split. Release before retirement, which takes the same lock.
+  fm_backend_rex_session_lock || {
+    echo "error: could not take the rex session lock to close $FM_BACKEND_REX_BLOCK" >&2
+    return 1
+  }
   fm_backend_rex_cli block close -s "$sid" "$FM_BACKEND_REX_BLOCK" >/dev/null 2>&1 || true
+  fm_backend_rex_session_unlock
   case "$(fm_backend_rex_block_presence "$1")" in
     missing) ;;
     present)
