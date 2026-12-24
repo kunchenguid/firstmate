@@ -203,6 +203,17 @@
 #
 # arm registers the existing authenticated custom-check path. Startup and PR
 # registration call it; when filing a linked upstream issue, call arm as well.
+# While config/hold-pr-settle is present, captain holds over owned PRs and
+# PR settlement policies re-arm it.
+# arm --if-owned is the startup form: with no unreadable record and
+# config/pr-health-monitor absent, it arms only while some owned contribution
+# still needs a poll and otherwise unregisters the check. A supported URL
+# needs no poll once its saved observation is merged or closed and its record
+# carries no error or pending signal, unless config/hold-pr-settle is on and
+# the task still has hold-pr-policy.json or an open captain hold with an
+# unrecorded unmerged PR closure. An unobserved supported URL, or any record
+# carrying an error or pending signal, keeps the check armed; an unreadable
+# record or config/pr-health-monitor arms it unconditionally.
 # jq_lib receives literal jq programs, not shell expressions.
 # shellcheck disable=SC2016
 set -eu
@@ -921,14 +932,54 @@ poll() {
 }
 
 arm() {
-  local device staged
+  local device staged policy policy_dir policy_task policies_json='[]' need_rc=0
   local -a shim
   acquire
-  if [ "${1:-}" = --if-owned ]; then
+  if [ "${1:-}" = --if-owned ] && [ ! -e "$CONFIG/pr-health-monitor" ]; then
     get_input; read_saved
-    if [ "$ERRORS" -eq 0 ] && ! jq_lib -ne --slurpfile input "$TMP/input.json" \
-      --slurpfile saved "$TMP/saved.json" 'known($input[0];$saved[0]) | length > 0' >/dev/null; then
-      return 0
+    if [ "$ERRORS" -eq 0 ]; then
+      if [ -f "$CONFIG/hold-pr-settle" ]; then
+        policies_json=$(
+          for policy in "$DATA"/*/hold-pr-policy.json; do
+            [ -e "$policy" ] || [ -L "$policy" ] || continue
+            fm_dirname_to policy_dir "$policy"
+            fm_basename_to policy_task "$policy_dir"
+            printf '%s\n' "$policy_task"
+          done | jq -Rsc 'split("\n")[:-1]'
+        )
+      fi
+      jq_lib -ne \
+        --argjson hold_settle "$([ -f "$CONFIG/hold-pr-settle" ] && printf true || printf false)" \
+        --argjson policies "$policies_json" \
+        --slurpfile input "$TMP/input.json" \
+        --slurpfile saved "$TMP/saved.json" '
+          known($input[0];$saved[0])
+          | any(
+              . as $k
+              | ([$saved[0][] | select(.task == $k.task) | .records[] | select(.url == $k.url)] | first) as $rec
+              | ($rec != null and ($rec.error != null or (($rec.pending // []) | length) > 0))
+                or (
+                  ($k.url | supported_url)
+                  and (
+                    $rec == null
+                    or $rec.observation == null
+                    or ($rec.observation.state | IN("merged","closed") | not)
+                    or ($hold_settle and (
+                      ($k.task | IN($policies[]))
+                      or ($rec.kind == "pr" and $rec.observation.state == "closed"
+                          and (($rec.seen // []) | index("closed")) == null
+                          and any(($input[0].backlog.records // [])[];
+                            .structured and .hold_bucket != null and .id == $k.task))
+                    ))
+                  )
+                )
+            )' >/dev/null || need_rc=$?
+      if [ "$need_rc" -eq 1 ]; then
+        "$SCRIPT_DIR/fm-check-unregister.sh" contributions >/dev/null 2>&1 || true
+        return 0
+      elif [ "$need_rc" -ne 0 ]; then
+        fail 'contribution ownership check failed'
+      fi
     fi
   fi
   device=$(fm_pr_file_device "$STATE")

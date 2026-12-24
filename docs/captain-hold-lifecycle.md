@@ -348,7 +348,7 @@ When another command holds the task, for example a captain answer in progress, s
 Linking a follow-up PR to the held task keeps its declaration valid.
 A declaration that can no longer settle is removed, and the observer prints one diagnostic line when the question changed or the PR ended in the other terminal state.
 A successful settlement prints nothing, so it causes no wake.
-`tests/fm-contributions.test.sh` exercises merged and unmerged closure, default-off behavior, unrelated work, superseded declarations, away deferral, busy-task deferral, follow-up links, closure reports for a task with two closed PRs, and interrupted settlement.
+`tests/fm-contributions.test.sh` exercises merged and unmerged closure, default-off behavior, unrelated work, superseded declarations, away deferral, busy-task deferral, follow-up links, closure reports for a task with two closed PRs, interrupted settlement, and the observer re-arm that a late hold or policy needs once every owned PR is final.
 
 ## Card hygiene: a landed subject is not a live call
 

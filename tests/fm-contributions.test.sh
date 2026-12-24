@@ -2614,11 +2614,121 @@ test_settled_task_gets_no_closed_event_for_its_other_pr() {
   pass 'a task settled by its first PR gets no closed event for its second closed PR'
 }
 
+test_arm_if_owned_skips_and_unregisters_when_all_final() {
+  local home
+  home=$(new_home arm-if-owned-final)
+  forge_home "$home"
+  rm "$home/state/delivery.meta"
+  printf 'merged\n' > "$home/forge/state"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm >/dev/null || fail 'initial arm failed'
+  [ -f "$home/state/contributions.check.sh" ] || fail 'initial arm did not write contributions.check.sh'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'merging poll failed'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm --if-owned >/dev/null || fail 'arm --if-owned failed on settled final PR'
+  [ ! -e "$home/state/contributions.check.sh" ] || fail 'arm --if-owned left contributions.check.sh armed when all owned PRs are final'
+  [ ! -e "$home/state/contributions.check-trust" ] || fail 'arm --if-owned left contributions.check-trust behind when all owned PRs are final'
+  touch "$home/config/hold-pr-settle"
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" hold delivery --reason 'Merged already' >/dev/null || fail 'hold on merged PR failed'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm --if-owned >/dev/null || fail 'arm --if-owned failed on held merged PR without policy'
+  [ ! -e "$home/state/contributions.check.sh" ] || fail 'arm --if-owned kept polling a merged PR with an open hold and no policy'
+  pass 'arm --if-owned unregisters and skips arming when every owned contribution is already final'
+}
+
+test_arm_if_owned_keeps_armed_while_an_open_dated_hold_owns_the_closure() {
+  local home
+  home=$(new_home arm-if-owned-dated-hold)
+  forge_home "$home"
+  rm "$home/state/delivery.meta"
+  printf 'closed\n' > "$home/forge/state"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm >/dev/null || fail 'initial arm failed'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'closing poll failed'
+  touch "$home/config/hold-pr-settle"
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" hold delivery --reason 'Revisit' --until 2099-01-01 >/dev/null || fail 'dated hold failed'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm --if-owned >/dev/null || fail 'arm --if-owned failed on a final PR owned by a dated hold'
+  [ -f "$home/state/contributions.check.sh" ] || fail 'arm --if-owned unregistered the check while a dated hold still owns the closure'
+  [ -f "$home/state/contributions.check-trust" ] || fail 'arm --if-owned dropped the check trust binding while a dated hold still owns the closure'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'kept-alive poll failed'
+  [ "$(closed_event_tasks "$home")" = '["delivery"]' ] || fail 'the kept check never delivered the closed event owed to the dated hold'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" ack delivery https://github.com/o/r/pull/8 closed >/dev/null || fail 'closed ack failed'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm --if-owned >/dev/null || fail 'arm --if-owned failed after closure ack'
+  [ ! -e "$home/state/contributions.check.sh" ] || fail 'arm --if-owned kept polling after the closure was delivered and acknowledged'
+  pass 'arm --if-owned stays armed while an open dated hold still owns a final PR closure'
+}
+
+test_arm_if_owned_late_hold_re_arms_the_owed_closure_delivery() {
+  local home
+  home=$(new_home arm-if-owned-late-hold)
+  forge_home "$home"
+  rm "$home/state/delivery.meta"
+  printf 'closed\n' > "$home/forge/state"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm >/dev/null || fail 'initial arm failed'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'closing poll failed'
+  touch "$home/config/hold-pr-settle"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm --if-owned >/dev/null || fail 'restart arm failed'
+  [ ! -e "$home/state/contributions.check.sh" ] || fail 'the restart left the check armed with no hold owning work'
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" hold delivery --reason 'Rework or drop?' >/dev/null || fail 'late hold failed'
+  [ -f "$home/state/contributions.check.sh" ] || fail 'a late captain hold did not re-arm the contributions check'
+  [ -f "$home/state/contributions.check-trust" ] || fail 'the re-arm dropped the check trust binding'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'kept-alive poll failed'
+  [ "$(closed_event_tasks "$home")" = '["delivery"]' ] || fail 'the late hold never received its owed closed event'
+  pass 'a late captain hold re-arms the check and receives its owed closed event'
+}
+
+test_arm_if_owned_late_pr_policy_re_arms_the_owed_settlement() {
+  local home
+  home=$(new_home arm-if-owned-late-policy)
+  forge_home "$home"
+  rm "$home/state/delivery.meta"
+  printf 'closed\n' > "$home/forge/state"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm >/dev/null || fail 'initial arm failed'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'closing poll failed'
+  touch "$home/config/hold-pr-settle"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm --if-owned >/dev/null || fail 'restart arm failed'
+  [ ! -e "$home/state/contributions.check.sh" ] || fail 'the restart left the check armed with no hold owning work'
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" hold freshq --title 'Reopen the closed PR?' --reason 'Reopen it?' >/dev/null || fail 'fresh hold failed'
+  [ ! -e "$home/state/contributions.check.sh" ] || fail 'a hold over no owned contribution armed the check'
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" pr-policy freshq https://github.com/o/r/pull/8 closed close >/dev/null || fail 'late pr-policy failed'
+  [ -f "$home/state/contributions.check.sh" ] || fail 'a late PR policy did not re-arm the contributions check'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'kept-alive poll failed'
+  [ ! -f "$home/data/freshq/hold-pr-policy.json" ] || fail 'the kept check never settled the declared policy'
+  if with_home "$home" "$ROOT/bin/fm-captain-hold.sh" open freshq; then fail 'the fresh hold stayed open after its owed settlement'; fi
+  pass 'a late PR policy on a fresh hold re-arms and settles without a restart'
+}
+
+test_plain_hold_never_unregisters_the_enrollment_observer() {
+  local home out
+  home=$(new_home arm-plain-hold-observer)
+  forge_home "$home"
+  rm "$home/state/delivery.meta"
+  printf 'closed\n' > "$home/forge/state"
+  touch "$home/config/hold-pr-settle"
+  touch "$home/config/pr-health-monitor"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm >/dev/null || fail 'initial arm failed'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'closing poll failed'
+  with_home "$home" "$ROOT/bin/fm-tasks-axi.sh" add question 'A plain question' --repo sample >/dev/null || fail 'question add failed'
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" hold question --reason 'Decide the route' >/dev/null || fail 'plain hold failed'
+  [ -f "$home/state/contributions.check.sh" ] || fail 'a plain captain hold unregistered the enrollment observer'
+  [ -f "$home/state/contributions.check-trust" ] || fail 'a plain captain hold dropped the check trust binding'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" arm --if-owned >/dev/null || fail 'arm --if-owned failed under pr-health-monitor'
+  [ -f "$home/state/contributions.check.sh" ] || fail 'arm --if-owned unregistered the enrollment observer under pr-health-monitor'
+  [ -f "$home/state/contributions.check-trust" ] || fail 'arm --if-owned dropped the check trust binding under pr-health-monitor'
+  printf 'open\n' > "$home/forge/state"
+  with_home "$home" "$ROOT/bin/fm-tasks-axi.sh" add newpr 'Hand-opened follow-up PR' --repo sample >/dev/null || fail 'newpr add failed'
+  jq -n --arg head "$HEAD_A" '[{id:31,user:{login:"maintainer"},author_association:"OWNER",
+    body:"Please clarify the contract",html_url:"https://github.com/o/r/pull/9#issuecomment-31",
+    updated_at:"2026-09-16T08:01:00Z"}]' > "$home/forge/comments.json"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" enroll newpr https://github.com/o/r/pull/9 >/dev/null || fail 'enrollment failed'
+  with_home "$home" bash "$home/state/contributions.check.sh" >/dev/null || fail 'the kept observer check failed'
+  out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" pending)
+  printf '%s' "$out" | jq -e 'length == 1 and .[0].author == "maintainer"' >/dev/null \
+    || fail "the enrolled PR's maintainer comment was not surfaced: $out"
+  pass 'a plain captain hold never unregisters the enrollment observer'
+}
+
 failures=0
 for test_name in test_oldest_observations_use_the_whole_rotation test_scheduler_attempts_preserve_owner_observations test_rejected_sole_owner_never_uses_a_read_slot test_scheduler_accepts_owner_created_mid_poll test_scheduler_state_refuses_symlinks; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
-for test_name in test_issue_reply_opt_in_baseline test_enrolled_issue_replies test_linked_issue_keeps_maintainer_filter test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_signal_key_without_shasum test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
+for test_name in test_plain_hold_never_unregisters_the_enrollment_observer test_arm_if_owned_late_hold_re_arms_the_owed_closure_delivery test_arm_if_owned_late_pr_policy_re_arms_the_owed_settlement test_arm_if_owned_keeps_armed_while_an_open_dated_hold_owns_the_closure test_arm_if_owned_skips_and_unregisters_when_all_final test_issue_reply_opt_in_baseline test_enrolled_issue_replies test_linked_issue_keeps_maintainer_filter test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_signal_key_without_shasum test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures contribution regressions"

@@ -1834,8 +1834,10 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
   fi
   # x_mode_setup writes local Relay artifacts only and never leaves the machine.
   local_phase && x_mode_setup
-  # Adopt existing durable contribution links without making a network call.
-  # Detection-only startup must never publish a check registration.
+  # Adopt existing durable contribution links without making a network call,
+  # or retire the check once no owned contribution still needs a poll
+  # (bin/fm-contributions.sh arm --if-owned owns that rule). Detection-only
+  # startup must never publish a check registration.
   if local_phase && command -v jq >/dev/null 2>&1 \
     && [ -d "$DATA" ] && [ -x "$SCRIPT_DIR/fm-contributions.sh" ]; then
     "$SCRIPT_DIR/fm-contributions.sh" arm --if-owned >/dev/null \
