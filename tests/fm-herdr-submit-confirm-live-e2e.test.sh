@@ -76,6 +76,14 @@ export PATH="$FAKEBIN:$ORIGINAL_PATH"
 # shellcheck source=/dev/null
 . "$ROOT/bin/backends/herdr.sh"
 
+# Every pane this guard drives runs Claude Code, so name that harness the way
+# fm-send and fm-watch name it from the task's recorded harness. Claude's
+# harness-scoped composer shapes - the fast-mode badge a fresh session burns
+# into its top rule - are read only on a pane recorded as claude, so a guard
+# that stands in for those steering paths must read its pane the same way.
+# shellcheck disable=SC2034
+FM_COMPOSER_HARNESS=claude
+
 lab() { env PATH="$ORIGINAL_PATH" "$LAB_HELPER" run "$SESSION" "$@"; }
 WS_JSON=$(lab workspace create --cwd "$ROOT" --label fm-submitlive --no-focus) \
   || fail "could not create the isolated submit-confirm workspace"
@@ -199,15 +207,16 @@ verdict=$(fm_backend_herdr_send_text_submit "$TARGET" '/context' 3 0.4 1.2) \
 [ "$verdict" = empty ] \
   || fail "Claude Code ($VERSION) on $HERDR_VER: a typed /context behind its command popup must confirm empty, got '$verdict'"
 # Confirm /context ran, not merely that the composer cleared: its report opens
-# with a `Context Usage` heading, which the popup's lowercase description does
-# not match. The report can run to hundreds of rows, so the read reaches far
-# enough back to keep its heading.
+# with a `Context Usage` heading (`Context usage` from Claude Code 2.1.329),
+# which the popup's description (`Show what fills the context`) does not match.
+# The report can run to hundreds of rows, so the read reaches far enough back
+# to keep its heading.
 rendered=0
 i=0
 while [ "$i" -lt 45 ]; do
   screen=$(lab pane read "$PANE" --source recent --lines 1000 2>/dev/null || true)
   case "$screen" in
-    *'Context Usage'*) rendered=1; break ;;
+    *'Context Usage'*|*'Context usage'*) rendered=1; break ;;
   esac
   i=$((i + 1))
   sleep 1
