@@ -71,6 +71,13 @@ A Claude task worker's launch brief and Firstmate steering-inbox messages arrive
 A `--secondmate` launch omits the statement because a secondmate operates under its own supervisor contract instead of a task worker's.
 On the t3code backend, follow the [per-directory worker-channel contract](../../../../../docs/t3code-backend.md#per-directory-harness-environment).
 
+## Worker command deny list
+
+Every Claude ship and scout launch carries a fixed `permissions.deny` list of Bash patterns in its inline `--settings` JSON, and Claude Code 2.1.358 enforces it under `--dangerously-skip-permissions`.
+A refused command returns a bare denial that names no reason or alternative, so read a worker's report of a denied command against that list before treating it as a harness fault.
+Secondmates and the primary session do not receive the list, and [`docs/t3code-backend.md`](../../../../../docs/t3code-backend.md#active-limits) owns the T3 Code limit.
+`spawn_claude_worker_deny_json` in `../../../../../bin/fm-spawn.sh` owns the patterns.
+
 ## Skill listing budget
 
 Claude Code lists every skill name but keeps descriptions only within a budget of 1% of the model's context window, and on overflow it drops descriptions from the least-invoked skills first ([skills](https://code.claude.com/docs/en/skills#skill-descriptions-are-cut-short), read 2026-10-19).
