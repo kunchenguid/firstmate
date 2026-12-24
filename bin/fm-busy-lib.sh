@@ -1021,6 +1021,15 @@ fm_busy_agy_tail_busy() {
     | grep -qiE 'esc[[:space:]]+to[[:space:]]+cancel'
 }
 
+# fm_busy_agy_tail_idle: returns 0 when AGY's verified idle signature matches
+# (`? for shortcuts` pinned at the start of a non-blank tail-12 status row).
+# Anchored so ordinary output naming shortcuts mid-line does not read idle,
+# and only checked after fm_busy_agy_tail_busy fails.
+fm_busy_agy_tail_idle() {
+  grep -v '^[[:space:]]*$' | tail -12 \
+    | grep -qiE '^[[:space:]]*\?[[:space:]]+for[[:space:]]+shortcuts'
+}
+
 # --- launch-prompt signatures (fm_busy_launch_prompt_parked) ----------------
 #
 # Each function consumes a captured pane tail on stdin (the caller's whole
@@ -1307,10 +1316,14 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
           return 0
         fi
       fi
-      # Best-effort like rovo: a long turn can scroll the busy marker out of
-      # the captured tail, so its absence means "can't tell," never idle.
+      # AGY alternates a pinned status row between `esc to cancel` (busy) and
+      # `? for shortcuts` (idle). Check busy first so output mentioning
+      # `? for shortcuts` during a turn still classifies busy; when neither
+      # marker appears in tail-12 (dialog, crash, or scrollback), fail closed.
       if printf '%s' "$tail40" | fm_busy_agy_tail_busy; then
         printf 'busy agy-regex'
+      elif printf '%s' "$tail40" | fm_busy_agy_tail_idle; then
+        printf 'idle agy-regex'
       else
         printf 'unknown agy-regex'
       fi

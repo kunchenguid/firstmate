@@ -68,7 +68,7 @@
 #   starts owns the root record from launch;
 #   a watcher with no write of its own stays silent instead: the root record
 #   may belong to a native writer. Harnesses whose activity only resolves
-#   busy or unknown (Rovo, Antigravity) thereby still reach idle, blocked,
+#   busy or unknown (Rovo) thereby still reach idle, blocked,
 #   done, and error through the signals.
 #
 # Records go to the ROOT record (no id) with app=firstmate-<harness> and
