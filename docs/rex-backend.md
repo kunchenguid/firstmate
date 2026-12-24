@@ -8,7 +8,7 @@ It provides task tabs or split panes while Treehouse continues to provide git wo
 
 Pick Rex when you already run Firstmate inside Rex and want to see workers in the same window or in separate tabs.
 The Rex server must run on the same machine as Firstmate because spawn and liveness checks compare Rex-reported process and filesystem data with local machine state.
-For a new spawn, only a `unix://` endpoint reported by `rex whoami --json` is accepted as proof of locality; other transports, including local TCP endpoints, or an unreadable endpoint are refused before a tab is created or a worktree is leased.
+For a new spawn, only a `unix://` endpoint reported by `rex whoami --json` is accepted as proof of locality; other transports, including local TCP endpoints, or an unreadable endpoint are refused before a block is created or a worktree is leased.
 Use [remote second mates](remote-secondmates.md) to run workers on another host; that page owns remote backend selection and server-readiness requirements.
 See [Active limits](#active-limits) for server-stop behavior.
 
@@ -124,7 +124,7 @@ That native state is positive busy evidence only, exactly like Herdr's, so the h
 
 ## Push events
 
-While the watcher waits between polls, a Rex home runs one bounded `rex do` reader ([`bin/backends/rex-eventwait.lua`](../bin/backends/rex-eventwait.lua)) on the session holding its task tabs, listening only to those tasks' blocks.
+While the watcher waits between polls, a Rex home runs one bounded `rex do` reader ([`bin/backends/rex-eventwait.lua`](../bin/backends/rex-eventwait.lua)) on the session holding its task blocks, listening only to those tasks' blocks.
 The reader subscribes first and the current program status of each block is reconciled after, so a block that went `blocked` between waits is reported once and an edge during the reconcile is not lost.
 A trusted `blocked` program status takes the immediate escalation path instead of waiting for the stale-pane timer; [push verification](verification/runtime-backends.md#push-events) records measured latency.
 It counts only when the process that reported it passes the same foreground-chain rule as native busy state, and its wake reason carries Rex's blocked kind (`permission`, `question`, or `auth`) and the program's message, cut at 160 characters.
@@ -137,7 +137,7 @@ See [fast watcher wake](configuration.md#fast-watcher-wake-configwatch-fast-wake
 
 The push path only shortens latency, and polling stays the fallback.
 Supervision polls when the CLI or server is below API revision 5 or unreachable (the reader never starts a server), when the reader cannot start or ends before its deadline, and after the watcher's consecutive-reader-failure threshold is reached (three by default).
-Task tabs in a second Rex session stay on polling, because one reader covers one session.
+Task blocks in a second Rex session stay on polling, because one reader covers one session.
 
 ## Cleanup and the absence proof
 
@@ -167,8 +167,8 @@ Opt-in: with `config/rex-status-marks` set to `on`, the captain sees which worke
 | other `done` | `done` | `Done: <note>` |
 | anything else | removed | |
 
-Each record's title is the task's tab label, `fm-<id>`, so Rex labels it with the name Firstmate gave the tab rather than a branch or the agent's terminal title.
-Each new record that needs the captain also carries an OSC 777 desktop notification titled with the tab label, because Rex sounds and notifications follow each pane's root program status, not a child record.
+Each record's title is the task label, `fm-<id>`, so Rex labels it with the task rather than a branch or the agent's terminal title.
+Each new record that needs the captain also carries an OSC 777 desktop notification titled with the task label, because Rex sounds and notifications follow each pane's root program status, not a child record.
 The attention-mark writer never writes the root record: the harness or the [worker-side status bridge](configuration.md#osc-7501-worker-status-reporting) owns it, and a second root report for the same turn makes Rex notify twice.
 Firstmate's own records - attention marks and the bridge's `app=firstmate-<harness>` root record - never count as the worker's state, for busy detection or for push escalation.
 The notification fires once per change, never on a repeated sync.
@@ -211,7 +211,7 @@ Naming `rex` in `config/wedge-alarm` adds an opt-in wedge alarm on Firstmate's o
   A relaunch from another harness never resumes, and every relaunch drops the old id from the record.
   Spawn and relaunch record the live worker's id as `claude_session_id` in the task record, read from Claude's own `sessions/<pid>.json`.
   When no id is recorded or Claude no longer holds the session transcript, the relaunch starts a fresh session as before.
-  When a session genuinely does not come back, recovery proves the task gone and reclaims it into a fresh tab.
+  When a session genuinely does not come back, recovery proves the task gone and reclaims it into a fresh block.
 - The viewport is derived, not read directly, as described above.
 - Only harnesses that report OSC 7501 contribute native busy evidence; the others are classified from their own lifecycle and rendered footer.
 - Command Code is refused on Rex until it is live-verified there, and Cursor Agent is not yet live-verified on Rex.
@@ -240,5 +240,5 @@ FM_REX_COMPOSER_LIVE=1 tests/fm-backend-rex-composer-live-e2e.test.sh
 ```
 
 [`tests/rex-test-safety.sh`](../tests/rex-test-safety.sh) owns private-server isolation, cleanup, capability skips, and startup-failure handling for the real-Rex suites.
-The smoke test also stops and restarts its private server to verify passive reads and session-loss reclaim behavior.
+`tests/fm-backend-rex-smoke.test.sh` also stops and restarts its private server to verify passive reads and session-loss reclaim behavior.
 [`verification/runtime-backends.md`](verification/runtime-backends.md#rex) records the live evidence.

@@ -14,7 +14,7 @@
 # config/rex-layout=splits shares the launcher's tab without taking focus.
 # When Firstmate itself runs directly inside a Rex
 # block (TERM_PROGRAM=rex with REX_BLOCK, resolved by the server), every task
-# tab goes into that launcher session. Otherwise, and for a secondmate's own
+# block goes into that launcher session. Otherwise, and for a secondmate's own
 # home, the tab goes into ONE session per home labeled with the home tag
 # (bin/fm-backend-hometag-lib.sh), adopted when exactly one session carries
 # that label, created once when none does, and refused when several do. A
@@ -33,8 +33,9 @@
 # ROUTING AUTHORITY: the immutable block id. Rex never reuses an id, so the
 # recorded id names exactly one block for its whole life and nothing else
 # afterwards; labels are mutable and non-unique and are used only for the
-# human (`fm-<id>` window labels), for duplicate refusal, and for list_live
-# discovery (the home-scoped block label). Every call passes an explicit
+# human (`fm-<id>` labels on dedicated tabs), and, through the home-scoped
+# block label, for duplicate refusal, list_live discovery, and finding this
+# home's worker panes to split. Every call passes an explicit
 # `-s <session-id>` and `-b <block-id>`: without -s the CLI defaults to the
 # session containing the caller's block.
 #
@@ -195,7 +196,7 @@ fm_backend_rex_version_check() {  # [start|read]
 # fm_backend_rex_local_server_ensure: Rex's process and cwd views are only
 # authoritative on the machine running Firstmate. A Unix socket endpoint is
 # local to this machine; other endpoint transports do not prove locality and
-# are refused conservatively before spawn leases a worktree or opens a tab.
+# are refused conservatively before spawn leases a worktree or opens a block.
 fm_backend_rex_local_server_ensure() {
   local endpoint
   endpoint=$(fm_backend_rex_server_endpoint) || {
@@ -273,7 +274,8 @@ fm_backend_rex_home_label() {
 }
 
 # fm_backend_rex_scoped_name: the home-scoped BLOCK label for an fm-<id> task
-# label, used for duplicate refusal and list_live; never for routing.
+# label, used for duplicate refusal, list_live, and finding worker panes to
+# split; never for routing.
 fm_backend_rex_scoped_name() {  # <fm-task-label>
   local label=$1 rest
   case "$label" in
@@ -1238,7 +1240,7 @@ fm_backend_rex_kill() {  # <target> [unused] [expected-label]
 # window. Only a session labeled with THIS home's label is ever killed, never
 # the launcher's own session. An unconfirmed launcher claim or unreadable
 # view skips the cleanup. Runs under the session lock so a concurrent spawn
-# cannot open a tab between the empty check and the kill.
+# cannot open a block between the empty check and the kill.
 fm_backend_rex_retire_session() {  # <session-id>
   local sid=$1 view launcher_sid launcher_rc=0
   [ -n "$sid" ] || return 0
@@ -1507,7 +1509,7 @@ fm_backend_rex_wait_transition() {  # <session> <timeout_secs> <state_dir> <wind
 # Those records, and the worker-side bridge's app=firstmate-<harness> root
 # record (bin/fm-osc7501.sh), never count as the worker's own state.
 # Clearing id=fm also removes id=fm/validate. A worker record's title is the
-# task's tab label, which Rex shows as the record's label. Rex drops a `working` or `blocked` record when its
+# task label (fm-<id>), which Rex shows as the record's label. Rex drops a `working` or `blocked` record when its
 # owning process exits or at the next OSC 133 prompt mark, while `done` and
 # `error` persist, so bin/fm-rex-marks.sh re-reads and repairs rather than
 # writing once. Since Rex preview.16 the app's sounds and notifications follow
@@ -1595,7 +1597,7 @@ fm_backend_rex_tty_write() { # <target> <bytes>
 # fm_backend_rex_mark: set (or with state `clear`, remove) Firstmate's own
 # attention record on a task pane. <state> is blocked|error|done|clear; <kind>
 # is permission|question|auth for blocked; <title> is the record's label (the
-# task's tab label). Refuses a block that does not carry the task's scoped
+# task label, fm-<id>). Refuses a block that does not carry the task's scoped
 # label, so a mark can never land on another pane. With <notify-title>, the
 # same write raises a desktop notification whose body is <msg>.
 fm_backend_rex_mark() { # <target> <state> [kind] [msg] [expected-label] [notify-title] [title]
