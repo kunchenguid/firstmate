@@ -738,6 +738,14 @@ The local `config/herdr-project-groups` file opts a home in to display-only Herd
 For normal herdr operations, `HERDR_SESSION` selects the named session, but destructive test cleanup must not rely on `HERDR_SESSION` alone.
 Use the explicit guarded cleanup path described in [`docs/herdr-backend.md`](herdr-backend.md) instead of `herdr server stop`.
 
+### Rex layout
+
+The local `config/rex-layout` file selects `tabs` (default) or `splits` for newly opened Rex workers.
+Secondmate homes do not inherit this file.
+`FM_REX_LAYOUT` overrides the file for one launch.
+For example, run `FM_REX_LAYOUT=splits claude` directly in a Rex pane.
+See [Rex split panes](rex-backend.md#split-panes) for placement, requirements and fallback behavior.
+
 ### Rex attention marks
 
 The local `config/rex-status-marks` file opts a home in to Rex attention marks: `on` sets a program-status badge and a notification on the pane of a Rex worker that needs the captain, plus validation progress in its hover card, and `off` (the default when absent) shows none of them.

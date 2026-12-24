@@ -1,14 +1,14 @@
 # Rex runtime backend
 
 Rex is an experimental terminal multiplexer backend from [Superlogical](https://www.superlogical.com/rex).
-It provides task tabs and their terminal blocks while Treehouse continues to provide git worktrees.
+It provides task tabs or split panes while Treehouse continues to provide git worktrees.
 [`configuration.md`](configuration.md#runtime-backend-configbackend--fm_backend) owns shared selection and metadata semantics.
 
 ## Setup
 
-Pick Rex when you already run Firstmate inside Rex and want each task as its own tab next to your session.
+Pick Rex when you already run Firstmate inside Rex and want to see workers in the same window or in separate tabs.
 The Rex server must run on the same machine as Firstmate because spawn and liveness checks compare Rex-reported process and filesystem data with local machine state.
-For a new spawn, only a `unix://` endpoint reported by `rex whoami --json` is accepted as proof of locality; other transports, including local TCP endpoints, or an unreadable endpoint are refused before a tab is created or a worktree is leased.
+For a new spawn, only a `unix://` endpoint reported by `rex whoami --json` is accepted as proof of locality; other transports, including local TCP endpoints, or an unreadable endpoint are refused before a block is created or a worktree is leased.
 Use [remote second mates](remote-secondmates.md) to run workers on another host; that page owns remote backend selection and server-readiness requirements.
 See [Active limits](#active-limits) for server-stop behavior.
 
@@ -36,10 +36,39 @@ A tmux or Herdr started inside a Rex block rewrites `TERM_PROGRAM` but inherits 
 Auto-detected Rex stays silent, and explicit `--backend`, `FM_BACKEND`, or `config/backend` always win.
 Spawned workers keep the `REX_*` variables and `TERM_PROGRAM`, so a secondmate launched from a Rex-hosted home stays on Rex too.
 
+## Split panes
+
+Run Firstmate directly in a tiled Rex terminal.
+From the Firstmate home:
+
+```sh
+mkdir -p config
+printf 'splits\n' > config/rex-layout
+```
+
+The first worker splits the launcher to the right.
+Further workers split the tallest worker pane to the launcher's right, below it (bottommost wins ties), also after you split the launcher pane yourself.
+Firstmate never splits a pane that is not the launcher or a worker of this home.
+Firstmate targets the launcher by ID, not the active pane, and uses `rex split --focus=false`.
+Closing a worker removes only its block.
+Rex expands the remaining panes; Firstmate does not rearrange existing panes.
+For large crews, choose `tabs` instead to give each worker a full window.
+
+Set `config/rex-layout` to `tabs` to restore the default, or use `FM_REX_LAYOUT=tabs` or `FM_REX_LAYOUT=splits` to override the file.
+Secondmate homes do not inherit `config/rex-layout`.
+Existing workers stay put.
+Launches outside Rex, secondmate home creation and reclaims in a different session still use tabs.
+A reclaim counts as in a different session when `REX_SESSION` names another session, or when `REX_SESSION` is unset and the recorded session does not hold the launcher pane.
+Splits require `rex split` and a tiled `session.view` layout (tested on Rex 1.0.1, API 31).
+If the launcher layout cannot be resolved or the split fails, the launch fails rather than targeting the focused pane or silently opening a tab.
+This includes a reclaim when `REX_SESSION` names the recorded session but the launcher pane is gone from it.
+Firstmate checks the launcher before it closes a leftover pane, so this refusal closes nothing.
+
 ## Task shape and metadata
 
-Rex's hierarchy is server > session > window (a tab) > block (a pane), and each task is one window holding one block.
-When Firstmate runs directly inside Rex, it opens task tabs in the session that holds `REX_BLOCK`, and only after the server's view of that session shows the block exactly once.
+Rex's hierarchy is server > session > window (a tab) > block (a pane).
+Each task gets one block, in a dedicated tab by default.
+When Firstmate runs directly inside Rex, it opens task blocks in the session that holds `REX_BLOCK`, and only after the server's view of that session shows the block exactly once.
 When `REX_SESSION` is set, that session alone is checked, and a session that does not hold the block refuses the launch without searching further.
 Otherwise Firstmate walks the session list and uses the single session holding the block; no match or several matches refuse.
 Only when the session list cannot be read does it fall back to asking the server to resolve the block ID as a session target, which Rex build 1758 (commit `d018d2d`) rejects and earlier 0.1.0 previews and build 2181 (`0.1.0-preview.25`, commit `b070aae`) accept.
@@ -52,7 +81,8 @@ The secondmate session label's hash is based on the secondmate home, not the lau
 
 Tabs in an existing session are created with `window new --focus=false`; when a per-home session must be created, its initial window becomes the first task's tab.
 An unviewed block starts at 80x24, so the adapter attempts to resize each new task block to 200x50 and warns if resizing fails; a client that later views it takes ownership and applies its own size.
-The tab is labeled `fm-<id>` for you, and the block carries the home-scoped label `fm-<home-tag>-<id>`, used only for duplicate refusal and recovery listing.
+Dedicated tabs are labeled `fm-<id>`; a shared window retains its label.
+Blocks carry the home-scoped label `fm-<home-tag>-<id>` for duplicate refusal, recovery listing and finding worker panes to split.
 
 The recorded target is `<session-uuid>:<block-uuid>`, because Rex ids carry their own colon (`session:<uuid>`, `block:<uuid>`):
 
@@ -94,7 +124,7 @@ That native state is positive busy evidence only, exactly like Herdr's, so the h
 
 ## Push events
 
-While the watcher waits between polls, a Rex home runs one bounded `rex do` reader ([`bin/backends/rex-eventwait.lua`](../bin/backends/rex-eventwait.lua)) on the session holding its task tabs, listening only to those tasks' blocks.
+While the watcher waits between polls, a Rex home runs one bounded `rex do` reader ([`bin/backends/rex-eventwait.lua`](../bin/backends/rex-eventwait.lua)) on the session holding its task blocks, listening only to those tasks' blocks.
 The reader subscribes first and the current program status of each block is reconciled after, so a block that went `blocked` between waits is reported once and an edge during the reconcile is not lost.
 A trusted `blocked` program status takes the immediate escalation path instead of waiting for the stale-pane timer; [push verification](verification/runtime-backends.md#push-events) records measured latency.
 It counts only when the process that reported it passes the same foreground-chain rule as native busy state, and its wake reason carries Rex's blocked kind (`permission`, `question`, or `auth`) and the program's message, cut at 160 characters.
@@ -107,17 +137,17 @@ See [fast watcher wake](configuration.md#fast-watcher-wake-configwatch-fast-wake
 
 The push path only shortens latency, and polling stays the fallback.
 Supervision polls when the CLI or server is below API revision 5 or unreachable (the reader never starts a server), when the reader cannot start or ends before its deadline, and after the watcher's consecutive-reader-failure threshold is reached (three by default).
-Task tabs in a second Rex session stay on polling, because one reader covers one session.
+Task blocks in a second Rex session stay on polling, because one reader covers one session.
 
 ## Cleanup and the absence proof
 
-Cleanup closes only the task's block, which closes its tab, and then proves it gone: only an exact not-found after the close counts, so a close that failed or left the block alive keeps the task's records.
+Cleanup closes only the task's block (the tab closes with its last block) and then proves it gone: only an exact not-found after the close counts, so a close that failed or left the block alive keeps the task's records.
 An already-gone block counts as closed.
 A per-home session left with no tabs is then killed, but only the exact recorded session carrying this home's label, never the launcher session, and never when its view cannot be read.
 A Firstmate running inside Rex that cannot resolve its launcher session skips that retirement and prints the same refusal as a launch.
 An omitted `windows` field is treated as an empty session for both retirement and adoption, so a crewless secondmate can relaunch into its emptied session.
 When main retires a local secondmate, it checks and retires that secondmate's session using the secondmate home's identity; sessions with tabs or renamed labels are preserved.
-Spawning, reclaiming, and that retirement share one home-wide lock (`state/.rex-session.lock`), so a new tab can never land in a session between its empty check and its kill.
+Spawning, reclaiming, closing blocks and retiring sessions share one home-wide lock (`state/.rex-session.lock`), so cleanup cannot close a selected split anchor during creation or retire a session receiving a new task.
 
 `bin/fm-control.sh` `exit` and `relaunch` work on Rex; [`agent-control.md`](agent-control.md#reclaiming-a-task-whose-endpoint-is-gone) owns the recorded-server absence proof, stopped-server recovery, reclaim placement, and reclaim-only shell-husk cleanup.
 An ordinary spawn refuses any block carrying the task's scoped label.
@@ -137,8 +167,8 @@ Opt-in: with `config/rex-status-marks` set to `on`, the captain sees which worke
 | other `done` | `done` | `Done: <note>` |
 | anything else | removed | |
 
-Each record's title is the task's tab label, `fm-<id>`, so Rex labels it with the name Firstmate gave the tab rather than a branch or the agent's terminal title.
-Each new record that needs the captain also carries an OSC 777 desktop notification titled with the tab label, because Rex sounds and notifications follow each pane's root program status, not a child record.
+Each record's title is the task label, `fm-<id>`, so Rex labels it with the task rather than a branch or the agent's terminal title.
+Each new record that needs the captain also carries an OSC 777 desktop notification titled with the task label, because Rex sounds and notifications follow each pane's root program status, not a child record.
 The attention-mark writer never writes the root record: the harness or the [worker-side status bridge](configuration.md#osc-7501-worker-status-reporting) owns it, and a second root report for the same turn makes Rex notify twice.
 Firstmate's own records - attention marks and the bridge's `app=firstmate-<harness>` root record - never count as the worker's state, for busy detection or for push escalation.
 The notification fires once per change, never on a repeated sync.
@@ -181,7 +211,7 @@ Naming `rex` in `config/wedge-alarm` adds an opt-in wedge alarm on Firstmate's o
   A relaunch from another harness never resumes, and every relaunch drops the old id from the record.
   Spawn and relaunch record the live worker's id as `claude_session_id` in the task record, read from Claude's own `sessions/<pid>.json`.
   When no id is recorded or Claude no longer holds the session transcript, the relaunch starts a fresh session as before.
-  When a session genuinely does not come back, recovery proves the task gone and reclaims it into a fresh tab.
+  When a session genuinely does not come back, recovery proves the task gone and reclaims it into a fresh block.
 - The viewport is derived, not read directly, as described above.
 - Only harnesses that report OSC 7501 contribute native busy evidence; the others are classified from their own lifecycle and rendered footer.
 - Command Code is refused on Rex until it is live-verified there, and Cursor Agent is not yet live-verified on Rex.
@@ -204,10 +234,11 @@ These asks to Superlogical are deliberately unfiled, pending a later decision; e
 ```sh
 tests/fm-backend-rex.test.sh
 tests/fm-backend-rex-smoke.test.sh
+FM_REX_STRESS_ROUNDS=10 tests/fm-backend-rex-splits-smoke.test.sh
 tests/fm-backend-rex-eventwait-smoke.test.sh
 FM_REX_COMPOSER_LIVE=1 tests/fm-backend-rex-composer-live-e2e.test.sh
 ```
 
 [`tests/rex-test-safety.sh`](../tests/rex-test-safety.sh) owns private-server isolation, cleanup, capability skips, and startup-failure handling for the real-Rex suites.
-The smoke test also stops and restarts its private server to verify passive reads and session-loss reclaim behavior.
+`tests/fm-backend-rex-smoke.test.sh` also stops and restarts its private server to verify passive reads and session-loss reclaim behavior.
 [`verification/runtime-backends.md`](verification/runtime-backends.md#rex) records the live evidence.

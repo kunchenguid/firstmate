@@ -23,7 +23,7 @@ REX_TEST_ENDPOINT=""
 # skip; server startup and readiness failures are test failures, never a
 # fallback to another server.
 rex_test_prepare() {
-  unset REX_SESSION REX_BLOCK REX_SERVER
+  unset REX_SESSION REX_BLOCK REX_SERVER FM_REX_LAYOUT FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE
   export TERM_PROGRAM=fm-test
   command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (required by the rex adapter)"; return 1; }
   # shellcheck source=/dev/null
@@ -109,7 +109,7 @@ case "$cmd" in
         esac ;;
       *) refuse "$@" ;;
     esac ;;
-  send|send-key|do) scoped "$@" ;;
+  split|send|send-key|do) scoped "$@" ;;
   kill) grep -qxF -- "${args[$((i + 1))]:-}" "$allowed" || refuse "$@" ;;
   *) refuse "$@" ;;
 esac
