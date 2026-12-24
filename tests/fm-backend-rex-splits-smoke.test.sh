@@ -58,10 +58,9 @@ read -r sid wid fresh <<<"$replacement"
 [ "$sid $wid" = "$REX_SESSION $WID" ] && [ "$fresh" != "$worker" ] || fail "reclaim reused old block"
 fm_backend_rex_kill "$t" || fail "idempotent close of replaced block"
 check_layout 1
-(
-  REX_BLOCK=block:00000000-0000-7000-8000-000000000000
-  fm_backend_rex_create_task_in_session "$sid" fm-test-alpha "$REX_TEST_WORK"
-) >/dev/null 2>"$REX_TEST_WORK/gone.err" && fail "reclaim accepted a launcher pane that is gone"
+REX_BLOCK=block:00000000-0000-7000-8000-000000000000 \
+  fm_backend_rex_create_task_in_session "$sid" fm-test-alpha "$REX_TEST_WORK" \
+  >/dev/null 2>"$REX_TEST_WORK/gone.err" && fail "reclaim accepted a launcher pane that is gone"
 grep -q 'cannot locate a tiled Rex launcher' "$REX_TEST_WORK/gone.err" || fail "expected the launcher refusal"
 [ "$(fm_backend_rex_block_presence "$(target "$fresh")")" = present ] || fail "a refused reclaim closed the worker pane"
 check_layout 1
@@ -147,8 +146,9 @@ joins_column() {  # <launcher|worker> <right|below>
   [ "$1" = launcher ] || anchor=$first
   captain=$(fm_backend_rex_cli split -s "$REX_SESSION" -b "$anchor" --split="$2" --label captain --json |
     jq -er '.block_ids[0]') || fail "splitting the $1 $2"
-  first_rect=$(rect "$first") && launcher_rect=$(rect "$REX_BLOCK") && captain_rect=$(rect "$captain") ||
-    fail "reading the layout after splitting the $1 $2"
+  first_rect=$(rect "$first") || fail "reading the first worker after splitting the $1 $2"
+  launcher_rect=$(rect "$REX_BLOCK") || fail "reading the launcher after splitting the $1 $2"
+  captain_rect=$(rect "$captain") || fail "reading the captain pane after splitting the $1 $2"
   read -r _ _ second <<<"$(spawn second)"
   [ -n "$second" ] || fail "opening the second worker after splitting the $1 $2"
   jq -en --argjson was "$first_rect" --argjson top "$(rect "$first")" --argjson new "$(rect "$second")" '
@@ -161,7 +161,8 @@ joins_column() {  # <launcher|worker> <right|below>
     fail "after splitting the $1 $2, the next worker moved a captain pane"
   [ "$(view | jq -r '.windows[0].focused_block_id')" = "$captain" ] ||
     fail "after splitting the $1 $2, the next worker took focus"
-  fm_backend_rex_kill "$(target "$second")" && fm_backend_rex_kill "$(target "$first")" || fail "closing the workers"
+  fm_backend_rex_kill "$(target "$second")" || fail "closing the second worker"
+  fm_backend_rex_kill "$(target "$first")" || fail "closing the first worker"
   fm_backend_rex_cli block close -s "$REX_SESSION" "$captain" >/dev/null || fail "closing the captain pane"
   check_layout 0
 }
