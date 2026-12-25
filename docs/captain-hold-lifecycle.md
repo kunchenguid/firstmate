@@ -56,6 +56,7 @@ It works in this order:
 4. It verifies the captain-hold annotations and timestamp.
 5. In a secondmate home, it publishes the verified hold to the parent channel.
 6. When `--origin` is supplied, it records the origin on the task, replacing any previous association only after the backend hold succeeds.
+7. Last, under `config/hold-pr-settle`, it may re-arm the contribution observer's check, and a failed re-arm only prints one diagnostic line; [PR hold settlement](configuration.md#pr-hold-settlement-confighold-pr-settle) owns when and why.
 
 Publishing the stamp first ensures a snapshot cannot observe a newly captain-held task without the timestamp that defines its age.
 
@@ -348,7 +349,7 @@ When another command holds the task, for example a captain answer in progress, s
 Linking a follow-up PR to the held task keeps its declaration valid.
 A declaration that can no longer settle is removed, and the observer prints one diagnostic line when the question changed or the PR ended in the other terminal state.
 A successful settlement prints nothing, so it causes no wake.
-`tests/fm-contributions.test.sh` exercises merged and unmerged closure, default-off behavior, unrelated work, superseded declarations, away deferral, busy-task deferral, follow-up links, closure reports for a task with two closed PRs, and interrupted settlement.
+`tests/fm-contributions.test.sh` exercises merged and unmerged closure, default-off behavior, unrelated work, superseded declarations, away deferral, busy-task deferral, follow-up links, closure reports for a task with two closed PRs, interrupted settlement, and the observer re-arm that a late hold or policy needs once every owned PR is final.
 
 ## Card hygiene: a landed subject is not a live call
 

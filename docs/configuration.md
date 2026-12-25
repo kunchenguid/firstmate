@@ -1049,7 +1049,7 @@ A task without a captain hold gets no closure notification, so enabling the flag
 No captain answer is invented, and unrelated holds remain open.
 With the flag absent, no settlement or new closure notification occurs.
 The flag takes effect on the next contribution poll and is not inherited by secondmate homes.
-The observer's existing `bin/fm-contributions.sh arm` command enables polling when it is not already armed.
+`pr-policy`, and `hold` of a task that links a pull request or already holds a contribution record, re-arm the observer's check themselves, because `bin/fm-contributions.sh arm --if-owned` unregisters it once no owned contribution still needs a poll; `bin/fm-contributions.sh arm` still enables polling when the check is not already armed.
 The [captain-hold policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) owns when a forge event may settle a question.
 
 ## Pool slot reclaim (config/reclaim-pool-slots)

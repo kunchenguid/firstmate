@@ -234,8 +234,14 @@
 # the question changed or the PR ended in the other terminal state.
 # A `release` policy waits while the home is away, like `answer --release`, and
 # a later settle-pr applies it. Only github.com PRs supported
-# by the contribution observer qualify. settle-pr reads that observer's durable,
-# validated terminal evidence, never caller-supplied state or a captain answer.
+# by the contribution observer qualify. pr-policy re-arms that observer through
+# bin/fm-contributions.sh arm, and so does `hold`, under the same flag, for a
+# task whose links include a pull request or that already holds a contribution
+# record, because the observer's startup arm leaves it unregistered once every
+# owned PR is final; a failed re-arm prints one diagnostic line and never
+# fails the command.
+# settle-pr reads that observer's durable, validated terminal evidence, never
+# caller-supplied state or a captain answer.
 # It records forge-closed/forge-released reconciliation evidence before changing
 # the task, and retries interrupted settlement without duplicating the record.
 # Successful settlement removes the policy after parent-channel publication.
@@ -1168,7 +1174,7 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
-  local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0 pr_linked=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1277,6 +1283,12 @@ command_hold() {
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
+  fi
+  case "$(show_field_value "$show" links)" in *'/pull/'*) pr_linked=1 ;; esac
+  [ ! -f "$DATA/$id/contributions.json" ] || pr_linked=1
+  if [ "$pr_linked" = 1 ] && [ -f "$CONFIG/hold-pr-settle" ]; then
+    "$SCRIPT_DIR/fm-contributions.sh" arm >/dev/null \
+      || printf 'fm-captain-hold: contribution observation could not be re-armed for %s\n' "$id" >&2
   fi
   printf '%s\n' "$id"
 }
@@ -1924,6 +1936,8 @@ command_pr_policy() {
     --arg fingerprint "$fingerprint" --argjson occurrence "$occurrence" \
     '{schema:"fm-hold-pr.v1",task:$task,url:$url,on:$on,action:$action,fingerprint:$fingerprint,occurrence:$occurrence}' > "$tmp"
   mv -f -- "$tmp" "$dir/hold-pr-policy.json"
+  "$SCRIPT_DIR/fm-contributions.sh" arm >/dev/null \
+    || printf 'fm-captain-hold: contribution observation could not be re-armed for %s\n' "$id" >&2
   printf 'pr-policy: %s %s %s %s\n' "$id" "$url" "$event" "$action"
 }
 
