@@ -1371,7 +1371,7 @@ test_no_pr_recorded_discovers_merged_pr_by_branch_allows() {
 }
 
 test_squash_merged_pr_allows_replayed_unpushed_patch() {
-  local case_dir rc parent_head pr_head
+  local case_dir rc parent_head pr_head main_head merge_head
   case_dir=$(make_case squash-replayed-patch)
   write_meta "$case_dir" no-mistakes ship
   wt_commit_file "$case_dir" local-parent.txt parent "local parent"
@@ -1381,16 +1381,23 @@ test_squash_merged_pr_allows_replayed_unpushed_patch() {
   wt_commit_file "$case_dir" feature.txt hello "add feature"
   append_pr_meta_url "$case_dir"
   pr_head=$(land_equivalent_patch_on_origin_branch "$case_dir" pr-head feature.txt hello "add feature")
-  add_gh_pr_merged_for_head "$case_dir" "$pr_head"
+  # Merge an empty mainline commit into the PR. Neither the merge nor the
+  # mainline commit should need a patch-id (and a lazy fetch in a partial clone).
+  main_head=$(commit_tree_from_wt_head "$case_dir" origin/main "mainline")
+  git -C "$case_dir/wt" push -q origin "$main_head:refs/heads/main"
+  merge_head=$(git -C "$case_dir/wt" commit-tree "$pr_head^{tree}" -p "$pr_head" -p "$main_head" -m "merge main")
+  add_gh_pr_merged_for_head "$case_dir" "$merge_head"
 
   set +e
-  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  GIT_TRACE="$case_dir/trace" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
 
   expect_code 0 "$rc" "squash-replayed-patch: teardown should succeed when unpushed local patch is in the merged PR head"
   ! grep -q REFUSED "$case_dir/stderr" || fail "squash-replayed-patch: teardown printed a REFUSED line"
-  pass "squash-merged PR accepts replayed unpushed local patches contained in the PR head"
+  grep -q "git show .*$pr_head" "$case_dir/trace" || fail "replayed patch was not checked"
+  ! grep -Eq "git show .*($main_head|$merge_head)" "$case_dir/trace" || fail "scanned merged-in history"
+  pass "squash-merged PR accepts replayed patches without scanning merged-in history"
 }
 
 test_merged_pr_patch_matching_preserves_indentation() {
