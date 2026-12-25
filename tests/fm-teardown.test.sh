@@ -36,6 +36,8 @@
 #   (m) no-mistakes + local HEAD ancestor of merged PR head     -> ALLOW  (lagging local)
 #   (n) no-mistakes + replayed unpushed patch in merged PR head -> ALLOW  (replayed local)
 #   (n2) replayed patch, PR landed by merge, target edited file -> ALLOW
+#   (n3) replayed patch among 500 PR commits, content conflicts  -> ALLOW
+#   (n4) 501 PR commits, content conflicts, no patch reads       -> REFUSE
 #   (o) fm-pr-check rerun after HEAD moved                      -> no stale pr_head
 #   (p) fm-pr-check when local HEAD lags                        -> record remote PR head
 #   (q) no-mistakes + NO pr= recorded, PR discovered by branch  -> ALLOW  (yolo/no-CI merge)
@@ -1426,6 +1428,67 @@ test_merge_landed_pr_allows_replayed_patch_after_target_edits() {
   expect_code 0 "$rc" "merge-landed-replayed-patch: teardown should succeed when the merged PR head holds the replayed patch"
   ! grep -q REFUSED "$case_dir/stderr" || fail "merge-landed-replayed-patch: teardown printed a REFUSED line"
   pass "merge-landed PR accepts replayed patches after the target edits the same file"
+}
+
+# Build a merged PR whose head holds <count> non-merge commits past main: the
+# replayed feature patch first, then <count>-1 empty commits written in one
+# fast-import. Main then edits feature.txt so the content check conflicts and
+# only the PR patch match can accept. Echoes the feature commit.
+setup_replayed_patch_with_pr_commits() {
+  local case_dir=$1 count=$2 feature i
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" local-parent.txt parent "local parent"
+  git -C "$case_dir/wt" push -q origin "HEAD:refs/heads/fm/task-x1"
+  git -C "$case_dir/project" fetch -q origin fm/task-x1
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  append_pr_meta_url "$case_dir"
+  feature=$(land_equivalent_patch_on_origin_branch "$case_dir" pr-head feature.txt hello "add feature")
+  {
+    printf 'reset refs/heads/pr-head\nfrom %s\n\n' "$feature"
+    i=1
+    while [ "$i" -lt "$count" ]; do
+      printf 'commit refs/heads/pr-head\ncommitter t <t@t> %s +0000\ndata 6\nempty\n\n' "$i"
+      i=$((i + 1))
+    done
+  } | git -C "$case_dir/origin.git" fast-import --quiet
+  git -C "$case_dir/project" fetch -q origin pr-head
+  land_on_origin_main "$case_dir" feature.txt changed
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/project" rev-parse refs/remotes/origin/pr-head)"
+  printf '%s\n' "$feature"
+}
+
+test_replayed_patch_matches_at_pr_commit_limit() {
+  local case_dir rc feature
+  case_dir=$(make_case pr-commit-limit)
+  feature=$(setup_replayed_patch_with_pr_commits "$case_dir" 500)
+
+  set +e
+  GIT_TRACE="$case_dir/trace" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "pr-commit-limit: teardown should accept a replayed patch among 500 PR commits"
+  ! grep -q REFUSED "$case_dir/stderr" || fail "pr-commit-limit: teardown printed a REFUSED line"
+  grep -q "git show .*$feature" "$case_dir/trace" || fail "pr-commit-limit: replayed patch was not checked"
+  pass "replayed patch still matches with exactly 500 non-merge PR commits"
+}
+
+test_replayed_patch_past_pr_commit_limit_refuses() {
+  local case_dir rc
+  case_dir=$(make_case pr-commit-limit-exceeded)
+  setup_replayed_patch_with_pr_commits "$case_dir" 501 >/dev/null
+
+  set +e
+  GIT_TRACE="$case_dir/trace" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "pr-commit-limit-exceeded: teardown should refuse past 500 PR commits when content conflicts"
+  grep -q REFUSED "$case_dir/stderr" || fail "pr-commit-limit-exceeded: no REFUSED line in stderr"
+  ! grep -q "git show" "$case_dir/trace" || fail "pr-commit-limit-exceeded: read candidate patches past the limit"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "pr-commit-limit-exceeded: task metadata was removed"
+  [ -d "$case_dir/wt" ] || fail "pr-commit-limit-exceeded: worktree was removed"
+  pass "more than 500 non-merge PR commits skips patch reads and refuses safely"
 }
 
 test_merged_pr_patch_matching_preserves_indentation() {
@@ -6865,6 +6928,8 @@ test_squash_merged_pr_allows_when_head_ancestor_of_pr_head
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows
 test_squash_merged_pr_allows_replayed_unpushed_patch
 test_merge_landed_pr_allows_replayed_patch_after_target_edits
+test_replayed_patch_matches_at_pr_commit_limit
+test_replayed_patch_past_pr_commit_limit_refuses
 test_merged_pr_patch_matching_preserves_indentation
 test_merged_pr_with_later_local_commit_refuses
 test_squash_merged_rebased_branch_allows
