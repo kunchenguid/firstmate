@@ -1153,6 +1153,11 @@ agy_encoded_bytes() {  # <brief-file>
   "$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$1" | LC_ALL=C wc -c | tr -d '[:space:]'
 }
 
+agy_encoded_chars() {  # <brief-file>
+  "$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$1" \
+    | LC_ALL=C tr -d '\200-\277' | LC_ALL=C wc -c | tr -d '[:space:]'
+}
+
 agy_write_utf8_pad() {  # <byte-count> <ascii|multibyte> <out-file>
   local n=$1 mode=$2 out=$3
   awk -v n="$n" -v mode="$mode" '
@@ -1270,7 +1275,7 @@ test_agy_launch_text_multibyte_utf8_counts_bytes_at_edge() {
   rc_at=$?
   expect_code 0 "$rc_at" "multibyte exact 191000-byte agy spawn should succeed ($out_at)"
   full_at=$(agy_encoded_bytes "$HOME_DIR/data/$id_at/launch-brief.md")
-  chars_at=$("$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$HOME_DIR/data/$id_at/launch-brief.md" | LC_ALL=en_US.UTF-8 wc -m | tr -d '[:space:]')
+  chars_at=$(agy_encoded_chars "$HOME_DIR/data/$id_at/launch-brief.md")
   [ "$full_at" -eq 191000 ] || fail "multibyte exact fixture must be 191000 UTF-8 bytes, got $full_at"
   [ "$chars_at" -lt 100000 ] || fail "multibyte fixture must have character count well below byte limit, got $chars_at"
   launch_at=$(cat "$CASE_DIR/launch.log")
@@ -1288,7 +1293,7 @@ test_agy_launch_text_multibyte_utf8_counts_bytes_at_edge() {
     --model gemini-3.8-flash-low) || rc_over=$?
   [ "$rc_over" -ne 0 ] || fail "multibyte 191001-byte agy spawn must refuse by UTF-8 byte count"
   full_over=$(agy_encoded_bytes "$HOME_DIR/data/$id_over/launch-brief.md")
-  chars_over=$("$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$HOME_DIR/data/$id_over/launch-brief.md" | LC_ALL=en_US.UTF-8 wc -m | tr -d '[:space:]')
+  chars_over=$(agy_encoded_chars "$HOME_DIR/data/$id_over/launch-brief.md")
   [ "$full_over" -eq 191001 ] || fail "multibyte over fixture must be 191001 UTF-8 bytes, got $full_over"
   [ "$chars_over" -lt 100000 ] || fail "multibyte over fixture must have char count < 100000, got $chars_over"
   assert_contains "$out_over" "191001" "multibyte refusal must name measured UTF-8 byte size 191001"
@@ -1304,7 +1309,7 @@ test_agy_launch_text_multibyte_utf8_counts_bytes_at_edge() {
     --model gemini-3.8-flash-low) || rc_straddle=$?
   [ "$rc_straddle" -ne 0 ] || fail "multibyte 191003-byte agy spawn must refuse by UTF-8 byte count"
   full_straddle=$(agy_encoded_bytes "$HOME_DIR/data/$id_straddle/launch-brief.md")
-  chars_straddle=$("$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$HOME_DIR/data/$id_straddle/launch-brief.md" | LC_ALL=en_US.UTF-8 wc -m | tr -d '[:space:]')
+  chars_straddle=$(agy_encoded_chars "$HOME_DIR/data/$id_straddle/launch-brief.md")
   [ "$full_straddle" -eq 191003 ] || fail "multibyte straddle fixture must be 191003 UTF-8 bytes, got $full_straddle"
   [ "$chars_straddle" -lt 100000 ] || fail "multibyte straddle fixture must have char count < 100000, got $chars_straddle"
   assert_contains "$out_straddle" "191003" "multibyte straddle refusal must name 191003"

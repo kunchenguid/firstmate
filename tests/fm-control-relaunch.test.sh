@@ -4169,7 +4169,11 @@ test_relaunch_note_is_indented_only_when_a_consumer_would_read_it() {
 }
 
 test_relaunch_accepts_invalid_utf8_in_note_and_old_notes() {
-  local dir id out rc brief note_file archived
+  local dir id out rc brief note_file archived candidate utf8_locale=
+  for candidate in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
+    if locale -a 2>/dev/null | grep -qx "$candidate"; then utf8_locale=$candidate; break; fi
+  done
+  [ -n "$utf8_locale" ] || fail "no UTF-8 locale is available for the invalid UTF-8 relaunch"
   id=rl-bad-utf8
   dir=$(new_case relaunch-bad-utf8 "$id")
   add_ship_task "$dir" "$id" claude
@@ -4179,7 +4183,7 @@ test_relaunch_accepts_invalid_utf8_in_note_and_old_notes() {
   printf '\n## Progress note (2026-12-01T00:00:00Z)\n\nOLD_CUT_LOG \xff\xe4\xb8\n' >> "$brief"
   printf 'NEW_CUT_LOG \xff\xe4\xb8\n' > "$note_file"
 
-  out=$(LC_ALL=en_US.UTF-8 run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+  out=$(LC_ALL="$utf8_locale" run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
   expect_code 0 "$rc" "relaunch with invalid UTF-8 in the note and the brief must succeed ($out)"
   assert_not_contains "$out" "records no delivery contract line" \
     "spawn lost the delivery contract behind an invalid byte"
@@ -4189,7 +4193,7 @@ test_relaunch_accepts_invalid_utf8_in_note_and_old_notes() {
     || fail "the old note with invalid UTF-8 was not archived byte for byte"
   LC_ALL=C grep -Fxq "$(cat "$note_file")" "$brief" || fail "the new note with invalid UTF-8 was changed"
 
-  out=$(LC_ALL=en_US.UTF-8 run_control "$dir" "$id" relaunch --note "AFTER_CUT_LOG"); rc=$?
+  out=$(LC_ALL="$utf8_locale" run_control "$dir" "$id" relaunch --note "AFTER_CUT_LOG"); rc=$?
   expect_code 0 "$rc" "relaunch after an invalid UTF-8 note must succeed ($out)"
   ! LC_ALL=C grep -Fq "NEW_CUT_LOG" "$brief" || fail "the invalid UTF-8 note stayed inline"
   pass "fm-control relaunch: invalid UTF-8 in a note or an old brief neither blocks nor hides the contract"
