@@ -52,6 +52,8 @@ unset CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT CURSOR_AGENT CURSOR_IN
 . "$ROOT/bin/fm-busy-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-dod-lib.sh"
 
 HARNESS="$ROOT/bin/fm-harness.sh"
 SPAWN="$ROOT/bin/fm-spawn.sh"
@@ -730,7 +732,7 @@ case "${1:-}" in
         ". '"*"'") staged=${literal#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || literal=$(cat "$staged") ;;
       esac
       case "$literal" in
-        *--prompt-interactive*)
+        *--prompt-interactive*|*'encode launch-brief'*)
           printf '%s\n' "$literal" >> "$FM_FAKE_LAUNCH_LOG"
           printf 'launched\n' > "$FM_FAKE_AGY_STATE"
           ;;
@@ -1136,6 +1138,217 @@ test_agy_spawn_arms_no_busy_wiring() {
   pass "fm-spawn: agy arms no busy wiring and writes no sidecar"
 }
 
+agy_extract_launched_brief_path() {  # <launch-text>
+  local text=$1 rest
+  case "$text" in
+    *"encode launch-brief < '"*)
+      rest=${text#*"encode launch-brief < '"}
+      printf '%s\n' "${rest%%\'*}"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+agy_encoded_bytes() {  # <brief-file>
+  "$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$1" | LC_ALL=C wc -c | tr -d '[:space:]'
+}
+
+agy_write_utf8_pad() {  # <byte-count> <ascii|multibyte> <out-file>
+  local n=$1 mode=$2 out=$3
+  awk -v n="$n" -v mode="$mode" '
+    BEGIN {
+      if (mode == "multibyte") {
+        unit = "中"
+        ulen = 3
+      } else {
+        unit = "a"
+        ulen = 1
+      }
+      count = int(n / ulen)
+      rem = n - (count * ulen)
+      chunk = ""
+      for (i = 0; i < 64; i++) chunk = chunk unit
+      while (count >= 64) {
+        printf "%s", chunk
+        count -= 64
+      }
+      for (i = 0; i < count; i++) printf "%s", unit
+      for (i = 0; i < rem; i++) printf "a"
+    }
+  ' > "$out"
+}
+
+agy_craft_exact_encoded_brief() {  # <home-dir> <id> <target-encoded-bytes> <ascii|multibyte>
+  local home=$1 id=$2 target=$3 mode=$4
+  local brief="$home/data/$id/brief.md"
+  local tmp_render="$home/data/$id/.measure-render.tmp"
+  local tmp_pad="$home/data/$id/.pad.tmp"
+  local base_bytes pad_bytes intent
+  intent="Exercise Antigravity launch text limit for $id."
+  write_base() {
+    local pad_file=${1:-}
+    {
+      cat <<EOF
+# Task
+## Captain's intent
+$intent
+
+## Firstmate spec
+Verify launch text size handling at the agy limit.
+
+# Setup
+Standard isolated task setup instructions.
+EOF
+      if [ -n "$pad_file" ] && [ -s "$pad_file" ]; then
+        cat "$pad_file"
+        printf '\n'
+      fi
+    } > "$brief"
+  }
+  write_base ""
+  {
+    fm_brief_worker_role "$home/state" "$id" "$ROOT"
+    printf '\n'
+    cat "$brief"
+    fm_brief_intent_overlay "$intent"
+  } > "$tmp_render"
+  base_bytes=$(agy_encoded_bytes "$tmp_render")
+  rm -f "$tmp_render"
+  pad_bytes=$((target - base_bytes - 1))
+  [ "$pad_bytes" -ge 0 ] || fail "base brief ($base_bytes) already exceeds target ($target)"
+  agy_write_utf8_pad "$pad_bytes" "$mode" "$tmp_pad"
+  write_base "$tmp_pad"
+  rm -f "$tmp_pad"
+}
+
+test_agy_launch_text_exact_limit_succeeds_and_one_byte_over_refuses() {
+  local id_at rec_at out_at rc_at launch_at file_at full_at
+  local id_over rec_over out_over rc_over full_over
+  id_at="agy-edge-at-z15-$$"
+  rec_at=$(make_agy_spawn_case edge-at "$id_at")
+  read_agy_spawn_record "$rec_at"
+  agy_craft_exact_encoded_brief "$HOME_DIR" "$id_at" 191000 ascii
+  out_at=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id_at" \
+    --model gemini-3.8-flash-low)
+  rc_at=$?
+  expect_code 0 "$rc_at" "exact 191000-byte agy spawn should succeed ($out_at)"
+  full_at=$(agy_encoded_bytes "$HOME_DIR/data/$id_at/launch-brief.md")
+  [ "$full_at" -eq 191000 ] || fail "exact-limit fixture must be 191000 bytes, got $full_at"
+  launch_at=$(cat "$CASE_DIR/launch.log")
+  file_at=$(agy_extract_launched_brief_path "$launch_at") \
+    || fail "could not extract launched brief path at exact limit"
+  [ "$file_at" = "$HOME_DIR/data/$id_at/launch-brief.md" ] \
+    || fail "exact 191000-byte launch must pass launch-brief.md unchanged, got $file_at"
+
+  id_over="agy-edge-over-z16-$$"
+  rec_over=$(make_agy_spawn_case edge-over "$id_over")
+  read_agy_spawn_record "$rec_over"
+  agy_craft_exact_encoded_brief "$HOME_DIR" "$id_over" 191001 ascii
+  rc_over=0
+  out_over=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id_over" \
+    --model gemini-3.8-flash-low) || rc_over=$?
+  [ "$rc_over" -ne 0 ] || fail "191001-byte agy spawn must refuse before pane creation"
+  full_over=$(agy_encoded_bytes "$HOME_DIR/data/$id_over/launch-brief.md")
+  [ "$full_over" -eq 191001 ] || fail "one-byte-over fixture must be 191001 bytes, got $full_over"
+  assert_contains "$out_over" "191001" "refusal must name the measured byte size 191001"
+  assert_contains "$out_over" "191000" "refusal must name the 191000-byte limit"
+  [ ! -s "$CASE_DIR/launch.log" ] || fail "refused 191001-byte spawn still launched a pane"
+  [ ! -e "$HOME_DIR/state/$id_over.meta" ] || fail "refused 191001-byte spawn still published task metadata"
+  pass "fm-spawn: agy launch stays unchanged at 191000 UTF-8 bytes and refuses at 191001 before pane creation"
+}
+
+test_agy_launch_text_multibyte_utf8_counts_bytes_at_edge() {
+  local id_at rec_at out_at rc_at launch_at file_at full_at chars_at
+  local id_over rec_over out_over rc_over full_over chars_over
+  local id_straddle rec_straddle out_straddle rc_straddle full_straddle chars_straddle
+  id_at="agy-mb-at-z17-$$"
+  rec_at=$(make_agy_spawn_case mb-at "$id_at")
+  read_agy_spawn_record "$rec_at"
+  agy_craft_exact_encoded_brief "$HOME_DIR" "$id_at" 191000 multibyte
+  out_at=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id_at" \
+    --model gemini-3.8-flash-low)
+  rc_at=$?
+  expect_code 0 "$rc_at" "multibyte exact 191000-byte agy spawn should succeed ($out_at)"
+  full_at=$(agy_encoded_bytes "$HOME_DIR/data/$id_at/launch-brief.md")
+  chars_at=$("$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$HOME_DIR/data/$id_at/launch-brief.md" | LC_ALL=en_US.UTF-8 wc -m | tr -d '[:space:]')
+  [ "$full_at" -eq 191000 ] || fail "multibyte exact fixture must be 191000 UTF-8 bytes, got $full_at"
+  [ "$chars_at" -lt 100000 ] || fail "multibyte fixture must have character count well below byte limit, got $chars_at"
+  launch_at=$(cat "$CASE_DIR/launch.log")
+  file_at=$(agy_extract_launched_brief_path "$launch_at") \
+    || fail "could not extract launched brief path for multibyte exact limit"
+  [ "$file_at" = "$HOME_DIR/data/$id_at/launch-brief.md" ] \
+    || fail "multibyte exact 191000-byte launch must stay unchanged"
+
+  id_over="agy-mb-over-z18-$$"
+  rec_over=$(make_agy_spawn_case mb-over "$id_over")
+  read_agy_spawn_record "$rec_over"
+  agy_craft_exact_encoded_brief "$HOME_DIR" "$id_over" 191001 multibyte
+  rc_over=0
+  out_over=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id_over" \
+    --model gemini-3.8-flash-low) || rc_over=$?
+  [ "$rc_over" -ne 0 ] || fail "multibyte 191001-byte agy spawn must refuse by UTF-8 byte count"
+  full_over=$(agy_encoded_bytes "$HOME_DIR/data/$id_over/launch-brief.md")
+  chars_over=$("$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$HOME_DIR/data/$id_over/launch-brief.md" | LC_ALL=en_US.UTF-8 wc -m | tr -d '[:space:]')
+  [ "$full_over" -eq 191001 ] || fail "multibyte over fixture must be 191001 UTF-8 bytes, got $full_over"
+  [ "$chars_over" -lt 100000 ] || fail "multibyte over fixture must have char count < 100000, got $chars_over"
+  assert_contains "$out_over" "191001" "multibyte refusal must name measured UTF-8 byte size 191001"
+  assert_contains "$out_over" "191000" "multibyte refusal must name the 191000-byte limit"
+  [ ! -s "$CASE_DIR/launch.log" ] || fail "refused multibyte 191001-byte spawn still launched a pane"
+
+  id_straddle="agy-mb-straddle-z19-$$"
+  rec_straddle=$(make_agy_spawn_case mb-straddle "$id_straddle")
+  read_agy_spawn_record "$rec_straddle"
+  agy_craft_exact_encoded_brief "$HOME_DIR" "$id_straddle" 191003 multibyte
+  rc_straddle=0
+  out_straddle=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id_straddle" \
+    --model gemini-3.8-flash-low) || rc_straddle=$?
+  [ "$rc_straddle" -ne 0 ] || fail "multibyte 191003-byte agy spawn must refuse by UTF-8 byte count"
+  full_straddle=$(agy_encoded_bytes "$HOME_DIR/data/$id_straddle/launch-brief.md")
+  chars_straddle=$("$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$HOME_DIR/data/$id_straddle/launch-brief.md" | LC_ALL=en_US.UTF-8 wc -m | tr -d '[:space:]')
+  [ "$full_straddle" -eq 191003 ] || fail "multibyte straddle fixture must be 191003 UTF-8 bytes, got $full_straddle"
+  [ "$chars_straddle" -lt 100000 ] || fail "multibyte straddle fixture must have char count < 100000, got $chars_straddle"
+  assert_contains "$out_straddle" "191003" "multibyte straddle refusal must name 191003"
+  assert_contains "$out_straddle" "191000" "multibyte straddle refusal must name 191000"
+  pass "fm-spawn: agy launch text limit counts UTF-8 bytes rather than characters at the multi-byte edge"
+}
+
+test_other_harness_over_limit_brief_stays_byte_for_byte_unchanged() {
+  local id rec out rc launch launched_file full_bytes
+  id="codex-overlimit-z20-$$"
+  rec=$(make_agy_spawn_case other-harness "$id")
+  read_agy_spawn_record "$rec"
+  agy_craft_exact_encoded_brief "$HOME_DIR" "$id" 225000 ascii
+  [ -f "$ROOT/bin/fm-launch-text-lib.sh" ] || fail "single-owner launch text library bin/fm-launch-text-lib.sh is missing"
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-launch-text-lib.sh"
+  if fm_launch_text_limit codex >/dev/null 2>&1; then
+    fail "codex must have no invented launch text limit"
+  fi
+  [ "$(fm_launch_text_limit agy)" = "191000" ] \
+    || fail "agy must declare its measured 191000-byte launch text limit"
+  fm_fake_exit0 "$FAKEBIN_DIR" codex
+  rc=0
+  out=$(HOME="$HOME_DIR" FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
+    FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$WT_DIR" TMUX="fake,1,0" \
+    FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" \
+    FM_FAKE_TMUX_CALL_LOG="$CASE_DIR/tmux-calls.log" \
+    FM_FAKE_AGY_STATE="$CASE_DIR/agy.state" \
+    FM_FAKE_AGY_SETTINGS="$HOME_DIR/.gemini/antigravity-cli/settings.json" \
+    PATH="$FAKEBIN_DIR:$BASE_PATH" \
+    "$SPAWN" "$id" "$PROJ_DIR" --harness codex --mode no-mistakes --yolo off 2>&1) || rc=$?
+  expect_code 0 "$rc" "codex over-limit spawn should succeed unchanged ($out)"
+  full_bytes=$(agy_encoded_bytes "$HOME_DIR/data/$id/launch-brief.md")
+  [ "$full_bytes" -eq 225000 ] || fail "codex fixture must be 225000 bytes, got $full_bytes"
+  launch=$(cat "$CASE_DIR/launch.log")
+  launched_file=$(agy_extract_launched_brief_path "$launch") \
+    || fail "could not extract launched brief path for codex: $launch"
+  [ "$launched_file" = "$HOME_DIR/data/$id/launch-brief.md" ] \
+    || fail "codex launch must keep launch-brief.md byte-for-byte unchanged, got $launched_file"
+  pass "fm-spawn: another harness keeps an over-limit brief byte-for-byte unchanged with no invented limit"
+}
+
 test_agy_ancestry_detects_the_native_command_name
 test_agy_ancestry_detects_the_antigravity_binary_and_sandbox_init
 test_agy_ancestry_detects_the_antigravity_command_name
@@ -1171,3 +1384,6 @@ test_agy_pre_trusted_path_that_never_turns_busy_fails_the_spawn
 test_agy_missing_binary_refuses_before_pane_creation
 test_agy_secondmate_launch_pre_trusts_home_and_records_meta
 test_agy_spawn_arms_no_busy_wiring
+test_agy_launch_text_exact_limit_succeeds_and_one_byte_over_refuses
+test_agy_launch_text_multibyte_utf8_counts_bytes_at_edge
+test_other_harness_over_limit_brief_stays_byte_for_byte_unchanged

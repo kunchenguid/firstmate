@@ -688,7 +688,9 @@
 # only after a TUI readiness gate, then a delivery-confirmation gate - the same
 # launch-then-send shape as kimi. Its busy state is a screen-scrape fallback like
 # grok. rovo is crewmate/scout only and is refused for --secondmate, like muse.
-# agy installs no per-task worker hook; its brief rides the launch command, and a
+# agy installs no per-task worker hook; its brief rides the launch command
+# (refused before pane creation when its encoded UTF-8 byte count exceeds the
+# measured limit in bin/fm-launch-text-lib.sh), and a
 # fresh worktree or secondmate home would park it on a folder-trust dialog, so the
 # spawn pre-registers the worktree or secondmate home in agy's own trust store
 # through bin/fm-agy-trust.sh (the claude shape, but non-fatal) and then waits for
@@ -1022,6 +1024,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-launch-text-lib.sh
+. "$SCRIPT_DIR/fm-launch-text-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
 . "$SCRIPT_DIR/fm-role-lib.sh"
 # shellcheck source=bin/fm-trace-context-lib.sh
@@ -4549,16 +4553,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     exit 1
   fi
   if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
-    if fm_brief_task_heading_present "$BRIEF" "## Captain's intent"; then
-      CAPTAIN_INTENT=$(fm_brief_task_heading_body "$BRIEF" "## Captain's intent")
-    else
-      LEGACY_TASK_BODY=$(fm_brief_heading_body "$BRIEF" "# Task")
-      CAPTAIN_INTENT=$(fm_brief_marked_captain_words "$LEGACY_TASK_BODY")
-      if [ -z "$(printf '%s' "$CAPTAIN_INTENT" | tr -d '[:space:]')" ]; then
-        echo "error: legacy mixed # Task brief has no provenance-marked captain words for no-mistakes --intent; add [captain] lines or migrate to ## Captain's intent and ## Firstmate spec" >&2
-        exit 1
-      fi
-    fi
+    fm_launch_text_captain_intent "$BRIEF" >/dev/null || exit 1
   fi
   if [ "$RELAUNCH" -eq 1 ]; then
     BASE_BRANCH=$(fm_meta_get "$RELAUNCH_META" base_branch)
@@ -4582,24 +4577,22 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   SOURCE_BRIEF=$BRIEF
   BRIEF="$DATA/$ID/launch-brief.md"
   BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
-  {
-    fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
-      printf '\n' &&
-      cat "$SOURCE_BRIEF" &&
-      if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
-        fm_brief_intent_overlay "$CAPTAIN_INTENT"
-      fi
-  } >"$BRIEF_TMP" || {
+  if ! fm_launch_text_render_worker_brief "$STATE" "$ID" "$FM_ROOT" "$KIND" "$MODE" "$SOURCE_BRIEF" "$BRIEF_TMP"; then
     rm -f -- "$BRIEF_TMP"
     echo "error: could not render current launch contract for $SOURCE_BRIEF" >&2
     exit 1
-  }
+  fi
   if ! mv "$BRIEF_TMP" "$BRIEF"; then
     rm -f -- "$BRIEF_TMP"
     echo "error: could not publish current launch contract for $SOURCE_BRIEF" >&2
     exit 1
   fi
 fi
+case "$LAUNCH" in
+  *__BRIEF__*)
+    fm_launch_text_check "$HARNESS" "$ID" "$BRIEF" || exit 1
+    ;;
+esac
 
 delivery_rigor_rank() { # <mode> -> 3 (most rigor) .. 1 (least); 0 = not a task mode
   case "$1" in

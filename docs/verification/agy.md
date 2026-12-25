@@ -249,6 +249,22 @@ When agy requires its signed-in user home, also set `FM_AGY_LIVE_USE_LOGIN_HOME=
 The guard supplies workspace trust through session-only settings and runs the Firstmate hooks in temporary project homes.
 On macOS with agy 1.5.20, running the guard with that option printed `ok - agy 1.5.20 live: background supervision leaves the composer idle, accepts typing, and delivers a watcher wake`.
 
+## Launch text limit (2026-12-25, agy 1.6.4, macOS arm64)
+
+Live measurements against `agy 1.6.4` on macOS arm64 established a hard 192,000 UTF-8 byte ceiling on the formatted user message stored in the conversation transcript.
+In print mode (`agy --print "<prompt>" --model gemini-4-carbon-low --effort low`), agy wraps the prompt in `<USER_REQUEST>`, `<ADDITIONAL_METADATA>`, and an optional `<USER_SETTINGS_CHANGE>` envelope totaling 417 UTF-8 bytes for `Gemini Carbon (Low)` and up to 424 bytes for the longest model display name listed by `agy models`.
+An ASCII prompt of 191,583 bytes (192,000 formatted bytes) stayed intact with no truncation, while 191,584 ASCII bytes truncated 1 byte from `</USER_SETTINGS_CHANGE>` and 191,986 ASCII bytes truncated the prompt tail itself (`<truncated 403 bytes>`).
+A multi-byte UTF-8 prompt of 70,094 three-byte `中` characters (210,094 UTF-8 bytes) truncated at 191,998 UTF-8 bytes (64,062 characters, `<truncated 18513 bytes>`), proving that agy counts UTF-8 bytes rather than characters and backs up to a code-point boundary.
+In interactive launch mode (`agy --prompt-interactive "$(bin/fm-operational-input.sh encode launch-brief < <file>)"`), a 228,640-byte encoded brief with a trailing marker at byte 228,609 rendered full in the terminal while the transcript silently cut at byte 192,000 (`<truncated 37053 bytes>`) and the model reported the marker absent with exit 0.
+
+`bin/fm-launch-text-lib.sh` is the single owner of the enforced 191,000 UTF-8 byte limit (`FM_AGY_LAUNCH_TEXT_LIMIT_BYTES=191000`), reserving 1,000 bytes for agy's internal wrapper so neither the prompt nor its closing tags are ever cut.
+`bin/fm-spawn.sh` refuses an encoded agy launch brief over 191,000 UTF-8 bytes before pane creation, and `bin/fm-control.sh relaunch` runs the same check before stopping the running agent and restores the prior brief on refusal.
+Because `bin/fm-brief-notes-lib.sh` places each relaunch's newest progress note first and archives earlier notes under `data/<id>/brief-notes/`, ordinary relaunched briefs stay well under the limit and no disk-pointer fallback is carried.
+
+```sh
+bin/fm-test-run.sh tests/fm-agy-harness.test.sh tests/fm-control-relaunch.test.sh
+```
+
 ## What is still unproven
 
 The unauthenticated failure mode was never observed; this host's agy runs signed in, so any auth prompt is a fail-loud credential blocker, not a handled dialog.
