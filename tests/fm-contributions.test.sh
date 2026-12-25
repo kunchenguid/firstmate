@@ -1271,7 +1271,7 @@ test_check_run_visibility() {
     grep -Fq "checks unmeasured: HTTP ${fault#checks-}" "$home/warning" || fail 'pending omitted limited coverage'
   done
   bearings "$home" | jq -e '.contributions | .checked == 0 and .checks_unmeasured == 1 and .missing_verdicts == 0 and (.complete or .proven_clear | not)' >/dev/null || fail 'partial checks proved clear'
-  jq -e '.records[0].observation.absent_checks == ["test"]' "$saved" >/dev/null || fail 'the gap dropped the measured lane names'
+  jq -e '.records[0].observation | .absent_checks == [] and .unobserved_checks == ["test"]' "$saved" >/dev/null || fail 'the gap dropped or misfiled the measured lane names'
   : > "$home/forge/fault"
   with_home "$home" "$tool" poll >/dev/null || fail 'recovery failed'
   bearings "$home" | jq -e '.contributions | .checked == 1 and .checks_unmeasured == 0 and .missing_verdicts == 0 and .complete' >/dev/null || fail 'permission recovery stayed partial'
@@ -1290,8 +1290,9 @@ test_check_run_visibility() {
     wrap_forge "$home"
     saved="$home/data/delivery/contributions.json"
     with_home "$home" "$tool" poll >/dev/null || fail "open poll failed before the $state PR"
-    printf '%s\n' "$state" > "$home/forge/state"
     printf 'checks-403\n' > "$home/forge/fault"
+    with_home "$home" "$tool" poll >/dev/null || fail "denied open poll failed before the $state PR"
+    printf '%s\n' "$state" > "$home/forge/state"
     with_home "$home" "$tool" poll >/dev/null || fail "poll failed on a $state PR"
     jq -e --arg state "$state" '.records[0] | .error == null and .observation.state == $state and .observation.checks_unmeasured == null' "$saved" >/dev/null \
       || fail "a $state PR kept a check coverage gap"

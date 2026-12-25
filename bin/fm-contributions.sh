@@ -902,11 +902,14 @@ poll() {
                  + (if $ext.review_bot == true then {review_bot:true} else {} end)]
              else [] end) as $pr_due_events
           | $old + {checked_at:$now,error:null,
-            observation:($o + {pushed_at:$pushed_at, absent_checks:(
-              # A terminal PR read during a check-runs gap carries no unmeasured mask,
-              # so the lanes the gap hid must not become absent.
-              if $checks_gap != "" and ($o.state | IN("merged","closed")) then $old.observation.absent_checks // []
-              else (($old.observation.absent_checks // []) + [($old.observation.checks // [])[] | .name]) - [$o.checks[].name] | unique end)}),
+            observation:($o + {pushed_at:$pushed_at} + (
+              ([$o.checks[].name]) as $names
+              | (($old.observation.absent_checks // []) - $names | unique) as $absent
+              | ((($old.observation.unobserved_checks // []) + [($old.observation.checks // [])[] | .name]) - $names | unique) as $unseen
+              # Lanes a check-runs gap hid are unobserved, not missing; they are
+              # compared again once check runs are readable.
+              | if $checks_gap != "" then {absent_checks:$absent, unobserved_checks:$unseen}
+                else {absent_checks:($absent + $unseen | unique)} end)),
             seen:((($old.seen // []) + ($events | map(.token))) | unique),
             pending:((($old.pending // []) + $arrived
                 | map(select(
