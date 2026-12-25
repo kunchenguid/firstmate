@@ -11,7 +11,7 @@ The skill tree rooted at [`.agents/skills/harness-adapters/SKILL.md`](../../.age
 | Verified | 2026-09-10 |
 | Binary | `/home/andpod/.local/bin/agy`, an ELF 64-bit Go-compiled single executable |
 | Platform | Linux x64 (Arch, kernel 7.2.3) |
-| macOS process name | `agy 1.5.20` on macOS arm64 (2026-12-02): `/opt/homebrew/bin/agy` launches a process that `ps -axo pid,comm` reports as `antigravity`; nothing else in this record was re-verified on macOS |
+| macOS process name | `agy 1.5.20` on macOS arm64 (2026-12-02): `/opt/homebrew/bin/agy` launches a process that `ps -axo pid,comm` reports as `antigravity`; any other macOS result is named as such in its own section |
 | Backend | Herdr, in an isolated non-`default` lab session (`fm-lab-firstmate-agy-ad-*` via `bin/fm-herdr-lab.sh`); the live `default` session was unchanged throughout |
 
 Every command below ran inside the disposable firstmate task worktree or the named Herdr lab session.

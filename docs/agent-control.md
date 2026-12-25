@@ -101,6 +101,7 @@ With `config/rex-claude-resume` set to `on`, a Claude worker relaunched on Rex r
    A secondmate's own crewmates run in their own endpoints and outlive its relaunch; the relaunched secondmate reconciles them from its home's durable records at startup.
 3. **Record the note.**
    A ship or scout relaunch requires `--note`, because the replacement inherits the local copy but none of the conversation; `bin/fm-brief-notes-lib.sh` places the new `## Progress note (<timestamp>)` first in `data/<id>/brief.md` and archives earlier notes byte-for-byte under `data/<id>/brief-notes/` with one newest-first `INDEX.md` link.
+   When it cannot recognize a brief's older note structure, it warns, leaves those notes inline, and still places the new note first.
    When the replacement harness declares a launch text byte limit (`bin/fm-launch-text-lib.sh`), over-limit launch text refuses here before the old agent is stopped and restores the prior brief byte-exact.
    A secondmate relaunch does not require one and never rewrites its standing charter.
 4. **Stop the old agent** through the `exit` verb, with its postcondition.

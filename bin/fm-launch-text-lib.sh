@@ -57,7 +57,8 @@ fm_launch_text_encoded_bytes() {  # <brief-file>
 }
 
 # Extract the authorized captain intent from <brief-file> for no-mistakes ships.
-# Matches bin/fm-spawn.sh's validation and provenance contract byte-for-byte.
+# bin/fm-spawn.sh validates with this same reader, so the relaunch preflight and
+# the launch refuse the same briefs.
 fm_launch_text_captain_intent() {  # <brief-file>
   local brief=$1 legacy_body intent
   fm_launch_text_load_dod

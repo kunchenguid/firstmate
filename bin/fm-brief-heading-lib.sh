@@ -1,12 +1,14 @@
 # shellcheck shell=bash
-# Brief heading reader.
+# Brief heading and delivery contract field reader.
 # Usage: . bin/fm-brief-heading-lib.sh
 #
 # This file is the single owner of how a brief's sections are read: the
 # `# Task` subsections bin/fm-brief.sh scaffolds feed the no-mistakes
 # `--intent` contract in bin/fm-dod-lib.sh, spawn and promotion validation,
 # and the task text bin/fm-dispatch-resolve.sh sends to the router, so every
-# consumer sees the same section bodies.
+# consumer sees the same section bodies. It also owns reading the delivery
+# contract fields that bin/fm-spawn.sh validates and bin/fm-brief-notes-lib.sh
+# proves unchanged when it places a relaunch note.
 
 # Parse an exact ATX heading outside fenced blocks. Body mode prints through
 # the next unfenced heading at the same or a higher level; present mode reports
