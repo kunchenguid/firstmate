@@ -18,7 +18,8 @@ When this session owns supervision and away mode is not active:
    Only normal turn completions with `.terminationReason == "NO_TOOL_CALL"` trigger supervision; other termination reasons pass through with `{}`.
 5. The captain keeps control while the hook is parked.
    A message sent while parked supersedes the older park through `state/.agy-park-owner`, making the older park stand down cleanly with `{}` without emitting duplicate wakes.
-6. When the home opts in to the detached rewaker, Antigravity hands its message channel only to tool commands, so when this conversation has no registered channel the hook continues the turn once with a `[supervision-register]` notice.
+6. When the home opts in to the detached rewaker, Antigravity hands its message channel only to tool commands, so when this conversation has no registered channel the hook continues the turn with a `[supervision-register]` notice.
+   The hook prompts once per conversation and lock owner, so a restart or lock reclaim prompts again.
    Run exactly `bin/fm-agy-rewake.sh register`, reply with one short line, and end the turn.
    If registration or rewaker startup fails, execution falls back to the synchronous Stop-hook park.
    If a background wake send fails or times out, the rewaker retries with bounded backoff while keeping the wake queued; if retries are exhausted, it queues a durable `agy-rewake-delivery` check wake, clears the channel so the next turn end re-prompts `[supervision-register]` with the failure notice, and surfaces the failure to the captain.

@@ -6,8 +6,8 @@
 # hook parks the turn boundary on a tracked child, modeled on
 # bin/fm-turnend-guard-cursor.sh. When a home opts in with config/agy-async
 # (see docs/configuration.md), the hook hands the cycle to bin/fm-agy-rewake.sh
-# and ends the turn with {}, requesting channel registration once via a bounded
-# [supervision-register] follow-up when needed, and falling back to the
+# and ends the turn with {}, requesting channel registration once per conversation
+# and lock owner via [supervision-register], and falling back to the
 # synchronous park if async supervision cannot start. The synchronous park
 # tracks a child:
 #   - bin/fm-watch-arm.sh, or bin/fm-supervision-host.sh park when the home
@@ -136,10 +136,13 @@ if [ -e "$CONFIG/agy-async" ]; then
     fi
     if [ "$ENSURE_RC" -eq 3 ]; then
       ASKED_FILE="$STATE/.agy-rewake-asked"
-      ASKED=$(awk -v c="$CONV_ID" '$1 == c { print $2; exit }' "$ASKED_FILE" 2>/dev/null || true)
-      case "$ASKED" in ''|*[!0-9]*) ASKED=0 ;; esac
-      if [ "$ASKED" -lt 1 ]; then
-        printf '%s 1\n' "$CONV_ID" > "$ASKED_FILE" 2>/dev/null || true
+      # Read after any lock reclaim. Legacy "conversation 1" markers have
+      # no owner, so they permit one fresh prompt on upgrade.
+      LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
+      fm_session_pid_valid "$LOCK_PID" || allow_stop
+      ASK_MARKER="$CONV_ID 1 $LOCK_PID"
+      if [ "$(cat "$ASKED_FILE" 2>/dev/null || true)" != "$ASK_MARKER" ]; then
+        printf '%s\n' "$ASK_MARKER" > "$ASKED_FILE" 2>/dev/null || true
         FAILED_NOTICE_FILE="$STATE/.agy-rewake-delivery-failed"
         FAILED_NOTICE=
         if [ -f "$FAILED_NOTICE_FILE" ] && [ ! -L "$FAILED_NOTICE_FILE" ]; then
