@@ -3650,7 +3650,7 @@ This section is the single owner of the runner's operating contract.
 - A durable handled acknowledgement stops future source re-announcement, while a record already queued remains under the durable queue's authority until the ordinary drain's sequence-bound post-handling acknowledgement consumes it.
 - By default, a runner releases its claim after one poll; an adapter that opts into `relisten` keeps that runner and claim across empty waits and captured results, adopting a replacement registration only when the registered command is unchanged and the claim still belongs to it.
   A failed relisten check releases the claim; the runner never refreshes its own home lease.
-  The `bin/fm-procevent.sh` header owns the exact seam, and [remote secondmates](remote-secondmates.md#how-remote-lines-are-mirrored) owns the reply listener's behavior.
+  The `bin/fm-procevent.sh` header owns the exact seam, [remote secondmates](remote-secondmates.md#how-remote-lines-are-mirrored) owns the reply listener's behavior, and the Lavish silence rules below own the board listener's reconnect wait.
 
 **Reconcile sources**
 
@@ -3676,6 +3676,7 @@ Whether a captured result is a routine no-op is adapter knowledge too, and the r
 **Lavish silence rules**
 
 - For Lavish that verdict covers two shapes - a session the adapter classifies `ended` that carries no queued content block at all, which is a review surface closed with nothing said, and `browser_disconnected` (classified `disconnected`), which carries no answer while the session remains open.
+- A `browser_disconnected` capture is recorded as handled and silent while the same listener and claim keep polling through the disconnect, because the adapter answers the runner's generic `relisten` seam; a later browser reconnect and board answer are delivered as the next sequence without a manual re-arm, and a terminal result after the reconnect follows the ordinary terminal rules.
 - Any recognized top-level `prompts` or `feedback` block counts as content regardless of its declared count, and a malformed header makes the result indeterminate rather than empty.
 - A `Send & End` close carrying the captain's answer arrives as `status: feedback` with `session_ended`, so it classifies `feedback` and is announced unchanged, as is any `ended` result that still carries content, and every `waiting`, `missing`, `unknown`, or unreadable result.
 
