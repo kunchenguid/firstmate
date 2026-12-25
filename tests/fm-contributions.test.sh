@@ -970,7 +970,7 @@ case "$fault:$*" in
     printf 'gh: Resource not accessible by personal access token (HTTP 403)\n' >&2; exit 1 ;;
   checks-404:'api repos/o/r/commits/'*'/check-runs?'*) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
   checks-limit:'api repos/o/r/commits/'*'/check-runs?'*) printf 'gh: API rate limit exceeded (HTTP 403)\n' >&2; exit 1 ;;
-  checks-timeout:'api repos/o/r/commits/'*'/check-runs?'*) printf 'gh: request timed out\n' >&2; exit 1 ;;
+  checks-timeout:'api repos/o/r/commits/'*'/check-runs?'*) exit 124 ;;
   # Advance once before the parallel read wave; its readers share this clock.
   reserve:'api repos/o/r/issues/9') clock_bump 6 ;;
   slow-wave:'api repos/o/r/pulls/8') sleep 3 ;;
@@ -1274,10 +1274,28 @@ test_check_run_visibility() {
   : > "$home/forge/fault"
   with_home "$home" "$tool" poll >/dev/null || fail 'recovery failed'
   bearings "$home" | jq -e '.contributions | .checked == 1 and .checks_unmeasured == 0 and .complete' >/dev/null || fail 'permission recovery stayed partial'
-  for fault in reviews-403 both-403 checks-limit checks-timeout; do
+  for fault in reviews-403 both-403 checks-limit; do
     printf '%s\n' "$fault" > "$home/forge/fault"
     with_home "$home" "$tool" poll >/dev/null || fail "poll failed on $fault"
     jq -e '.records[0] | .observation.checks_unmeasured == null and (.error | startswith("forge observation unavailable"))' "$saved" >/dev/null || fail "$fault was mistaken for partial coverage"
+  done
+  cp "$saved" "$home/prior.json"
+  printf 'checks-timeout\n' > "$home/forge/fault"
+  [ -z "$(with_home "$home" "$tool" poll)" ] || fail 'a check-runs timeout woke'
+  cmp -s "$home/prior.json" "$saved" || fail 'a check-runs timeout rewrote the record'
+  for state in merged closed; do
+    home=$(new_home "check-visibility-$state")
+    forge_home "$home"
+    wrap_forge "$home"
+    saved="$home/data/delivery/contributions.json"
+    printf '%s\n' "$state" > "$home/forge/state"
+    printf 'checks-403\n' > "$home/forge/fault"
+    with_home "$home" "$tool" poll >/dev/null || fail "poll failed on a $state PR"
+    jq -e --arg state "$state" '.records[0] | .error == null and .observation.state == $state and .observation.checks_unmeasured == null' "$saved" >/dev/null \
+      || fail "a $state PR kept a check coverage gap"
+    with_home "$home" "$tool" pending 2>"$home/warning" >/dev/null || fail "pending failed on a $state PR"
+    [ ! -s "$home/warning" ] || fail "pending warned about a $state PR"
+    bearings "$home" | jq -e '.contributions | .checks_unmeasured == 0 and .complete' >/dev/null || fail "a $state PR degraded coverage"
   done
   pass 'only check-run permission failures preserve feedback with visibly incomplete coverage'
 }

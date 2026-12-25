@@ -38,7 +38,7 @@
 # unanswered-thread and pull-request re-raise state, and retired provenance
 # once retired.
 # observation is one coherent forge read (a PR head is rechecked after fetching
-# checks/reviews). A check-runs permission gap preserves the other reads,
+# checks/reviews). An open PR's check-runs permission gap preserves the other reads,
 # records checks_unmeasured with the HTTP reason, and prevents a clear snapshot.
 # pending warns on stderr without adding synthetic events. Checks are normalized by name, id, started_at, status and
 # conclusion; projection picks the newest attempt per distinct name. The last
@@ -607,7 +607,7 @@ observe() { # canonical GitHub URL -> normalized JSON
                        (any($replied_at[]; . >= $at) | not)
                        and (any($reviews[]; .user.login == $e.user.login and (.state | IN("APPROVED","DISMISSED")) and .id > $e.id) | not)
                      else false end)} else {} end)))}
-      + (if $checks_limit == "" then {} else {checks_unmeasured:$checks_limit} end)' > "$TMP/observation.json" \
+      | if .state == "open" and $checks_limit != "" then .checks_unmeasured = $checks_limit else . end' > "$TMP/observation.json" \
       || unobserved 'observation could not be assembled' || return 1
   else
     label=${FM_CONTRIBUTIONS_READY_LABEL:-ready-for-pr}
