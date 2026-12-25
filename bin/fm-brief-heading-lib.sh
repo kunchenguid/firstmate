@@ -18,7 +18,7 @@ fm_brief_heading_parse() {  # <file|-> <heading> <body|present>
   else
     [ -f "$file" ] || { [ "$mode" = body ]; return; }
   fi
-  awk -v heading="$heading" -v mode="$mode" '
+  LC_ALL=C awk -v heading="$heading" -v mode="$mode" '
     BEGIN {
       target_level = 0
       while (substr(heading, target_level + 1, 1) == "#") target_level++
@@ -93,3 +93,12 @@ fm_brief_task_heading_present() {  # <file> <heading>
   fm_brief_heading_parse - "$2" present >/dev/null <<<"$task"
 }
 
+# Print the first value a brief records for one delivery contract field. Every
+# field but branch is a token on a "Delivery contract: mode=<mode>" line.
+fm_brief_contract_value() {  # <file> <mode|forge|upstream-consent|closes|pr|branch>
+  case "$2" in
+    mode) LC_ALL=C sed -n 's/^Delivery contract: mode=\([^ ]*\).*$/\1/p' "$1" ;;
+    branch) LC_ALL=C sed -n 's/^Ship branch: //p' "$1" ;;
+    *) LC_ALL=C sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]'"$2"'=\([^ ]*\).*$/\1/p' "$1" ;;
+  esac | head -n 1
+}

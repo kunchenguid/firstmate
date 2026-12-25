@@ -4104,6 +4104,161 @@ EOF
   pass "fm-control relaunch: note text cannot shadow contract, headings, fences, or sentinels, and archives cleanly"
 }
 
+relaunch_write_contract_brief() {  # <brief> <task-id>
+  cat > "$1" <<EOF
+# Task
+## Captain's intent
+Real captain intent for $2.
+
+## Firstmate spec
+Real spec for $2.
+
+# Definition of done
+Delivery contract: mode=no-mistakes
+Ship branch: fm/$2
+EOF
+}
+
+test_relaunch_note_is_indented_only_when_a_consumer_would_read_it() {
+  local dir id out rc brief note_file name
+  id=rl-note-guard
+  dir=$(new_case relaunch-note-guard "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  note_file="$dir/guard-note.md"
+
+  for name in task-heading delivery-line second-delivery-line ship-branch open-fence sentinel; do
+    relaunch_write_contract_brief "$brief" "$id"
+    case "$name" in
+      task-heading) printf '# Task\nGUARDED_LINE\n' ;;
+      delivery-line) printf 'GUARDED_LINE\nDelivery contract: mode=direct-PR\n' ;;
+      second-delivery-line)
+        printf 'GUARDED_LINE\nDelivery contract: mode=no-mistakes\nDelivery contract: mode=no-mistakes forge=external closes=7\n'
+        ;;
+      ship-branch) printf 'GUARDED_LINE\nShip branch: fm/other\n' ;;
+      open-fence) printf 'GUARDED_LINE\n~~~text\ncut log\n' ;;
+      sentinel) printf 'GUARDED_LINE\n<!-- fm-progress-note:end -->\n' ;;
+    esac > "$note_file"
+    out=$(run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+    expect_code 0 "$rc" "relaunch with a $name note must launch on the real contract ($out)"
+    grep -Fxq "    GUARDED_LINE" "$brief" || fail "a $name note was not indented"
+    [ "$(fm_brief_task_heading_body "$brief" "## Captain's intent")" = "Real captain intent for $id." ] \
+      || fail "a $name note changed the captain intent"
+  done
+
+  relaunch_write_contract_brief "$brief" "$id"
+  printf '# Findings\nBase branch: still undecided, the captain picks it.\n' > "$note_file"
+  out=$(run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+  expect_code 0 "$rc" "relaunch with a harmless prose note must succeed ($out)"
+  grep -Fxq "Base branch: still undecided, the captain picks it." "$brief" \
+    || fail "a prose Base branch line that no consumer reads was rewritten"
+  grep -Fxq "# Findings" "$brief" || fail "a heading that no consumer reads was rewritten"
+
+  relaunch_write_contract_brief "$brief" "$id"
+  sed 's/^Delivery contract: .*/& closes=7/' "$brief" > "$brief.closes"
+  mv "$brief.closes" "$brief"
+  printf 'closes=7\n' >> "$dir/home/state/$id.meta"
+  printf 'QUOTED_MODE_NOTE\nDelivery contract: mode=no-mistakes\n' > "$note_file"
+  out=$(run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+  expect_code 0 "$rc" "relaunch with a note that quotes the real mode must succeed ($out)"
+  out=$(run_control "$dir" "$id" relaunch --note "AFTER_QUOTED_MODE"); rc=$?
+  expect_code 0 "$rc" "relaunch after a note that quotes the real mode must succeed ($out)"
+  assert_not_contains "$out" "older notes were not archived" "a note that quotes the real mode was not archived"
+  ! grep -Fq "QUOTED_MODE_NOTE" "$brief" || fail "a note that quotes the real mode stayed inline"
+  pass "fm-control relaunch: a note is indented only when a contract consumer would read it"
+}
+
+test_relaunch_accepts_invalid_utf8_in_note_and_old_notes() {
+  local dir id out rc brief note_file archived
+  id=rl-bad-utf8
+  dir=$(new_case relaunch-bad-utf8 "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  note_file="$dir/bad-utf8-note.md"
+  relaunch_write_contract_brief "$brief" "$id"
+  printf '\n## Progress note (2026-12-01T00:00:00Z)\n\nOLD_CUT_LOG \xff\xe4\xb8\n' >> "$brief"
+  printf 'NEW_CUT_LOG \xff\xe4\xb8\n' > "$note_file"
+
+  out=$(LC_ALL=en_US.UTF-8 run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+  expect_code 0 "$rc" "relaunch with invalid UTF-8 in the note and the brief must succeed ($out)"
+  assert_not_contains "$out" "records no delivery contract line" \
+    "spawn lost the delivery contract behind an invalid byte"
+  assert_not_contains "$out" "records no ship branch" "spawn lost the ship branch behind an invalid byte"
+  archived="$dir/home/data/$id/brief-notes/2026-12-01T000000Z.md"
+  printf '## Progress note (2026-12-01T00:00:00Z)\n\nOLD_CUT_LOG \xff\xe4\xb8\n' | cmp -s - "$archived" \
+    || fail "the old note with invalid UTF-8 was not archived byte for byte"
+  LC_ALL=C grep -Fxq "$(cat "$note_file")" "$brief" || fail "the new note with invalid UTF-8 was changed"
+
+  out=$(LC_ALL=en_US.UTF-8 run_control "$dir" "$id" relaunch --note "AFTER_CUT_LOG"); rc=$?
+  expect_code 0 "$rc" "relaunch after an invalid UTF-8 note must succeed ($out)"
+  ! LC_ALL=C grep -Fq "NEW_CUT_LOG" "$brief" || fail "the invalid UTF-8 note stayed inline"
+  pass "fm-control relaunch: invalid UTF-8 in a note or an old brief neither blocks nor hides the contract"
+}
+
+# Fails each awk process in turn, so the property covers every parse step: a
+# note is either recorded on the whole contract or refused with no change.
+test_brief_note_parse_failure_never_loses_the_contract() {
+  local dir layout source brief fail_at rc reached failures real_awk
+  dir="$TMP_ROOT/note-parse-failure"
+  mkdir -p "$dir/fakebin"
+  real_awk=$(command -v awk)
+  cat > "$dir/fakebin/awk" <<SH
+#!/usr/bin/env bash
+n=\$((\$(cat "$dir/count") + 1))
+printf '%s\n' "\$n" > "$dir/count"
+[ "\$n" -ne "\$(cat "$dir/fail-at")" ] || exit 2
+exec "$real_awk" "\$@"
+SH
+  chmod +x "$dir/fakebin/awk"
+
+  for layout in fresh managed legacy; do
+    source="$dir/$layout.md"
+    relaunch_write_contract_brief "$source" "$layout"
+    case "$layout" in
+      managed)
+        bash -c '. "$1/bin/fm-brief-notes-lib.sh"; fm_brief_notes_record "$2" 2026-12-01T00:00:00Z /inbox PRIOR_NOTE' \
+          _ "$ROOT" "$source" || fail "could not build the managed brief"
+        ;;
+      legacy) printf '\n## Progress note (2026-12-01T00:00:00Z)\n\nPRIOR_NOTE\n' >> "$source" ;;
+    esac
+    fail_at=1
+    failures=0
+    while :; do
+      [ "$fail_at" -le 200 ] || fail "$layout: the awk failure sweep did not end"
+      rm -rf "$dir/task"
+      mkdir -p "$dir/task"
+      brief="$dir/task/brief.md"
+      cp "$source" "$brief"
+      printf '0\n' > "$dir/count"
+      printf '%s\n' "$fail_at" > "$dir/fail-at"
+      rc=0
+      PATH="$dir/fakebin:$PATH" bash -c \
+        '. "$1/bin/fm-brief-notes-lib.sh"; fm_brief_notes_record "$2" 2026-12-02T00:00:00Z /inbox NEW_NOTE' \
+        _ "$ROOT" "$brief" >/dev/null 2>&1 || rc=$?
+      reached=$(cat "$dir/count")
+      if [ "$rc" -ne 0 ]; then
+        failures=$((failures + 1))
+        cmp -s "$source" "$brief" || fail "$layout: a refused note changed the brief (awk call $fail_at)"
+      else
+        [ "$(fm_brief_task_heading_body "$brief" "## Captain's intent")" = "Real captain intent for $layout." ] \
+          || fail "$layout: the captain intent was lost when awk call $fail_at failed"
+        [ "$(fm_brief_task_heading_body "$brief" "## Firstmate spec")" = "Real spec for $layout." ] \
+          || fail "$layout: the spec was lost when awk call $fail_at failed"
+        grep -Fxq "Ship branch: fm/$layout" "$brief" \
+          || fail "$layout: the definition of done was lost when awk call $fail_at failed"
+        grep -Fq NEW_NOTE "$brief" || fail "$layout: the new note was lost when awk call $fail_at failed"
+        [ "$layout" = fresh ] || grep -rFq PRIOR_NOTE "$dir/task" \
+          || fail "$layout: the prior note was lost when awk call $fail_at failed"
+      fi
+      [ "$reached" -ge "$fail_at" ] || break
+      fail_at=$((fail_at + 1))
+    done
+    [ "$rc" -eq 0 ] || fail "$layout: recording a note without a failure must succeed"
+    [ "$failures" -gt 0 ] || fail "$layout: a failed brief split was not refused"
+  done
+  pass "brief notes: a failed parse step never publishes a brief without its contract"
+}
+
 test_relaunch_brief_without_trailing_newline_still_archives_notes() {
   local dir id out rc brief note_count archived_count i
   id=rl-no-final-nl
@@ -4411,6 +4566,9 @@ test_relaunch_preserves_note_with_own_h2_headings
 test_relaunch_failed_start_restores_prior_brief_and_retry_makes_no_double_file
 test_relaunch_unknown_brief_structure_loses_nothing_and_puts_note_first
 test_relaunch_note_cannot_shadow_contract_or_sentinels
+test_relaunch_note_is_indented_only_when_a_consumer_would_read_it
+test_relaunch_accepts_invalid_utf8_in_note_and_old_notes
+test_brief_note_parse_failure_never_loses_the_contract
 test_relaunch_brief_without_trailing_newline_still_archives_notes
 test_relaunch_three_reachable_unknown_cases_warn_preserve_and_archive_new_notes
 test_agy_relaunch_over_limit_refuses_before_stopping_old_agent
