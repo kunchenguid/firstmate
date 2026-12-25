@@ -13,15 +13,20 @@
 #   scout briefs).
 # - Archives each prior note via idempotent byte comparison (cmp -s) so a
 #   retried relaunch after rollback creates no duplicate archive file.
+# - Preserves files without a trailing newline across split and reconstruction.
 # - Reads archived files back from disk and proves byte-for-byte reconstruction
 #   against the original brief.md (cmp -s) before atomically replacing brief.md.
 # - Preserves ## Captain's intent, ## Firstmate spec, Delivery contract, Ship
 #   branch, Base branch, # Current ship Firstmate spec, and # Definition of
-#   done byte-for-byte; any brief whose structure is unrecognized (broken or
-#   stray markers, out-of-order legacy timestamps, top-level # headings after a
-#   legacy progress note, sentinel collision in the new note, or any failed
-#   verification) moves nothing, loses no bytes, prepends the new note unmarked,
-#   and lets the relaunch proceed.
+#   done byte-for-byte as read by every downstream consumer. Before publishing,
+#   the composed brief is checked with those consumers' own readers; if the
+#   prepended note body would shadow a contract line, heading, fence, or
+#   sentinel, the note body is indented by four spaces and re-checked (refusing
+#   before the old agent stops if contract equality still fails).
+# - Any brief whose older structure is unrecognized prints one warning naming
+#   the brief, keeps every original byte untouched, and wraps the newly
+#   prepended note in its own markers so later relaunches archive every note
+#   this tool wrote.
 # - Self-heals legacy briefs holding appended ## Progress note sections on the
 #   next relaunch with no separate migration command.
 #
@@ -29,9 +34,17 @@
 
 FM_BRIEF_NOTES_LIB_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)"
 
+fm_brief_notes_load_heading() {
+  if ! declare -F fm_brief_heading_present >/dev/null 2>&1 \
+     || ! declare -F fm_brief_task_heading_body >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-brief-heading-lib.sh
+    . "$FM_BRIEF_NOTES_LIB_DIR/fm-brief-heading-lib.sh"
+  fi
+}
+
 fm_brief_notes_load_dod() {
   if ! declare -F fm_brief_base_branches >/dev/null 2>&1 \
-     || ! declare -F fm_brief_heading_present >/dev/null 2>&1; then
+     || ! declare -F fm_brief_marked_captain_words >/dev/null 2>&1; then
     # shellcheck source=bin/fm-dod-lib.sh
     . "$FM_BRIEF_NOTES_LIB_DIR/fm-dod-lib.sh"
   fi
@@ -51,8 +64,75 @@ fm_brief_notes_has_sentinel() {  # <file>
     "$1" 2>/dev/null
 }
 
-fm_brief_notes_format_note() {  # <stamp> <inbox-path> <note-body>
-  local stamp=$1 inbox=$2 body=$3 inbox_q
+fm_brief_notes_ends_with_newline() {  # <file> -> 0 when empty or last byte is 0x0a
+  local last_hex
+  [ -s "$1" ] || return 0
+  last_hex=$(tail -c 1 "$1" | LC_ALL=C od -An -tx1 | tr -d '[:space:]')
+  [ "$last_hex" = 0a ]
+}
+
+# Return 0 when the free-text note body contains a sentinel line, a contract
+# token, a top-level ATX heading, or an unclosed code fence that must be
+# four-space indented so it cannot alter markers or downstream contract reads.
+fm_brief_notes_body_needs_indent() {  # <note-body>
+  printf '%s\n' "$1" | awk \
+    -v s1="$FM_BRIEF_NOTE_START" \
+    -v s2="$FM_BRIEF_NOTE_END" \
+    -v s3="$FM_BRIEF_OLDER_START" \
+    -v s4="$FM_BRIEF_OLDER_END" '
+    BEGIN {
+      needs = 0
+      fenced = 0
+      fence_marker = ""
+      fence_len = 0
+    }
+    {
+      line = $0
+      if (line == s1 || line == s2 || line == s3 || line == s4) {
+        needs = 1
+        exit
+      }
+      if (line ~ /^Delivery contract: mode=/ || line ~ /^Ship branch: / || line ~ /^Base branch: /) {
+        needs = 1
+        exit
+      }
+      scan = line
+      spaces = 0
+      while (spaces < 3 && substr(scan, 1, 1) == " ") {
+        scan = substr(scan, 2)
+        spaces++
+      }
+      marker = substr(scan, 1, 1)
+      marker_len = 0
+      if (marker == "`" || marker == "~") {
+        while (substr(scan, marker_len + 1, 1) == marker) marker_len++
+      }
+      is_fence = (marker_len >= 3)
+      was_fenced = fenced
+      if (is_fence) {
+        rest = substr(scan, marker_len + 1)
+        if (!fenced) {
+          fenced = 1
+          fence_marker = marker
+          fence_len = marker_len
+        } else if (marker == fence_marker && marker_len >= fence_len && rest ~ /^[[:space:]]*$/) {
+          fenced = 0
+        }
+      }
+      if (!is_fence && !was_fenced && scan ~ /^#([[:space:]]|$)/) {
+        needs = 1
+        exit
+      }
+    }
+    END {
+      if (needs || fenced) exit 0
+      exit 1
+    }
+  '
+}
+
+fm_brief_notes_format_note() {  # <stamp> <inbox-path> <note-body> [indent:0|1]
+  local stamp=$1 inbox=$2 body=$3 indent=${4:-0} inbox_q
   case "$inbox" in
     *"'"*) inbox_q=$(printf '%s' "$inbox" | sed "s/'/'\\\\''/g") ;;
     *) inbox_q=$inbox ;;
@@ -63,15 +143,19 @@ fm_brief_notes_format_note() {  # <stamp> <inbox-path> <note-body>
   printf 'uncommitted change are exactly as the previous worker left them.\n'
   printf '\n'
   printf 'First, check your instruction inbox: list it with\n'
-  printf '`find '\''%s'\'' -maxdepth 1 -name '\''*.msg'\'' 2>/dev/null | sort -V`, act on\n' "$inbox_q"
+  printf "\`find '%s' -maxdepth 1 -name '*.msg' 2>/dev/null | sort -V\`, act on\n" "$inbox_q"
   printf 'each message in numeric order, then mv each handled file into\n'
-  printf ''\''%s/handled/'\''. A steer sent before the relaunch survives there.\n' "$inbox_q"
+  printf "'%s/handled/'. A steer sent before the relaunch survives there.\n" "$inbox_q"
   printf '\n'
-  printf '%s\n' "$body"
+  if [ "$indent" -eq 1 ]; then
+    printf '%s\n' "$body" | awk '{ if ($0 == "") print ""; else print "    " $0 }'
+  else
+    printf '%s\n' "$body"
+  fi
 }
 
-fm_brief_notes_split_managed() {  # <brief> <work-dir> -> prints managed|unknown
-  local brief=$1 work=$2
+fm_brief_notes_split_managed() {  # <brief> <work-dir> <trailing-nl:0|1> -> prints managed|unknown
+  local brief=$1 work=$2 trailing_nl=$3
   : > "$work/middle.raw"
   : > "$work/fixed.raw"
   : > "$work/notes.manifest"
@@ -80,6 +164,7 @@ fm_brief_notes_split_managed() {  # <brief> <work-dir> -> prints managed|unknown
     -v note_end="$FM_BRIEF_NOTE_END" \
     -v older_start="$FM_BRIEF_OLDER_START" \
     -v older_end="$FM_BRIEF_OLDER_END" \
+    -v trailing_nl="$trailing_nl" \
     -v note_out="$work/note-1.raw" \
     -v middle_out="$work/middle.raw" \
     -v fixed_out="$work/fixed.raw" \
@@ -95,10 +180,9 @@ fm_brief_notes_split_managed() {  # <brief> <work-dir> -> prints managed|unknown
       bad = 0
       note_lines = 0
       prev_stamp = ""
-      fenced = 0
-      fence_marker = ""
-      fence_len = 0
       fixed_lines = 0
+      has_fixed_prev = 0
+      fixed_prev = ""
     }
     {
       line = $0
@@ -133,7 +217,6 @@ fm_brief_notes_split_managed() {  # <brief> <work-dir> -> prints managed|unknown
           state = 3
           next
         }
-        if (is_sentinel(line)) { bad = 1; exit }
         close(middle_out)
         state = 5
       }
@@ -152,44 +235,21 @@ fm_brief_notes_split_managed() {  # <brief> <work-dir> -> prints managed|unknown
           print line > middle_out
           next
         }
-        if (is_sentinel(line)) { bad = 1; exit }
         close(middle_out)
         state = 5
       }
       if (state == 5) {
-        if (is_sentinel(line)) { bad = 1; exit }
-        scan = line
-        spaces = 0
-        while (spaces < 3 && substr(scan, 1, 1) == " ") {
-          scan = substr(scan, 2)
-          spaces++
-        }
-        marker = substr(scan, 1, 1)
-        marker_len = 0
-        if (marker == "`" || marker == "~") {
-          while (substr(scan, marker_len + 1, 1) == marker) marker_len++
-        }
-        is_fence = (marker_len >= 3)
-        was_fenced = fenced
-        if (is_fence) {
-          rest = substr(scan, marker_len + 1)
-          if (!fenced) {
-            fenced = 1
-            fence_marker = marker
-            fence_len = marker_len
-          } else if (marker == fence_marker && marker_len >= fence_len && rest ~ /^[[:space:]]*$/) {
-            fenced = 0
-          }
-        }
-        if (!is_fence && !was_fenced && is_note_heading(line)) {
-          bad = 1
-          exit
-        }
-        print line > fixed_out
+        if (has_fixed_prev) print fixed_prev > fixed_out
+        fixed_prev = line
+        has_fixed_prev = 1
         fixed_lines++
       }
     }
     END {
+      if (has_fixed_prev) {
+        if (trailing_nl == 1) print fixed_prev > fixed_out
+        else printf "%s", fixed_prev > fixed_out
+      }
       close(note_out)
       close(middle_out)
       close(fixed_out)
@@ -205,12 +265,13 @@ fm_brief_notes_split_managed() {  # <brief> <work-dir> -> prints managed|unknown
   ' "$brief"
 }
 
-fm_brief_notes_split_legacy() {  # <brief> <work-dir> -> prints fresh|legacy|unknown
-  local brief=$1 work=$2 kind
+fm_brief_notes_split_legacy() {  # <brief> <work-dir> <trailing-nl:0|1> -> prints fresh|legacy|unknown
+  local brief=$1 work=$2 trailing_nl=$3 kind
   : > "$work/legacy-prefix.raw"
   : > "$work/notes.manifest"
   kind=$(awk \
     -v work="$work" \
+    -v trailing_nl="$trailing_nl" \
     -v prefix_out="$work/legacy-prefix.raw" \
     -v manifest_out="$work/notes.manifest" '
     function is_note_heading(s) {
@@ -221,6 +282,8 @@ fm_brief_notes_split_legacy() {  # <brief> <work-dir> -> prints fresh|legacy|unk
       note_count = 0
       prev_stamp = ""
       cur_out = ""
+      has_note_prev = 0
+      note_prev = ""
       fenced = 0
       fence_marker = ""
       fence_len = 0
@@ -261,13 +324,17 @@ fm_brief_notes_split_legacy() {  # <brief> <work-dir> -> prints fresh|legacy|unk
         if (note_count == 0) {
           close(prefix_out)
         } else {
+          if (has_note_prev) print note_prev > cur_out
+          has_note_prev = 0
+          note_prev = ""
           close(cur_out)
         }
         note_count++
         prev_stamp = cur_stamp
         cur_out = work "/note-" note_count ".raw"
         printf "%s\t%s\n", cur_stamp, cur_out > manifest_out
-        print line > cur_out
+        note_prev = line
+        has_note_prev = 1
         next
       }
 
@@ -279,10 +346,16 @@ fm_brief_notes_split_legacy() {  # <brief> <work-dir> -> prints fresh|legacy|unk
           bad = 1
           exit
         }
-        print line > cur_out
+        if (has_note_prev) print note_prev > cur_out
+        note_prev = line
+        has_note_prev = 1
       }
     }
     END {
+      if (note_count > 0 && has_note_prev) {
+        if (trailing_nl == 1) print note_prev > cur_out
+        else printf "%s", note_prev > cur_out
+      }
       close(prefix_out)
       if (cur_out != "") close(cur_out)
       close(manifest_out)
@@ -318,22 +391,43 @@ fm_brief_notes_split_legacy() {  # <brief> <work-dir> -> prints fresh|legacy|unk
   printf '%s\n' "$kind"
 }
 
+fm_brief_notes_base_branches_equal() {  # <left> <right>
+  local left=$1 right=$2 left_val right_val left_rc=0 right_rc=0
+  if ! grep -q '^Base branch: ' "$left" "$right" 2>/dev/null; then
+    return 0
+  fi
+  fm_brief_notes_load_dod
+  left_val=$(fm_brief_base_branches "$left") || left_rc=$?
+  right_val=$(fm_brief_base_branches "$right") || right_rc=$?
+  [ "$left_rc" -eq "$right_rc" ] && [ "$left_val" = "$right_val" ]
+}
+
+# Verify that extracting older notes from <orig> into <fixed> preserved every
+# contract read that downstream consumers perform.
 fm_brief_notes_contract_preserved() {  # <orig> <fixed>
   local orig=$1 fixed=$2
-  local orig_val fixed_val orig_rc fixed_rc
-  fm_brief_notes_load_dod
+  local orig_val fixed_val has_sub=0
+  fm_brief_notes_load_heading
   if fm_brief_heading_present "$orig" "# Task"; then
     fm_brief_heading_present "$fixed" "# Task" || return 1
     if fm_brief_task_heading_present "$orig" "## Captain's intent"; then
+      has_sub=1
       fm_brief_task_heading_present "$fixed" "## Captain's intent" || return 1
       orig_val=$(fm_brief_task_heading_body "$orig" "## Captain's intent")
       fixed_val=$(fm_brief_task_heading_body "$fixed" "## Captain's intent")
       [ "$orig_val" = "$fixed_val" ] || return 1
     fi
     if fm_brief_task_heading_present "$orig" "## Firstmate spec"; then
+      has_sub=1
       fm_brief_task_heading_present "$fixed" "## Firstmate spec" || return 1
       orig_val=$(fm_brief_task_heading_body "$orig" "## Firstmate spec")
       fixed_val=$(fm_brief_task_heading_body "$fixed" "## Firstmate spec")
+      [ "$orig_val" = "$fixed_val" ] || return 1
+    fi
+    if [ "$has_sub" -eq 0 ]; then
+      fm_brief_notes_load_dod
+      orig_val=$(fm_brief_marked_captain_words "$(fm_brief_heading_body "$orig" "# Task")")
+      fixed_val=$(fm_brief_marked_captain_words "$(fm_brief_heading_body "$fixed" "# Task")")
       [ "$orig_val" = "$fixed_val" ] || return 1
     fi
   fi
@@ -346,17 +440,60 @@ fm_brief_notes_contract_preserved() {  # <orig> <fixed>
   if fm_brief_heading_present "$orig" "# Definition of done"; then
     fm_brief_heading_present "$fixed" "# Definition of done" || return 1
   fi
-  orig_val=$(sed -n '/^Delivery contract: mode=/p' "$orig")
-  fixed_val=$(sed -n '/^Delivery contract: mode=/p' "$fixed")
+  orig_val=$(sed -n '/^Delivery contract: mode=/p' "$orig" | head -n 1)
+  fixed_val=$(sed -n '/^Delivery contract: mode=/p' "$fixed" | head -n 1)
   [ "$orig_val" = "$fixed_val" ] || return 1
-  orig_val=$(sed -n '/^Ship branch: /p' "$orig")
-  fixed_val=$(sed -n '/^Ship branch: /p' "$fixed")
+  orig_val=$(sed -n '/^Ship branch: /p' "$orig" | head -n 1)
+  fixed_val=$(sed -n '/^Ship branch: /p' "$fixed" | head -n 1)
   [ "$orig_val" = "$fixed_val" ] || return 1
-  orig_rc=0
-  orig_val=$(fm_brief_base_branches "$orig") || orig_rc=$?
-  fixed_rc=0
-  fixed_val=$(fm_brief_base_branches "$fixed") || fixed_rc=$?
-  [ "$orig_rc" -eq "$fixed_rc" ] && [ "$orig_val" = "$fixed_val" ] || return 1
+  fm_brief_notes_base_branches_equal "$orig" "$fixed" || return 1
+  return 0
+}
+
+# Verify that prepending the new progress note onto <baseline> to form
+# <composed> leaves every downstream consumer's read byte-identical.
+fm_brief_notes_composed_contract_matches() {  # <baseline> <composed>
+  local base=$1 comp=$2
+  local base_present comp_present base_val comp_val
+  fm_brief_notes_load_heading
+
+  base_present=0; comp_present=0
+  fm_brief_heading_present "$base" "# Task" && base_present=1
+  fm_brief_heading_present "$comp" "# Task" && comp_present=1
+  [ "$base_present" -eq "$comp_present" ] || return 1
+  if [ "$base_present" -eq 1 ]; then
+    base_val=$(fm_brief_heading_body "$base" "# Task")
+    comp_val=$(fm_brief_heading_body "$comp" "# Task")
+    [ "$base_val" = "$comp_val" ] || return 1
+  fi
+
+  base_present=0; comp_present=0
+  fm_brief_heading_present "$base" "# Current ship Firstmate spec" && base_present=1
+  fm_brief_heading_present "$comp" "# Current ship Firstmate spec" && comp_present=1
+  [ "$base_present" -eq "$comp_present" ] || return 1
+  if [ "$base_present" -eq 1 ]; then
+    base_val=$(fm_brief_heading_body "$base" "# Current ship Firstmate spec")
+    comp_val=$(fm_brief_heading_body "$comp" "# Current ship Firstmate spec")
+    [ "$base_val" = "$comp_val" ] || return 1
+  fi
+
+  base_present=0; comp_present=0
+  fm_brief_heading_present "$base" "# Definition of done" && base_present=1
+  fm_brief_heading_present "$comp" "# Definition of done" && comp_present=1
+  [ "$base_present" -eq "$comp_present" ] || return 1
+  if [ "$base_present" -eq 1 ]; then
+    base_val=$(fm_brief_heading_body "$base" "# Definition of done")
+    comp_val=$(fm_brief_heading_body "$comp" "# Definition of done")
+    [ "$base_val" = "$comp_val" ] || return 1
+  fi
+
+  base_val=$(sed -n '/^Delivery contract: mode=/p' "$base" | head -n 1)
+  comp_val=$(sed -n '/^Delivery contract: mode=/p' "$comp" | head -n 1)
+  [ "$base_val" = "$comp_val" ] || return 1
+  base_val=$(sed -n '/^Ship branch: /p' "$base" | head -n 1)
+  comp_val=$(sed -n '/^Ship branch: /p' "$comp" | head -n 1)
+  [ "$base_val" = "$comp_val" ] || return 1
+  fm_brief_notes_base_branches_equal "$base" "$comp" || return 1
   return 0
 }
 
@@ -389,35 +526,9 @@ fm_brief_notes_keep() {  # <notes-dir> <stamp> <src-file> -> prints archived pat
   done
 }
 
-fm_brief_notes_summary() {  # <note-file>
-  awk '
-    NR == 1 { next }
-    {
-      line = $0
-      sub(/^[[:space:]]+/, "", line)
-      sub(/[[:space:]]+$/, "", line)
-      if (line == "") next
-      if (line == "This task was relaunched. Continue from here; the local copy and every") next
-      if (line == "uncommitted change are exactly as the previous worker left them.") next
-      if (line == "First, check your instruction inbox: list it with") next
-      if (line ~ /^`find .* -maxdepth 1 -name .\*\.msg. 2>\/dev\/null \| sort -V`, act on$/) next
-      if (line == "each message in numeric order, then mv each handled file into") next
-      if (line ~ /\/handled\/'\''\. A steer sent before the relaunch survives there\.$/) next
-      gsub(/[[:space:]]+/, " ", line)
-      if (length(line) > 160) line = substr(line, 1, 157) "..."
-      print line
-      found = 1
-      exit
-    }
-    END {
-      if (!found) print "(empty)"
-    }
-  ' "$1"
-}
-
 fm_brief_notes_write_index() {  # <notes-dir> -> 0 indexed, 2 none to index, 1 write error
   local notes_dir=$1 f base stem sort_stamp sort_seq count=0
-  local tmp_list tmp_index path stamp bytes summary first_line
+  local tmp_list tmp_index path stamp first_line
   [ -d "$notes_dir" ] || return 2
   tmp_list=$(mktemp "$notes_dir/.INDEX.list.XXXXXX") || return 1
   for f in "$notes_dir"/*.md; do
@@ -470,9 +581,7 @@ fm_brief_notes_write_index() {  # <notes-dir> -> 0 indexed, 2 none to index, 1 w
           stamp=${stamp%.md}
           ;;
       esac
-      bytes=$(LC_ALL=C wc -c < "$path" | tr -d '[:space:]')
-      summary=$(fm_brief_notes_summary "$path")
-      printf -- "- %s (%s bytes): \`%s\` - %s\n" "$stamp" "$bytes" "$path" "$summary"
+      printf -- "- %s: \`%s\`\n" "$stamp" "$path"
     done
   } > "$tmp_index" || {
     rm -f "$tmp_list" "$tmp_index"
@@ -493,14 +602,32 @@ fm_brief_notes_file_mode() {  # <file>
   esac
 }
 
+fm_brief_notes_render_composed() {  # <out> <note-file> <has-index:0|1> <notes-dir> <tail-file>
+  local out=$1 note_file=$2 has_index=$3 notes_dir=$4 tail_file=$5
+  {
+    printf '%s\n' "$FM_BRIEF_NOTE_START"
+    cat "$note_file"
+    printf '%s\n' "$FM_BRIEF_NOTE_END"
+    if [ "$has_index" -eq 1 ]; then
+      printf '\n%s\n' "$FM_BRIEF_OLDER_START"
+      printf "Older progress notes (newest first): \`%s/INDEX.md\`\n" "$notes_dir"
+      printf 'They are history from earlier relaunches; open one only for a named fact.\n'
+      printf '%s\n' "$FM_BRIEF_OLDER_END"
+    fi
+    printf '\n'
+    cat "$tail_file"
+  } > "$out"
+}
+
 # Record a relaunch progress note for a ship or scout brief.md.
 # Places the newest note first, moves earlier notes byte-for-byte into
 # <brief-dir>/brief-notes/<stamp>.md with one newest-first INDEX.md link,
-# and falls back to an unmarked prepend with zero data loss on unknown structure.
+# preserves every consumer contract read, and warns while keeping every
+# original byte untouched when older note structure is unrecognized.
 fm_brief_notes_record() {  # <brief-file> <stamp> <inbox-path> <note-body>
   local brief=$1 stamp=$2 inbox=$3 body=$4
-  local brief_dir notes_dir work orig_mode mode has_index=0 idx_rc
-  local row_stamp row_src archived_path tmp_brief
+  local brief_dir notes_dir work orig_mode trailing_nl=1 mode has_index=0 idx_rc
+  local row_stamp row_src archived_path tmp_brief tail_file indent=0
   [ -f "$brief" ] || return 1
   brief_dir=$(dirname "$brief")
   notes_dir="$brief_dir/brief-notes"
@@ -511,17 +638,22 @@ fm_brief_notes_record() {  # <brief-file> <stamp> <inbox-path> <note-body>
     rm -rf "$work"
     return 1
   fi
-  if ! fm_brief_notes_format_note "$stamp" "$inbox" "$body" > "$work/new-note.raw"; then
+  if ! fm_brief_notes_ends_with_newline "$work/orig.raw"; then
+    trailing_nl=0
+  fi
+
+  if fm_brief_notes_body_needs_indent "$body"; then
+    indent=1
+  fi
+  if ! fm_brief_notes_format_note "$stamp" "$inbox" "$body" "$indent" > "$work/new-note.raw"; then
     rm -rf "$work"
     return 1
   fi
 
-  if fm_brief_notes_has_sentinel "$work/new-note.raw"; then
-    mode=unknown
-  elif fm_brief_notes_has_sentinel "$work/orig.raw"; then
-    mode=$(fm_brief_notes_split_managed "$work/orig.raw" "$work")
+  if fm_brief_notes_has_sentinel "$work/orig.raw"; then
+    mode=$(fm_brief_notes_split_managed "$work/orig.raw" "$work" "$trailing_nl")
   else
-    mode=$(fm_brief_notes_split_legacy "$work/orig.raw" "$work")
+    mode=$(fm_brief_notes_split_legacy "$work/orig.raw" "$work" "$trailing_nl")
   fi
 
   if [ "$mode" = managed ] || [ "$mode" = legacy ]; then
@@ -617,7 +749,12 @@ fm_brief_notes_record() {  # <brief-file> <stamp> <inbox-path> <note-body>
     fi
   fi
 
-  if [ "$mode" != unknown ]; then
+  if [ "$mode" = unknown ]; then
+    echo "warning: $brief has unrecognized note structure; older notes were not archived" >&2
+    tail_file="$work/orig.raw"
+    has_index=0
+  else
+    tail_file="$work/fixed.raw"
     idx_rc=0
     fm_brief_notes_write_index "$notes_dir" || idx_rc=$?
     case "$idx_rc" in
@@ -634,34 +771,27 @@ fm_brief_notes_record() {  # <brief-file> <stamp> <inbox-path> <note-body>
     rm -rf "$work"
     return 1
   }
-  if [ "$mode" = unknown ]; then
-    {
-      cat "$work/new-note.raw"
-      printf '\n'
-      cat "$work/orig.raw"
-    } > "$tmp_brief" || {
-      rm -f "$tmp_brief"
-      rm -rf "$work"
-      return 1
-    }
-  else
-    {
-      printf '%s\n' "$FM_BRIEF_NOTE_START"
-      cat "$work/new-note.raw"
-      printf '%s\n' "$FM_BRIEF_NOTE_END"
-      if [ "$has_index" -eq 1 ]; then
-        printf '\n%s\n' "$FM_BRIEF_OLDER_START"
-        printf "Older progress notes (newest first): \`%s/INDEX.md\`\n" "$notes_dir"
-        printf 'They are history from earlier relaunches; open one only for a named fact.\n'
-        printf '%s\n' "$FM_BRIEF_OLDER_END"
+  if ! fm_brief_notes_render_composed "$tmp_brief" "$work/new-note.raw" "$has_index" "$notes_dir" "$tail_file"; then
+    rm -f "$tmp_brief"
+    rm -rf "$work"
+    return 1
+  fi
+  if ! fm_brief_notes_composed_contract_matches "$tail_file" "$tmp_brief"; then
+    if [ "$indent" -eq 0 ]; then
+      indent=1
+      if ! fm_brief_notes_format_note "$stamp" "$inbox" "$body" 1 > "$work/new-note.raw" \
+         || ! fm_brief_notes_render_composed "$tmp_brief" "$work/new-note.raw" "$has_index" "$notes_dir" "$tail_file"; then
+        rm -f "$tmp_brief"
+        rm -rf "$work"
+        return 1
       fi
-      printf '\n'
-      cat "$work/fixed.raw"
-    } > "$tmp_brief" || {
+    fi
+    if ! fm_brief_notes_composed_contract_matches "$tail_file" "$tmp_brief"; then
       rm -f "$tmp_brief"
       rm -rf "$work"
+      echo "error: progress note would alter the parsed contract of $brief; refusing before stopping the running agent" >&2
       return 1
-    }
+    fi
   fi
 
   if ! cmp -s "$work/orig.raw" "$brief"; then

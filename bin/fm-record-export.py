@@ -384,12 +384,40 @@ def collect_data_sources(data_fd: int) -> list[Source]:
             names = set(os.listdir(task_fd))
             candidates = [name for name in ("brief.md", "report.md") if name in names]
             candidates.extend(sorted(name for name in names if name.startswith("status") and name.endswith(".log")))
-            if not candidates:
-                continue
-            safe_component(task, "task directory in record export allowlist")
-            for name in candidates:
-                safe_component(name, "data record name")
-                add_source(sources, task_fd, name, f"data/{task}/{name}", f"data/{task}/{name}")
+            brief_notes: list[str] = []
+            brief_notes_fd = -1
+            if "brief-notes" in names:
+                try:
+                    bn_info = os.stat("brief-notes", dir_fd=task_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    bn_info = None
+                if bn_info is not None:
+                    if not stat.S_ISDIR(bn_info.st_mode):
+                        fail(f"data/{task}/brief-notes is not a real directory")
+                    brief_notes_fd = open_directory_at(task_fd, "brief-notes", f"data/{task}/brief-notes")
+                    brief_notes = sorted(
+                        name for name in os.listdir(brief_notes_fd)
+                        if not name.startswith(".") and name.endswith(".md")
+                    )
+            try:
+                if not candidates and not brief_notes:
+                    continue
+                safe_component(task, "task directory in record export allowlist")
+                for name in candidates:
+                    safe_component(name, "data record name")
+                    add_source(sources, task_fd, name, f"data/{task}/{name}", f"data/{task}/{name}")
+                for name in brief_notes:
+                    safe_component(name, "brief note record name")
+                    add_source(
+                        sources,
+                        brief_notes_fd,
+                        name,
+                        f"data/{task}/brief-notes/{name}",
+                        f"data/{task}/brief-notes/{name}",
+                    )
+            finally:
+                if brief_notes_fd >= 0:
+                    os.close(brief_notes_fd)
         finally:
             os.close(task_fd)
     return sources
@@ -528,6 +556,8 @@ def live_directory_allowed(relative: str) -> bool:
     parts = relative.split("/")
     if len(parts) == 2 and parts[0] == "data":
         return bool(SAFE_COMPONENT.fullmatch(parts[1]))
+    if len(parts) == 3 and parts[0] == "data" and parts[2] == "brief-notes":
+        return bool(SAFE_COMPONENT.fullmatch(parts[1]))
     if len(parts) == 2 and parts[0] == "state" and parts[1].endswith(".inbox"):
         return bool(SAFE_COMPONENT.fullmatch(parts[1][: -len(".inbox")]))
     if len(parts) == 3 and parts[0] == "state" and parts[1].endswith(".inbox") \
@@ -543,6 +573,9 @@ def live_file_allowed(relative: str) -> bool:
     if len(parts) == 3 and parts[0] == "data" and SAFE_COMPONENT.fullmatch(parts[1]):
         return parts[2] in {"brief.md", "report.md"} \
             or (parts[2].startswith("status") and parts[2].endswith(".log") and SAFE_COMPONENT.fullmatch(parts[2]))
+    if len(parts) == 4 and parts[0] == "data" and SAFE_COMPONENT.fullmatch(parts[1]) \
+            and parts[2] == "brief-notes":
+        return parts[3].endswith(".md") and bool(SAFE_COMPONENT.fullmatch(parts[3]))
     if len(parts) == 2 and parts[0] == "state":
         if parts[1].endswith(".meta"):
             return bool(SAFE_COMPONENT.fullmatch(parts[1][: -len(".meta")]))
