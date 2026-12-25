@@ -510,6 +510,7 @@ observe() { # canonical GitHub URL -> normalized JSON
   part=${url#https://github.com/}; number=${part##*/}; part=${part%/*}; kind=${part##*/}; part=${part%/*}
   case "$kind" in pull) endpoint="repos/$part/pulls/$number" ;; issues) endpoint="repos/$part/issues/$number" ;; *) return 1 ;; esac
   rm -f -- "$TMP/budget-exhausted" "$TMP/forge-unavailable" "$TMP/why"
+  : > "$TMP/checks-limit"
   BUDGET_EXHAUSTED=0
   FORGE_ERR="$TMP/core.err" forge api "$endpoint" > "$TMP/core.json" || return 1
   jq -e '(.state == "open" or .state == "closed") and (.user.login | type == "string")' "$TMP/core.json" >/dev/null \
@@ -523,7 +524,6 @@ observe() { # canonical GitHub URL -> normalized JSON
     local reviews_pid=$!
     FORGE_ERR="$TMP/inline.err" forge api "$endpoint/comments?per_page=100" --paginate --slurp > "$TMP/inline.json" &
     local inline_pid=$!
-    : > "$TMP/checks-limit"
     FORGE_ERR="$TMP/checks.err" forge api "repos/$part/commits/$head/check-runs?filter=all&per_page=100" --paginate --slurp > "$TMP/checks.json" &
     local checks_pid=$!
     FORGE_ERR="$TMP/statuses.err" forge api "repos/$part/commits/$head/statuses?per_page=100" --paginate --slurp > "$TMP/statuses.json" &
@@ -859,7 +859,7 @@ poll() {
         // ($url | unobserved_record)' > "$old"
       if [ "$observed" -eq 0 ]; then
         jq_lib -n --arg now "$NOW" --argjson epoch "$EPOCH" --argjson reply_age "$REPLY_AGE" --argjson track "$TRACK_THREADS" \
-          --argjson reraise_interval "$RERAISE_INTERVAL" \
+          --argjson reraise_interval "$RERAISE_INTERVAL" --rawfile checks_gap "$TMP/checks-limit" \
           --slurpfile old "$old" --slurpfile observation "$TMP/observation.json" '
           $old[0] as $old | $observation[0] as $o
           | ($o.events + (if $o.ready == true and $old.observation.ready != true and (any($o.events[]; .type == "ready-for-pr") | not) then
@@ -902,7 +902,11 @@ poll() {
                  + (if $ext.review_bot == true then {review_bot:true} else {} end)]
              else [] end) as $pr_due_events
           | $old + {checked_at:$now,error:null,
-            observation:($o + {pushed_at:$pushed_at, absent_checks:((($old.observation.absent_checks // []) + [($old.observation.checks // [])[] | .name]) - [$o.checks[].name] | unique)}),
+            observation:($o + {pushed_at:$pushed_at, absent_checks:(
+              # A terminal PR read during a check-runs gap carries no unmeasured mask,
+              # so the lanes the gap hid must not become absent.
+              if $checks_gap != "" and ($o.state | IN("merged","closed")) then $old.observation.absent_checks // []
+              else (($old.observation.absent_checks // []) + [($old.observation.checks // [])[] | .name]) - [$o.checks[].name] | unique end)}),
             seen:((($old.seen // []) + ($events | map(.token))) | unique),
             pending:((($old.pending // []) + $arrived
                 | map(select(

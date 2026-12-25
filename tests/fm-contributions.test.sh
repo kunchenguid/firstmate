@@ -1289,6 +1289,7 @@ test_check_run_visibility() {
     forge_home "$home"
     wrap_forge "$home"
     saved="$home/data/delivery/contributions.json"
+    with_home "$home" "$tool" poll >/dev/null || fail "open poll failed before the $state PR"
     printf '%s\n' "$state" > "$home/forge/state"
     printf 'checks-403\n' > "$home/forge/fault"
     with_home "$home" "$tool" poll >/dev/null || fail "poll failed on a $state PR"
@@ -1296,7 +1297,7 @@ test_check_run_visibility() {
       || fail "a $state PR kept a check coverage gap"
     with_home "$home" "$tool" pending 2>"$home/warning" >/dev/null || fail "pending failed on a $state PR"
     [ ! -s "$home/warning" ] || fail "pending warned about a $state PR"
-    bearings "$home" | jq -e '.contributions | .checks_unmeasured == 0 and .complete' >/dev/null || fail "a $state PR degraded coverage"
+    bearings "$home" | jq -e '.contributions | .checks_unmeasured == 0 and .missing_verdicts == 0 and .complete' >/dev/null || fail "a $state PR degraded coverage"
   done
   pass 'only check-run permission failures preserve feedback with visibly incomplete coverage'
 }
