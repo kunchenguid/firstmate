@@ -56,6 +56,7 @@ It works in this order:
 4. It verifies the captain-hold annotations and timestamp.
 5. In a secondmate home, it publishes the verified hold to the parent channel.
 6. When `--origin` is supplied, it records the origin on the task, replacing any previous association only after the backend hold succeeds.
+7. Last, under `config/hold-pr-settle`, it may re-arm the contribution observer's check, and a failed re-arm only prints one diagnostic line; [PR hold settlement](configuration.md#pr-hold-settlement-confighold-pr-settle) owns when and why.
 
 Publishing the stamp first ensures a snapshot cannot observe a newly captain-held task without the timestamp that defines its age.
 
