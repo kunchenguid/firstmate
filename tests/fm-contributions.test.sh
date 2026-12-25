@@ -1270,10 +1270,11 @@ test_check_run_visibility() {
     with_home "$home" "$tool" pending 2>"$home/warning" | jq -e 'length == 1 and .[0].author == "maintainer"' >/dev/null || fail 'feedback unavailable'
     grep -Fq "checks unmeasured: HTTP ${fault#checks-}" "$home/warning" || fail 'pending omitted limited coverage'
   done
-  bearings "$home" | jq -e '.contributions | .checked == 0 and .checks_unmeasured == 1 and (.complete or .proven_clear | not)' >/dev/null || fail 'partial checks proved clear'
+  bearings "$home" | jq -e '.contributions | .checked == 0 and .checks_unmeasured == 1 and .missing_verdicts == 0 and (.complete or .proven_clear | not)' >/dev/null || fail 'partial checks proved clear'
+  jq -e '.records[0].observation.absent_checks == ["test"]' "$saved" >/dev/null || fail 'the gap dropped the measured lane names'
   : > "$home/forge/fault"
   with_home "$home" "$tool" poll >/dev/null || fail 'recovery failed'
-  bearings "$home" | jq -e '.contributions | .checked == 1 and .checks_unmeasured == 0 and .complete' >/dev/null || fail 'permission recovery stayed partial'
+  bearings "$home" | jq -e '.contributions | .checked == 1 and .checks_unmeasured == 0 and .missing_verdicts == 0 and .complete' >/dev/null || fail 'permission recovery stayed partial'
   for fault in reviews-403 both-403 checks-limit; do
     printf '%s\n' "$fault" > "$home/forge/fault"
     with_home "$home" "$tool" poll >/dev/null || fail "poll failed on $fault"

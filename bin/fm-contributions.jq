@@ -144,7 +144,7 @@ def projected($input; $saved; $now; $max_age):
        else {actor:"maintainer",reason:"delivery awaits the maintainer"} end) as $action
     | $k + {kind:($record.kind // ($k.url | contribution_kind)),
          checked_at:$record.checked_at,checked:($fresh and $o.checks_unmeasured == null),checks_unmeasured:$o.checks_unmeasured,final:$final,head:($observed_head // $recorded_head // $o.head),verdict:$verdict,reviews:$reviews,
-         distinct_checks:($checks | length),missing_verdicts:(($no_verdict | length) + (($o.absent_checks // []) | length)),
+         distinct_checks:($checks | length),missing_verdicts:(($no_verdict | length) + (if $o.checks_unmeasured == null then ($o.absent_checks // []) | length else 0 end)),
          pending_checks:($pending | length),failed_checks:($failed | length),
          stale_verdicts:((if $stale then 1 else 0 end) + ([$reviews[] | select(.freshness == "STALE")] | length)),
          signals:($record.pending // [])} + $action]
