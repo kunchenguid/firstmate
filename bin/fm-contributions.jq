@@ -35,6 +35,7 @@ def valid_record:
       and (.actor | IN("captain","fleet","maintainer","nobody")) and (.summary | type == "string")))
     and (.observation == null or (.kind as $kind | .observation |
       (.state | IN("open","closed","merged")) and (.checks | type == "array")
+      and (.checks_unmeasured | IN(null,"HTTP 403","HTTP 404"))
       and (.reviews | type == "array") and (.events | type == "array")
       and all(.checks[]; (.name | type == "string" and length > 0)
         and (.status | type == "string") and (.conclusion == null or (.conclusion | type == "string")))
@@ -127,6 +128,7 @@ def projected($input; $saved; $now; $max_age):
        elif $o.draft then {actor:"fleet",reason:"draft delivery"}
        elif $o.mergeable != "mergeable" then {actor:"fleet",reason:("mergeability " + ($o.mergeable // "unknown"))}
        elif ($failed | length) > 0 then {actor:"fleet",reason:"checks failed"}
+       elif $o.checks_unmeasured != null then {actor:"fleet",reason:("checks unmeasured: " + $o.checks_unmeasured)}
        elif ($no_verdict | length) > 0 or (($o.absent_checks // []) | length) > 0 then
          {actor:"fleet",reason:"check lane has no verdict"}
        elif ($checks | length) == 0 then {actor:"fleet",reason:"no reported checks; readiness unconfirmed"}
@@ -141,8 +143,8 @@ def projected($input; $saved; $now; $max_age):
        elif $o.can_merge == true then {actor:"captain",reason:"checks green; merge approval needed"}
        else {actor:"maintainer",reason:"delivery awaits the maintainer"} end) as $action
     | $k + {kind:($record.kind // ($k.url | contribution_kind)),
-         checked_at:$record.checked_at,checked:$fresh,final:$final,head:($observed_head // $recorded_head // $o.head),verdict:$verdict,reviews:$reviews,
-         distinct_checks:($checks | length),missing_verdicts:(($no_verdict | length) + (($o.absent_checks // []) | length)),
+         checked_at:$record.checked_at,checked:($fresh and $o.checks_unmeasured == null),checks_unmeasured:$o.checks_unmeasured,final:$final,head:($observed_head // $recorded_head // $o.head),verdict:$verdict,reviews:$reviews,
+         distinct_checks:($checks | length),missing_verdicts:(($no_verdict | length) + (if $o.checks_unmeasured == null then ($o.absent_checks // []) | length else 0 end)),
          pending_checks:($pending | length),failed_checks:($failed | length),
          stale_verdicts:((if $stale then 1 else 0 end) + ([$reviews[] | select(.freshness == "STALE")] | length)),
          signals:($record.pending // [])} + $action]
@@ -158,6 +160,7 @@ def summary($rows; $errors):
      maintainer:([$rows[] | select(.actor == "maintainer")] | length),
      nobody:([$rows[] | select(.actor == "nobody")] | length)},
    unmeasured:([$rows[] | select(.actor == "unmeasured")] | length),
+   checks_unmeasured:([$rows[] | select(.checks_unmeasured != null)] | length),
    complete:($errors == 0 and all($rows[]; .checked)),
    proven_clear:($errors == 0 and all($rows[]; .checked and .actor != "captain")),
    stale_verdicts:([$rows[].stale_verdicts] | add // 0),
