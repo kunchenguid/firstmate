@@ -11,6 +11,7 @@
 #   fm-procevent-lavish.sh read <result-file>
 #   fm-procevent-lavish.sh source-id <artifact.html>
 #   fm-procevent-lavish.sh retire <artifact.html>
+#   fm-procevent-lavish.sh relisten
 #   fm-procevent-lavish.sh poll <artifact.html> [--agent-reply-file <path>]
 #   fm-procevent-lavish.sh deliver-reply poll <artifact.html> --agent-reply-file <path>
 #
@@ -92,7 +93,10 @@
 # The published poll vocabulary includes feedback, ended, waiting, and
 # browser_disconnected. A waiting result from this no-timeout poll means a
 # second poller was present; it is not a normal idle round. browser_disconnected
-# means the session remains open and is handled as a silent reconnect wait.
+# means the session remains open and is handled as a silent reconnect wait:
+# `relisten` exits 0 so the runner keeps polling in the same process and claim
+# after that silent capture, so a later reconnect and board answers are still
+# delivered without a manual re-arm.
 # Before each poll attempt, resolve the artifact's saved URL from Lavish's own
 # session store (LAVISH_AXI_STATE_DIR/state.json, default ~/.lavish-axi/state.json)
 # and use its host and port. Opening the board writes that URL; polling does not.
@@ -993,6 +997,7 @@ case "${1-}" in
   retire)    shift; cmd_retire "$@" ;;
   poll)      shift; cmd_poll "$@" ;;
   deliver-reply) shift; cmd_deliver_reply "$@" ;;
+  relisten)  shift; [ "$#" -eq 0 ] || usage; exit 0 ;;
   source-id) shift; cmd_source_id "$@" ;;
   classify)  shift; cmd_classify "$@" ;;
   terminal)  shift; cmd_terminal "$@" ;;
