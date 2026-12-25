@@ -65,7 +65,10 @@
 # cherry, and merge-tree containment each fail to prove content landed without also
 # accepting unlanded edits to the same paths. Teardown still accepts a merged PR
 # whose head contains the current local work (ancestor or whitespace-exact patch ids),
-# or a clean content-in-default tree match. Anything else refuses.
+# or a clean content-in-default tree match. Patch matching considers at most
+# 500 non-merge PR commits: those not on the target branch, or first-parent
+# commits once the PR head is reachable from it.
+# Above that limit the content check must succeed or teardown refuses.
 # The PR itself is resolved from the task's recorded pr= when present, or - when
 # no pr= was ever recorded (e.g. a yolo-authorized merge on a repo with no PR CI,
 # where the usual "checks green" fm-pr-check.sh trigger never fires) - by looking
@@ -1710,10 +1713,26 @@ patch_id_for_commit() {
 
 unpushed_patches_are_in_pr_head() {
   local pr_head=$1 current base pr_patch_ids commit patch_id unpushed
+  local name ref candidates limit=500
   current=$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null) || return 1
   base=$(git -C "$WT" merge-base "$current" "$pr_head" 2>/dev/null) || return 1
+  # Avoid fetching blobs for merged-in history while holding the worktree
+  # lock. Beyond the cap defer to the existing content proof or refusal.
+  set -- "$base..$pr_head"
+  name=${BASE_BRANCH:-}
+  [ -n "$name" ] || name=$(default_branch) || name=
+  if [ -n "$name" ] && ref=$(git -C "$WT" rev-parse --quiet --verify "refs/remotes/origin/$name^{commit}"); then
+    if git -C "$WT" merge-base --is-ancestor "$pr_head" "$ref" 2>/dev/null; then
+      set -- --first-parent "$@"
+    else
+      set -- "$@" "^$ref"
+    fi
+  fi
+  candidates=$(git -C "$WT" log --no-merges --max-count=$((limit + 1)) --format=%H "$@" -- 2>/dev/null) || return 1
+  [ -n "$candidates" ] || return 1
+  [ "$(printf '%s\n' "$candidates" | wc -l)" -le "$limit" ] || return 1
   pr_patch_ids=$(
-    git -C "$WT" log --format=%H "$base..$pr_head" -- 2>/dev/null \
+    printf '%s\n' "$candidates" \
       | while IFS= read -r commit; do
           patch_id_for_commit "$commit"
         done \
