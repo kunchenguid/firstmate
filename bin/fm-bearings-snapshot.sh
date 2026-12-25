@@ -658,6 +658,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                      and $snap.secondmate_current.registry.records_truncated != true),
            unmeasured_homes:([$homes[] | select(. == null)] | length),
            unreadable_records:([$measured[].unreadable_records] | add // 0),
+           checks_unmeasured:([$measured[].checks_unmeasured] | add // 0),
            unmeasured:([$measured[].unmeasured] | add // 0),
            stale_verdicts:([$measured[].stale_verdicts] | add // 0),
            missing_verdicts:([$measured[].missing_verdicts] | add // 0),

@@ -38,7 +38,9 @@
 # unanswered-thread and pull-request re-raise state, and retired provenance
 # once retired.
 # observation is one coherent forge read (a PR head is rechecked after fetching
-# checks/reviews). Checks are normalized by name, id, started_at, status and
+# checks/reviews). A check-runs permission gap preserves the other reads,
+# records checks_unmeasured with the HTTP reason, and prevents a clear snapshot.
+# pending warns on stderr without adding synthetic events. Checks are normalized by name, id, started_at, status and
 # conclusion; projection picks the newest attempt per distinct name. The last
 # observation's lane names also disclose a lane absent from the next head.
 # Reviews keep only id, state, submitted_at, commit_id and user.login, so a
@@ -462,6 +464,19 @@ forge() {
     why=$(printf '%s read exited %s with %ss of budget left: %s' "$(basename "$forge_err" .err)" "$rc" \
       "$((DEADLINE - $(date +%s)))" "$(sed -n '/[^[:space:]]/{p;q;}' "$forge_err" | tr -d '\000-\037\177' | cut -c1-160)")
     summary=$(forge_error_summary "$forge_err")
+    # Only a denied Checks read is optional. Never downgrade a failed retry
+    # or GitHub's rate-limit 403 to a permission gap.
+    if [ "$forge_err" = "$TMP/checks.err" ] && [ "$failed_rc" -eq 0 ]; then
+      case "$summary" in
+        'HTTP 403'|'HTTP 404')
+          if ! grep -Eqi 'rate[- ]?limit|abuse detection|retry-after' "$forge_err"; then
+            printf '%s' "$summary" > "$TMP/checks-limit"
+            printf '[]\n'
+            rm -f -- "$out"
+            return 0
+          fi ;;
+      esac
+    fi
     if [ "$failed_rc" -ne 0 ] || ! forge_transient_error "$forge_err" "$summary"; then
       : > "$TMP/forge-unavailable"
       printf '%s\n' "$why" >> "$TMP/why"
@@ -508,6 +523,7 @@ observe() { # canonical GitHub URL -> normalized JSON
     local reviews_pid=$!
     FORGE_ERR="$TMP/inline.err" forge api "$endpoint/comments?per_page=100" --paginate --slurp > "$TMP/inline.json" &
     local inline_pid=$!
+    : > "$TMP/checks-limit"
     FORGE_ERR="$TMP/checks.err" forge api "repos/$part/commits/$head/check-runs?filter=all&per_page=100" --paginate --slurp > "$TMP/checks.json" &
     local checks_pid=$!
     FORGE_ERR="$TMP/statuses.err" forge api "repos/$part/commits/$head/statuses?per_page=100" --paginate --slurp > "$TMP/statuses.json" &
@@ -534,7 +550,7 @@ observe() { # canonical GitHub URL -> normalized JSON
     jq -n --slurpfile core "$TMP/core.json" --slurpfile comments "$TMP/comments.json" \
       --slurpfile reviews "$TMP/reviews.json" --slurpfile inline "$TMP/inline.json" --slurpfile after "$TMP/after.json" --slurpfile checks "$TMP/checks.json" \
       --slurpfile statuses "$TMP/statuses.json" --slurpfile repo "$TMP/repo.json" --slurpfile threads "$TMP/threads.json" \
-      --argjson track "$TRACK_THREADS" --argjson bots "$(review_bots)" '
+      --rawfile checks_limit "$TMP/checks-limit" --argjson track "$TRACK_THREADS" --argjson bots "$(review_bots)" '
       $core[0] as $c
       | ($reviews[0] | add // []) as $reviews
       | ($comments[0] | add // []) as $issue_comments
@@ -590,7 +606,8 @@ observe() { # canonical GitHub URL -> normalized JSON
                      elif ._signal == "review" and .state == "CHANGES_REQUESTED" and (.body // "") != "" then
                        (any($replied_at[]; . >= $at) | not)
                        and (any($reviews[]; .user.login == $e.user.login and (.state | IN("APPROVED","DISMISSED")) and .id > $e.id) | not)
-                     else false end)} else {} end)))}' > "$TMP/observation.json" \
+                     else false end)} else {} end)))}
+      + (if $checks_limit == "" then {} else {checks_unmeasured:$checks_limit} end)' > "$TMP/observation.json" \
       || unobserved 'observation could not be assembled' || return 1
   else
     label=${FM_CONTRIBUTIONS_READY_LABEL:-ready-for-pr}
@@ -991,6 +1008,9 @@ case "${1:-}" in
   pending)
     read_saved
     [ "$ERRORS" -eq 0 ] || fail "$ERRORS unreadable contribution record(s); pending signals are unverified"
+    # Keep stdout an array of actionable events, even when there are none.
+    jq -r '.[] | .records[] | select(.retired == null and .observation.checks_unmeasured != null)
+      | "\(.url) checks unmeasured: \(.observation.checks_unmeasured)"' "$TMP/saved.json" >&2
     jq '[.[] | .task as $task | .records[] | .url as $url | .pending[] | . + {task:$task,url:$url}]' "$TMP/saved.json"
     ;;
   verdict|ack)
