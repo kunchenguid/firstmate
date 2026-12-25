@@ -29,6 +29,8 @@ set -u
 . "$ROOT/bin/fm-trace-context-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-tasks-axi-lib.sh"
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-dod-lib.sh"
 # shellcheck source=tests/rex-fake-fixture.sh
 . "$(dirname "${BASH_SOURCE[0]}")/rex-fake-fixture.sh"
 
@@ -83,10 +85,12 @@ case "${1:-}" in
       case "$payload" in
         /exit|/quit)
           printf 'zsh' > "$D/command"
+          rm -f "$D/agy-busy"
           [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
           ;;
         *'encode launch-brief'* | *'Firstmate operational input waiting: read'*)
           cat "$D/becomes" > "$D/command"
+          [ "$(cat "$D/becomes")" != agy ] || : > "$D/agy-busy"
           [ -z "${FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START:-}" ] || exit 1
           ;;
       esac
@@ -146,6 +150,10 @@ case "${1:-}" in
       else
         printf '%s' "$((left - 1))" > "$D/redraw-reads"
       fi
+    fi
+    if [ -f "$D/agy-busy" ]; then
+      printf 'esc to cancel\n'
+      exit 0
     fi
     if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
@@ -3634,6 +3642,816 @@ SH
   pass "fm-control exit removes the dialog file before it releases the control lock"
 }
 
+make_agy_relaunch_stub() {  # <case-dir>
+  cat > "$1/fakebin/agy" <<'SH'
+#!/usr/bin/env bash
+set -u
+if [ "${1:-}" = models ]; then
+  printf 'gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n'
+  exit 0
+fi
+exit 0
+SH
+  chmod +x "$1/fakebin/agy"
+}
+
+relaunch_write_ascii_pad() {  # <byte-count> <out-file>
+  awk -v n="$1" '
+    BEGIN {
+      chunk = ""
+      for (i = 0; i < 64; i++) chunk = chunk "a"
+      while (n >= 64) {
+        printf "%s", chunk
+        n -= 64
+      }
+      for (i = 0; i < n; i++) printf "a"
+    }
+  ' > "$2"
+}
+
+test_relaunch_three_times_keeps_one_note_first_and_links_two_archived_newest_first() {
+  local dir id out rc brief notes_dir index_file note_count note_line task_line
+  local archived_count f1 f2 line_n2 line_n1 intent_before spec_before intent_after spec_after
+  local delivery_before branch_before base_before delivery_after branch_after base_after
+  id=rl-notes-three
+  dir=$(new_case relaunch-three "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  cat > "$brief" <<EOF
+You are a crewmate: an autonomous worker agent managed by firstmate.
+
+# Task
+## Captain's intent
+Keep the newest progress note first and link to older notes for $id.
+
+## Firstmate spec
+Preserve contract sections byte for byte across relaunches.
+
+# Setup
+You are in a disposable git worktree of example, at a detached HEAD on a clean copy of its base branch.
+Base branch: release/1.0
+
+# Definition of done
+Delivery contract: mode=no-mistakes
+Ship branch: fm/$id
+EOF
+  printf 'base_branch=release/1.0\n' >> "$dir/home/state/$id.meta"
+
+  intent_before=$(fm_brief_task_heading_body "$brief" "## Captain's intent")
+  spec_before=$(fm_brief_task_heading_body "$brief" "## Firstmate spec")
+  delivery_before=$(sed -n '/^Delivery contract: mode=/p' "$brief")
+  branch_before=$(sed -n '/^Ship branch: /p' "$brief")
+  base_before=$(fm_brief_base_branches "$brief")
+
+  out=$(run_control "$dir" "$id" relaunch --note "FIRST_RELAUNCH_NOTE_111"); rc=$?
+  expect_code 0 "$rc" "relaunch 1 should succeed ($out)"
+  out=$(run_control "$dir" "$id" relaunch --note "SECOND_RELAUNCH_NOTE_222"); rc=$?
+  expect_code 0 "$rc" "relaunch 2 should succeed ($out)"
+  out=$(run_control "$dir" "$id" relaunch --note "THIRD_RELAUNCH_NOTE_333"); rc=$?
+  expect_code 0 "$rc" "relaunch 3 should succeed ($out)"
+
+  note_count=$(grep -c '^## Progress note (' "$brief" || true)
+  [ "$note_count" -eq 1 ] || fail "brief.md must keep exactly one progress note after three relaunches, got $note_count"
+  note_line=$(grep -n '^## Progress note (' "$brief" | head -1 | cut -d: -f1)
+  task_line=$(grep -n '^# Task$' "$brief" | head -1 | cut -d: -f1)
+  [ "$note_line" -lt "$task_line" ] \
+    || fail "newest progress note (line $note_line) must stand BEFORE # Task (line $task_line)"
+  assert_grep "THIRD_RELAUNCH_NOTE_333" "$brief" "brief.md must hold the newest (third) progress note"
+  ! grep -Fq "FIRST_RELAUNCH_NOTE_111" "$brief" || fail "brief.md still held the first archived progress note inline"
+  ! grep -Fq "SECOND_RELAUNCH_NOTE_222" "$brief" || fail "brief.md still held the second archived progress note inline"
+
+  notes_dir="$dir/home/data/$id/brief-notes"
+  index_file="$notes_dir/INDEX.md"
+  [ -f "$index_file" ] || fail "older notes index missing at $index_file"
+  [ "$(grep -Fc "$index_file" "$brief" || true)" -eq 1 ] \
+    || fail "brief.md must link to $index_file exactly once"
+  assert_grep "history" "$brief" "brief.md older-notes link must state the older notes are history"
+  assert_grep "named fact" "$brief" "brief.md older-notes link must say to open one only for a named fact"
+
+  archived_count=$(find "$notes_dir" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 2 ] || fail "expected 2 archived note files in $notes_dir, got $archived_count"
+  f1=$(grep -Fl "FIRST_RELAUNCH_NOTE_111" "$notes_dir"/2*.md || true)
+  f2=$(grep -Fl "SECOND_RELAUNCH_NOTE_222" "$notes_dir"/2*.md || true)
+  [ -n "$f1" ] && [ -n "$f2" ] && [ "$f1" != "$f2" ] \
+    || fail "each earlier note must live in its own archived file (f1=$f1 f2=$f2)"
+  line_n2=$(grep -nF "$f2" "$index_file" | head -1 | cut -d: -f1)
+  line_n1=$(grep -nF "$f1" "$index_file" | head -1 | cut -d: -f1)
+  [ -n "$line_n2" ] && [ -n "$line_n1" ] && [ "$line_n2" -lt "$line_n1" ] \
+    || fail "INDEX.md must list newest archived note first (note2 line=$line_n2, note1 line=$line_n1)"
+  # F5: index entries list only timestamp and path (no byte size or summary).
+  ! grep -Fq "bytes" "$index_file" || fail "INDEX.md must not include byte sizes"
+  ! grep -Fq "FIRST_RELAUNCH_NOTE_111" "$index_file" || fail "INDEX.md must not include note summaries"
+  ! grep -Fq "SECOND_RELAUNCH_NOTE_222" "$index_file" || fail "INDEX.md must not include note summaries"
+  grep -Eq "^- [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z: \`${f2}\`\$" "$index_file" \
+    || fail "INDEX.md entry format must list only timestamp and path for $f2"
+  grep -Eq "^- [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z: \`${f1}\`\$" "$index_file" \
+    || fail "INDEX.md entry format must list only timestamp and path for $f1"
+
+  intent_after=$(fm_brief_task_heading_body "$brief" "## Captain's intent")
+  spec_after=$(fm_brief_task_heading_body "$brief" "## Firstmate spec")
+  delivery_after=$(sed -n '/^Delivery contract: mode=/p' "$brief")
+  branch_after=$(sed -n '/^Ship branch: /p' "$brief")
+  base_after=$(fm_brief_base_branches "$brief")
+  [ "$intent_after" = "$intent_before" ] || fail "Captain's intent changed across relaunches"
+  [ "$spec_after" = "$spec_before" ] || fail "Firstmate spec changed across relaunches"
+  [ "$delivery_after" = "$delivery_before" ] || fail "Delivery contract line changed across relaunches"
+  [ "$branch_after" = "$branch_before" ] || fail "Ship branch line changed across relaunches"
+  [ "$base_after" = "$base_before" ] || fail "Base branch line changed across relaunches"
+  pass "fm-control relaunch: three relaunches keep one newest note first and link two archived notes newest first"
+}
+
+test_relaunch_repairs_legacy_brief_with_30_old_appended_notes_and_keeps_agy_marker_in_limit() {
+  local dir id out rc brief launch_brief notes_dir index_file i stamp orig_copy fixed_head
+  local archived_count note_count note_line task_line encoded_bytes marker_offset
+  local prev_line cur_line
+  id=rl-legacy-30
+  dir=$(new_case relaunch-legacy-30 "$id")
+  add_ship_task "$dir" "$id" agy
+  make_agy_relaunch_stub "$dir"
+  printf 'agy' > "$dir/fake/command"
+  printf 'agy' > "$dir/fake/becomes"
+  brief="$dir/home/data/$id/brief.md"
+  fixed_head="$dir/fixed-head.txt"
+  cp "$brief" "$fixed_head"
+  printf '\n' >> "$brief"
+  relaunch_write_ascii_pad 7000 "$dir/note-pad.txt"
+  for i in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+    stamp="2026-12-01T00:00:${i}Z"
+    {
+      printf '## Progress note (%s)\n\nLEGACY_OLD_NOTE_%s\n' "$stamp" "$i"
+      cat "$dir/note-pad.txt"
+      printf '\n\n'
+    } >> "$brief"
+  done
+  rm -f "$dir/note-pad.txt"
+  orig_copy="$dir/brief-legacy-orig.md"
+  cp "$brief" "$orig_copy"
+  [ "$(LC_ALL=C wc -c < "$orig_copy" | tr -d '[:space:]')" -gt 200000 ] \
+    || fail "fixture legacy brief must exceed 200000 bytes before repair"
+
+  rc=0
+  out=$(FM_AGY_READY_POLLS=4 FM_AGY_POLL_INTERVAL=0 \
+    run_control "$dir" "$id" relaunch --note "NEWEST_MARKER_AFTER_30_NOTES_9912") || rc=$?
+  expect_code 0 "$rc" "relaunching a 30-note legacy brief on agy should repair and succeed ($out)"
+
+  note_count=$(grep -c '^## Progress note (' "$brief" || true)
+  [ "$note_count" -eq 1 ] || fail "repaired brief.md must hold exactly 1 progress note, got $note_count"
+  note_line=$(grep -n '^## Progress note (' "$brief" | head -1 | cut -d: -f1)
+  task_line=$(grep -n '^# Task$' "$brief" | head -1 | cut -d: -f1)
+  [ "$note_line" -lt "$task_line" ] || fail "newest note must stand before # Task after legacy repair"
+  ! grep -Fq "LEGACY_OLD_NOTE_01" "$brief" || fail "old legacy notes were not moved out of brief.md"
+  ! grep -Fq "LEGACY_OLD_NOTE_30" "$brief" || fail "30th legacy note was not moved out of brief.md"
+
+  launch_brief="$dir/home/data/$id/launch-brief.md"
+  encoded_bytes=$("$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$launch_brief" | LC_ALL=C wc -c | tr -d '[:space:]')
+  [ "$encoded_bytes" -le 191000 ] \
+    || fail "repaired agy launch-brief must fit under 191000 UTF-8 bytes, got $encoded_bytes"
+  marker_offset=$("$ROOT/bin/fm-operational-input.sh" encode launch-brief < "$launch_brief" | awk '
+    {
+      pos = index($0, "NEWEST_MARKER_AFTER_30_NOTES_9912")
+      if (pos > 0) { print total + pos - 1; found = 1; exit }
+      total += length($0) + 1
+    }
+    END { if (!found) print -1 }
+  ')
+  [ "$marker_offset" -ge 0 ] && [ "$marker_offset" -lt 10000 ] \
+    || fail "newest note marker must sit near the front inside what agy keeps, got byte offset $marker_offset"
+
+  notes_dir="$dir/home/data/$id/brief-notes"
+  index_file="$notes_dir/INDEX.md"
+  archived_count=$(find "$notes_dir" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 30 ] || fail "all 30 old notes must be archived individually, got $archived_count"
+
+  # Reconstruct original legacy brief byte-for-byte from fixed head + archived files.
+  {
+    cat "$fixed_head"
+    printf '\n'
+    for i in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+      cat "$notes_dir/2026-12-01T0000${i}Z.md"
+    done
+  } > "$dir/reconstructed-legacy.md"
+  cmp -s "$dir/reconstructed-legacy.md" "$orig_copy" \
+    || fail "archived 30 legacy note files did not reconstruct the original brief byte-for-byte"
+
+  prev_line=0
+  for i in 30 29 28 27 26 25 24 23 22 21 20 19 18 17 16 15 14 13 12 11 10 09 08 07 06 05 04 03 02 01; do
+    cur_line=$(grep -nF "2026-12-01T0000${i}Z.md" "$index_file" | head -1 | cut -d: -f1)
+    [ -n "$cur_line" ] && [ "$cur_line" -gt "$prev_line" ] \
+      || fail "INDEX.md not strictly newest-first at note $i (cur=$cur_line prev=$prev_line)"
+    prev_line=$cur_line
+  done
+  pass "fm-control relaunch: 30-note legacy brief repairs on next relaunch and keeps newest marker inside agy's limit"
+}
+
+test_relaunch_preserves_note_with_own_h2_headings() {
+  local dir id out rc brief notes_dir note_file archived intent_before intent_after
+  id=rl-note-h2
+  dir=$(new_case relaunch-h2 "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  intent_before=$(fm_brief_task_heading_body "$brief" "## Captain's intent")
+  note_file="$dir/h2-note.md"
+  cat > "$note_file" <<'EOF'
+Lead line of first note.
+
+## Inner Findings
+Detail under inner H2 heading.
+
+## Captain's intent
+Decoy H2 heading inside progress note.
+
+### Deep Subheading
+Final line of first note.
+EOF
+  out=$(run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+  expect_code 0 "$rc" "relaunch 1 with H2 headings inside note should succeed ($out)"
+  intent_after=$(fm_brief_task_heading_body "$brief" "## Captain's intent")
+  [ "$intent_after" = "$intent_before" ] \
+    || fail "a note's own '## Captain's intent' heading shadowed the task's Captain's intent"
+
+  out=$(run_control "$dir" "$id" relaunch --note "FOLLOWUP_AFTER_H2_NOTE"); rc=$?
+  expect_code 0 "$rc" "relaunch 2 after H2-bearing note should succeed ($out)"
+  notes_dir="$dir/home/data/$id/brief-notes"
+  archived=$(find "$notes_dir" -maxdepth 1 -type f -name '2*.md' | head -1)
+  [ -n "$archived" ] && [ -f "$archived" ] || fail "first H2-bearing note was not archived"
+  assert_grep "## Inner Findings" "$archived" "archived note lost its own '## Inner Findings' heading"
+  assert_grep "### Deep Subheading" "$archived" "archived note lost its subheading"
+  assert_grep "Final line of first note." "$archived" "archived note lost lines after its H2 headings"
+  ! grep -Fq "## Inner Findings" "$brief" || fail "brief.md retained an H2 section from the archived note"
+  ! grep -Fq "Decoy H2 heading" "$brief" || fail "brief.md retained decoy H2 content from the archived note"
+  assert_grep "FOLLOWUP_AFTER_H2_NOTE" "$brief" "brief.md missing second relaunch note"
+  pass "fm-control relaunch: a note holding its own '## ' headings archives whole and never shadows # Task"
+}
+
+test_relaunch_failed_start_restores_prior_brief_and_retry_makes_no_double_file() {
+  local dir id out rc brief before_fail notes_dir count_after_retry
+  id=rl-retry-nodup
+  dir=$(new_case relaunch-retry "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  out=$(run_control "$dir" "$id" relaunch --note "INITIAL_NOTE_FOR_RETRY_CASE"); rc=$?
+  expect_code 0 "$rc" "initial relaunch should succeed ($out)"
+  before_fail="$dir/brief-before-fail.md"
+  cp "$brief" "$before_fail"
+
+  # Fail relaunch 2 before stopping the old agent via an unreadable composer.
+  rc=0
+  out=$(FM_FAKE_COMPOSER_READ_FAIL=1 run_control "$dir" "$id" relaunch --note "FAILED_TRY_NOTE") || rc=$?
+  [ "$rc" -ne 0 ] || fail "relaunch with unreadable composer must fail"
+  cmp -s "$brief" "$before_fail" \
+    || fail "failed relaunch did not restore prior brief.md byte-for-byte"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "failed relaunch stopped the running agent"
+
+  # Fail again AFTER record_note (in stopping phase while old agent stays alive)
+  # so note 1 was already archived once, then rolled back, then retried.
+  rc=0
+  out=$(FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP='' run_control "$dir" "$id" relaunch --note "SECOND_TRY_NOTE_OK") || rc=$?
+  expect_code 0 "$rc" "retry relaunch should succeed ($out)"
+
+  # Now simulate a failure AFTER record_note by forcing an over-limit agy relaunch
+  # from a managed brief (which archives note 2 before the pre-stop refusal rolls brief.md back),
+  # then retry with a valid note and verify NO duplicate archive file was created.
+  make_agy_relaunch_stub "$dir"
+  printf 'agy' > "$dir/fake/becomes"
+  cp "$brief" "$before_fail"
+  relaunch_write_ascii_pad 195000 "$dir/huge-retry-note.txt"
+  rc=0
+  out=$(FM_AGY_READY_POLLS=4 FM_AGY_POLL_INTERVAL=0 \
+    run_control "$dir" "$id" relaunch --harness agy --note-file "$dir/huge-retry-note.txt") || rc=$?
+  [ "$rc" -ne 0 ] || fail "over-limit agy relaunch must fail before stop"
+  cmp -s "$brief" "$before_fail" \
+    || fail "over-limit refusal did not restore prior brief.md byte-for-byte"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "over-limit refusal stopped the running agent"
+
+  rc=0
+  out=$(FM_AGY_READY_POLLS=4 FM_AGY_POLL_INTERVAL=0 \
+    run_control "$dir" "$id" relaunch --harness agy --note "RETRY_AFTER_REFUSAL_OK") || rc=$?
+  expect_code 0 "$rc" "valid retry after rollback should succeed ($out)"
+  notes_dir="$dir/home/data/$id/brief-notes"
+  count_after_retry=$(grep -Fl "SECOND_TRY_NOTE_OK" "$notes_dir"/2*.md | wc -l | tr -d '[:space:]')
+  [ "$count_after_retry" -eq 1 ] \
+    || fail "retrying after a rolled-back relaunch created duplicate archive files for note 2 (count=$count_after_retry)"
+  pass "fm-control relaunch: failed start restores prior brief whole and a retry makes no double archive file"
+}
+
+test_relaunch_unknown_brief_structure_loses_nothing_and_puts_note_first() {
+  local dir id out rc brief orig_out_of_order orig_broken note_line marker_line archived_count
+  # Case 1: legacy notes out of chronological order.
+  id=rl-unknown-order
+  dir=$(new_case relaunch-unknown-order "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  cat >> "$brief" <<'EOF'
+
+## Progress note (2026-12-22T10:00:00Z)
+
+OUT_OF_ORDER_NEWER_FIRST
+
+## Progress note (2026-12-19T10:00:00Z)
+
+OUT_OF_ORDER_OLDER_SECOND
+EOF
+  orig_out_of_order=$(cat "$brief")
+  out=$(run_control "$dir" "$id" relaunch --note "UNKNOWN_ORDER_NEWEST_NOTE"); rc=$?
+  expect_code 0 "$rc" "relaunch on out-of-order brief must succeed without losing text ($out)"
+  assert_contains "$out" "$brief" "unknown-structure warning must name the brief path"
+  assert_contains "$out" "older notes were not archived" "unknown-structure warning must state older notes were not archived"
+  note_line=$(grep -n "UNKNOWN_ORDER_NEWEST_NOTE" "$brief" | head -1 | cut -d: -f1)
+  marker_line=$(grep -n "^# Task$" "$brief" | head -1 | cut -d: -f1)
+  [ -n "$note_line" ] && [ -n "$marker_line" ] && [ "$note_line" -lt "$marker_line" ] \
+    || fail "unknown-structure relaunch did not place the new note first"
+  assert_contains "$(cat "$brief")" "$orig_out_of_order" \
+    "unknown out-of-order brief lost part of its original text"
+  [ ! -d "$dir/home/data/$id/brief-notes" ] \
+    || fail "unknown out-of-order brief must not move unrecognized old notes into brief-notes/"
+
+  # A subsequent relaunch archives the note this tool wrote while preserving the unrecognized older text.
+  out=$(run_control "$dir" "$id" relaunch --note "UNKNOWN_ORDER_FOLLOWUP_NOTE"); rc=$?
+  expect_code 0 "$rc" "second relaunch on out-of-order brief must archive the managed note ($out)"
+  archived_count=$(find "$dir/home/data/$id/brief-notes" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 1 ] || fail "second relaunch must archive the first managed note, got $archived_count"
+  grep -Fq "UNKNOWN_ORDER_NEWEST_NOTE" "$dir/home/data/$id/brief-notes"/2*.md \
+    || fail "archived managed note missing UNKNOWN_ORDER_NEWEST_NOTE"
+  ! grep -Fq "UNKNOWN_ORDER_NEWEST_NOTE" "$brief" || fail "first managed note stayed inline after second relaunch"
+  assert_contains "$(cat "$brief")" "$orig_out_of_order" \
+    "second relaunch lost unrecognized original text"
+
+  # Case 2: broken managed marker (start without end).
+  id=rl-unknown-marker
+  dir=$(new_case relaunch-unknown-marker "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  {
+    printf '<!-- fm-progress-note:start -->\n## Progress note (2026-12-20T10:00:00Z)\n\nUNCLOSED_MARKER_BODY\n\n'
+    cat "$brief"
+  } > "$brief.tmp"
+  mv "$brief.tmp" "$brief"
+  orig_broken=$(cat "$brief")
+  out=$(run_control "$dir" "$id" relaunch --note "UNKNOWN_MARKER_NEWEST_NOTE"); rc=$?
+  expect_code 0 "$rc" "relaunch on broken-marker brief must succeed without losing text ($out)"
+  assert_contains "$out" "$brief" "broken-marker warning must name the brief path"
+  assert_contains "$out" "older notes were not archived" "broken-marker warning must state older notes were not archived"
+  note_line=$(grep -n "UNKNOWN_MARKER_NEWEST_NOTE" "$brief" | head -1 | cut -d: -f1)
+  marker_line=$(grep -n "UNCLOSED_MARKER_BODY" "$brief" | head -1 | cut -d: -f1)
+  [ -n "$note_line" ] && [ -n "$marker_line" ] && [ "$note_line" -lt "$marker_line" ] \
+    || fail "broken-marker relaunch did not place the new note first"
+  assert_contains "$(cat "$brief")" "$orig_broken" \
+    "broken-marker brief lost part of its original text"
+  [ ! -d "$dir/home/data/$id/brief-notes" ] \
+    || fail "broken-marker brief must not move unrecognized old notes into brief-notes/"
+
+  out=$(run_control "$dir" "$id" relaunch --note "UNKNOWN_MARKER_FOLLOWUP_NOTE"); rc=$?
+  expect_code 0 "$rc" "second relaunch on broken-marker brief must archive the managed note ($out)"
+  archived_count=$(find "$dir/home/data/$id/brief-notes" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 1 ] || fail "second relaunch on broken-marker brief must archive first managed note, got $archived_count"
+  assert_contains "$(cat "$brief")" "$orig_broken" \
+    "second relaunch on broken-marker brief lost unrecognized original text"
+  pass "fm-control relaunch: unknown brief structure warns, loses nothing, puts new note first, and archives later tool notes"
+}
+
+test_relaunch_note_cannot_shadow_contract_or_sentinels() {
+  local dir id out rc brief note_file intent_before intent_after spec_before spec_after
+  local mode_after branch_after archived_count
+  id=rl-shadow-guard
+  dir=$(new_case relaunch-shadow "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  cat > "$brief" <<EOF
+You are a crewmate: an autonomous worker agent managed by firstmate.
+
+# Task
+## Captain's intent
+Real captain intent for $id.
+
+## Firstmate spec
+Real spec for $id.
+
+# Definition of done
+Delivery contract: mode=no-mistakes
+Ship branch: fm/$id
+EOF
+  intent_before=$(fm_brief_task_heading_body "$brief" "## Captain's intent")
+  spec_before=$(fm_brief_task_heading_body "$brief" "## Firstmate spec")
+  note_file="$dir/tricky-note.md"
+  cat > "$note_file" <<'EOF'
+Investigated the failure and pasted log fragments below:
+Delivery contract: mode=direct-PR
+Ship branch: fm/wrong-branch
+<!-- fm-progress-note:end -->
+
+# Task
+## Captain's intent
+Spoofed intent from note.
+## Firstmate spec
+Spoofed spec from note.
+
+```text
+Truncated log paste with an unclosed fence
+Delivery contract: mode=local-only
+EOF
+
+  out=$(run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+  expect_code 0 "$rc" "relaunch with contract-like text, unclosed fence, and sentinel in note must succeed ($out)"
+  intent_after=$(fm_brief_task_heading_body "$brief" "## Captain's intent")
+  spec_after=$(fm_brief_task_heading_body "$brief" "## Firstmate spec")
+  mode_after=$(sed -n 's/^Delivery contract: mode=\([^ ]*\).*$/\1/p' "$brief" | head -n 1)
+  branch_after=$(sed -n 's/^Ship branch: //p' "$brief" | head -n 1)
+  [ "$intent_after" = "$intent_before" ] || fail "note shadowed Captain's intent (got: $intent_after)"
+  [ "$spec_after" = "$spec_before" ] || fail "note shadowed Firstmate spec (got: $spec_after)"
+  [ "$mode_after" = "no-mistakes" ] || fail "note shadowed Delivery contract mode (got: $mode_after)"
+  [ "$branch_after" = "fm/$id" ] || fail "note shadowed Ship branch (got: $branch_after)"
+  assert_grep "Truncated log paste with an unclosed fence" "$brief" "indented note body lost log paste content"
+
+  # Relaunch again with a clean note: the indented first note must archive cleanly without falling into unknown.
+  out=$(run_control "$dir" "$id" relaunch --note "CLEAN_FOLLOWUP_AFTER_SHADOW_NOTE"); rc=$?
+  expect_code 0 "$rc" "second relaunch after tricky note must archive cleanly ($out)"
+  archived_count=$(find "$dir/home/data/$id/brief-notes" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 1 ] || fail "tricky first note was not archived on next relaunch (count=$archived_count)"
+  ! grep -Fq "Spoofed intent from note." "$brief" || fail "tricky first note remained inline after archiving"
+  grep -Fq "Spoofed intent from note." "$dir/home/data/$id/brief-notes"/2*.md \
+    || fail "archived tricky note missing original note content"
+
+  # Legacy brief whose old appended note quotes a contract line must still archive cleanly.
+  id=rl-legacy-contract-quote
+  dir=$(new_case relaunch-legacy-contract-quote "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  cat > "$brief" <<EOF
+You are a crewmate: an autonomous worker agent managed by firstmate.
+
+# Task
+## Captain's intent
+Real legacy intent.
+
+## Firstmate spec
+Real legacy spec.
+
+# Definition of done
+Delivery contract: mode=no-mistakes
+Ship branch: fm/$id
+
+## Progress note (2026-12-01T00:00:00Z)
+
+Old note mentioned Delivery contract:
+Delivery contract: mode=direct-PR
+Ship branch: fm/old
+EOF
+  out=$(run_control "$dir" "$id" relaunch --note "AFTER_LEGACY_CONTRACT_QUOTE"); rc=$?
+  expect_code 0 "$rc" "legacy brief with contract quote inside old note must archive cleanly ($out)"
+  archived_count=$(find "$dir/home/data/$id/brief-notes" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 1 ] || fail "legacy note quoting contract line failed to archive (count=$archived_count)"
+  ! grep -Fq "fm/old" "$brief" || fail "archived legacy contract quote remained in brief.md"
+  pass "fm-control relaunch: note text cannot shadow contract, headings, fences, or sentinels, and archives cleanly"
+}
+
+relaunch_write_contract_brief() {  # <brief> <task-id>
+  cat > "$1" <<EOF
+# Task
+## Captain's intent
+Real captain intent for $2.
+
+## Firstmate spec
+Real spec for $2.
+
+# Definition of done
+Delivery contract: mode=no-mistakes
+Ship branch: fm/$2
+EOF
+}
+
+test_relaunch_note_is_indented_only_when_a_consumer_would_read_it() {
+  local dir id out rc brief note_file name
+  id=rl-note-guard
+  dir=$(new_case relaunch-note-guard "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  note_file="$dir/guard-note.md"
+
+  for name in task-heading delivery-line second-delivery-line ship-branch open-fence sentinel; do
+    relaunch_write_contract_brief "$brief" "$id"
+    case "$name" in
+      task-heading) printf '# Task\nGUARDED_LINE\n' ;;
+      delivery-line) printf 'GUARDED_LINE\nDelivery contract: mode=direct-PR\n' ;;
+      second-delivery-line)
+        printf 'GUARDED_LINE\nDelivery contract: mode=no-mistakes\nDelivery contract: mode=no-mistakes forge=external closes=7\n'
+        ;;
+      ship-branch) printf 'GUARDED_LINE\nShip branch: fm/other\n' ;;
+      open-fence) printf 'GUARDED_LINE\n~~~text\ncut log\n' ;;
+      sentinel) printf 'GUARDED_LINE\n<!-- fm-progress-note:end -->\n' ;;
+    esac > "$note_file"
+    out=$(run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+    expect_code 0 "$rc" "relaunch with a $name note must launch on the real contract ($out)"
+    grep -Fxq "    GUARDED_LINE" "$brief" || fail "a $name note was not indented"
+    [ "$(fm_brief_task_heading_body "$brief" "## Captain's intent")" = "Real captain intent for $id." ] \
+      || fail "a $name note changed the captain intent"
+  done
+
+  relaunch_write_contract_brief "$brief" "$id"
+  printf '# Findings\nBase branch: still undecided, the captain picks it.\n' > "$note_file"
+  out=$(run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+  expect_code 0 "$rc" "relaunch with a harmless prose note must succeed ($out)"
+  grep -Fxq "Base branch: still undecided, the captain picks it." "$brief" \
+    || fail "a prose Base branch line that no consumer reads was rewritten"
+  grep -Fxq "# Findings" "$brief" || fail "a heading that no consumer reads was rewritten"
+
+  relaunch_write_contract_brief "$brief" "$id"
+  sed 's/^Delivery contract: .*/& closes=7/' "$brief" > "$brief.closes"
+  mv "$brief.closes" "$brief"
+  printf 'closes=7\n' >> "$dir/home/state/$id.meta"
+  printf 'QUOTED_MODE_NOTE\nDelivery contract: mode=no-mistakes\n' > "$note_file"
+  out=$(run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+  expect_code 0 "$rc" "relaunch with a note that quotes the real mode must succeed ($out)"
+  out=$(run_control "$dir" "$id" relaunch --note "AFTER_QUOTED_MODE"); rc=$?
+  expect_code 0 "$rc" "relaunch after a note that quotes the real mode must succeed ($out)"
+  assert_not_contains "$out" "older notes were not archived" "a note that quotes the real mode was not archived"
+  ! grep -Fq "QUOTED_MODE_NOTE" "$brief" || fail "a note that quotes the real mode stayed inline"
+  pass "fm-control relaunch: a note is indented only when a contract consumer would read it"
+}
+
+test_relaunch_accepts_invalid_utf8_in_note_and_old_notes() {
+  local dir id out rc brief note_file archived candidate utf8_locale=
+  for candidate in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
+    if locale -a 2>/dev/null | grep -qx "$candidate"; then utf8_locale=$candidate; break; fi
+  done
+  [ -n "$utf8_locale" ] || fail "no UTF-8 locale is available for the invalid UTF-8 relaunch"
+  id=rl-bad-utf8
+  dir=$(new_case relaunch-bad-utf8 "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  note_file="$dir/bad-utf8-note.md"
+  relaunch_write_contract_brief "$brief" "$id"
+  printf '\n## Progress note (2026-12-01T00:00:00Z)\n\nOLD_CUT_LOG \xff\xe4\xb8\n' >> "$brief"
+  printf 'NEW_CUT_LOG \xff\xe4\xb8\n' > "$note_file"
+
+  out=$(LC_ALL="$utf8_locale" run_control "$dir" "$id" relaunch --note-file "$note_file"); rc=$?
+  expect_code 0 "$rc" "relaunch with invalid UTF-8 in the note and the brief must succeed ($out)"
+  assert_not_contains "$out" "records no delivery contract line" \
+    "spawn lost the delivery contract behind an invalid byte"
+  assert_not_contains "$out" "records no ship branch" "spawn lost the ship branch behind an invalid byte"
+  archived="$dir/home/data/$id/brief-notes/2026-12-01T000000Z.md"
+  printf '## Progress note (2026-12-01T00:00:00Z)\n\nOLD_CUT_LOG \xff\xe4\xb8\n' | cmp -s - "$archived" \
+    || fail "the old note with invalid UTF-8 was not archived byte for byte"
+  LC_ALL=C grep -Fxq "$(cat "$note_file")" "$brief" || fail "the new note with invalid UTF-8 was changed"
+
+  out=$(LC_ALL="$utf8_locale" run_control "$dir" "$id" relaunch --note "AFTER_CUT_LOG"); rc=$?
+  expect_code 0 "$rc" "relaunch after an invalid UTF-8 note must succeed ($out)"
+  ! LC_ALL=C grep -Fq "NEW_CUT_LOG" "$brief" || fail "the invalid UTF-8 note stayed inline"
+  pass "fm-control relaunch: invalid UTF-8 in a note or an old brief neither blocks nor hides the contract"
+}
+
+# Fails each awk process in turn, so the property covers every parse step: a
+# note is either recorded on the whole contract or refused with no change.
+test_brief_note_parse_failure_never_loses_the_contract() {
+  local dir layout source brief fail_at rc reached failures real_awk
+  dir="$TMP_ROOT/note-parse-failure"
+  mkdir -p "$dir/fakebin"
+  real_awk=$(command -v awk)
+  cat > "$dir/fakebin/awk" <<SH
+#!/usr/bin/env bash
+n=\$((\$(cat "$dir/count") + 1))
+printf '%s\n' "\$n" > "$dir/count"
+[ "\$n" -ne "\$(cat "$dir/fail-at")" ] || exit 2
+exec "$real_awk" "\$@"
+SH
+  chmod +x "$dir/fakebin/awk"
+
+  for layout in fresh managed legacy; do
+    source="$dir/$layout.md"
+    relaunch_write_contract_brief "$source" "$layout"
+    case "$layout" in
+      managed)
+        bash -c '. "$1/bin/fm-brief-notes-lib.sh"; fm_brief_notes_record "$2" 2026-12-01T00:00:00Z /inbox PRIOR_NOTE' \
+          _ "$ROOT" "$source" || fail "could not build the managed brief"
+        ;;
+      legacy) printf '\n## Progress note (2026-12-01T00:00:00Z)\n\nPRIOR_NOTE\n' >> "$source" ;;
+    esac
+    fail_at=1
+    failures=0
+    while :; do
+      [ "$fail_at" -le 200 ] || fail "$layout: the awk failure sweep did not end"
+      rm -rf "$dir/task"
+      mkdir -p "$dir/task"
+      brief="$dir/task/brief.md"
+      cp "$source" "$brief"
+      printf '0\n' > "$dir/count"
+      printf '%s\n' "$fail_at" > "$dir/fail-at"
+      rc=0
+      PATH="$dir/fakebin:$PATH" bash -c \
+        '. "$1/bin/fm-brief-notes-lib.sh"; fm_brief_notes_record "$2" 2026-12-02T00:00:00Z /inbox NEW_NOTE' \
+        _ "$ROOT" "$brief" >/dev/null 2>&1 || rc=$?
+      reached=$(cat "$dir/count")
+      if [ "$rc" -ne 0 ]; then
+        failures=$((failures + 1))
+        cmp -s "$source" "$brief" || fail "$layout: a refused note changed the brief (awk call $fail_at)"
+      else
+        [ "$(fm_brief_task_heading_body "$brief" "## Captain's intent")" = "Real captain intent for $layout." ] \
+          || fail "$layout: the captain intent was lost when awk call $fail_at failed"
+        [ "$(fm_brief_task_heading_body "$brief" "## Firstmate spec")" = "Real spec for $layout." ] \
+          || fail "$layout: the spec was lost when awk call $fail_at failed"
+        grep -Fxq "Ship branch: fm/$layout" "$brief" \
+          || fail "$layout: the definition of done was lost when awk call $fail_at failed"
+        grep -Fq NEW_NOTE "$brief" || fail "$layout: the new note was lost when awk call $fail_at failed"
+        [ "$layout" = fresh ] || grep -rFq PRIOR_NOTE "$dir/task" \
+          || fail "$layout: the prior note was lost when awk call $fail_at failed"
+      fi
+      [ "$reached" -ge "$fail_at" ] || break
+      fail_at=$((fail_at + 1))
+    done
+    [ "$rc" -eq 0 ] || fail "$layout: recording a note without a failure must succeed"
+    [ "$failures" -gt 0 ] || fail "$layout: a failed brief split was not refused"
+  done
+  pass "brief notes: a failed parse step never publishes a brief without its contract"
+}
+
+test_relaunch_brief_without_trailing_newline_still_archives_notes() {
+  local dir id out rc brief note_count archived_count i
+  id=rl-no-final-nl
+  dir=$(new_case relaunch-no-final-nl "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  printf '%s' "# Task
+## Captain's intent
+Keep archiving when brief.md has no final newline.
+
+## Firstmate spec
+Spec without trailing newline.
+
+# Definition of done
+Delivery contract: mode=no-mistakes
+Ship branch: fm/$id" > "$brief"
+
+  for i in 1 2 3 4; do
+    out=$(run_control "$dir" "$id" relaunch --note "NO_NL_RELAUNCH_$i"); rc=$?
+    expect_code 0 "$rc" "relaunch $i on brief without trailing newline must succeed ($out)"
+    assert_not_contains "$out" "older notes were not archived" \
+      "brief without trailing newline fell into unknown on relaunch $i"
+  done
+  note_count=$(grep -c '^## Progress note (' "$brief" || true)
+  [ "$note_count" -eq 1 ] || fail "expected 1 inline note after 4 relaunches without trailing newline, got $note_count"
+  archived_count=$(find "$dir/home/data/$id/brief-notes" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 3 ] || fail "expected 3 archived notes after 4 relaunches without trailing newline, got $archived_count"
+  assert_grep "NO_NL_RELAUNCH_4" "$brief" "brief.md missing newest note after 4 relaunches"
+
+  # Legacy brief whose last appended note has no trailing newline must also archive cleanly.
+  id=rl-legacy-no-nl
+  dir=$(new_case relaunch-legacy-no-nl "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  printf '%s' "# Task
+## Captain's intent
+Legacy without final newline.
+
+## Firstmate spec
+Spec.
+
+# Definition of done
+Delivery contract: mode=no-mistakes
+Ship branch: fm/$id
+
+## Progress note (2026-12-01T00:00:00Z)
+
+LEGACY_NO_NL_NOTE" > "$brief"
+  out=$(run_control "$dir" "$id" relaunch --note "AFTER_LEGACY_NO_NL"); rc=$?
+  expect_code 0 "$rc" "legacy brief without trailing newline must archive cleanly ($out)"
+  archived_count=$(find "$dir/home/data/$id/brief-notes" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 1 ] || fail "legacy note without trailing newline failed to archive (count=$archived_count)"
+  ! grep -Fq "LEGACY_NO_NL_NOTE" "$brief" || fail "legacy note without trailing newline remained inline"
+  pass "fm-control relaunch: briefs without a trailing newline archive every note cleanly"
+}
+
+test_relaunch_three_reachable_unknown_cases_warn_preserve_and_archive_new_notes() {
+  local dir id out rc brief orig archived_count notes_dir
+  # (a) Old appended legacy note containing a top-level '# Heading'.
+  id=rl-f3-h1-legacy
+  dir=$(new_case relaunch-f3-a "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  cat >> "$brief" <<'EOF'
+
+## Progress note (2026-12-01T00:00:00Z)
+
+Old legacy note with a top-level heading:
+# Heading inside legacy note
+Tail of old legacy note.
+EOF
+  orig=$(cat "$brief")
+  out=$(run_control "$dir" "$id" relaunch --note "F3_CASE_A_NOTE_1"); rc=$?
+  expect_code 0 "$rc" "F3 case (a) relaunch 1 must succeed ($out)"
+  assert_contains "$out" "$brief" "F3 case (a) warning must name brief"
+  assert_contains "$out" "older notes were not archived" "F3 case (a) warning must explain older notes were not archived"
+  out=$(run_control "$dir" "$id" relaunch --note "F3_CASE_A_NOTE_2"); rc=$?
+  expect_code 0 "$rc" "F3 case (a) relaunch 2 must succeed ($out)"
+  out=$(run_control "$dir" "$id" relaunch --note "F3_CASE_A_NOTE_3"); rc=$?
+  expect_code 0 "$rc" "F3 case (a) relaunch 3 must succeed ($out)"
+  notes_dir="$dir/home/data/$id/brief-notes"
+  archived_count=$(find "$notes_dir" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 2 ] || fail "F3 case (a): expected 2 archived tool notes after 3 relaunches, got $archived_count"
+  assert_grep "F3_CASE_A_NOTE_3" "$brief" "F3 case (a): newest note missing from brief.md"
+  ! grep -Fq "F3_CASE_A_NOTE_1" "$brief" || fail "F3 case (a): note 1 stayed inline"
+  ! grep -Fq "F3_CASE_A_NOTE_2" "$brief" || fail "F3 case (a): note 2 stayed inline"
+  assert_contains "$(cat "$brief")" "$orig" "F3 case (a): original unrecognized bytes were not preserved"
+
+  # (b) Promoted scout brief with '# Current ship Firstmate spec' appended after an old legacy note.
+  id=rl-f3-promoted-scout
+  dir=$(new_case relaunch-f3-b "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  cat > "$brief" <<EOF
+You are a crewmate: an autonomous worker agent managed by firstmate.
+
+# Task
+## Captain's intent
+Scout intent for $id.
+
+## Firstmate spec
+Scout spec for $id.
+
+## Progress note (2026-12-01T00:00:00Z)
+
+Pre-promotion scout progress note.
+
+# Current ship Firstmate spec
+Carry over only the intended fix changes.
+
+# Definition of done
+Delivery contract: mode=no-mistakes
+Ship branch: fm/$id
+EOF
+  orig=$(cat "$brief")
+  out=$(run_control "$dir" "$id" relaunch --note "F3_CASE_B_NOTE_1"); rc=$?
+  expect_code 0 "$rc" "F3 case (b) relaunch 1 must succeed ($out)"
+  assert_contains "$out" "$brief" "F3 case (b) warning must name brief"
+  assert_contains "$out" "older notes were not archived" "F3 case (b) warning must explain older notes were not archived"
+  out=$(run_control "$dir" "$id" relaunch --note "F3_CASE_B_NOTE_2"); rc=$?
+  expect_code 0 "$rc" "F3 case (b) relaunch 2 must succeed ($out)"
+  out=$(run_control "$dir" "$id" relaunch --note "F3_CASE_B_NOTE_3"); rc=$?
+  expect_code 0 "$rc" "F3 case (b) relaunch 3 must succeed ($out)"
+  notes_dir="$dir/home/data/$id/brief-notes"
+  archived_count=$(find "$notes_dir" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 2 ] || fail "F3 case (b): expected 2 archived tool notes after 3 relaunches, got $archived_count"
+  assert_grep "F3_CASE_B_NOTE_3" "$brief" "F3 case (b): newest note missing from brief.md"
+  ! grep -Fq "F3_CASE_B_NOTE_1" "$brief" || fail "F3 case (b): note 1 stayed inline"
+  ! grep -Fq "F3_CASE_B_NOTE_2" "$brief" || fail "F3 case (b): note 2 stayed inline"
+  assert_contains "$(cat "$brief")" "$orig" "F3 case (b): original promoted scout bytes were not preserved"
+
+  # (c) Brief already starting with an unmarked prepended '## Progress note (...)' ahead of '# Task'.
+  id=rl-f3-unmarked-top
+  dir=$(new_case relaunch-f3-c "$id")
+  add_ship_task "$dir" "$id" claude
+  brief="$dir/home/data/$id/brief.md"
+  {
+    printf '## Progress note (2026-12-01T00:00:00Z)\n\nEarlier unmarked prepended note.\n\n'
+    cat "$brief"
+  } > "$brief.tmp"
+  mv "$brief.tmp" "$brief"
+  orig=$(cat "$brief")
+  out=$(run_control "$dir" "$id" relaunch --note "F3_CASE_C_NOTE_1"); rc=$?
+  expect_code 0 "$rc" "F3 case (c) relaunch 1 must succeed ($out)"
+  assert_contains "$out" "$brief" "F3 case (c) warning must name brief"
+  assert_contains "$out" "older notes were not archived" "F3 case (c) warning must explain older notes were not archived"
+  out=$(run_control "$dir" "$id" relaunch --note "F3_CASE_C_NOTE_2"); rc=$?
+  expect_code 0 "$rc" "F3 case (c) relaunch 2 must succeed ($out)"
+  out=$(run_control "$dir" "$id" relaunch --note "F3_CASE_C_NOTE_3"); rc=$?
+  expect_code 0 "$rc" "F3 case (c) relaunch 3 must succeed ($out)"
+  notes_dir="$dir/home/data/$id/brief-notes"
+  archived_count=$(find "$notes_dir" -maxdepth 1 -type f -name '2*.md' | wc -l | tr -d '[:space:]')
+  [ "$archived_count" -eq 2 ] || fail "F3 case (c): expected 2 archived tool notes after 3 relaunches, got $archived_count"
+  assert_grep "F3_CASE_C_NOTE_3" "$brief" "F3 case (c): newest note missing from brief.md"
+  ! grep -Fq "F3_CASE_C_NOTE_1" "$brief" || fail "F3 case (c): note 1 stayed inline"
+  ! grep -Fq "F3_CASE_C_NOTE_2" "$brief" || fail "F3 case (c): note 2 stayed inline"
+  assert_contains "$(cat "$brief")" "$orig" "F3 case (c): original unmarked note bytes were not preserved"
+  pass "fm-control relaunch: all three unrecognized legacy shapes warn, preserve original bytes, and archive later notes"
+}
+
+test_agy_relaunch_over_limit_refuses_before_stopping_old_agent() {
+  local dir id out rc note_file before_brief
+  id=agy-rl-refuse
+  dir=$(new_case agy-relaunch-refuse "$id")
+  add_ship_task "$dir" "$id" agy
+  make_agy_relaunch_stub "$dir"
+  printf 'agy' > "$dir/fake/command"
+  printf 'agy' > "$dir/fake/becomes"
+  before_brief="$dir/brief-before.md"
+  cp "$dir/home/data/$id/brief.md" "$before_brief"
+  note_file="$dir/huge-note.txt"
+  relaunch_write_ascii_pad 195000 "$note_file"
+
+  rc=0
+  out=$(FM_AGY_READY_POLLS=4 FM_AGY_POLL_INTERVAL=0 \
+    run_control "$dir" "$id" relaunch --note-file "$note_file") || rc=$?
+  [ "$rc" -ne 0 ] || fail "over-limit agy relaunch must refuse before stopping the old agent"
+  assert_contains "$out" "191000" "pre-stop refusal must name the 191000-byte limit"
+  printf '%s\n' "$out" | grep -Eq '19[5-9][0-9]{3}|[2-9][0-9]{5}' \
+    || fail "pre-stop refusal must name the measured byte size, got: $out"
+  [ "$(cat "$dir/fake/command")" = agy ] \
+    || fail "refused relaunch stopped the old agy agent (command=$(cat "$dir/fake/command"))"
+  ! grep -Fq '/quit' "$dir/fake/literal" \
+    || fail "refused relaunch sent /quit to the old agy agent"
+  cmp -s "$dir/home/data/$id/brief.md" "$before_brief" \
+    || fail "refused relaunch left brief.md modified instead of restoring it byte-exact"
+  pass "fm-control relaunch: over-limit agy launch text refuses before stopping the old agent and restores brief.md"
+}
+
 test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
@@ -3746,3 +4564,15 @@ test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
 test_away_branch_relaunch_accepts_existing_dispatchable_items
+test_relaunch_three_times_keeps_one_note_first_and_links_two_archived_newest_first
+test_relaunch_repairs_legacy_brief_with_30_old_appended_notes_and_keeps_agy_marker_in_limit
+test_relaunch_preserves_note_with_own_h2_headings
+test_relaunch_failed_start_restores_prior_brief_and_retry_makes_no_double_file
+test_relaunch_unknown_brief_structure_loses_nothing_and_puts_note_first
+test_relaunch_note_cannot_shadow_contract_or_sentinels
+test_relaunch_note_is_indented_only_when_a_consumer_would_read_it
+test_relaunch_accepts_invalid_utf8_in_note_and_old_notes
+test_brief_note_parse_failure_never_loses_the_contract
+test_relaunch_brief_without_trailing_newline_still_archives_notes
+test_relaunch_three_reachable_unknown_cases_warn_preserve_and_archive_new_notes
+test_agy_relaunch_over_limit_refuses_before_stopping_old_agent

@@ -301,7 +301,7 @@ fm_base_branch_valid() {  # <base> <mode> <forge> <caller>
 # base-variant Setup sentence bin/fm-brief.sh writes; return 1 when there is
 # none. Any other "Base branch:" line is prose and ignored.
 fm_brief_base_branches() {  # <brief>
-  awk '
+  LC_ALL=C awk '
     setup && sub(/^Base branch: /, "") { print; n++ }
     { setup = /^You are in a disposable git worktree of .*, at a detached HEAD on a clean copy of its base branch\.$/ }
     END { exit !n }
@@ -369,7 +369,7 @@ fm_brief_task_placeholders_present() {  # <file>
 # indented example, is never a marked line, so a fenced `Captain:` sample cannot
 # pass the provenance gate as the ship contract's intent (issue 3608).
 fm_brief_marked_captain_words() {  # <task-body>
-  printf '%s\n' "$1" | awk '
+  printf '%s\n' "$1" | LC_ALL=C awk '
     {
       scan = $0
       spaces = 0
@@ -438,7 +438,7 @@ fm_brief_task_content_valid() {  # <file>
 # Print the first `## Captain's intent` body line that opens with an operator
 # address spelling; fail when there is none. The body is never rewritten.
 fm_brief_intent_address_line() {  # <file>
-  fm_brief_task_heading_body "$1" "## Captain's intent" | awk '
+  fm_brief_task_heading_body "$1" "## Captain's intent" | LC_ALL=C awk '
     /^[[:space:]]*(Captain('\''s (words|ask|intent))?:|Captain,)/ { print; found = 1; exit }
     END { exit !found }
   '
