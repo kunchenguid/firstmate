@@ -35,6 +35,7 @@
 #   (l) no-mistakes + stale origin/main but fetched content     -> ALLOW  (fresh fetch)
 #   (m) no-mistakes + local HEAD ancestor of merged PR head     -> ALLOW  (lagging local)
 #   (n) no-mistakes + replayed unpushed patch in merged PR head -> ALLOW  (replayed local)
+#   (n2) replayed patch, PR landed by merge, target edited file -> ALLOW
 #   (o) fm-pr-check rerun after HEAD moved                      -> no stale pr_head
 #   (p) fm-pr-check when local HEAD lags                        -> record remote PR head
 #   (q) no-mistakes + NO pr= recorded, PR discovered by branch  -> ALLOW  (yolo/no-CI merge)
@@ -1398,6 +1399,33 @@ test_squash_merged_pr_allows_replayed_unpushed_patch() {
   grep -q "git show .*$pr_head" "$case_dir/trace" || fail "replayed patch was not checked"
   ! grep -Eq "git show .*($main_head|$merge_head)" "$case_dir/trace" || fail "scanned merged-in history"
   pass "squash-merged PR accepts replayed patches without scanning merged-in history"
+}
+
+test_merge_landed_pr_allows_replayed_patch_after_target_edits() {
+  local case_dir rc pr_head merge_head
+  case_dir=$(make_case merge-landed-replayed-patch)
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" local-parent.txt parent "local parent"
+  git -C "$case_dir/wt" push -q origin "HEAD:refs/heads/fm/task-x1"
+  git -C "$case_dir/project" fetch -q origin fm/task-x1
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  append_pr_meta_url "$case_dir"
+  pr_head=$(land_equivalent_patch_on_origin_branch "$case_dir" pr-head feature.txt hello "add feature")
+  # Land the PR with a merge commit, then edit the same file on the target so
+  # the content check conflicts and only the PR patch match can accept.
+  merge_head=$(git -C "$case_dir/wt" commit-tree "$pr_head^{tree}" -p origin/main -p "$pr_head" -m "Merge pull request #7")
+  git -C "$case_dir/wt" push -q origin "$merge_head:refs/heads/main"
+  land_on_origin_main "$case_dir" feature.txt changed
+  add_gh_pr_merged_for_head "$case_dir" "$pr_head"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "merge-landed-replayed-patch: teardown should succeed when the merged PR head holds the replayed patch"
+  ! grep -q REFUSED "$case_dir/stderr" || fail "merge-landed-replayed-patch: teardown printed a REFUSED line"
+  pass "merge-landed PR accepts replayed patches after the target edits the same file"
 }
 
 test_merged_pr_patch_matching_preserves_indentation() {
@@ -6836,6 +6864,7 @@ test_squash_merged_branch_deleted_allows
 test_squash_merged_pr_allows_when_head_ancestor_of_pr_head
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows
 test_squash_merged_pr_allows_replayed_unpushed_patch
+test_merge_landed_pr_allows_replayed_patch_after_target_edits
 test_merged_pr_patch_matching_preserves_indentation
 test_merged_pr_with_later_local_commit_refuses
 test_squash_merged_rebased_branch_allows

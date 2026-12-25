@@ -66,7 +66,8 @@
 # accepting unlanded edits to the same paths. Teardown still accepts a merged PR
 # whose head contains the current local work (ancestor or whitespace-exact patch ids),
 # or a clean content-in-default tree match. Patch matching considers at most
-# 500 non-merge PR commits, excluding origin's default branch when known.
+# 500 non-merge PR commits: those not on the target branch, or first-parent
+# commits once the PR head is reachable from it.
 # Above that limit the content check must succeed or teardown refuses.
 # The PR itself is resolved from the task's recorded pr= when present, or - when
 # no pr= was ever recorded (e.g. a yolo-authorized merge on a repo with no PR CI,
@@ -1718,8 +1719,14 @@ unpushed_patches_are_in_pr_head() {
   # Avoid fetching blobs for merged-in history while holding the worktree
   # lock. Beyond the cap defer to the existing content proof or refusal.
   set -- "$base..$pr_head"
-  if name=$(default_branch) && ref=$(git -C "$WT" rev-parse --quiet --verify "refs/remotes/origin/$name^{commit}"); then
-    set -- "$@" "^$ref"
+  name=${BASE_BRANCH:-}
+  [ -n "$name" ] || name=$(default_branch) || name=
+  if [ -n "$name" ] && ref=$(git -C "$WT" rev-parse --quiet --verify "refs/remotes/origin/$name^{commit}"); then
+    if git -C "$WT" merge-base --is-ancestor "$pr_head" "$ref" 2>/dev/null; then
+      set -- --first-parent "$@"
+    else
+      set -- "$@" "^$ref"
+    fi
   fi
   candidates=$(git -C "$WT" log --no-merges --max-count=$((limit + 1)) --format=%H "$@" -- 2>/dev/null) || return 1
   [ -n "$candidates" ] || return 1
