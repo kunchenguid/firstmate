@@ -11,8 +11,8 @@
 # TMPDIR=<prefix>/tmp instead - must still be able to launch a task, so the
 # base follows the host instead of a fixed path. The per-user directory is the
 # last candidate because it is the only one that survives a scrubbed
-# environment: the transport that starts a phone's second mate passes HOME and
-# nothing else, so TMPDIR is absent there.
+# environment: the transport that starts a phone's second mate passes HOME but
+# no TMPDIR, so the per-user directory is the only base that remains there.
 #
 # Every script that computes these paths resolves the base here, so the spawn
 # that creates them and the teardown that later removes them always agree on

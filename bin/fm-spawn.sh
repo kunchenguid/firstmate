@@ -436,10 +436,10 @@
 #   $vars and silently breaks ad-hoc `for ... in $pairs` loops).
 # Launch delivery:
 #   Every pane-backed launch receives its complete command from a never-reused
-#   0600 file in a 0700 home-scoped task namespace under the per-task temp base
-#   (bin/fm-task-tmp-lib.sh), while the pane
-#   receives only a short source line. T3 Code sends a thread message over
-#   /mcp instead and carries the encoded brief directly.
+#   0600 file in a 0700 home-scoped task namespace under the per-task temp
+#   base (bin/fm-task-tmp-lib.sh owns it), while the pane receives only a
+#   short source line. T3 Code sends a thread message over /mcp instead and
+#   carries the encoded brief directly.
 #   This keeps commands beyond the terminal's roughly 1,024-byte input boundary
 #   intact, prevents a delayed source line from being rebound by a relaunch, and
 #   prevents equal task ids in different Firstmate homes from sharing a file.
@@ -6571,6 +6571,11 @@ esac
 # usable /tmp - a Termux phone on Android has none - can still launch a task,
 # and the teardown that later removes these paths resolves the same base
 # (bin/fm-task-tmp-lib.sh owns it).
+#
+# A relaunch keeps the base the first spawn chose: the parent of the recorded
+# task root wins while it is still usable, so the temp root and the staged
+# launch directory stay where this task's teardown will find them. A task with
+# no recorded root resolves the base again.
 RECORDED_TASK_TMP=
 [ "$RELAUNCH" -ne 1 ] || RECORDED_TASK_TMP=$(fm_meta_get "$RELAUNCH_META" tasktmp)
 TASK_TMP_BASE=$(fm_task_tmp_base_pick "${RECORDED_TASK_TMP%/*}") || TASK_TMP_BASE=$(fm_task_tmp_base) || {
