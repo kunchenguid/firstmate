@@ -3519,10 +3519,10 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
   mkdir -p "$case_dir/parent/state/mate-x.status"
   channel="$case_dir/parent/state/mate-x.status"
   write_meta "$case_dir" local-only ship
-  mkdir -p "$case_dir/tasktmp"
+  mkdir -p /tmp/fm-task-x1
   printf '!\n' > "$case_dir/state/task-x1.grok-turnend-token"
   printf '!\n' > "$case_dir/state/task-x1.kimi-turnend-token"
-  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  printf 'tasktmp=%s\n' /tmp/fm-task-x1 >> "$case_dir/state/task-x1.meta"
   wt_commit "$case_dir" "merged work"
   wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
   git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
@@ -3538,7 +3538,7 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
     || fail "mate-teardown-refuses: refusal did not retain the task records"
   [ -f "$case_dir/state/task-x1.grok-turnend-token" ] \
     && [ -f "$case_dir/state/task-x1.kimi-turnend-token" ] \
-    && [ -d "$case_dir/tasktmp" ] \
+    && [ -d /tmp/fm-task-x1 ] \
     || fail "mate-teardown-refuses: refusal removed endpoint records before parent delivery"
   rmdir "$channel"
   err=$(FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
@@ -5591,11 +5591,11 @@ test_leaked_tasktmp_process_is_reaped() {
   local case_dir rc pid
   case_dir=$(make_case leaked-tasktmp-reap)
   write_meta "$case_dir" no-mistakes ship
-  printf '%s\n' "tasktmp=$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
-  mkdir -p "$case_dir/tasktmp"
+  printf '%s\n' "tasktmp=/tmp/fm-task-x1" >> "$case_dir/state/task-x1.meta"
+  mkdir -p /tmp/fm-task-x1
   land_shippable_commit "$case_dir"
 
-  ( cd "$case_dir/tasktmp" && exec sleep 300 ) &
+  ( cd /tmp/fm-task-x1 && exec sleep 300 ) &
   pid=$!
   disown
   sleep 0.3
