@@ -133,7 +133,7 @@ secondmate_registry_validate_bindings() {
     SECONDMATE_REGISTRY_ERROR="secondmate registry is unavailable or unsafe: $reg"
     return 1
   fi
-  tmp=$(mktemp -d "${TMPDIR:-$(fm_task_tmp_base)}/fm-secondmate-registry.XXXXXX") || {
+  tmp=$(mktemp -d "$(fm_task_tmp_base)/fm-secondmate-registry.XXXXXX") || {
     SECONDMATE_REGISTRY_ERROR="could not create secondmate registry validation state"
     return 1
   }

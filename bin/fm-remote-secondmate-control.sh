@@ -93,6 +93,8 @@ fi
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 # shellcheck source=bin/fm-remote-herdr-identity-lib.sh
 . "$SCRIPT_DIR/fm-remote-herdr-identity-lib.sh"
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$SCRIPT_DIR/fm-task-tmp-lib.sh"
 
 # The Herdr session this code root's remote mates live in, resolved by the same
 # owner the readiness doctor prepares the service under.
@@ -493,7 +495,7 @@ cmd_sync() {
   import_home_commit "$TARGET_HOME" "$commit" \
     || die "remote home could not import $commit from this host's Firstmate copy or the home's origin; run /updatefirstmate to refresh this host's copy, or push that commit first"
   # ff_target publishes its verdict in FF_STATUS, so it must run in THIS shell.
-  report=$(mktemp "${TMPDIR:-$(fm_task_tmp_base)}/fm-remote-sync.XXXXXX") || die "cannot stage the sync report"
+  report=$(mktemp "$(fm_task_tmp_base)/fm-remote-sync.XXXXXX") || die "cannot stage the sync report"
   ff_target "$TARGET_HOME" "remote home" "$commit" yes yes "$id" "$TARGET_HOME/state" > "$report" 2>&1
   out=$(cat "$report")
   rm -f "$report"

@@ -9,6 +9,12 @@
 # TMPDIR=<prefix>/tmp instead - must still be able to launch a task, and the
 # teardown that later removes those paths must resolve the same base.
 #
+# A base is usable only when it also protects the names of the per-task
+# directories inside it, and it is always an absolute path: another local
+# user who can write in the base may replace a staged launch directory, and
+# the pane that sources it and the teardown that removes it run in another
+# directory.
+#
 # These tests drive the shared helper's public interface and a real fm-teardown
 # subprocess against a fixture home, so the base both callers use is proven, not
 # restated.
@@ -119,6 +125,71 @@ test_base_refuses_when_no_candidate_is_usable() {
   pass "no usable candidate refuses instead of naming a base"
 }
 
+test_base_refuses_a_shared_directory_that_cannot_protect_the_staged_names() {
+  # Another local user who can write in the base may move a directory
+  # Firstmate created there and put their own in its place, and the pane
+  # sources the launch file that path names. A base therefore has to keep
+  # other users out of it, or be sticky, where only the owner of an entry may
+  # remove it. A shared directory without that protection is no base: the
+  # private per-user directory is used instead.
+  local home="$TMP_ROOT/shared-home" shared="$TMP_ROOT/shared-tmp" base
+  mkdir -p "$home" "$shared" || fail "cannot create the shared-directory fixture"
+  chmod 0777 "$shared" || fail "cannot make the shared fixture writable by others"
+  base=$(env -i HOME="$home" TMPDIR="$shared" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+    "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+    || fail "the base owner refused every base"
+  assert_equals "$home/.cache/firstmate/tmp" "$base" \
+    "a shared directory without sticky protection was selected as the base"
+  # The same directory with the sticky bit set protects the names of the
+  # entries in it: only the owner of an entry may remove it.
+  chmod 1777 "$shared" || fail "cannot make the shared fixture sticky"
+  base=$(env -i HOME="$home" TMPDIR="$shared" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+    "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+    || fail "the base owner refused a sticky base"
+  assert_equals "$shared" "$base" "a sticky base was not selected"
+  # A private directory of this user keeps every other user out of it.
+  chmod 0700 "$shared" || fail "cannot make the shared fixture private"
+  base=$(env -i HOME="$home" TMPDIR="$shared" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+    "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+    || fail "the base owner refused a private base"
+  assert_equals "$shared" "$base" "a private base was not selected"
+  pass "a base that cannot protect the staged names is refused in favour of the private one"
+}
+
+test_base_resolves_a_relative_candidate_to_an_absolute_path() {
+  # The pane that sources the staged launch file and the teardown that
+  # removes it run in another directory, so the base has to be an absolute
+  # path: a relative one names a different directory there.
+  local dir="$TMP_ROOT/relative-host" home="$TMP_ROOT/relative-home" base expected root
+  mkdir -p "$dir/host-tmp" "$home" || fail "cannot create the relative-candidate fixture"
+  base=$(cd "$dir" && env HOME="$home" TMPDIR=./host-tmp PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+    "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+    || fail "the base owner refused a relative candidate"
+  case "$base" in
+  /*) : ;;
+  *) fail "the base for a relative candidate is not an absolute path: $base" ;;
+  esac
+  expected=$(cd "$dir/host-tmp" && pwd -P)
+  assert_equals "$expected" "$base" "the relative candidate did not resolve to its own directory"
+  # The path the spawn records names the same directory from anywhere.
+  root=$(fm_task_tmp_root "$base" "relative-task")
+  rm -rf "$root"
+  fm_task_tmp_private_dir "$root" "task temp root" \
+    || fail "the per-task temp root could not be created under the resolved base"
+  (cd / && [ -d "$root" ]) \
+    || fail "the resolved base does not name the same directory from another working directory"
+  rm -rf "$root"
+  # A relative candidate that cannot be resolved is refused rather than
+  # returned: a path that names no directory here would name a different one
+  # where it is used.
+  base=$(cd "$dir" && env HOME="$home" TMPDIR=./no-such-dir PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+    "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+    || fail "the base owner refused every base"
+  assert_equals "$home/.cache/firstmate/tmp" "$base" \
+    "a relative candidate that cannot be resolved was selected as the base"
+  pass "a relative candidate is resolved to an absolute path"
+}
+
 test_base_resolves_the_per_user_directory_in_a_scrubbed_environment() {
   # The transport that starts a phone's second mate runs the spawn under
   # `env -i` with HOME and nothing else (bin/fm-remote-job-worker.sh), so a
@@ -183,6 +254,42 @@ STUB
       phone-mate "$2/mate" || { echo "$SECONDMATE_REGISTRY_ERROR"; exit 1; }
   ' _ "$ROOT" "$dir" 2>&1) || fail "registry validation failed without a usable /tmp: $out"
   pass "registry validation stages under the resolved base without a usable /tmp"
+}
+
+test_registry_validation_does_not_stage_in_a_shared_tmpdir() {
+  # The registry validation stages its state under the base the base owner
+  # resolves, never under a raw TMPDIR: a directory another local user can
+  # write in lets that user replace the staged file the validation reads.
+  # The mktemp stub records the template it was handed, and that template
+  # names the directory the state lands in.
+  local dir="$TMP_ROOT/registry-shared" real shared home template out
+  real=$(command -v mktemp) || fail "no mktemp on PATH"
+  shared="$dir/shared-tmp"
+  home="$dir/user"
+  template="$dir/staged-template"
+  mkdir -p "$dir/bin" "$shared" "$home" "$dir/mate" \
+    || fail "cannot create the shared TMPDIR fixture"
+  chmod 0777 "$shared" || fail "cannot make the shared fixture writable by others"
+  cat > "$dir/bin/mktemp" <<STUB
+#!/bin/sh
+for arg in "\$@"; do printf '%s\n' "\$arg" >> "$template"; done
+exec "$real" "\$@"
+STUB
+  chmod +x "$dir/bin/mktemp"
+  printf -- '- phone-mate - phone (home: %s; scope: phone; projects: ; added 2026-01-01)\n' \
+    "$dir/mate" > "$dir/secondmates.md"
+  # shellcheck disable=SC2016 # Expanded by the child shell.
+  out=$(env -i HOME="$home" TMPDIR="$shared" PATH="$dir/bin:$PATH" bash -c '
+    . "$1/bin/fm-secondmate-registry-lib.sh"
+    no_tmp="$2/no-tmp"
+    fm_task_tmp_system_root() { printf "%s" "$no_tmp"; }
+    secondmate_registry_validate_bindings "$2/secondmates.md" secondmate_registry_path_key \
+      phone-mate "$2/mate" || { echo "$SECONDMATE_REGISTRY_ERROR"; exit 1; }
+  ' _ "$ROOT" "$dir" 2>&1) || fail "registry validation failed with a shared TMPDIR: $out"
+  assert_present "$template" "the registry validation staged nothing"
+  assert_not_contains "$(cat "$template")" "$shared/" \
+    "the registry validation staged its state in a shared TMPDIR"
+  pass "the registry validation stages under the resolved base, not a shared TMPDIR"
 }
 
 test_base_on_this_host_is_usable() {
@@ -319,12 +426,15 @@ META
   pass "teardown removes the task temp root and the staged launch directory under one base"
 }
 
-printf '1..10\n'
+printf '1..13\n'
 test_base_prefers_the_first_usable_candidate
 test_base_falls_back_to_the_host_temp_directory_without_a_usable_tmp
 test_base_refuses_when_no_candidate_is_usable
+test_base_refuses_a_shared_directory_that_cannot_protect_the_staged_names
+test_base_resolves_a_relative_candidate_to_an_absolute_path
 test_base_resolves_the_per_user_directory_in_a_scrubbed_environment
 test_registry_validation_stages_without_a_usable_tmp
+test_registry_validation_does_not_stage_in_a_shared_tmpdir
 test_base_on_this_host_is_usable
 test_task_temp_root_is_created_private
 test_task_temp_root_refuses_an_existing_directory_that_is_not_private

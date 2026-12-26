@@ -19,6 +19,19 @@
 # where they live. The per-task directories stay private (0700, owned by this
 # user, writable by nobody else) wherever the base is: the base only decides
 # where they are placed.
+#
+# A base also has to hold those per-task directories safely. Another local
+# user who can write in the base may move a directory Firstmate created there
+# and put their own in its place, and the pane sources the launch file that
+# path names. So a candidate is only accepted when it keeps other users out of
+# it (a directory this user owns that nobody else can write in) or when it is
+# sticky and owned by root or by this user (there only the owner of an entry
+# may remove it), and the private per-user directory is the fallback when no
+# candidate qualifies.
+#
+# The base is always an absolute path. The pane that sources the staged
+# launch file and the teardown that removes it run in another directory, so a
+# relative base would name a different directory there.
 
 # Set by fm_task_tmp_private_dir: 1 when it created the directory, 0 when it
 # reused one.
@@ -33,15 +46,95 @@ fm_task_tmp_system_root() {
 }
 
 # fm_task_tmp_usable <dir>
-# Succeeds when <dir> is a directory this user can write in and search, so a
-# private per-task directory can be created inside it.
+# Succeeds when <dir> can hold the per-task directories: it is a directory
+# this user can write in and search, and it protects the names of the
+# directories created inside it.
+#
+# The second half is what keeps a staged launch directory ours. Another local
+# user who can write in the base may move a directory Firstmate created there
+# and put their own in its place, and the pane sources the file that path
+# names. A base this user owns that nobody else can write in keeps every other
+# user out of it; a sticky directory keeps other users from removing or
+# renaming an entry they do not own, so a sticky directory owned by root or by
+# this user protects the staged directories too. A sticky directory owned by
+# another ordinary user does not: its owner may remove any entry in it.
 fm_task_tmp_usable() {
   local dir=$1
   [ -n "$dir" ] || return 1
   [ -d "$dir" ] || return 1
   [ -w "$dir" ] || return 1
   [ -x "$dir" ] || return 1
+  fm_task_tmp_base_protects_children "$dir" || return 1
   return 0
+}
+
+# fm_task_tmp_base_protects_children <dir>
+# Succeeds when <dir> protects the names of the per-task directories created
+# inside it. The directory is judged by the one it points at, so a symlinked
+# system temporary root is judged by the directory behind it.
+fm_task_tmp_base_protects_children() {
+  local dir=$1 physical info mode uid
+  physical=$(cd -- "$dir" 2>/dev/null && pwd -P) || return 1
+  info=$(fm_task_tmp_dir_mode_uid "$physical") || return 1
+  mode=${info%% *}
+  uid=${info##* }
+  # Owned by this user, and nobody else may write in it.
+  if [ -O "$physical" ] && ! fm_task_tmp_mode_shared_writable "$mode"; then
+    return 0
+  fi
+  # Sticky: only the owner of an entry may remove it. The owner of the
+  # directory may remove any entry in it, so only root or this user may own it.
+  if fm_task_tmp_mode_sticky "$mode" && { [ "$uid" = 0 ] || [ -O "$physical" ]; }; then
+    return 0
+  fi
+  return 1
+}
+
+# fm_task_tmp_dir_mode_uid <dir>
+# Prints "<mode> <owner-uid>" for <dir>, the mode in octal.
+fm_task_tmp_dir_mode_uid() {
+  stat -c '%a %u' "$1" 2>/dev/null || stat -f '%A %u' "$1" 2>/dev/null
+}
+
+# fm_task_tmp_mode_shared_writable <mode>
+# Succeeds when <mode> lets anybody but the owner write in the directory.
+fm_task_tmp_mode_shared_writable() {
+  local mode=$1 perms group other
+  perms=${mode#"${mode%???}"}
+  [ "${#perms}" -eq 3 ] || return 0
+  group=${perms:1:1}
+  other=${perms:2:1}
+  case "$group" in 2|3|6|7) return 0 ;; esac
+  case "$other" in 2|3|6|7) return 0 ;; esac
+  return 1
+}
+
+# fm_task_tmp_mode_sticky <mode>
+# Succeeds when <mode> has the sticky bit set.
+fm_task_tmp_mode_sticky() {
+  local mode=$1 high
+  high=${mode%???}
+  case "$high" in
+  *[1357]) return 0 ;;
+  esac
+  return 1
+}
+
+# fm_task_tmp_absolute <path>
+# Prints <path> as an absolute path. A relative path is resolved against the
+# current working directory, and a path that cannot be resolved is refused.
+fm_task_tmp_absolute() {
+  local path=$1 dir
+  [ -n "$path" ] || return 1
+  case "$path" in
+  /*)
+    printf '%s' "$path"
+    return 0
+    ;;
+  esac
+  dir=$(cd -- "$path" 2>/dev/null && pwd -P) || return 1
+  [ -n "$dir" ] || return 1
+  printf '%s' "$dir"
 }
 
 # fm_task_tmp_private_ok <dir>
@@ -58,17 +151,18 @@ fm_task_tmp_private_ok() {
 }
 
 # fm_task_tmp_base_pick <candidate>...
-# Prints the first candidate that is a usable directory. Fails when none is, so
-# a caller reports the host's temporary-directory setup instead of building a
-# path under a directory that cannot hold it.
+# Prints the first candidate that can hold the per-task directories, as an
+# absolute path. Fails when none is, so a caller reports the host's
+# temporary-directory setup instead of building a path under a directory that
+# cannot hold it.
 fm_task_tmp_base_pick() {
-  local candidate
+  local candidate absolute
   for candidate in "$@"; do
     [ -n "$candidate" ] || continue
-    if fm_task_tmp_usable "$candidate"; then
-      printf '%s' "$candidate"
-      return 0
-    fi
+    fm_task_tmp_usable "$candidate" || continue
+    absolute=$(fm_task_tmp_absolute "$candidate") || continue
+    printf '%s' "$absolute"
+    return 0
   done
   return 1
 }
@@ -102,7 +196,9 @@ fm_task_tmp_user_base() {
 # Prints the base directory for per-task temporary paths on this host: the
 # system temporary root when it is usable, the host's own temporary directory
 # (TMPDIR) when it is not, and a private per-user directory under $HOME when
-# neither is.
+# neither is. A candidate that is usable but cannot protect the names of the
+# per-task directories is not a base, so the private per-user directory is
+# used instead. The printed path is absolute.
 fm_task_tmp_base() {
   local fallback=${TMPDIR:-}
   # A trailing separator would only put a doubled separator in every path below.
