@@ -534,10 +534,15 @@ finish_current_runner_attempt_locked() {
 
 finish_current_runner_attempt() {
   local status=0
-  fm_procevent_source_lock_acquire "$CLAIM_ID" || return 1
-  finish_current_runner_attempt_locked "$1" || status=1
-  fm_procevent_source_lock_release "$CLAIM_ID" || return 1
-  return "$status"
+  if fm_procevent_source_lock_acquire "$CLAIM_ID"; then
+    finish_current_runner_attempt_locked "$1" || status=1
+    fm_procevent_source_lock_release "$CLAIM_ID" || status=1
+  else
+    status=1
+  fi
+  if [ "$status" -ne 0 ]; then
+    printf 'cannot clear the source poll attempt: %s\n' "$CLAIM_ID" >&2
+  fi
 }
 
 # Let the source's own adapter apply and acknowledge one captured result. See
@@ -1541,12 +1546,12 @@ EOF
     fi
     if [ "$capture_state" = duplicate ] || { [ "$capture_state" = no-result ] \
       && [ "$rc" -eq 75 ] && [ "$truncated" -eq 0 ]; }; then
-      finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
+      finish_current_runner_attempt 0
     elif [ "$extension_owner" -eq 0 ] && [ "$adapter" = remote-reply ] \
       && [ "$rc" -eq 75 ] && [ "$truncated" -eq 0 ]; then
-      finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
+      finish_current_runner_attempt 0
     else
-      finish_current_runner_attempt keep || die "cannot complete the source poll attempt: $id"
+      finish_current_runner_attempt keep
     fi
     if [ "$extension_owner" -eq 0 ] \
       && { [ "$rc" -eq 75 ] || { [ "$adapter" = remote-reply ] && [ "$rc" -eq 76 ]; }; } && [ "$truncated" -eq 0 ] \
@@ -1575,7 +1580,7 @@ EOF
         || { rm -f -- "$out"; die "cannot durably capture the result"; }
     fi
   fi
-  finish_current_runner_attempt 0 || printf 'cannot clear the source poll attempt: %s\n' "$id" >&2
+  finish_current_runner_attempt 0
   [ "$extension_owner" -eq 1 ] || rm -f -- "$out"
   STAGED_OUTPUT=
   [ "$truncated" -eq 1 ] && printf 'truncated: %s at %s bytes\n' "$id" "$MAX_OUTPUT_BYTES" >&2
@@ -1832,7 +1837,7 @@ report_stranded_source() {  # <source-id> <claim-token> <why-and-recovery>
   local id=$1 token=$2 detail=$3
   case "$token" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   [ -n "$detail" ] || return 1
-  announce_source_once "$(stranded_file "$id")" "$token" \
+  announce_source_once fm_wake_append "$(stranded_file "$id")" "$token" \
     "procevent:$id:stranded:$token" \
     "check: process-event source $id is registered but nothing can arm it: $detail"
 }
@@ -1872,7 +1877,7 @@ report_launch_failure() {  # <source-id> <registration-identity> [runner-exit-st
   fi
   generation=$episode
   [ -z "$status" ] || generation="$episode-runner"
-  announce_source_once "$(launch_failed_file "$id")" "$generation" \
+  announce_source_once fm_wake_try_append "$(launch_failed_file "$id")" "$generation" \
     "procevent:$id:launch-failed:$episode-$nonce" \
     "$payload" \
     "$generation $nonce"
@@ -1886,7 +1891,7 @@ report_extension_cleanup_failure() {  # <source-id>
   identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || identity=
   case "$identity" in ''|*[!0-9:]*) episode=unreadable ;; *) episode=${identity//:/-} ;; esac
   nonce="$RANDOM$RANDOM"
-  announce_source_once "$REG/.$id.cleanup-failed" "$episode" \
+  announce_source_once fm_wake_append "$REG/.$id.cleanup-failed" "$episode" \
     "procevent:$id:launch-failed:$episode-$nonce" \
     "check: process-event source $id cannot restart because extension invocation cleanup could not prove recovery safe. Run bin/fm-extension.sh cleanup-invocations in this source's home and effective state root to read the refusal, then verify the named invocation records and process ownership before changing them. Reconcile preserves the source and retries cleanup; successful cleanup ends this failure episode." \
     "$episode $nonce"
@@ -1898,12 +1903,14 @@ report_extension_cleanup_failure() {  # <source-id>
 # instead of being marked delivered, and the same generation never announces
 # twice. A caller may store more after that field (the launch-failure nonce);
 # only the first field decides.
-announce_source_once() {  # <marker> <generation> <key> <payload> [marker-record]
+announce_source_once() {  # <append-function> <marker> <generation> <key> <payload> [marker-record]
+  local append=$1
+  shift
   local marker=$1 generation=$2 key=$3 payload=$4 record=${5:-$2} previous
   previous=$(cat -- "$marker" 2>/dev/null || true)
   [ "${previous%%[[:space:]]*}" != "$generation" ] || return 1
   (umask 077; printf '%s\n' "$record" > "$marker") || return 1
-  if ! fm_wake_try_append check "$key" "$payload"; then
+  if ! "$append" check "$key" "$payload"; then
     rm -f -- "$marker"
     return 1
   fi

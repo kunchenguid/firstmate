@@ -687,9 +687,12 @@ cat > "$CAP_BIN/rm" <<'SH'
 #!/usr/bin/env bash
 for path in "$@"; do
   case "$path" in
-    */.cleanup-src.launch-failed)
+    */.cleanup-src.runner-attempt)
       if [ -f "$FM_HOME/state/procevent-inbox/cleanup-src.1.result" ]; then
         printf 'blocked\n' > "$FM_HOME/cleanup-blocked"
+        exit 1
+      elif [ -f "$FM_HOME/empty-polled" ]; then
+        printf 'blocked\n' > "$FM_HOME/empty-cleanup-blocked"
         exit 1
       fi
       ;;
@@ -714,11 +717,12 @@ chmod +x "$CAP_SOURCE"
 pe_adapter "$HCAP" register applying cleanup-src -- "$CAP_SOURCE" >/dev/null
 PATH="$CAP_BIN:$PATH" REAL_RM="$CAP_RM" FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 \
   pe_adapter "$HCAP" start cleanup-src >/dev/null || fail "runner abandoned the relisten or the committed result"
+assert_present "$HCAP/empty-cleanup-blocked" "fixture did not fail cleanup after the empty poll"
 assert_present "$HCAP/cleanup-blocked" "fixture did not fail cleanup after capture"
 assert_present "$HCAP/state/procevent-inbox/cleanup-src.1.handled" "failed cleanup prevented handling the committed result"
 assert_present "$HCAP/state/procevent/.cleanup-src.runner-attempt" "failed cleanup discarded the attempt"
 pe_adapter "$HCAP" retire cleanup-src >/dev/null
-pass "an opted-in adapter relistens and handles its capture despite failed cleanup"
+pass "failed attempt cleanup neither blocks relistening nor discards the capture"
 
 HPUBLISH="$TMP_ROOT/hpublish"; new_home "$HPUBLISH"
 fm_test_track_procevent_home "$HPUBLISH"
@@ -2261,7 +2265,24 @@ for _ in $(seq 1 50); do kill -0 "$orphan_leader" 2>/dev/null || break; sleep 0.
 kill -0 "$orphan_leader" 2>/dev/null && fail "the runner leader survived SIGKILL"
 kill -0 -"$orphan_leader" 2>/dev/null || fail "fixture invalid: the owned child group did not survive the leader"
 
-orphan_out=$(pe "$HG" reconcile)
+FM_HOME="$HG" bash -c '
+  . "$1/bin/fm-wake-lib.sh"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || exit 1
+  trap "fm_lock_release \"\$FM_WAKE_QUEUE_LOCK\"" EXIT
+  printf "held\n" > "$FM_HOME/queue-held"
+  while [ ! -e "$FM_HOME/release-queue" ] && [ "$SECONDS" -lt 20 ]; do sleep 0.05; done
+' _ "$ROOT" &
+orphan_queue_holder=$!
+wait_for "$HG/queue-held" || fail "could not hold the queue lock for the stranded wake"
+pe "$HG" reconcile > "$HG/reconcile.out" &
+orphan_reconciler=$!
+orphan_announcing=0
+wait_for "$HG/state/procevent/.orphan-src.stranded" 30 && orphan_announcing=1
+: > "$HG/release-queue"
+wait "$orphan_queue_holder"
+wait "$orphan_reconciler" || fail "reconcile failed to announce the strand"
+[ "$orphan_announcing" -eq 1 ] || fail "the stranded wake did not wait for the queue lock"
+orphan_out=$(cat "$HG/reconcile.out")
 kill -0 -"$orphan_leader" 2>/dev/null \
   || fail "reconcile signalled an ambiguous leaderless process group: $orphan_out"
 assert_contains "$orphan_out" "started=0" \
