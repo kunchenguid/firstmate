@@ -65,6 +65,10 @@ assert_absent() {  # <path> <label>
   [ ! -e "$1" ] || fail "$2"
 }
 
+# Every env -i child shell below runs bash --norc: with SHLVL unset and a
+# socket on stdin, bash takes itself for a remote shell and reads the system
+# startup file, which may replace the PATH the case set.
+
 TMP_ROOT=
 
 cleanup() {
@@ -135,7 +139,7 @@ test_base_refuses_a_shared_directory_that_cannot_protect_the_staged_names() {
   local home="$TMP_ROOT/shared-home" shared="$TMP_ROOT/shared-tmp" base
   mkdir -p "$home" "$shared" || fail "cannot create the shared-directory fixture"
   chmod 0777 "$shared" || fail "cannot make the shared fixture writable by others"
-  base=$(env -i HOME="$home" TMPDIR="$shared" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+  base=$(env -i HOME="$home" TMPDIR="$shared" PATH="$PATH" bash --norc "$TMP_ROOT/base-resolver.sh" \
     "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
     || fail "the base owner refused every base"
   assert_equals "$home/.cache/firstmate/tmp" "$base" \
@@ -143,13 +147,13 @@ test_base_refuses_a_shared_directory_that_cannot_protect_the_staged_names() {
   # The same directory with the sticky bit set protects the names of the
   # entries in it: only the owner of an entry may remove it.
   chmod 1777 "$shared" || fail "cannot make the shared fixture sticky"
-  base=$(env -i HOME="$home" TMPDIR="$shared" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+  base=$(env -i HOME="$home" TMPDIR="$shared" PATH="$PATH" bash --norc "$TMP_ROOT/base-resolver.sh" \
     "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
     || fail "the base owner refused a sticky base"
   assert_equals "$shared" "$base" "a sticky base was not selected"
   # A private directory of this user keeps every other user out of it.
   chmod 0700 "$shared" || fail "cannot make the shared fixture private"
-  base=$(env -i HOME="$home" TMPDIR="$shared" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+  base=$(env -i HOME="$home" TMPDIR="$shared" PATH="$PATH" bash --norc "$TMP_ROOT/base-resolver.sh" \
     "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
     || fail "the base owner refused a private base"
   assert_equals "$shared" "$base" "a private base was not selected"
@@ -199,7 +203,7 @@ test_base_resolves_the_per_user_directory_in_a_scrubbed_environment() {
   # exist, which is what a host without /tmp looks like to the base owner.
   local home="$TMP_ROOT/scrubbed-home" base mode root
   mkdir -p "$home" || fail "cannot create the scrubbed home fixture"
-  base=$(env -i HOME="$home" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+  base=$(env -i HOME="$home" PATH="$PATH" bash --norc "$TMP_ROOT/base-resolver.sh" \
     "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
     || fail "the base owner refused a base under a scrubbed environment"
   assert_equals "$home/.cache/firstmate/tmp" "$base" \
@@ -220,7 +224,7 @@ test_base_resolves_the_per_user_directory_in_a_scrubbed_environment() {
   rm -rf "$root"
   # An existing base of this user is tightened to the privacy a fresh one gets.
   chmod 770 "$base"
-  base=$(env -i HOME="$home" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+  base=$(env -i HOME="$home" PATH="$PATH" bash --norc "$TMP_ROOT/base-resolver.sh" \
     "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
     || fail "an existing per-user base was refused"
   mode=$(dir_mode "$base")
@@ -246,7 +250,7 @@ STUB
   printf -- '- phone-mate - phone (home: %s; scope: phone; projects: ; added 2026-01-01)\n' \
     "$dir/mate" > "$dir/secondmates.md"
   # shellcheck disable=SC2016 # Expanded by the child shell.
-  out=$(env -i HOME="$dir/user" PATH="$dir/bin:$PATH" bash -c '
+  out=$(env -i HOME="$dir/user" PATH="$dir/bin:$PATH" bash --norc -c '
     . "$1/bin/fm-secondmate-registry-lib.sh"
     no_tmp="$2/no-tmp"
     fm_task_tmp_system_root() { printf "%s" "$no_tmp"; }
@@ -279,7 +283,7 @@ STUB
   printf -- '- phone-mate - phone (home: %s; scope: phone; projects: ; added 2026-01-01)\n' \
     "$dir/mate" > "$dir/secondmates.md"
   # shellcheck disable=SC2016 # Expanded by the child shell.
-  out=$(env -i HOME="$home" TMPDIR="$shared" PATH="$dir/bin:$PATH" bash -c '
+  out=$(env -i HOME="$home" TMPDIR="$shared" PATH="$dir/bin:$PATH" bash --norc -c '
     . "$1/bin/fm-secondmate-registry-lib.sh"
     no_tmp="$2/no-tmp"
     fm_task_tmp_system_root() { printf "%s" "$no_tmp"; }
@@ -300,7 +304,7 @@ test_base_reads_modes_with_the_stock_system_stat() {
   for want in 700 755 775 1777 750; do
     chmod "$want" "$dir" || fail "cannot set mode $want on the fixture"
     # shellcheck disable=SC2016 # expanded by the inner shell
-    info=$(env -i PATH=/usr/bin:/bin bash -c '. "$1"; fm_task_tmp_dir_mode_uid "$2"' \
+    info=$(env -i PATH=/usr/bin:/bin bash --norc -c '. "$1"; fm_task_tmp_dir_mode_uid "$2"' \
       _ "$ROOT/bin/fm-task-tmp-lib.sh" "$dir") || fail "the stock stat could not read mode $want"
     assert_equals "$((8#$want))" "$((8#${info%% *}))" "the stock stat misread mode $want"
     assert_equals "$(id -u)" "${info##* }" "the stock stat misread the owner of mode $want"
