@@ -3884,18 +3884,15 @@ The generation's first launch is immediate, later launches share its monotonic p
 
 **Confirm detached launches**
 
-`FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS` (default 3, range 1..600) bounds how long `reconcile` waits for the runners it just started to prove they are running: never less than the configured value, and at most one second more, because the wait is measured on a whole-second clock.
+`FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS` (default 3, range 1..600) sets the shared confirmation window for runners that `reconcile` just started.
+The deadline is at least the configured number of seconds after the window opens and at most one second later because the clock counts whole seconds.
 
-- Starting a runner is detached, so `reconcile` confirms a start from a live claim or an advancing launch-pacing stamp and counts unconfirmed launches in `failed=`, with a non-zero exit.
-- An unsuccessful runner exit before capture records its numeric exit status for that registration.
-  A poll attempt also leaves a record so reconciliation can detect a runner that disappeared before completion, even if its exit status could not be recorded.
-  Reconciliation counts these failures even after the launch stamp advances, and `list` shows `failed` for an ownerless source with a failed attempt.
-  Reconciliation wakes once per failure episode and retries the source.
-  A normally completed poll clears the record and ends the episode.
-- Both signals are durable evidence a runner claimed: ownership is the only evidence a runner still blocked on its source ever shows, and the stamp - written after the claim and before the source command runs, and removed only by registration replacement - covers a runner that claimed, ran and exited between two polls.
-- Confirmation cannot distinguish a runner that died before claiming from one that was too slow to claim within the window. A later confirmed launch closes an unconfirmed-launch episode. A recorded runner failure persists until a poll completes normally.
-- Confirmation takes the source lock only once a claim exists, because a runner needs that lock to claim and polling it earlier would starve the launch being confirmed.
-- All of a cycle's launches share one window, so a home full of sources that cannot start costs the same bounded wait as one.
+- `reconcile` confirms a detached launch from a live claim for that registration or a new or advanced launch-pacing stamp.
+  The stamp is written after claiming and before polling, so it can confirm a launch even after the runner has exited.
+  Reconcile checks separately for runner failures before reporting the outcome.
+- While looking for a live owner, confirmation checks for a recorded claim before trying the source lock, so it leaves the lock available for runners that have yet to claim.
+- All of a cycle's launches and their final classification share one window.
+  If the source lock is still busy at the deadline, an unconfirmed launch counts as `failed=` and a confirmed launch awaiting classification counts as `uncertain=`.
 
 **Keep confirmation below the watcher interval**
 
@@ -3904,18 +3901,33 @@ Keep this window well below `FM_POLL`.
 
 Raising the confirm window lengthens every supervision cycle and delays wake delivery by up to that much.
 
-**Report launch failures**
+**Report launch and poll failures**
 
-A detached launch that never confirms is reported as `failed=` with a non-zero exit on every `reconcile`, rather than counted as `started` and retried silently as though it were healthy, so a wedged source stays visible instead of presenting as armed.
+An unconfirmed launch or a runner failure still present when `reconcile` classifies a launch or checks a live retry counts in `failed=`.
+Any counted failure makes `reconcile` exit non-zero.
+An ownerless source eligible for retry appears as `failed` in `list` when its current registration has a recorded runner failure or an abandoned poll attempt without evidence of capture.
+A task-owned source in that state appears as `task:<id>/failed` when there is no open round.
+An unconfirmed launch without runner failure evidence can still appear as `none`.
+
 The `failed=` count reaches only the command's caller because `bin/fm-watch.sh` discards `reconcile` output and exit status.
-For that reason, `reconcile` also publishes a durable `check` wake once per failure episode, with key `procevent:<id>:launch-failed:<registration-identity>-<episode-nonce>`.
-Later cycles stay silent for the same episode. A fresh episode gets a fresh key because the watcher surfaces each key once.
+For that reason, `reconcile` also attempts to publish a durable `check` wake once per failure episode, with key `procevent:<id>:launch-failed:<registration-identity>-<episode-nonce>`.
+Publication tries the wake queue and any required watcher recovery lock without waiting.
+If either lock is busy, reconciliation continues and can try the wake again if the failure remains observable on a later cycle.
+A fresh episode gets a fresh key because the watcher surfaces each key once.
 
-- An unconfirmed-launch wake says the runner did not prove that it took the claim within the window. The episode ends when the source confirms a launch.
-- A runner-failure wake reports the observed exit status before capture or says that the runner disappeared before completing the poll. Reconcile reports an already recorded ownerless failure before starting a retry, so a fast recovery cannot erase the pending announcement. A completed poll ends the episode through a normal empty result, a verified duplicate, or durable capture.
-- Reconcile continues to retry these sources. If the failure persists, inspect the command and adapter in the registration. Run `bin/fm-procevent.sh start <source-id>` attached to see diagnostics that a detached launch discards.
-- A source stranded on a claim nothing may automatically displace is announced the same way, once per stranded claim generation, as described above.
-- `bin/fm-watch.sh` surfaces both under their own headlines - `process-event source stranded` and `process-event source failed to start` - rather than as a captured result.
+- An unconfirmed-launch wake says the runner did not prove it took the claim within the window.
+  The episode ends when the source confirms a launch.
+- A runner-failure wake reports the runner's recorded exit status before capture or an interruption inferred from an abandoned poll attempt.
+  Reconcile attempts to announce an existing ownerless runner failure before starting the retry.
+  A retry taking the claim or advancing the stamp does not clear that failure.
+  Durable capture, a verified extension duplicate or empty poll, or a completed empty remote-reply window clears the episode when cleanup succeeds.
+  Remote poll preemption preserves the failure.
+  A failure to clear the attempt is reported on stderr, and the runner continues processing the poll outcome.
+  Replacing or retiring the registration also ends the episode.
+- Reconcile continues to retry eligible sources, including when a wake cannot be queued.
+  If the failure persists, inspect the command and adapter in the registration.
+  Run `bin/fm-procevent.sh start <source-id>` attached to see diagnostics that a detached launch discards.
+- The watcher presents launch and runner failures under `process-event source failed to start` and stranded claims under `process-event source stranded`.
 
 An extension invocation cleanup refusal prevents a replacement launch and increments `uncertain=` instead of `failed=`.
 It also publishes one durable wake per source failure episode using the `launch-failed` key family and `process-event source failed to start` headline.

@@ -73,21 +73,9 @@
 #            no open task-owned round. This is liveness repair only - it never
 #            discovers results by
 #            polling the source, because the child blocks on the source itself.
-#            A start is REPORTED only once it is confirmed: starting a runner is
-#            detached and its errors reach no caller, so a source that cannot
-#            start would otherwise be counted exactly like one that is
-#            listening, and a wedged source would go on presenting as armed.
-#            Every launch is counted as `started` only after the source is
-#            observed owned or its launch-pacing stamp has moved, unless a
-#            runner exit before capture was recorded for that registration.
-#            Failures are counted as `failed` and make this command exit non-zero.
-#            One bounded window covers a whole cycle's launches
-#            (FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS; docs/configuration.md).
-#            Failures are also announced as a durable `check` wake, once per
-#            registration failure episode, because supervision discards the
-#            `failed=` count. A pre-capture exit stays failed across retries
-#            until a poll completes normally. Other launch failures end when
-#            the launch confirms.
+#            Reports confirmed starts in `started=` and exits non-zero when
+#            `failed=` is nonzero. See the process-to-event source contract in
+#            docs/configuration.md for confirmation, failure status, and wakes.
 #            A source whose claim nothing may automatically displace is not
 #            relaunched at all; it is counted `uncertain` and announced once per
 #            stranded claim generation as a durable `check` wake, because the
@@ -1842,21 +1830,9 @@ report_stranded_source() {  # <source-id> <claim-token> <why-and-recovery>
     "check: process-event source $id is registered but nothing can arm it: $detail"
 }
 
-# Announce a launch that reconcile could not confirm, once per failure episode.
-#
-# A launch that never proves it took the claim - a runner that died before
-# claiming on unreadable argv, a missing adapter binary or a guard that refused
-# to start, or one merely too slow under load - is relaunched every supervision
-# cycle and reported `failed=` to a stdout that cycle discards: armed in
-# appearance, a dead drop in fact, which is the incident with a different cause.
-# Confirmation observes only that no claim and no launch stamp appeared inside
-# the window, so this says exactly that and no more about why. An episode is
-# keyed by the registration identity the launch ran under and ends when a later
-# cycle finds the source owned or a launch confirms, so a second failure inside
-# one episode announces nothing, a slow runner that arms later closes its own
-# episode without a retraction, and a source that recovers and then fails again
-# announces a new one. Nothing here changes what reconcile does about the launch
-# itself: it keeps relaunching exactly as before, and this only says so once.
+# Report a launch or poll failure through the queue because the watcher
+# discards reconcile's output and exit status.
+# Keep raw runner diagnostics on the attached start's stderr.
 #
 # The queue key carries a nonce beyond the episode: the watcher remembers every
 # key it has surfaced for good, so a key made of the registration identity alone
