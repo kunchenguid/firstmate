@@ -87,6 +87,9 @@ fm_git_identity fmtest fmtest@example.invalid
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
 PR_CHECK="$ROOT/bin/fm-pr-check.sh"
 TMP_ROOT=$(fm_test_tmproot fm-teardown-tests)
+CASE_TASK_ID=task-x1
+RUN_TASK_ID="task-x1-$$"
+FM_TEST_CLEANUP_DIRS+=("/tmp/fm-$RUN_TASK_ID")
 REAL_GIT_FOR_TEST=$(command -v git)
 export REAL_GIT_FOR_TEST
 REAL_PS_FOR_TEST=$(command -v ps)
@@ -216,7 +219,7 @@ SH
   git clone -q "$case_dir/origin.git" "$case_dir/project"
   git -C "$case_dir/project" remote set-head origin main 2>/dev/null || true
   # Add a worktree on a fresh task branch; that branch is where the crewmate commits.
-  git -C "$case_dir/project" worktree add -q -b fm/task-x1 "$case_dir/wt" main
+  git -C "$case_dir/project" worktree add -q -b "fm/$CASE_TASK_ID" "$case_dir/wt" main
 
   # Fresh watcher beacon so fm-guard stays quiet.
   touch "$case_dir/state/.last-watcher-beat"
@@ -228,14 +231,14 @@ SH
 write_meta() {
   local case_dir=$1 mode=$2 kind=$3
   local wt=${4:-$case_dir/wt}
-  fm_write_meta "$case_dir/state/task-x1.meta" \
-    "window=firstmate:fm-task-x1" \
-    "endpoint_task_id=task-x1" \
+  fm_write_meta "$case_dir/state/$CASE_TASK_ID.meta" \
+    "window=firstmate:fm-$CASE_TASK_ID" \
+    "endpoint_task_id=$CASE_TASK_ID" \
     "worktree=$wt" \
     "project=$case_dir/project" \
     "kind=$kind" \
     "mode=$mode" \
-    "spawn_gen=teardown-test-task-x1"
+    "spawn_gen=teardown-test-$CASE_TASK_ID"
 }
 
 # Commit something on the worktree's task branch. Args: case_dir [message]
@@ -666,7 +669,7 @@ run_teardown() {
   FM_DATA_OVERRIDE="$case_dir/data" \
   FM_CONFIG_OVERRIDE="$case_dir/config" \
   PATH="$case_dir/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
-    "$TEARDOWN" task-x1 "$@"
+    "$TEARDOWN" "$CASE_TASK_ID" "$@"
 }
 
 # Seed a real backlog carrying task-x1 as In flight, so a teardown in this case
@@ -3492,7 +3495,7 @@ test_secondmate_pr_ready_line_follows_green_report_with_trailing_text() {
 # every record) while the parent channel cannot be written; a rerun after the
 # repair delivers and completes.
 test_secondmate_home_teardown_delivers_final_line_or_refuses() {
-  local case_dir rc channel wt_head err seq generation
+  local case_dir rc channel wt_head err seq generation task_tmp CASE_TASK_ID=task-x1
 
   case_dir=$(make_case mate-teardown-delivers)
   configure_secondmate_home "$case_dir" local "$case_dir/parent"
@@ -3513,20 +3516,22 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
     || fail "mate-teardown-delivers: the final ledger line did not reach the parent: $(cat "$channel" 2>/dev/null)"
   [ ! -e "$case_dir/state/task-x1.meta" ] || fail "mate-teardown-delivers: teardown left the task record"
 
+  CASE_TASK_ID=$RUN_TASK_ID
+  task_tmp="/tmp/fm-$CASE_TASK_ID"
   case_dir=$(make_case mate-teardown-refuses)
   configure_secondmate_home "$case_dir" local "$case_dir/parent"
   # The channel path is occupied by a directory, so no line can be appended.
   mkdir -p "$case_dir/parent/state/mate-x.status"
   channel="$case_dir/parent/state/mate-x.status"
   write_meta "$case_dir" local-only ship
-  mkdir -p /tmp/fm-task-x1
-  printf '!\n' > "$case_dir/state/task-x1.grok-turnend-token"
-  printf '!\n' > "$case_dir/state/task-x1.kimi-turnend-token"
-  printf 'tasktmp=%s\n' /tmp/fm-task-x1 >> "$case_dir/state/task-x1.meta"
+  mkdir -p "$task_tmp"
+  printf '!\n' > "$case_dir/state/$CASE_TASK_ID.grok-turnend-token"
+  printf '!\n' > "$case_dir/state/$CASE_TASK_ID.kimi-turnend-token"
+  printf 'tasktmp=%s\n' "$task_tmp" >> "$case_dir/state/$CASE_TASK_ID.meta"
   wt_commit "$case_dir" "merged work"
   wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
   git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
-  printf 'done: PR https://github.com/example/repo/pull/9 checks green\n' > "$case_dir/state/task-x1.status"
+  printf 'done: PR https://github.com/example/repo/pull/9 checks green\n' > "$case_dir/state/$CASE_TASK_ID.status"
   set +e
   FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
@@ -3534,11 +3539,11 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
   [ "$rc" -ne 0 ] || fail "mate-teardown-refuses: teardown proceeded with an undelivered final line"
   grep -q 'has not reached the parent channel' "$case_dir/stderr" \
     || fail "mate-teardown-refuses: refusal did not name the parent channel: $(cat "$case_dir/stderr")"
-  [ -f "$case_dir/state/task-x1.meta" ] && [ -f "$case_dir/state/task-x1.status" ] \
+  [ -f "$case_dir/state/$CASE_TASK_ID.meta" ] && [ -f "$case_dir/state/$CASE_TASK_ID.status" ] \
     || fail "mate-teardown-refuses: refusal did not retain the task records"
-  [ -f "$case_dir/state/task-x1.grok-turnend-token" ] \
-    && [ -f "$case_dir/state/task-x1.kimi-turnend-token" ] \
-    && [ -d /tmp/fm-task-x1 ] \
+  [ -f "$case_dir/state/$CASE_TASK_ID.grok-turnend-token" ] \
+    && [ -f "$case_dir/state/$CASE_TASK_ID.kimi-turnend-token" ] \
+    && [ -d "$task_tmp" ] \
     || fail "mate-teardown-refuses: refusal removed endpoint records before parent delivery"
   rmdir "$channel"
   err=$(FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
@@ -3552,9 +3557,9 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
   rc=$?
   set -e
   expect_code 0 "$rc" "mate-teardown-refuses: rerun after repair should succeed: $(cat "$case_dir/stderr2")"
-  sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -Eq '^done \[key=child-outcome-task-x1-done-[0-9a-f]{8}\]: child task-x1 done: PR https://github.com/example/repo/pull/9 checks green' \
+  sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -Eq '^done \[key=child-outcome-'"$CASE_TASK_ID"'-done-[0-9a-f]{8}\]: child '"$CASE_TASK_ID"' done: PR https://github.com/example/repo/pull/9 checks green' \
     || fail "mate-teardown-refuses: the rerun did not deliver the final line"
-  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "mate-teardown-refuses: rerun left the task record"
+  [ ! -e "$case_dir/state/$CASE_TASK_ID.meta" ] || fail "mate-teardown-refuses: rerun left the task record"
   pass "a secondmate home's teardown delivers the child's final line or refuses until it can"
 }
 
@@ -4828,7 +4833,7 @@ assert_head_absent_from_worktree() {  # <worktree> <short-sha> <label>
 land_shippable_commit() {
   local case_dir=$1
   wt_commit "$case_dir" "shippable work"
-  git -C "$case_dir/wt" push -q origin fm/task-x1
+  git -C "$case_dir/wt" push -q origin "fm/$CASE_TASK_ID"
   git -C "$case_dir/project" fetch -q origin
 }
 
@@ -5588,14 +5593,15 @@ test_leaked_worktree_process_is_reaped() {
 }
 
 test_leaked_tasktmp_process_is_reaped() {
-  local case_dir rc pid
+  local case_dir rc pid CASE_TASK_ID=$RUN_TASK_ID
+  local task_tmp="/tmp/fm-$CASE_TASK_ID"
   case_dir=$(make_case leaked-tasktmp-reap)
   write_meta "$case_dir" no-mistakes ship
-  printf '%s\n' "tasktmp=/tmp/fm-task-x1" >> "$case_dir/state/task-x1.meta"
-  mkdir -p /tmp/fm-task-x1
+  printf '%s\n' "tasktmp=$task_tmp" >> "$case_dir/state/$CASE_TASK_ID.meta"
+  mkdir -p "$task_tmp"
   land_shippable_commit "$case_dir"
 
-  ( cd /tmp/fm-task-x1 && exec sleep 300 ) &
+  ( cd "$task_tmp" && exec sleep 300 ) &
   pid=$!
   disown
   sleep 0.3
