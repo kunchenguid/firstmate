@@ -2961,7 +2961,7 @@ spawn_claude_task_channel_statement() {
 # JSON: one Bash(...) pattern per line below. A secondmate's settings file and
 # the primary session never carry them, and deleting a remote branch stays
 # allowed.
-# Matching caveats: data/cmd-gate-eval/report.md, "What the live probes showed".
+# Matching caveats: .agents/skills/harness-adapters/references/harness/claude.md, "Worker command deny list".
 spawn_claude_worker_deny_json() {
   sed 's/.*/"Bash(&)"/' <<'EOF' | paste -sd, -
 git push --force
