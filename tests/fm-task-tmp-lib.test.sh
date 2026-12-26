@@ -269,9 +269,9 @@ test_teardown_removes_the_task_temp_root_and_the_staged_launch_directory() {
   local id=tmp-lib-teardown
   local fake root launch token
   fake=$(make_fixture_home "$id")
-  root=$(fm_task_tmp_root "$HOST_TMP" "$id")
+  root="$HOST_TMP/fm-$id"
   token=$(printf '%s' "$(cd "$fake" && pwd -P)" | shasum -a 256 | awk '{print $1}')
-  launch=$(fm_task_launch_root "$HOST_TMP" "$id" "$token")
+  launch="$HOST_TMP/fm-$id+$token"
   mkdir -p "$root/gotmp" "$launch" || fail "cannot create the fixture temp paths"
   printf 'leftover\n' > "$root/gotmp/build-artifact"
   cat > "$fake/state/$id.meta" <<META

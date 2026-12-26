@@ -6570,7 +6570,9 @@ esac
 # usable /tmp - a Termux phone on Android has none - can still launch a task,
 # and the teardown that later removes these paths resolves the same base
 # (bin/fm-task-tmp-lib.sh owns it).
-TASK_TMP_BASE=$(fm_task_tmp_base) || {
+RECORDED_TASK_TMP=
+[ "$RELAUNCH" -ne 1 ] || RECORDED_TASK_TMP=$(fm_meta_get "$RELAUNCH_META" tasktmp)
+TASK_TMP_BASE=$(fm_task_tmp_base_pick "${RECORDED_TASK_TMP%/*}") || TASK_TMP_BASE=$(fm_task_tmp_base) || {
   echo "error: no usable temporary directory for the task temp root (tried $(fm_task_tmp_system_root), \$TMPDIR when set, and a private per-user directory under \$HOME); refusing to stage the launch command there; set TMPDIR to a writable directory, or free space under \$HOME, then retry" >&2
   exit 1
 }
@@ -8296,7 +8298,11 @@ else
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
 # the env is set when the agent starts; the brief sleep lets the export land.
-spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
+GOTMPDIR_WORD=$TASK_TMP/gotmp
+case "$GOTMPDIR_WORD" in
+  *[!A-Za-z0-9/._+-]*) GOTMPDIR_WORD=$(shell_quote "$GOTMPDIR_WORD") ;;
+esac
+spawn_send_text_line "$T" "export GOTMPDIR=$GOTMPDIR_WORD"
 # Export the compact-adviser kill switch into the pane shell through the same
 # pre-launch channel, so later commands in that shell inherit it too. The launch
 # command independently establishes the value for the agent process itself.

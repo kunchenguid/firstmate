@@ -565,8 +565,9 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 }
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
-# The base for per-task temporary paths: /tmp when it is usable, otherwise the
-# host's own temporary directory (TMPDIR). Teardown removes the staged launch
+# The base for per-task temporary paths: /tmp when it is usable, the host's own
+# temporary directory (TMPDIR) when it is not, and a private per-user directory
+# under $HOME when neither is. Teardown removes the staged launch
 # directory beside the per-task temp root, so it resolves the same base spawn
 # used (contract: bin/fm-task-tmp-lib.sh).
 # shellcheck source=bin/fm-task-tmp-lib.sh

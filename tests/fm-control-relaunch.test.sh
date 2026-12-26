@@ -478,6 +478,26 @@ test_direct_spawn_relaunch_drops_the_park_record() {
   pass "fm-spawn --relaunch: the replacement agent is not left parked"
 }
 
+test_relaunch_keeps_the_recorded_temp_base() {
+  local dir out rc base line got meta
+  dir=$(new_case temp-base rl52)
+  add_ship_task "$dir" rl52 claude
+  base="$dir/recorded base"
+  mkdir -p "$base"
+  meta="$dir/home/state/rl52.meta"
+  sed "s|^tasktmp=.*|tasktmp=$base/fm-rl52|" "$meta" > "$meta.new" && mv "$meta.new" "$meta"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" rl52 --relaunch); rc=$?
+  expect_code 0 "$rc" "a relaunch with a recorded temp root should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" rl52 tasktmp)" = "$base/fm-rl52" ] \
+    || fail "a relaunch moved the task temp root to '$(meta_field "$dir" rl52 tasktmp)'"
+  line=$(cat "$dir/fake/literal" "$dir/fake/keys" | grep '^export GOTMPDIR=' | tail -1)
+  got=$(bash -c "$line"'; printf %s "$GOTMPDIR"')
+  [ "$got" = "$base/fm-rl52/gotmp" ] \
+    || fail "the pane export did not carry the whole temp path: '$got'"
+  pass "fm-spawn --relaunch: the recorded temp base is kept and exported intact"
+}
+
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
   local dir out rc
   dir=$(new_case pending-exit rl43)
@@ -3641,6 +3661,7 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_drops_the_park_record
 test_direct_spawn_relaunch_drops_the_park_record
+test_relaunch_keeps_the_recorded_temp_base
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_discard_composer_clears_pending_text_before_exit
 test_discard_composer_refuses_what_it_cannot_clear
