@@ -308,9 +308,9 @@ run_extension_invocation_cleanup() {  # [cleanup selector...]
   [ -x "$EXTENSION_HOST" ] && [ ! -L "$EXTENSION_HOST" ] || return 1
   if [ -n "${FM_STATE_OVERRIDE:-}" ]; then
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-      "$EXTENSION_HOST" cleanup-invocations "$@" >/dev/null 2>&1
+      "$EXTENSION_HOST" cleanup-invocations "$@" 7<&- >/dev/null 2>&1
   else
-    FM_HOME="$FM_HOME" "$EXTENSION_HOST" cleanup-invocations "$@" >/dev/null 2>&1
+    FM_HOME="$FM_HOME" "$EXTENSION_HOST" cleanup-invocations "$@" 7<&- >/dev/null 2>&1
   fi
 }
 
@@ -386,12 +386,12 @@ extension_result_command() {  # <adapter> <operation> <result-file>
       perl "$SCRIPT_DIR/fm-procevent-extension-capture.pl" handoff \
         8 6 "$claim_path" "$CLAIM_HOME" "$CLAIM_ID" "$CLAIM_TOKEN" "$CLAIM_PID" \
         "$(fm_pid_identity "$CLAIM_PID")" "$FM_PROCEVENT_RESULT_EXTENSION_BINDING_DIGEST" "$reservation" \
-        "$operation" "$result" "$EXTENSION_HOST" -- "${command[@]:1}"
+        "$operation" "$result" "$EXTENSION_HOST" -- "${command[@]:1}" 7<&-
     handoff_status=$?
     extension_lifecycle_lock_release
     return "$handoff_status"
   fi
-  "${command[@]}"
+  "${command[@]}" 7<&-
 }
 
 # Ask the source's own adapter whether a captured result ends the source. Exit 0
@@ -408,7 +408,7 @@ adapter_result_is_terminal() {  # <adapter> <result-file>
   esac
   script=$(adapter_script "$1")
   [ -f "$script" ] && [ ! -L "$script" ] || return 1
-  "$script" terminal "$2" >/dev/null 2>&1
+  "$script" terminal "$2" 7<&- >/dev/null 2>&1
 }
 
 # Ask the source's own adapter whether a captured result is a routine no-op that
@@ -426,7 +426,7 @@ adapter_result_is_silent() {  # <adapter> <result-file>
   esac
   script=$(adapter_script "$1")
   [ -f "$script" ] && [ ! -L "$script" ] || return 1
-  "$script" silent "$2" >/dev/null 2>&1
+  "$script" silent "$2" 7<&- >/dev/null 2>&1
 }
 
 # Ask the adapter whether its autohandled results announce themselves through a
@@ -438,7 +438,7 @@ adapter_self_announcing() {  # <adapter>
   local script
   script=$(adapter_script "$1")
   [ -f "$script" ] && [ ! -L "$script" ] || return 1
-  "$script" self-announcing >/dev/null 2>&1
+  "$script" self-announcing 7<&- >/dev/null 2>&1
 }
 
 source_file()  { printf '%s/%s.source\n' "$REG" "$1"; }
@@ -557,7 +557,7 @@ adapter_autohandle() {  # <adapter> <source-id> <result-file>
   # such command is a quiet no-op rather than runner noise. This runner's own
   # one-line outcome is the interface; an adapter that failed keeps its result
   # announced, and the handler's own call reproduces the diagnostics in full.
-  "$script" autohandle "$id" "$seq" "$result" >/dev/null 2>&1
+  "$script" autohandle "$id" "$seq" "$result" 7<&- >/dev/null 2>&1
 }
 
 # Pass a bound source's captured result to the one keyed-answer intake. The
@@ -570,25 +570,25 @@ feed_keyed_answers() {  # <adapter> <source-id> <result-file>
   local adapter=$1 id=$2 result=$3 script origin seq
   script=$(adapter_script "$adapter")
   [ -f "$script" ] && [ ! -L "$script" ] || return 1
-  origin=$("$SCRIPT_DIR/fm-captain-hold.sh" binding "$id" 2>/dev/null) || return 1
+  origin=$("$SCRIPT_DIR/fm-captain-hold.sh" binding "$id" 7<&- 2>/dev/null) || return 1
   [ -n "$origin" ] || return 1
   seq=$(fm_procevent_result_sequence "$result") || return 1
-  "$script" answers "$result" 2>/dev/null \
+  "$script" answers "$result" 7<&- 2>/dev/null \
     | "$SCRIPT_DIR/fm-captain-hold.sh" answers "$origin" \
-        --source "the captured result $id sequence $seq" >/dev/null 2>&1
+        --source "the captured result $id sequence $seq" 7<&- >/dev/null 2>&1
 }
 
 feed_reconcile_requests() {  # <adapter> <source-id> <result-file>
   local adapter=$1 id=$2 result=$3 script origin seq rows
   script=$(adapter_script "$adapter")
   [ -f "$script" ] && [ ! -L "$script" ] || return 1
-  origin=$("$SCRIPT_DIR/fm-captain-hold.sh" binding "$id" 2>/dev/null) || return 1
+  origin=$("$SCRIPT_DIR/fm-captain-hold.sh" binding "$id" 7<&- 2>/dev/null) || return 1
   [ -n "$origin" ] || return 1
   seq=$(fm_procevent_result_sequence "$result") || return 1
-  rows=$("$script" reconciles "$result" 2>/dev/null) || return 1
+  rows=$("$script" reconciles "$result" 7<&- 2>/dev/null) || return 1
   printf '%s\n' "$rows" \
     | "$SCRIPT_DIR/fm-captain-hold.sh" reconcile-requests \
-        --source-id "$id" --source "the captured result $id sequence $seq" >/dev/null 2>&1
+        --source-id "$id" --source "the captured result $id sequence $seq" 7<&- >/dev/null 2>&1
 }
 
 read_adapter() {  # <source-id>
@@ -1275,7 +1275,7 @@ cmd_start() {
     [ "$extension_owner" -eq 0 ] || return 1
     script=$(adapter_script "$adapter")
     [ -f "$script" ] && [ ! -L "$script" ] || return 1
-    "$script" relisten >/dev/null 2>&1 || return 1
+    "$script" relisten 7<&- >/dev/null 2>&1 || return 1
     registration=$(source_file "$id")
     [ -f "$registration" ] && [ ! -L "$registration" ] || return 1
     fm_procevent_source_lock_acquire "$id" || return 1
@@ -1329,7 +1329,7 @@ cmd_start() {
   # accidentally refreshing the owner lease. A source that deliberately strips
   # it is outside this confused-agent-grade boundary.
   export FM_PROCEVENT_IN_RUNNER=1
-  start_owner_guard "$id" || die "cannot start the runner's owner guard: $id"
+  start_owner_guard "$id" 7<&- || die "cannot start the runner's owner guard: $id"
   local launch_floor runner inbox reservation_dir staging launch_ready launch_reply launch_pid
   launch_floor=$(fm_procevent_launch_floor_seconds) \
     || die "FM_PROCEVENT_LAUNCH_FLOOR_SECONDS must be whole seconds from $FM_PROCEVENT_LAUNCH_FLOOR_MIN_SECONDS to $FM_PROCEVENT_LAUNCH_FLOOR_MAX_SECONDS"
@@ -1437,7 +1437,7 @@ cmd_start() {
       "$FM_PROCEVENT_EXTENSION_VERSION" "$FM_PROCEVENT_EXTENSION_CAPABILITY_VERSION" \
       "$FM_PROCEVENT_EXTENSION_PACKAGE_DIGEST" "$FM_PROCEVENT_EXTENSION_BINDING_DIGEST" \
       "$CLAIM_TOKEN" "$runner" "$out" "$$" "$(fm_pid_identity "$$")" "$MAX_OUTPUT_BYTES" \
-      "$launch_ready" -- "${ARGV[@]}" > "$launch_reply" &
+      "$launch_ready" -- "${ARGV[@]}" 7<&- > "$launch_reply" &
     launch_pid=$!
     while [ ! -s "$REG/$launch_ready" ] && kill -0 "$launch_pid" 2>/dev/null; do sleep 0.01; done
     fm_procevent_source_lock_release "$id" \
@@ -1491,7 +1491,7 @@ EOF
       fm_procevent_source_lock_release "$id"
       die "cannot retain the source output boundary: $id"
     }
-    "${ARGV[@]}" >&5 5>&- 4<&- 2>/dev/null &
+    "${ARGV[@]}" >&5 5>&- 4<&- 7<&- 2>/dev/null &
     launch_pid=$!
     exec 5>&-
     rm -f -- "$launch_ready"
@@ -1520,7 +1520,7 @@ EOF
         $truncated = 1 if $take < $count;
       }
       exit($truncated ? 3 : 0);
-    ' "$MAX_OUTPUT_BYTES" <&4 > "$out"
+    ' "$MAX_OUTPUT_BYTES" <&4 7<&- > "$out"
     bound_rc=$?
     exec 4<&-
     wait "$launch_pid"
@@ -1545,11 +1545,13 @@ EOF
     elif [ "$extension_owner" -eq 0 ] && [ "$adapter" = remote-reply ] \
       && [ "$rc" -eq 75 ] && [ "$truncated" -eq 0 ]; then
       finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
-      if adopt_relisten; then
-        continue
-      fi
     else
       finish_current_runner_attempt keep || die "cannot complete the source poll attempt: $id"
+    fi
+    if [ "$extension_owner" -eq 0 ] && [ "$adapter" = remote-reply ] \
+      && { [ "$rc" -eq 75 ] || [ "$rc" -eq 76 ]; } && [ "$truncated" -eq 0 ] \
+      && adopt_relisten; then
+      continue
     fi
     if [ "$extension_owner" -eq 0 ]; then
       rm -f -- "$runner"
@@ -1858,7 +1860,7 @@ report_stranded_source() {  # <source-id> <claim-token> <why-and-recovery>
 # episode and that nonce together, and the episode alone decides whether to
 # announce.
 report_launch_failure() {  # <source-id> <registration-identity> [runner-exit-status]
-  local id=$1 identity=$2 status=${3-} episode nonce payload
+  local id=$1 identity=$2 status=${3-} episode generation nonce payload
   case "$identity" in ''|*[!0-9:]*) episode=unreadable ;; *) episode=${identity//:/-} ;; esac
   nonce="$RANDOM$RANDOM"
   if [ "$status" = interrupted ]; then
@@ -1868,10 +1870,12 @@ report_launch_failure() {  # <source-id> <registration-identity> [runner-exit-st
   else
     payload="check: process-event source $id is registered but its launch did not prove it took the source's claim within FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS, so nothing is confirmed to be collecting from it; reconcile reports that as failed= and keeps launching it every supervision cycle. If it stays that way, check the source command and the adapter binary the registration names, and run an attached bin/fm-procevent.sh start $id to reproduce a refusal on its stderr - the detached launch discards it, and a hand-run reconcile only counts it as failed=. A later cycle that finds the source owned ends this episode on its own, so a runner that was merely slow to claim needs nothing from you."
   fi
-  announce_source_once "$(launch_failed_file "$id")" "$episode" \
+  generation=$episode
+  [ -z "$status" ] || generation="$episode-runner"
+  announce_source_once "$(launch_failed_file "$id")" "$generation" \
     "procevent:$id:launch-failed:$episode-$nonce" \
     "$payload" \
-    "$episode $nonce"
+    "$generation $nonce"
 }
 
 # Cleanup has no claim token when an ownerless invocation blocks a source.

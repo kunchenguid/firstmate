@@ -2691,7 +2691,7 @@ mkdir "$RF_BIN"
 cat > "$RF_BIN/mkfifo" <<'SH'
 #!/usr/bin/env bash
 case "${*: -1}" in
-  */.aa-failed-src.*.launch-pipe)
+  */.aa-failed-src.*.launch-pipe|*/.remote-preemption-src.*.launch-pipe)
     printf 'attempt\n' >> "$FM_HOME/attempts"
     printf 'private fixture diagnostic\n' >&2
     exit 1
@@ -2704,6 +2704,9 @@ RF_MKFIFO=$(command -v mkfifo)
 RF_SOURCE="$TMP_ROOT/runner-failure-source"
 cat > "$RF_SOURCE" <<'SH'
 #!/usr/bin/env bash
+if ( : <&7 ) 2>/dev/null; then
+  printf 'inherited\n' > "$FM_HOME/registration-fd"
+fi
 [ -e "$FM_HOME/recover" ] || exit 75
 grep -cF "source aa-failed-src runner exited" "$FM_HOME/state/.wake-queue" > "$FM_HOME/wakes-before-capture"
 printf 'recovered\n'
@@ -2711,6 +2714,14 @@ SH
 chmod +x "$RF_SOURCE"
 pe_register "$HRF" lavish aa-failed-src -- "$RF_SOURCE" >/dev/null \
   || fail "could not register the runner failure fixture"
+rf_registration="$HRF/state/procevent/aa-failed-src.source"
+cp "$rf_registration" "$HRF/valid-registration"
+awk '/^argv:$/ { print; exit } { print }' "$HRF/valid-registration" > "$rf_registration"
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HRF" reconcile >/dev/null \
+  && fail "an invalid registration unexpectedly confirmed its launch"
+[ "$(launch_failed_wake_count "$HRF" aa-failed-src)" -eq 1 ] \
+  || fail "an unconfirmed launch did not announce its failure"
+cat "$HRF/valid-registration" > "$rf_registration"
 : > "$HRF/state/procevent/.aa-failed-src.runner-attempt"
 for rf_attempt in 1 2; do
   pe_register "$HRF" lavish zz-hold-src -- "$BLOCKER" "$HRF/release" "held" >/dev/null
@@ -2744,8 +2755,8 @@ for rf_attempt in 1 2; do
   [ "$rf_rc" -ne 0 ] || fail "reconcile succeeded after the runner failed: $rf_out"
   rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
   [ "$rf_owner" = failed ] || fail "list hid the failed runner: $rf_owner"
-  [ "$(launch_failed_wake_count "$HRF" aa-failed-src)" -eq 1 ] \
-    || fail "expected one wake for the continuing runner failure"
+  [ "$(launch_failed_wake_count "$HRF" aa-failed-src)" -eq 2 ] \
+    || fail "expected separate wakes for the unconfirmed launch and the continuing runner failure"
   pe "$HRF" retire zz-hold-src >/dev/null
 done
 rf_wake=$(launch_failed_wake_payloads "$HRF" aa-failed-src)
@@ -2761,6 +2772,7 @@ rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
 : > "$HRF/recover"
 pe "$HRF" start aa-failed-src >/dev/null || fail "retry could not capture a result"
 first_result "$HRF" aa-failed-src >/dev/null || fail "retry did not capture a result"
+assert_absent "$HRF/registration-fd" "the registered poll inherited the private registration"
 rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
 [ "$rf_owner" = none ] || fail "a successful retry did not clear the runner failure"
 PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" pe "$HRF" start aa-failed-src >/dev/null 2>&1 \
@@ -2795,6 +2807,44 @@ rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
 [ "$rf_owner" = none ] || fail "replacement inherited the failed runner: $rf_owner"
 pe "$HRF" retire aa-failed-src >/dev/null
 pass "a runner failure after its launch stamp is visible once per registration episode"
+
+HRP="$TMP_ROOT/remote-preemption"; new_home "$HRP"
+RP_SOURCE="$TMP_ROOT/preempted-poll"
+cat > "$RP_SOURCE" <<'SH'
+#!/usr/bin/env bash
+if [ ! -e "$FM_HOME/preempted" ]; then
+  : > "$FM_HOME/preempted"
+  exit 76
+fi
+if [ ! -e "$FM_HOME/window-finished" ]; then
+  printf 'polling\n' > "$FM_HOME/window"
+  while [ ! -e "$FM_HOME/finish-window" ] && [ "$SECONDS" -lt 30 ]; do sleep 0.05; done
+  [ -e "$FM_HOME/finish-window" ] || exit 1
+  : > "$FM_HOME/window-finished"
+  exit 75
+fi
+printf 'polling\n' > "$FM_HOME/next-window"
+while [ "$SECONDS" -lt 30 ]; do sleep 0.05; done
+exit 1
+SH
+chmod +x "$RP_SOURCE"
+pe_register "$HRP" remote-reply remote-preemption-src -- "$RP_SOURCE" >/dev/null
+PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" pe "$HRP" start remote-preemption-src >/dev/null 2>&1 \
+  && fail "fixture did not record the initial runner failure"
+FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 pe "$HRP" start remote-preemption-src >/dev/null &
+RP_RUNNER=$!
+wait_for "$HRP/window" || fail "runner did not relisten after preemption"
+rp_rc=0
+rp_out=$(pe "$HRP" reconcile) || rp_rc=$?
+[ "$rp_rc" -ne 0 ] || fail "preemption cleared the recorded runner failure"
+assert_contains "$rp_out" "failed=1" "reconcile missed the existing failure after preemption"
+: > "$HRP/finish-window"
+wait_for "$HRP/next-window" || fail "runner did not relisten after a completed empty window"
+rp_out=$(pe "$HRP" reconcile) || fail "the completed empty window did not clear the runner failure"
+assert_contains "$rp_out" "failed=0" "reconcile retained the runner failure after recovery"
+pe "$HRP" retire remote-preemption-src >/dev/null
+wait "$RP_RUNNER" 2>/dev/null || true
+pass "preemption preserves the runner failure until an empty window completes"
 
 # --- a launch that finished before the first poll is still confirmed ---------
 # Confirmation has to read evidence a finished runner leaves behind. A runner
