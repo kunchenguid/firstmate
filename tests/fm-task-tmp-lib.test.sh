@@ -25,6 +25,14 @@
 # gate worktree, which the guard would otherwise refuse.
 export FM_GATE_REFUSE_BYPASS=1
 
+# Pin the fixture umask, the way tests/lib.sh does for the rest of the suite:
+# this suite does not source that library, so it does not inherit its pin.
+# The base candidates below stand in for a host's temporary directory, and a
+# candidate nobody else may write in is the only one the base owner accepts,
+# so a permissive ambient umask (e.g. 0002) would make every `mkdir` fixture
+# group-writable and refuse the very base these cases are about.
+umask 022
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # shellcheck source=bin/fm-task-tmp-lib.sh
