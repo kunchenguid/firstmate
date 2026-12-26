@@ -457,13 +457,14 @@ snapshot() {  # <pr-url> [--required]
       command -v glab >/dev/null 2>&1 || return 1
       enc=$(jq -rn --arg p "$FM_PR_PATH" '$p | @uri')
       secs=$(step_secs "$READ_SECS") || return 1
-      mr=$(fm_run_timed "$secs" glab api --hostname "$FM_PR_HOST" \
+      # glab rejects a host:port in --hostname, so GITLAB_HOST pins the host.
+      mr=$(fm_run_timed "$secs" env GITLAB_HOST="$FM_PR_HOST" glab api \
         "projects/$enc/merge_requests/$FM_PR_NUMBER" 2>/dev/null) || return 1
       secs=$(step_secs "$READ_SECS") || return 1
       # A failed merge request read above means the forge is unreadable and
       # retries; a failed discussions read here reports incomplete threads.
       # --paginate prints one JSON array per page; together they are one list.
-      if discussions=$(fm_run_timed "$secs" glab api --paginate --hostname "$FM_PR_HOST" \
+      if discussions=$(fm_run_timed "$secs" env GITLAB_HOST="$FM_PR_HOST" glab api --paginate \
           "projects/$enc/merge_requests/$FM_PR_NUMBER/discussions?per_page=100" 2>/dev/null) \
         && [ -n "$discussions" ] \
         && discussions=$(printf '%s\n' "$discussions" \

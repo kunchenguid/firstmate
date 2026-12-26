@@ -75,7 +75,9 @@ esac
 SH
   cat > "$fakebin/glab" <<SH
 #!/usr/bin/env bash
-printf '%s\n' "\$*" >> "$world/glab.log"
+printf 'GITLAB_HOST=%s %s\n' "\${GITLAB_HOST-}" "\$*" >> "$world/glab.log"
+# Real glab refuses a port in --hostname ("invalid hostname").
+case " \$* " in *" --hostname "*:*) echo "error parsing --hostname: invalid hostname." >&2; exit 1 ;; esac
 case "\$*" in
   *"/discussions"*)
     cat "$world/gl.discussions.json"
@@ -359,7 +361,7 @@ test_gitlab_gate_clean_and_unclean_conditions() {
   local w
   w=$(make_world gl-gate "$GL_URL")
   gl_fixture "$w"; expect_clean "$w" "gitlab clean"
-  grep -qF -- '--hostname gitlab.example.com projects/team%2Fsub%2Frepo/merge_requests/7' "$w/glab.log" \
+  grep -qF -- 'GITLAB_HOST=gitlab.example.com api projects/team%2Fsub%2Frepo/merge_requests/7' "$w/glab.log" \
     || fail "gitlab gate did not address the merge request on its own host"
   gl_fixture "$w" draft=true; expect_unclean "$w" gl-draft "the PR is a draft"
   gl_fixture "$w" has_conflicts=true dms=conflict; expect_unclean "$w" gl-conflict "merge conflicts"
@@ -410,6 +412,16 @@ test_gitlab_gate_clean_and_unclean_conditions() {
   [ "$rc" = 0 ] && [ -z "$out" ] || fail "gitlab unreachable forge: tick acted: $rc $out"
   [ -e "$w/state/lane.review-park" ] && [ ! -e "$w/control.log" ] || fail "gitlab unreachable forge: parked lane was relaunched"
   pass "gitlab gate: clean MR parks, and draft, conflict, rebase, CI running/failed/absent, changes requested, other merge blockers, unresolved threads, a pipeline on an older commit, and a review bot that has not finished each refuse, across every page of discussions; a failed page is unreadable for gate and tick"
+}
+
+test_gitlab_gate_reads_a_merge_request_on_a_non_default_port() {
+  local w
+  w=$(make_world gl-port https://gitlab.example.com:8443/team/sub/repo/-/merge_requests/7)
+  gl_fixture "$w"; expect_clean "$w" "gitlab port clean"
+  grep -qF -- 'GITLAB_HOST=gitlab.example.com:8443 api projects/team%2Fsub%2Frepo/merge_requests/7' "$w/glab.log" \
+    || fail "gitlab port gate did not address the merge request on host:port: $(cat "$w/glab.log")"
+  gl_fixture "$w" draft=true; expect_unclean "$w" gl-port-draft "the PR is a draft"
+  pass "gitlab gate reads a merge request whose URL carries a non-default port"
 }
 
 test_park_stops_agent_records_lane_and_leases_slot() {
@@ -1334,6 +1346,7 @@ fm_test_run \
   test_github_gate_refuses_until_every_required_check_reports \
   test_github_gate_waits_for_review_bots_or_quiet_window \
   test_gitlab_gate_clean_and_unclean_conditions \
+  test_gitlab_gate_reads_a_merge_request_on_a_non_default_port \
   test_park_stops_agent_records_lane_and_leases_slot \
   test_park_refuses_unsupported_backend_before_side_effects \
   test_park_refuses_when_head_moves_after_the_verdict \
