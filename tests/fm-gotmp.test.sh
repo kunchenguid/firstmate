@@ -2,8 +2,9 @@
 # Behavior tests for per-task GOTMPDIR support (fm-gotmp).
 #
 # fm-spawn gives each task a temp root <base>/fm-<id>/ (bin/fm-task-tmp-lib.sh owns
-# the base) with Go's build temp nested at gotmp/, exports GOTMPDIR into the crewmate pane, and records tasktmp= in the task's
-# meta. fm-teardown reads tasktmp= and removes the whole root on cleanup.
+# the base) with Go's build temp nested at gotmp/, exports GOTMPDIR into the
+# crewmate pane, and records tasktmp= in the task's meta.
+# fm-teardown reads tasktmp= and removes the whole root on cleanup.
 #
 # These tests exercise fm-teardown directly as a subprocess against a fake FM_HOME/FM_ROOT
 # built so the real script resolves into it, with stub helper scripts.

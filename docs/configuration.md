@@ -107,7 +107,8 @@ This section is the single owner of the top-level operational-home layout.
 Producer script headers and their help own exact child-file fields and mutation contracts.
 The tracked code root contains shared instructions, skills, documentation, workflows, and `bin/`.
 Each effective `FM_HOME` contains private operational directories.
-Per-task temporary paths live outside the home, under a base that [`bin/fm-task-tmp-lib.sh`](../bin/fm-task-tmp-lib.sh) owns; on a host with neither a usable `/tmp` nor a usable `TMPDIR`, that base is the private `~/.cache/firstmate/tmp/`.
+Per-task temporary paths live outside the home, under a base that [`bin/fm-task-tmp-lib.sh`](../bin/fm-task-tmp-lib.sh) owns; when the process that creates them can see neither a usable `/tmp` nor a usable `TMPDIR`, that base is the private `~/.cache/firstmate/tmp/`.
+The base follows the environment of the creating process rather than the host's own settings, so a host that has a usable `TMPDIR` still resolves the private per-user base when the creating process cannot see it; [`bin/fm-task-tmp-lib.sh`](../bin/fm-task-tmp-lib.sh) owns that resolution and the remote-transport case.
 
 `data/` holds durable private fleet records:
 

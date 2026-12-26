@@ -55,7 +55,9 @@
 #                    <lab-root>/pi-sessions.
 #   task ids         lab<nonce>-mate and lab<nonce>-worker, unique per lab,
 #                    because a spawn keeps a task temp dir at <base>/fm-<id>
-#                    that a fixed id would share with other labs and tasks.
+#                    that a fixed id would share with other labs and tasks;
+#                    <base> is the host's resolved per-task temp base
+#                    (bin/fm-task-tmp-lib.sh owns it).
 #   mate/            --mate: bin/fm-home-seed.sh <mate-id> <lab-root>/mate
 #                    --no-projects (an explicit path cloned from the git lab
 #                    home), launched by bin/fm-spawn.sh --secondmate.
