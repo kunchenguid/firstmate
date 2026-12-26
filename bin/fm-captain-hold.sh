@@ -2311,8 +2311,8 @@ EOF
 # of fact can prove its first reading wrong - so the report says only that the
 # two records disagree and names both reconciliation directions above.
 #
-# Cost stays flat on a healthy home: one `tasks-axi list`, one key scan per
-# status log, and the precise per-key fold only for a key that already names a
+# Cost stays flat on a healthy home: one `tasks-axi list`, one key scan over the
+# status logs, and the precise per-key fold only for a key that already names a
 # still-open task. If tasks-axi is unavailable or its listing cannot be parsed,
 # the guard cannot read the structured record and prints nothing.
 #
@@ -2334,23 +2334,45 @@ open_task_ids() {
   '
 }
 
-# Every key token stated anywhere in a status log. A cheap candidate scan: it
-# over-includes tokens that are only prose, and status_key_closing_verb below is
-# what actually decides what the stream says about a key.
-status_log_key_tokens() {  # <status-file>
-  grep -o '\[key=[A-Za-z0-9._-]*\]' "$1" 2>/dev/null |
-    sed 's/^\[key=//; s/\]$//' | LC_ALL=C sort -u
-}
-
-list_has_line() {  # <newline-separated-list> <value>
-  case $'\n'"$1"$'\n' in
-    *$'\n'"$2"$'\n'*) return 0 ;;
-    *) return 1 ;;
-  esac
+# Every open task a status log might read as resolved, one
+# "<status-file>\t<task-id>\t<key>" line per pair, in the caller's log and id
+# order. The keys that could name a task are the collapsed identity (the key IS
+# the task id) and, for a pre-collapse row, the legacy derived one this origin
+# would have minted. A cheap candidate scan: only a line naming the resolve verb
+# can close a key with it, so a key counts when it shares a line with that verb
+# anywhere, prose included, and status_key_closing_verb below is what actually
+# decides. A keyless line closes "default", so a stated default key always counts.
+divergence_candidates() {  # <resolve-verb> <newline-separated-ids> <newline-separated-status-files>
+  perl -e '
+    my $resolve = shift @ARGV;
+    chomp(my @rows = <STDIN>);
+    # A status path always holds a slash; a task id never does.
+    my @ids = grep { !m{/} } @rows;
+    for my $path (grep { m{/} } @rows) {
+      open my $log, "<", $path or next;
+      my %keys;
+      while (my $line = <$log>) {
+        my $closes = index($line, $resolve) >= 0;
+        while ($line =~ /\[key=([A-Za-z0-9._-]+)\]/g) { $keys{$1} = 1 if $closes || $1 eq "default" }
+      }
+      next unless %keys;
+      my ($origin) = $path =~ m{([^/]*)\.status\z} or next;
+      my $legacy = "$origin-decision-";
+      for my $id (@ids) {
+        print "$path\t$id\t$id\n" if $keys{$id};
+        next unless index($id, $legacy) == 0;
+        my $key = substr $id, length $legacy;
+        print "$path\t$id\t$key\n" if $keys{$key};
+      }
+    }
+  ' "$1" <<EOF
+$2
+$3
+EOF
 }
 
 command_diverged() {
-  local ids resolve f origin tokens id keys key show title
+  local ids resolve f id key show title logs='' reported=''
   [ "$#" -eq 0 ] || { usage >&2; exit 2; }
   # Both records must belong to the SAME home or the comparison is meaningless:
   # tasks-axi reads $FM_HOME's backlog, so a state dir pointed somewhere else
@@ -2367,38 +2389,26 @@ command_diverged() {
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   for f in "$STATE"/*.status; do
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
-    origin=$(basename "$f"); origin=${origin%.status}
-    tokens=$(status_log_key_tokens "$f")
-    [ -n "$tokens" ] || continue
-    while IFS= read -r id; do
-      [ -n "$id" ] || continue
-      # The keys that could name this task in THIS log: the collapsed identity
-      # (the key IS the task id) and, for a pre-collapse row, the legacy derived
-      # one this origin would have minted.
-      keys=$id
-      case "$id" in
-        "$origin-decision-"?*) keys="$keys"$'\n'"${id#"$origin-decision-"}" ;;
-      esac
-      while IFS= read -r key; do
-        list_has_line "$tokens" "$key" || continue
-        [ "$(status_key_closing_verb "$f" "$key")" = "$resolve" ] || continue
-        task_show "$id" || continue
-        show=$TASK_SHOW_OUTPUT
-        [ "$(show_field "$show" state)" != "done" ] || continue
-        [ "$(show_field_value "$show" hold_kind)" = captain ] || continue
-        # The title is the only free-text field here, and the report is
-        # TAB-separated, so it goes through the same sanitizer every other
-        # emitted field uses rather than being trusted to stay one clean line.
-        title=$(sanitize_field "$(show_field_value "$show" title)")
-        printf '%s\t%s\t%s\t%s\n' "$id" "$origin" "$key" "$title"
-        break
-      done <<INNER
-$keys
-INNER
-    done <<EOF
-$ids
-EOF
+    logs="$logs$f"$'\n'
   done
+  [ -n "$logs" ] || return 0
+  while IFS=$'\t' read -r f id key; do
+    [ -n "$id" ] && [ "$reported" != "$f"$'\t'"$id" ] || continue
+    [ "$(status_key_closing_verb "$f" "$key")" = "$resolve" ] || continue
+    task_show "$id" || continue
+    show=$TASK_SHOW_OUTPUT
+    [ "$(show_field "$show" state)" != "done" ] || continue
+    [ "$(show_field_value "$show" hold_kind)" = captain ] || continue
+    # The title is the only free-text field here, and the report is
+    # TAB-separated, so it goes through the same sanitizer every other
+    # emitted field uses rather than being trusted to stay one clean line.
+    title=$(sanitize_field "$(show_field_value "$show" title)")
+    f=${f##*/}
+    printf '%s\t%s\t%s\t%s\n' "$id" "${f%.status}" "$key" "$title"
+    reported="$STATE/$f"$'\t'"$id"
+  done <<EOF
+$(divergence_candidates "$resolve" "$ids" "$logs")
+EOF
 }
 
 # Still an open captain call? Exit 0 yes, 1 no, 2 cannot tell (see the header).

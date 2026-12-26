@@ -923,16 +923,18 @@ _fm_is_pending_reply_escalation() {  # <key> <note>
   esac
 }
 
-_fm_status_kind() {
-  local meta=${1%.status}.meta kind=${2:-} line
-  if [ -z "$kind" ]; then
-    [ -f "$meta" ] && [ -r "$meta" ] && [ ! -L "$meta" ] || { printf unknown; return 0; }
-    while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in kind=*) kind=${line#kind=} ;; esac
-    done < "$meta"
-    kind=${kind:-ship}
+_fm_status_kind() {  # <status-file> [<kind>] [<out-var>]
+  local __fm_kind_meta=${1%.status}.meta __fm_kind=${2:-} __fm_kind_line
+  if [ -z "$__fm_kind" ]; then
+    if [ -f "$__fm_kind_meta" ] && [ -r "$__fm_kind_meta" ] && [ ! -L "$__fm_kind_meta" ]; then
+      while IFS= read -r __fm_kind_line || [ -n "$__fm_kind_line" ]; do
+        case "$__fm_kind_line" in kind=*) __fm_kind=${__fm_kind_line#kind=} ;; esac
+      done < "$__fm_kind_meta"
+      __fm_kind=${__fm_kind:-ship}
+    fi
   fi
-  case "$kind" in ship|scout|secondmate) printf '%s' "$kind" ;; *) printf unknown ;; esac
+  case "$__fm_kind" in ship|scout|secondmate) ;; *) __fm_kind=unknown ;; esac
+  if [ "$#" -gt 2 ]; then printf -v "$3" '%s' "$__fm_kind"; else printf '%s' "$__fm_kind"; fi
 }
 
 # Print <value>, or assign it to <out-var> without its trailing newlines, which
@@ -1080,7 +1082,7 @@ status_open_decisions() {  # <status-file> [<kind>]
   # does not retype a same-named string in a caller.
   local -a __fm_sod_keys=() __fm_sod_recs=()
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
-  kind=$(_fm_status_kind "$f" "$kind")
+  _fm_status_kind "$f" "$kind" kind
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
@@ -1253,10 +1255,10 @@ EOF
 # whose leading word is followed by neither whitespace, a colon, nor a bracket
 # tag cannot be a transition, because the fold's own declaration guard rejects it.
 status_key_closing_verb() {  # <status-file> <key>
-  local f=$1 want=$2 line resolve held open='' was verb='' kind event candidates
+  local f=$1 want=$2 line resolve held open='' folded was verb='' kind event candidates
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   [ -n "$want" ] || return 0
-  kind=$(_fm_status_kind "$f")
+  _fm_status_kind "$f" '' kind
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   candidates=$(grep -E \
@@ -1278,7 +1280,8 @@ status_key_closing_verb() {  # <status-file> <key>
     esac
     was=0
     _fm_open_set_has "$open" "$want" && was=1
-    open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
+    _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" '' folded
+    open=$folded
     if [ "$was" = 1 ] && ! _fm_open_set_has "$open" "$want"; then
       verb=$event
     fi
@@ -1348,8 +1351,8 @@ EOF
 # lifetime on every call, so its cost grows with total log size. A per-drain
 # fleet-wide scan using that whole-file function would pay that cost for every
 # task on every wake, which grows unbounded as tasks run longer and accumulate
-# status history. status_open_decisions_incremental and scan_open_decisions_incremental
-# below are the bounded-cost siblings used for that per-drain path: each call
+# status history. status_open_decisions_incremental and the drain's
+# scan_open_decisions_snapshot below are the bounded-cost siblings used for that per-drain path: each call
 # reads only the bytes appended to a status file since its own last call (a
 # persisted per-file byte cursor) and folds just those new lines into a
 # persisted running open-set, via the exact same _fm_decision_fold_action rule
@@ -1401,11 +1404,11 @@ EOF
 # drop an open decision - because a losing writer's offset can only ever be
 # equal to or behind an already-recorded byte position, and the next call
 # re-derives from whatever offset actually landed on disk.
-_fm_open_decisions_cursor_path() {  # <status-file>
-  local f=$1 dir base
-  dir=$(dirname "$f")
-  base=$(basename "$f")
-  printf '%s/.%s.open-decisions-cursor' "$dir" "${base%.status}"
+_fm_open_decisions_cursor_path() {  # <status-file> [<out-var>]
+  local __fm_cursor_dir=. __fm_cursor_base=${1##*/}
+  case "$1" in */*) __fm_cursor_dir=${1%/*} ;; esac
+  __fm_cursor_base="$__fm_cursor_dir/.${__fm_cursor_base%.status}.open-decisions-cursor"
+  if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$__fm_cursor_base"; else printf '%s' "$__fm_cursor_base"; fi
 }
 
 # 4: verb parsing ends at the first "[name=value]" tag rather than only at a
@@ -1442,15 +1445,19 @@ _fm_open_decisions_file_ident() {  # <file> -> strongest available identity
 }
 
 # One stat exec sets _FM_STAT_IDENTITY and _FM_STAT_SIZE for <file>, because
-# the drain reads identity and size of every status file several times and
-# each exec is slow on a loaded host.
+# each exec is slow on a loaded host. _fm_status_stat_all is the fleet-wide form.
 _fm_status_stat_fields() {  # <file>
-  local out dev_ino epoch birth rest
+  local out
   if [ "$_FM_CLASSIFY_UNAME_S" = Darwin ]; then
     out=$(LC_ALL=C /usr/bin/stat -f '%d:%i%t%z%t%B%t%FB' "$1" 2>/dev/null) || return 1
   else
     out=$(LC_ALL=C stat -c $'%d:%i\t%s\t%W\t%w' "$1" 2>/dev/null) || return 1
   fi
+  _fm_status_stat_parse "$out"
+}
+
+_fm_status_stat_parse() {  # <stat-record>
+  local out=$1 dev_ino epoch birth rest
   dev_ino=${out%%$'\t'*}; rest=${out#*$'\t'}
   _FM_STAT_SIZE=${rest%%$'\t'*}; rest=${rest#*$'\t'}
   epoch=${rest%%$'\t'*}; birth=${rest#*$'\t'}
@@ -1472,6 +1479,42 @@ _fm_status_read_ident_size() {  # <status-file>
     return 0
   fi
   _fm_status_stat_fields "$1"
+}
+
+# Set _FM_STAT_IDENTITIES, _FM_STAT_SIZES and _FM_STAT_MTIMES, indexed like the
+# arguments, with one stat exec for all files. Injected test readers, and any
+# batch that does not answer for every file, read file by file instead. A file
+# that still cannot be read gets empty values and makes the call return 1.
+_fm_status_stat_all() {  # <status-file>...
+  local out line f rc=0
+  _FM_STAT_IDENTITIES=() _FM_STAT_SIZES=() _FM_STAT_MTIMES=()
+  [ "$#" -gt 0 ] || return 0
+  if [ -z "${FM_STATUS_IDENTITY_READER:-}${FM_STATUS_SIZE_READER:-}" ]; then
+    if [ "$_FM_CLASSIFY_UNAME_S" = Darwin ]; then
+      out=$(LC_ALL=C /usr/bin/stat -f '%m%t%d:%i%t%z%t%B%t%FB' "$@" 2>/dev/null) || out=''
+    else
+      out=$(LC_ALL=C stat -c $'%Y\t%d:%i\t%s\t%W\t%w' "$@" 2>/dev/null) || out=''
+    fi
+    while IFS= read -r line; do
+      _fm_status_stat_parse "${line#*$'\t'}" || break
+      _FM_STAT_MTIMES+=("${line%%$'\t'*}")
+      _FM_STAT_IDENTITIES+=("$_FM_STAT_IDENTITY")
+      _FM_STAT_SIZES+=("$_FM_STAT_SIZE")
+    done <<EOF
+$out
+EOF
+    [ "${#_FM_STAT_SIZES[@]}" -ne "$#" ] || return 0
+    _FM_STAT_IDENTITIES=() _FM_STAT_SIZES=() _FM_STAT_MTIMES=()
+  fi
+  for f in "$@"; do
+    if ! _fm_status_read_ident_size "$f" || ! line=$(_fm_status_file_mtime "$f"); then
+      _FM_STAT_IDENTITY='' _FM_STAT_SIZE='' line='' rc=1
+    fi
+    _FM_STAT_MTIMES+=("$line")
+    _FM_STAT_IDENTITIES+=("$_FM_STAT_IDENTITY")
+    _FM_STAT_SIZES+=("${_FM_STAT_SIZE//[[:space:]]/}")
+  done
+  return "$rc"
 }
 
 _fm_status_file_size() {  # <status-file>
@@ -1527,12 +1570,12 @@ _fm_status_read_span() {  # <status-file> <start-offset> <byte-length>
 status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed]
   local f=$1 captured_end=${2:-} cf offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
   local version='' size actual_size cur_ident resolve held chunk_file chunk_size line cursor_dirty=0
-  local target_cursor kind fold_version timed=${3:-}
+  local target_cursor kind fold_version folded timed=${3:-}
   case "$timed" in ''|timed) ;; *) return 2 ;; esac
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
-  kind=$(_fm_status_kind "$f")
+  _fm_status_kind "$f" '' kind
   fold_version="$FM_OPEN_DECISIONS_FOLD_VERSION:$kind"
-  cf=$(_fm_open_decisions_cursor_path "$f")
+  _fm_open_decisions_cursor_path "$f" cf
   # A separate cursor keeps the ordinary presentation view byte-compatible.
   # Timed rows are <key> TAB <verb> TAB <epoch-or-unknown> TAB
   # <until-date, `-` absent, `?` malformed> TAB <note>. The suffix number
@@ -1625,7 +1668,8 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
     resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
     held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
     while IFS= read -r line || [ -n "$line" ]; do
-      open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "$timed")
+      _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "$timed" folded
+      open=$folded
     done < "$chunk_file"
     rm -f "$chunk_file"
     offset=$size
@@ -1647,8 +1691,9 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
 # Incremental sibling of scan_open_decisions: same fleet-wide directory walk and
 # output shape ("<task>\t<key>\t<verb>\t<note>" per open decision), but folds
 # each task's status log through status_open_decisions_incremental instead of
-# the whole-file status_open_decisions, so a fleet-wide per-drain scan stays
-# bounded by new appends rather than total lifetime log size across every task.
+# the whole-file status_open_decisions, so a fleet-wide scan stays bounded by
+# new appends rather than total lifetime log size across every task. The drain
+# itself folds one captured snapshot through scan_open_decisions_snapshot.
 scan_open_decisions_incremental() {  # <state>
   local state=$1 f task open line exclude
   exclude=$(status_scan_parent_channel_exclude "$state")
@@ -1669,93 +1714,139 @@ EOF
 }
 
 status_presentation_snapshot() {  # <state>
-  local state=$1 f task size ident exclude
+  local state=$1 f i task size exclude
+  local -a files=()
   exclude=$(status_scan_parent_channel_exclude "$state")
   for f in "$state"/*.status; do
-    [ -e "$f" ] || continue
     [ "$f" = "$exclude" ] && continue
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
-    task=$(basename "$f"); task="${task%.status}"
-    size=$(_fm_status_file_size "$f") || return 1
-    size=${size//[[:space:]]/}
-    ident=$(_fm_open_decisions_file_ident "$f") || return 1
+    files+=("$f")
+  done
+  [ "${#files[@]}" -gt 0 ] || return 0
+  _fm_status_stat_all "${files[@]}" || return 1
+  for i in "${!files[@]}"; do
+    task=${files[i]##*/}; task=${task%.status}
+    size=${_FM_STAT_SIZES[i]}
     case "$size" in ''|*[!0-9]*) return 1 ;; esac
-    [ -n "$ident" ] || return 1
-    printf '%s\t%s\t%s\n' "$task" "$size" "$ident" || return 1
+    [ -n "${_FM_STAT_IDENTITIES[i]}" ] || return 1
+    printf '%s\t%s\t%s\n' "$task" "$size" "${_FM_STAT_IDENTITIES[i]}" || return 1
   done
 }
 
-# Read the latest non-blank event through one captured presentation endpoint.
-# This is the bounded latest-event owner for fleet-wide backstops: at most the
-# final 64 KiB is inspected, and a file that changes during the read is deferred
-# to the next snapshot instead of combining a line from one state with the mtime
-# from another. The status log is append-only and ordinary event lines are far
-# below this bound. A pathological latest line that crosses the fixed bound is
-# intentionally unclassifiable and omitted: bounded memory and never presenting
-# a possibly routine line as captain-facing take precedence on that edge.
-FM_STATUS_SNAPSHOT_EVENT_LINE=
-FM_STATUS_SNAPSHOT_EVENT_MTIME=
-FM_STATUS_SNAPSHOT_EVENT_ENDPOINT=
-# shellcheck disable=SC2034 # Output globals are consumed by sourcing drain scripts.
-status_snapshot_latest_event() {  # <status-file> <captured-endpoint> <captured-identity>
-  local f=$1 endpoint=$2 expected_ident=$3 limit=65536 start length scratch record line event_endpoint
-  local before_mtime after_mtime before_size after_size before_ident after_ident skip_first=0
-  FM_STATUS_SNAPSHOT_EVENT_LINE=
-  FM_STATUS_SNAPSHOT_EVENT_MTIME=
-  FM_STATUS_SNAPSHOT_EVENT_ENDPOINT=
-  case "$endpoint" in ''|*[!0-9]*|0) return 1 ;; esac
-  [ -n "$expected_ident" ] || return 1
-
-  before_mtime=$(_fm_status_file_mtime "$f") || return 1
-  before_size=$(_fm_status_file_size "$f") || return 1
-  before_size=${before_size//[[:space:]]/}
-  before_ident=$(_fm_open_decisions_file_ident "$f") || return 1
-  case "$before_mtime:$before_size" in *[!0-9:]*) return 1 ;; esac
-  [ "$before_size" -eq "$endpoint" ] && [ "$before_ident" = "$expected_ident" ] || return 1
-
-  if [ "$endpoint" -gt "$limit" ]; then
-    start=$((endpoint - limit))
-    skip_first=1
-  else
-    start=0
+# Print each snapshot row with that task's committed presentation and backstop
+# offsets appended: "<task>\t<size>\t<ident>\t<presented>\t<backstop>". It reads
+# the fleet manifest once and applies status_presentation_cursor_offset's rules
+# against the snapshot's own identity and size, so a file replaced since the
+# snapshot is caught by the commit's identity check.
+_fm_status_presentation_rows() {  # <state> <task-size-ident-snapshot>
+  local state=$1 snapshot=$2 manifest data task size ident offset
+  manifest="$state/.status-presentation-cursor"
+  if [ ! -e "$manifest" ] && [ ! -L "$manifest" ]; then
+    while IFS=$'\t' read -r task size ident; do
+      [ -n "$task" ] || continue
+      offset=$(status_presentation_cursor_offset "$state/$task.status") || return 1
+      printf '%s\t%s\t%s\t%s\t0\n' "$task" "$size" "$ident" "$offset"
+    done <<EOF
+$snapshot
+EOF
+    return 0
   fi
-  length=$((endpoint - start))
-  scratch="$(_fm_status_span_scratch "$f").latest"
-  _fm_status_read_span "$f" "$start" "$length" > "$scratch" 2>/dev/null \
-    || { rm -f "$scratch"; return 1; }
-  if record=$(LC_ALL=C perl -e '
-    my ($path, $start, $skip_first) = @ARGV;
-    open my $file, "<", $path or exit 1;
-    binmode $file;
-    scalar(<$file>) if $skip_first;
-    my ($latest, $end);
-    while (defined(my $line = <$file>)) {
-      next unless $line =~ /[^\s]/;
-      $line =~ s/[\r\n]+\z//;
-      ($latest, $end) = ($line, $start + tell($file));
+  [ -f "$manifest" ] && [ -r "$manifest" ] && [ ! -L "$manifest" ] || return 1
+  data=$(LC_ALL=C command cat "$manifest" 2>/dev/null) || return 1
+  LC_ALL=C awk -F '\t+' '
+    function bad() { failed = 1; exit 1 }
+    $0 == "=" { if (joining) bad(); joining = 1; next }
+    { gsub(/^\t+|\t+$/, "") }
+    $0 == "" { next }
+    !joining {
+      if (NF < 3 || NF > 4 || $3 ~ /[^0-9]/ || $4 ~ /[^0-9]/) bad()
+      seen[$1]++; ident[$1] = $2; presented[$1] = $3; backstop[$1] = $4
+      next
     }
-    exit 1 unless defined $end;
-    print "$end\t$latest";
-  ' "$scratch" "$start" "$skip_first"); then :; else rm -f "$scratch"; return 1; fi
-  rm -f "$scratch"
-  event_endpoint=${record%%$'\t'*}
-  line=${record#*$'\t'}
-  case "$event_endpoint" in ''|*[!0-9]*) return 1 ;; esac
-  [ -n "$line" ] || return 1
+    {
+      if (seen[$1] > 1) bad()
+      p = b = 0
+      if (seen[$1] && ident[$1] "" == $3 "") {
+        if (presented[$1] + 0 <= $2 + 0) p = presented[$1]
+        if (backstop[$1] != "" && backstop[$1] + 0 <= $2 + 0) b = backstop[$1]
+      }
+      print $1 "\t" $2 "\t" $3 "\t" p "\t" b
+    }
+    END { if (failed) exit 1 }
+  ' <<EOF
+$data
+=
+$snapshot
+EOF
+}
 
-  after_mtime=$(_fm_status_file_mtime "$f") || return 1
-  after_size=$(_fm_status_file_size "$f") || return 1
-  after_size=${after_size//[[:space:]]/}
-  after_ident=$(_fm_open_decisions_file_ident "$f") || return 1
-  case "$after_mtime:$after_size" in *[!0-9:]*) return 1 ;; esac
-  [ "$after_mtime" = "$before_mtime" ] \
-    && [ "$after_size" -eq "$endpoint" ] \
-    && [ "$after_ident" = "$expected_ident" ] \
-    || return 1
-
-  FM_STATUS_SNAPSHOT_EVENT_LINE=$line
-  FM_STATUS_SNAPSHOT_EVENT_MTIME=$before_mtime
-  FM_STATUS_SNAPSHOT_EVENT_ENDPOINT=$event_endpoint
+# Print the latest non-blank event of every snapshot task whose backstop offset
+# has not reached it: "<task>\t<ident>\t<event-endpoint>\t<line>", in snapshot
+# order. This is the bounded latest-event owner for fleet-wide backstops: at
+# most the final 64 KiB of each log is inspected, and a file that changed since
+# the snapshot is deferred to the next one. The status log is append-only and
+# ordinary event lines are far below this bound. A pathological latest line that
+# crosses the fixed bound is intentionally unclassifiable and omitted: bounded
+# memory and never presenting a possibly routine line as captain-facing take
+# precedence on that edge.
+status_snapshot_latest_events() {  # <state> <task-and-endpoint-snapshot>
+  local state=$1 snapshot=$2 rows events logs='' task size ident _presented backstop i mtime end line
+  local -a tasks=() sizes=() idents=() backstops=() files=()
+  rows=$(_fm_status_presentation_rows "$state" "$snapshot") || return 1
+  while IFS=$'\t' read -r task size ident _presented backstop; do
+    [ -n "$task" ] && [ "$backstop" -lt "$size" ] || continue
+    tasks+=("$task") sizes+=("$size") idents+=("$ident") backstops+=("$backstop")
+    files+=("$state/$task.status")
+    logs="$logs$state/$task.status"$'\t'"$size"$'\n'
+  done <<EOF
+$rows
+EOF
+  [ "${#files[@]}" -gt 0 ] || return 0
+  events=$(LC_ALL=C perl -MFcntl=:DEFAULT -e '
+    FILE: while (my $row = <STDIN>) {
+      my $i = $. - 1;
+      chomp $row;
+      my ($path, $size) = split /\t/, $row;
+      sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW) or next;
+      my @before = stat $file or next;
+      next unless $before[7] == $size;
+      my $start = $size > 65536 ? $size - 65536 : 0;
+      sysseek($file, $start, 0) == $start or next if $start;
+      my $data = "";
+      while (length $data < $size - $start) {
+        my $read = sysread($file, $data, $size - $start - length $data, length $data);
+        next FILE unless $read;
+      }
+      my @after = stat $file or next;
+      next unless $after[7] == $size && $after[9] == $before[9];
+      # A window that starts mid-log may start mid-line, so its first line is dropped.
+      my $floor = 0;
+      if ($start) { $floor = index($data, "\n") + 1 or next }
+      (my $text = $data) =~ s/\s+\z//;
+      next unless length $text > $floor;
+      my $from = rindex($text, "\n") + 1;
+      my $end = index($data, "\n", length $text) + 1 || length $data;
+      my $line = substr $data, $from, $end - $from;
+      $line =~ s/[\r\n]+\z//;
+      $line =~ tr/\0//d;
+      print join("\t", $i, $before[9], $start + $end, $line), "\n";
+    }
+  ' <<EOF
+$logs
+EOF
+  ) || return 0
+  [ -n "$events" ] || return 0
+  _fm_status_stat_all "${files[@]}" || true
+  while IFS= read -r line; do
+    i=${line%%$'\t'*}; line=${line#*$'\t'}
+    mtime=${line%%$'\t'*}; line=${line#*$'\t'}
+    end=${line%%$'\t'*}; line=${line#*$'\t'}
+    [ "$mtime" = "${_FM_STAT_MTIMES[i]}" ] && [ "${_FM_STAT_SIZES[i]}" = "${sizes[i]}" ] \
+      && [ "${_FM_STAT_IDENTITIES[i]}" = "${idents[i]}" ] && [ "${backstops[i]}" -lt "$end" ] || continue
+    printf '%s\t%s\t%s\t%s\n' "${tasks[i]}" "${idents[i]}" "$end" "$line"
+  done <<EOF
+$events
+EOF
 }
 
 status_presentation_cursor_offset() {  # <status-file>
@@ -1768,7 +1859,7 @@ status_presentation_cursor_offset() {  # <status-file>
     [ -f "$manifest" ] && [ -r "$manifest" ] && [ ! -L "$manifest" ] || return 1
     data=$(LC_ALL=C command cat "$manifest" 2>/dev/null) || return 1
     offset=
-    while IFS=$(printf '\t') read -r row_task ident legacy backstop extra; do
+    while IFS=$'\t' read -r row_task ident legacy backstop extra; do
       [ -n "$row_task" ] || continue
       [ -z "$extra" ] || return 1
       case "$legacy:$backstop" in *[!0-9:]*) return 1 ;; esac
@@ -1800,37 +1891,6 @@ EOF
   case "$size:$offset" in *[!0-9:]*) return 1 ;; esac
   if [ "$ident" != "$cur_ident" ] || [ "$offset" -gt "$size" ]; then offset=0; fi
   printf '%s' "$offset"
-}
-
-status_outcome_backstop_cursor_offset() {  # <status-file>
-  local f=$1 state task manifest data row_task ident presented row_backstop backstop extra current size
-  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
-  state=${f%/*}
-  task=${f##*/}; task=${task%.status}
-  manifest="$state/.status-presentation-cursor"
-  [ -e "$manifest" ] || { printf '0'; return 0; }
-  [ -f "$manifest" ] && [ -r "$manifest" ] && [ ! -L "$manifest" ] || return 1
-  data=$(LC_ALL=C command cat "$manifest" 2>/dev/null) || return 1
-  backstop=0
-  while IFS=$(printf '\t') read -r row_task ident presented row_backstop extra; do
-    [ -n "$row_task" ] || continue
-    [ -z "$extra" ] || return 1
-    case "$presented:$row_backstop" in *[!0-9:]*) return 1 ;; esac
-    [ -n "$presented" ] && [ -n "$ident" ] || return 1
-    if [ "$row_task" = "$task" ]; then
-      _fm_status_read_ident_size "$f" || return 1
-      current=$_FM_STAT_IDENTITY size=${_FM_STAT_SIZE//[[:space:]]/}
-      case "$size" in ''|*[!0-9]*) return 1 ;; esac
-      [ "$ident" = "$current" ] || { printf '0'; return 0; }
-      backstop=${row_backstop:-0}
-      [ "$backstop" -le "$size" ] || backstop=0
-      printf '%s' "$backstop"
-      return 0
-    fi
-  done <<EOF
-$data
-EOF
-  printf '0'
 }
 
 status_signal_seen_marker_path() {  # <state> <task-id>
@@ -2051,7 +2111,7 @@ status_retire_presentation_task() {  # <state> <task-id> [<archive-file>]
     fi
     if [ -f "$manifest" ] && [ -r "$manifest" ] && [ ! -L "$manifest" ] \
       && data=$(LC_ALL=C command cat "$manifest" 2>/dev/null); then
-      while IFS=$(printf '\t') read -r row_task ident offset backstop extra; do
+      while IFS=$'\t' read -r row_task ident offset backstop extra; do
         [ -n "$row_task" ] || continue
         if [ -n "$extra" ] || [ -z "$ident" ]; then rc=1; break; fi
         case "$offset:$backstop" in *[!0-9:]*) rc=1; break ;; esac
@@ -2092,7 +2152,7 @@ EOF
     elif ! : > "$tmp"; then
       rc=1
     else
-      while IFS=$(printf '\t') read -r row_task ident offset backstop extra; do
+      while IFS=$'\t' read -r row_task ident offset backstop extra; do
         [ -n "$row_task" ] || continue
         if [ -n "$extra" ] || [ -z "$ident" ]; then rc=1; break; fi
         case "$offset:$backstop" in *[!0-9:]*) rc=1; break ;; esac
@@ -2124,77 +2184,92 @@ EOF
   return "$rc"
 }
 
-status_acknowledge_presented_snapshot() {  # <state> <snapshot> [<fully-presented-task-ids>]
-  local state=$1 snapshot=$2 fully_presented=${3:-} task endpoint ident f offset lines line safe
-  while IFS=$(printf '\t') read -r task endpoint ident; do
+# <unread> is scan_unread_surface_snapshot's output for the same snapshot.
+status_acknowledge_presented_snapshot() {  # <state> <snapshot> <fully-presented-task-ids> <unread>
+  local fully_presented=$3 unread=$4 rows task endpoint ident offset _backstop
+  rows=$(_fm_status_presentation_rows "$1" "$2") || return 1
+  while IFS=$'\t' read -r task endpoint ident offset _backstop; do
     [ -n "$task" ] || continue
-    safe=false
-    case "
-$fully_presented
-" in *$'\n'"$task"$'\n'*) safe=true ;; esac
-    if [ "$safe" = false ]; then
-      f="$state/$task.status"
-      offset=$(status_presentation_cursor_offset "$f") || return 1
-      lines=$(status_new_lines_since_cursor "$f" "$endpoint") || return 1
-      # Once any informational line in this span is presented fleet-wide, the
-      # contiguous cursor may advance through the captured endpoint. Routine
-      # lines remain unacknowledged only while they are the sole unread content,
-      # preserving delayed signal annotations without replaying a handled note
-      # that happened to follow a routine line.
-      while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-          *[![:space:]]*)
-            if status_line_is_unread_surface "$line"; then safe=true; break; fi
-            ;;
-        esac
-      done <<EOF
-$lines
-EOF
-      if [ "$safe" = false ]; then endpoint=$offset; fi
-    fi
+    # Once any informational line in this span is presented fleet-wide, the
+    # contiguous cursor may advance through the captured endpoint. Routine
+    # lines remain unacknowledged only while they are the sole unread content,
+    # preserving delayed signal annotations without replaying a handled note
+    # that happened to follow a routine line.
+    case $'\n'"$fully_presented"$'\n' in
+      *$'\n'"$task"$'\n'*) ;;
+      *) case $'\n'"$unread" in *$'\n'"$task"$'\t'*) ;; *) endpoint=$offset ;; esac ;;
+    esac
     printf '%s\t%s\t%s\n' "$task" "$endpoint" "$ident" || return 1
   done <<EOF
-$snapshot
+$rows
 EOF
 }
 
 status_commit_presentation_snapshot() {  # <state> <snapshot>
-  local state=$1 snapshot=$2 task endpoint ident f cur_ident size tmp backstop acknowledged_task acknowledged_endpoint
+  local state=$1 snapshot=$2 task endpoint ident f i=0 size tmp rows='' current='' committed='' _presented backstop acknowledged_task acknowledged_endpoint
+  local -a files=() endpoints=()
   tmp="$state/.status-presentation-cursor.tmp.$$"
-  : > "$tmp" || return 1
-  while IFS=$(printf '\t') read -r task endpoint ident; do
+  while IFS=$'\t' read -r task endpoint ident; do
     [ -n "$task" ] || continue
-    case "$endpoint" in ''|*[!0-9]*) rm -f "$tmp"; return 1 ;; esac
-    [ -n "$ident" ] || { rm -f "$tmp"; return 1; }
+    case "$endpoint" in ''|*[!0-9]*) return 1 ;; esac
+    [ -n "$ident" ] || return 1
     f="$state/$task.status"
-    [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || { rm -f "$tmp"; return 1; }
-    _fm_status_read_ident_size "$f" || { rm -f "$tmp"; return 1; }
-    cur_ident=$_FM_STAT_IDENTITY size=${_FM_STAT_SIZE//[[:space:]]/}
-    case "$size" in ''|*[!0-9]*) rm -f "$tmp"; return 1 ;; esac
-    [ "$cur_ident" = "$ident" ] && [ "$endpoint" -le "$size" ] \
-      || { rm -f "$tmp"; return 1; }
-    backstop=$(status_outcome_backstop_cursor_offset "$f") || { rm -f "$tmp"; return 1; }
-    while IFS=$(printf '\t') read -r acknowledged_task acknowledged_endpoint; do
+    [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
+    files+=("$f") endpoints+=("$endpoint")
+    rows="$rows$task"$'\t'"$ident"$'\n'
+  done <<EOF
+$snapshot
+EOF
+  _fm_status_stat_all ${files[@]+"${files[@]}"} || return 1
+  while IFS=$'\t' read -r task ident; do
+    [ -n "$task" ] || continue
+    size=${_FM_STAT_SIZES[i]}
+    case "$size" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${_FM_STAT_IDENTITIES[i]}" = "$ident" ] && [ "${endpoints[i]}" -le "$size" ] || return 1
+    current="$current$task"$'\t'"$size"$'\t'"$ident"$'\n'
+    i=$((i + 1))
+  done <<EOF
+$rows
+EOF
+  rows=$(_fm_status_presentation_rows "$state" "$current") || return 1
+  i=0
+  while IFS=$'\t' read -r task size ident _presented backstop; do
+    [ -n "$task" ] || continue
+    while IFS=$'\t' read -r acknowledged_task acknowledged_endpoint; do
       if [ "$acknowledged_task" = "$task" ]; then backstop=$acknowledged_endpoint; fi
     done <<EOF
 ${STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED:-}
 EOF
-    case "$backstop" in ''|*[!0-9]*) rm -f "$tmp"; return 1 ;; esac
-    [ "$backstop" -le "$size" ] || { rm -f "$tmp"; return 1; }
-    printf '%s\t%s\t%s\t%s\n' "$task" "$ident" "$endpoint" "$backstop" >> "$tmp" \
-      || { rm -f "$tmp"; return 1; }
+    case "$backstop" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$backstop" -le "$size" ] || return 1
+    committed="$committed$task"$'\t'"$ident"$'\t'"${endpoints[i]}"$'\t'"$backstop"$'\n'
+    i=$((i + 1))
   done <<EOF
-$snapshot
+$rows
 EOF
-  mv -f "$tmp" "$state/.status-presentation-cursor" || { rm -f "$tmp"; return 1; }
+  if ! printf '%s' "$committed" > "$tmp" || ! mv -f "$tmp" "$state/.status-presentation-cursor"; then
+    rm -f "$tmp"
+    return 1
+  fi
 }
 
 scan_open_decisions_snapshot() {  # <state> <task-and-endpoint-snapshot>
-  local state=$1 snapshot=$2 task endpoint ident f open line
-  while IFS=$(printf '\t') read -r task endpoint ident; do
+  local state=$1 snapshot=$2 task endpoint ident f open line kind cf header
+  while IFS=$'\t' read -r task endpoint ident; do
     [ -n "$task" ] || continue
     f="$state/$task.status"
-    open=$(status_open_decisions_incremental "$f" "$endpoint") || return 1
+    _fm_open_decisions_cursor_path "$f" cf
+    _fm_status_kind "$f" '' kind
+    header="version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind"$'\n'"offset=$endpoint"$'\n'"ident=$ident"$'\n'
+    open=''
+    # A cursor already folded through this exact endpoint of this exact file is
+    # the answer; anything else, a NUL included, takes the full reader.
+    if [ -f "$cf" ] && [ -r "$cf" ] && [ ! -L "$cf" ] \
+      && ! IFS= read -r -d '' open < "$cf" && [ "${open#"$header"}" != "$open" ]; then
+      open=${open#"$header"}
+    else
+      open=$(status_open_decisions_incremental "$f" "$endpoint") || return 1
+    fi
     [ -n "$open" ] || continue
     while IFS= read -r line; do
       [ -n "$line" ] || continue
@@ -2237,7 +2312,7 @@ status_open_decisions_cursor_offset() {  # <status-file>
   local offset_line ident_line cur_ident size fold_version
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
   fold_version="$FM_OPEN_DECISIONS_FOLD_VERSION:$(_fm_status_kind "$f")"
-  cf=$(_fm_open_decisions_cursor_path "$f")
+  _fm_open_decisions_cursor_path "$f" cf
   if [ -e "$cf" ] || [ -L "$cf" ]; then
     [ -f "$cf" ] && [ -r "$cf" ] && [ ! -L "$cf" ] || return 1
     if cursor_data=$(LC_ALL=C command cat "$cf" 2>/dev/null); then
@@ -2304,7 +2379,7 @@ status_open_decisions_cursor_offset() {  # <status-file>
 status_new_lines_since_cursor() {  # <status-file> [<captured-end-offset>]
   local f=$1 captured_end=${2:-} cf offset size actual_size chunk_file line rc=0
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
-  cf=$(_fm_open_decisions_cursor_path "$f")
+  _fm_open_decisions_cursor_path "$f" cf
   chunk_file="$cf.unread.$$"
   offset=$(status_presentation_cursor_offset "$f") || return 1
   case "$offset" in ''|*[!0-9]*) return 1 ;; esac
@@ -2336,7 +2411,7 @@ status_new_lines_since_cursor() {  # <status-file> [<captured-end-offset>]
 status_line_is_unread_surface() {  # <status-line>
   local line=$1 verb key note resolve held prefix
   [ -n "$line" ] || return 1
-  verb=$(status_line_verb "$line")
+  status_line_verb "$line" verb
   [ "$verb" = note ] && return 0
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
@@ -2344,8 +2419,8 @@ status_line_is_unread_surface() {  # <status-line>
     "$resolve"|"$held") ;;
     *) return 1 ;;
   esac
-  key=$(_fm_decision_key "$line") || return 1
-  note=$(status_line_note "$line")
+  _fm_decision_key "$line" default key || return 1
+  status_line_note "$line" note
   for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
     case "$key" in
       "$prefix"*)
@@ -2382,21 +2457,47 @@ EOF
 }
 
 scan_unread_surface_snapshot() {  # <state> <task-and-endpoint-snapshot>
-  local state=$1 snapshot=$2 task endpoint ident f lines line
-  while IFS=$(printf '\t') read -r task endpoint ident; do
-    [ -n "$task" ] || continue
+  local state=$1 rows task endpoint ident offset _backstop f spans='' lines='' line
+  rows=$(_fm_status_presentation_rows "$state" "$2") || return 1
+  while IFS=$'\t' read -r task endpoint ident offset _backstop; do
+    [ -n "$task" ] && [ "$offset" -lt "$endpoint" ] || continue
     f="$state/$task.status"
-    lines=$(status_new_lines_since_cursor "$f" "$endpoint") || return 1
-    [ -n "$lines" ] || continue
-    while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      status_line_is_unread_surface "$line" || continue
-      printf '%s\t%s\n' "$task" "$line"
-    done <<EOF
-$lines
+    if [ -n "${FM_STATUS_SPAN_READER:-}" ]; then
+      line=$(status_new_lines_since_cursor "$f" "$endpoint") || return 1
+      while IFS= read -r line; do lines="$lines$task"$'\t'"$line"$'\n'; done <<EOF
+$line
 EOF
+    else
+      spans="$spans$task"$'\t'"$f"$'\t'"$offset"$'\t'"$endpoint"$'\n'
+    fi
   done <<EOF
-$snapshot
+$rows
+EOF
+  if [ -n "$spans" ]; then
+    lines=$(perl -MFcntl=:DEFAULT -e '
+      while (my $row = <STDIN>) {
+        chomp $row;
+        my ($task, $path, $start, $end) = split /\t/, $row or next;
+        sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW) or exit 1;
+        sysseek($file, $start, 0) or exit 1 if $start > 0;
+        my $data = "";
+        while (length $data < $end - $start) {
+          sysread($file, $data, $end - $start - length $data, length $data) or exit 1;
+        }
+        print "$task\t$_\n" or exit 1 for split /\n/, $data;
+      }
+      close STDOUT or exit 1;
+    ' <<EOF
+$spans
+EOF
+    ) || return 1
+  fi
+  while IFS= read -r line; do
+    task=${line%%$'\t'*}; line=${line#*$'\t'}
+    status_line_is_unread_surface "$line" || continue
+    printf '%s\t%s\n' "$task" "$line"
+  done <<EOF
+$lines
 EOF
 }
 
@@ -2572,7 +2673,7 @@ status_home_appends_ranges() {  # <status-file> -> start<TAB>end lines
     *$'\n'*) rest=${rest#*$'\n'} ;;
     *) return 0 ;;
   esac
-  while IFS=$(printf '\t') read -r start end extra || [ -n "$start" ]; do
+  while IFS=$'\t' read -r start end extra || [ -n "$start" ]; do
     [ -n "$start" ] || continue
     [ -z "$extra" ] || continue
     case "$start:$end" in *[!0-9:]*) continue ;; esac
@@ -2587,7 +2688,7 @@ status_home_appends_covers() {  # <status-file> <start> <end>
   local start=$2 end=$3 range_start range_end
   case "$start:$end" in *[!0-9:]*) return 1 ;; esac
   [ "$end" -ge "$start" ] || return 1
-  while IFS=$(printf '\t') read -r range_start range_end; do
+  while IFS=$'\t' read -r range_start range_end; do
     [ -n "$range_start" ] || continue
     case "$range_start:$range_end" in *[!0-9:]*) continue ;; esac
     [ "$range_start" -le "$start" ] || continue
@@ -2776,7 +2877,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
           origins=$(_fm_status_open_decision_origins "$chunk_file" "$(_fm_status_kind "$f")") || { failed=1; break; }
           folded=1
         fi
-        live_line=$(while IFS=$(printf '\t') read -r _key _line; do
+        live_line=$(while IFS=$'\t' read -r _key _line; do
           [ "$_key" = "$key" ] && { printf '%s' "$_line"; break; }
         done <<EOF
 $origins
