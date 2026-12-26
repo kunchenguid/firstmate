@@ -647,11 +647,13 @@ test_pass_through_successor_survives_the_hook_process_group_teardown() {
 # turn end takes over exactly one cycle. The pass-through is either the one
 # before the engine turn or a close that turns main-only at its turn. Opting
 # the home out of the host mid-turn (host-off) stops the sweep owner, so no
-# cycle replaces the one it leaves.
-assert_midturn_sweep() {  # <on|off|host-off> <pass-through|at-turn>
+# cycle replaces the one it leaves. With no-fm-home the session's environment
+# carries no FM_HOME, and the sweep must still run in the home the host derives.
+assert_midturn_sweep() {  # <on|off|host-off|no-fm-home> <pass-through|at-turn>
   local mode=$1 path=$2 home rows arms i successor label="midturn $1 $2"
   home=$(make_primary_home "midturn-sweep-$mode-$path")
   [ "$mode" = off ] || : > "$home/config/supervision-midturn-sweep"
+  [ "$mode" != no-fm-home ] || : > "$home/hook.no-fm-home"
   [ "$path" = pass-through ] || turn_main_only_at_second_offer "$home" quiet
   : > "$home/hook.own-group"
   FM_CHECK_INTERVAL=2 start_hook_session "$home"
@@ -720,7 +722,7 @@ assert_midturn_sweep() {  # <on|off|host-off> <pass-through|at-turn>
     || fail "$label: the next park did not take over exactly one cycle:"$'\n'"$(home_arms "$home")"$'\n'"$(cat "$home/state/.supervision-host.log")"
   [ ! -e "$home/state/.supervision-handoff-owner" ] || fail "$label: the next park left the sweep owner running"
   stop_home_processes "$home"
-  pass "host+hook: with the mid-turn sweep flag a long turn after a $path keeps checks running and the next park takes over one cycle"
+  pass "host+hook: with the mid-turn sweep flag ($mode) a long turn after a $path keeps checks running and the next park takes over one cycle"
 }
 
 # Main acknowledges the hand-back after the owner's arm closed and before the
@@ -778,6 +780,8 @@ test_midturn_sweep_flag_off_keeps_the_one_shot_successor_at_the_turn() { assert_
 test_midturn_sweep_flag_keeps_checks_running_after_a_close_turns_main_only() { assert_midturn_sweep on at-turn; }
 
 test_midturn_sweep_owner_stops_when_the_host_is_turned_off() { assert_midturn_sweep host-off pass-through; }
+
+test_midturn_sweep_runs_when_the_session_has_no_fm_home() { assert_midturn_sweep no-fm-home pass-through; }
 
 
 test_next_park_takes_over_the_cycle_a_pass_through_left_for_main() {
@@ -899,6 +903,7 @@ fm_test_run \
   test_midturn_sweep_flag_off_keeps_the_one_shot_successor_at_the_turn \
   test_midturn_sweep_flag_keeps_checks_running_after_a_close_turns_main_only \
   test_midturn_sweep_owner_stops_when_the_host_is_turned_off \
+  test_midturn_sweep_runs_when_the_session_has_no_fm_home \
   test_next_park_takes_over_the_cycle_a_pass_through_left_for_main \
   test_a_park_stopped_mid_take_over_leaves_the_take_over_to_the_next_park \
   test_unrecorded_successor_is_stopped_rather_than_left_for_main
