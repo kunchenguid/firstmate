@@ -157,6 +157,34 @@ test_base_resolves_the_per_user_directory_in_a_scrubbed_environment() {
   pass "a scrubbed environment resolves the private per-user base"
 }
 
+test_registry_validation_stages_without_a_usable_tmp() {
+  # Termux has no /tmp, and the remote transport passes no TMPDIR. Every second
+  # mate spawn validates the registry first, so that staging has to follow the
+  # same base. The mktemp stub is the /tmp-less host: nothing can be made there.
+  local dir="$TMP_ROOT/registry-scrubbed" real out
+  real=$(command -v mktemp) || fail "no mktemp on PATH"
+  mkdir -p "$dir/bin" "$dir/user" "$dir/mate" || fail "cannot create the registry fixture"
+  cat > "$dir/bin/mktemp" <<STUB
+#!/bin/sh
+for arg in "\$@"; do
+  case "\$arg" in /tmp/fm-secondmate-registry.*) echo "mktemp: no /tmp on this host" >&2; exit 1 ;; esac
+done
+exec "$real" "\$@"
+STUB
+  chmod +x "$dir/bin/mktemp"
+  printf -- '- phone-mate - phone (home: %s; scope: phone; projects: ; added 2026-01-01)\n' \
+    "$dir/mate" > "$dir/secondmates.md"
+  # shellcheck disable=SC2016 # Expanded by the child shell.
+  out=$(env -i HOME="$dir/user" PATH="$dir/bin:$PATH" bash -c '
+    . "$1/bin/fm-secondmate-registry-lib.sh"
+    no_tmp="$2/no-tmp"
+    fm_task_tmp_system_root() { printf "%s" "$no_tmp"; }
+    secondmate_registry_validate_bindings "$2/secondmates.md" secondmate_registry_path_key \
+      phone-mate "$2/mate" || { echo "$SECONDMATE_REGISTRY_ERROR"; exit 1; }
+  ' _ "$ROOT" "$dir" 2>&1) || fail "registry validation failed without a usable /tmp: $out"
+  pass "registry validation stages under the resolved base without a usable /tmp"
+}
+
 test_base_on_this_host_is_usable() {
   local base
   base=$(fm_task_tmp_base) || fail "this host has no usable temporary directory"
@@ -291,11 +319,12 @@ META
   pass "teardown removes the task temp root and the staged launch directory under one base"
 }
 
-printf '1..9\n'
+printf '1..10\n'
 test_base_prefers_the_first_usable_candidate
 test_base_falls_back_to_the_host_temp_directory_without_a_usable_tmp
 test_base_refuses_when_no_candidate_is_usable
 test_base_resolves_the_per_user_directory_in_a_scrubbed_environment
+test_registry_validation_stages_without_a_usable_tmp
 test_base_on_this_host_is_usable
 test_task_temp_root_is_created_private
 test_task_temp_root_refuses_an_existing_directory_that_is_not_private
