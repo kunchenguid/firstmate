@@ -101,13 +101,13 @@ fm_task_tmp_dir_mode_uid() {
 # fm_task_tmp_mode_shared_writable <mode>
 # Succeeds when <mode> lets anybody but the owner write in the directory.
 fm_task_tmp_mode_shared_writable() {
-  local mode=$1 perms group other
+  local mode=$1 perms group_bits other_bits
   perms=${mode#"${mode%???}"}
   [ "${#perms}" -eq 3 ] || return 0
-  group=${perms:1:1}
-  other=${perms:2:1}
-  case "$group" in 2|3|6|7) return 0 ;; esac
-  case "$other" in 2|3|6|7) return 0 ;; esac
+  group_bits=${perms:1:1}
+  other_bits=${perms:2:1}
+  case "$group_bits" in 2|3|6|7) return 0 ;; esac
+  case "$other_bits" in 2|3|6|7) return 0 ;; esac
   return 1
 }
 
