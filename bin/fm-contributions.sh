@@ -233,7 +233,8 @@
 # unrecorded unmerged PR closure. An unobserved supported URL, or any record
 # carrying an error or pending signal, keeps the check armed; an unreadable
 # record or config/pr-health-monitor arms it unconditionally, and a failed
-# ownership check fails the arm rather than arming or unregistering on a guess.
+# ownership check or a failed unregister fails the arm rather than arming,
+# unregistering, or reporting success on a guess.
 # jq_lib receives literal jq programs, not shell expressions.
 # shellcheck disable=SC2016
 set -eu
