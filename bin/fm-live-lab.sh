@@ -117,6 +117,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 BUILDER_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 LAB_HOME_HELPER="$SCRIPT_DIR/fm-lab-home.sh"
 CLAUDE_TRUST="$SCRIPT_DIR/fm-claude-trust.sh"
+# The base for per-task temporary paths: /tmp when it is usable, otherwise the
+# host's own temporary directory (TMPDIR). The lab removes the per-task temp
+# roots its spawns created, so it resolves the same base spawn used (contract:
+# bin/fm-task-tmp-lib.sh).
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$SCRIPT_DIR/fm-task-tmp-lib.sh"
 RECORD_NAME=.fm-live-lab
 RECORD_TOKEN='fm-live-lab v1'
 PI_TRUST_STORE="$HOME/.pi/agent/trust.json"
@@ -817,18 +823,23 @@ cmd_down() {
     die "refusing to remove the lab: its processes did not exit (pid ppid pgid state command): $details"
   fi
   echo "stopped: lab tmux server and lab processes"
-  # A spawn keeps /tmp/fm-<id> and /tmp/fm-<id>+<sha256 of the spawning home>.
-  # The second is scoped to this lab home for any task it spawned; the first is
-  # removed only for the lab's own unique ids, since another home may share it.
+  # A spawn keeps <base>/fm-<id> and <base>/fm-<id>+<sha256 of the spawning
+  # home>. The second is scoped to this lab home for any task it spawned; the
+  # first is removed only for the lab's own unique ids, since another home may
+  # share it. The base is the host's own, the same one spawn resolved.
   home_hash=$(printf '%s' "$LAB" | shasum -a 256 | awk '{print $1}')
+  tmp_base=$(fm_task_tmp_base) || tmp_base=
   ids=("$MATE_ID" "$WORKER_ID")
   for meta in "$LAB"/state/*.meta; do
     [ -f "$meta" ] && ids+=("$(basename "$meta" .meta)")
   done
   for id in "${ids[@]}"; do
     [ -n "$id" ] || continue
-    for dir in "/tmp/fm-$id+$home_hash" "/tmp/fm-$id"; do
-      [ "$dir" != "/tmp/fm-$id" ] || [ "$id" = "$MATE_ID" ] || [ "$id" = "$WORKER_ID" ] || continue
+    [ -n "$tmp_base" ] || continue
+    task_tmp=$(fm_task_tmp_root "$tmp_base" "$id")
+    launch_tmp=$(fm_task_launch_root "$tmp_base" "$id" "$home_hash")
+    for dir in "$launch_tmp" "$task_tmp"; do
+      [ "$dir" != "$task_tmp" ] || [ "$id" = "$MATE_ID" ] || [ "$id" = "$WORKER_ID" ] || continue
       if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then
         rm -rf "$dir" && echo "removed: task temp $dir"
       fi

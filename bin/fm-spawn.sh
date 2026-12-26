@@ -1038,6 +1038,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$SCRIPT_DIR/fm-task-tmp-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -6550,26 +6552,33 @@ agy)
   ;;
 esac
 
-# Per-task temp root: /tmp/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
-# create GOTMPDIR, so mkdir before it is used; fm-teardown removes the whole root.
-# Nested (not a bare /tmp/fm-<id>/gotmp) so other per-task temp can live alongside
-# later, and teardown cleans one deterministic path. GOTMPDIR (not TMPDIR) is the
-# targeted knob: TMPDIR is too broad (affects every program's temp, not just Go's).
+# Per-task temp root: <base>/fm-<id>/ with Go's build temp nested at gotmp/.
+# Go won't create GOTMPDIR, so mkdir before it is used; fm-teardown removes the
+# whole root. Nested (not a bare <base>/fm-<id>/gotmp) so other per-task temp
+# can live alongside later, and teardown cleans one deterministic path. GOTMPDIR
+# (not TMPDIR) is the targeted knob inside the root: TMPDIR is too broad there
+# (affects every program's temp, not just Go's).
 # The root is private (0700) because its path is predictable under a shared
-# /tmp: a root that already exists is reused only as a real directory owned by
+# base: a root that already exists is reused only as a real directory owned by
 # this user and writable by nobody else, then tightened, so no other local user
 # can plant or swap a file in it. The staged launch command lives in a sibling
 # directory namespaced by home identity, not in this shared per-id root.
-TASK_TMP="/tmp/fm-$ID"
-if (umask 077 && mkdir "$TASK_TMP") 2>/dev/null; then
-  [ "$HARNESS" != polytoken ] || SPAWN_TASK_TMP_CREATED=1
-else
-  if [ -L "$TASK_TMP" ] || [ ! -d "$TASK_TMP" ] || [ ! -O "$TASK_TMP" ] ||
-    [ -n "$(find "$TASK_TMP" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ] ||
-    ! chmod 700 "$TASK_TMP"; then
-    echo "error: task temp root $TASK_TMP already exists and is not a private directory owned by this user; refusing to stage the launch command there; inspect and remove it, then retry" >&2
-    exit 1
-  fi
+#
+# The base is the host's own: /tmp when it is a usable directory, and the
+# host's temporary directory (TMPDIR) when it is not. A host without a usable
+# /tmp - a Termux phone on Android has none - can still launch a task, and the
+# teardown that later removes these paths resolves the same base
+# (bin/fm-task-tmp-lib.sh owns it).
+TASK_TMP_BASE=$(fm_task_tmp_base) || {
+  echo "error: no usable temporary directory for the task temp root (tried /tmp and \$TMPDIR when set); refusing to stage the launch command there; set TMPDIR to a writable directory, then retry" >&2
+  exit 1
+}
+TASK_TMP=$(fm_task_tmp_root "$TASK_TMP_BASE" "$ID")
+if ! fm_task_tmp_private_dir "$TASK_TMP" "task temp root"; then
+  exit 1
+fi
+if [ "$HARNESS" = polytoken ] && [ "$FM_TASK_TMP_PRIVATE_DIR_CREATED" = 1 ]; then
+  SPAWN_TASK_TMP_CREATED=1
 fi
 mkdir -p "$TASK_TMP/gotmp"
 
@@ -8132,7 +8141,7 @@ fi
 case "$SPAWN_GEN" in
   *[!A-Za-z0-9.]*|'') echo "error: spawn incarnation token is not a usable launch-file nonce" >&2; exit 1 ;;
 esac
-LAUNCH_DIR="/tmp/fm-$ID+$LAUNCH_HOME_TOKEN"
+LAUNCH_DIR=$(fm_task_launch_root "$TASK_TMP_BASE" "$ID" "$LAUNCH_HOME_TOKEN")
 # Pane-scoped override: git in this worker reads our commit-msg strip without
 # rewriting the project's core.hooksPath. GIT_CONFIG_* takes precedence over
 # config files and is inherited by child git processes. When the home opts in
@@ -8394,13 +8403,8 @@ if [ "$BACKEND" = t3code ]; then
   T3CODE_LEASED=0
   T3CODE_HOME_ENV=0
 else
-  if ! (umask 077 && mkdir "$LAUNCH_DIR") 2>/dev/null; then
-    if [ -L "$LAUNCH_DIR" ] || [ ! -d "$LAUNCH_DIR" ] || [ ! -O "$LAUNCH_DIR" ] ||
-      [ -n "$(find "$LAUNCH_DIR" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ] ||
-      ! chmod 700 "$LAUNCH_DIR"; then
-      echo "error: task launch directory $LAUNCH_DIR already exists and is not a private directory owned by this user; refusing to stage the launch command there; inspect and remove it, then retry" >&2
-      exit 1
-    fi
+  if ! fm_task_tmp_private_dir "$LAUNCH_DIR" "task launch directory"; then
+    exit 1
   fi
   LAUNCH_FILE="$LAUNCH_DIR/launch.$SPAWN_GEN.sh"
   LAUNCH_STAGE="$LAUNCH_DIR/.launch.$SPAWN_GEN.tmp"

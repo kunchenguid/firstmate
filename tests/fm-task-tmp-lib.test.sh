@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# Behavior tests for the base of the per-task temporary paths (fm-task-tmp).
+#
+# bin/fm-task-tmp-lib.sh owns the base under which a task's temp root and the
+# staged launch directory live: /tmp when /tmp is a usable directory, and the
+# host's own temporary directory (TMPDIR) when it is not. A host without a
+# usable /tmp - a Termux phone on Android has none, and exports
+# TMPDIR=<prefix>/tmp instead - must still be able to launch a task, and the
+# teardown that later removes those paths must resolve the same base.
+#
+# These tests drive the shared helper's public interface and a real fm-teardown
+# subprocess against a fixture home, so the base both callers use is proven, not
+# restated.
+#
+# This suite does not source tests/lib.sh, so exempt its teardown subprocess
+# from the gate-lifecycle refusal (bin/fm-gate-refuse-lib.sh) the way lib.sh
+# does for the rest of the suite: the no-mistakes gate runs this suite from a
+# gate worktree, which the guard would otherwise refuse.
+export FM_GATE_REFUSE_BYPASS=1
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$ROOT/bin/fm-task-tmp-lib.sh"
+
+fail() {
+  printf 'not ok - %s\n' "$1" >&2
+  exit 1
+}
+
+pass() {
+  printf 'ok - %s\n' "$1"
+}
+
+assert_equals() {  # <expected> <actual> <label>
+  [ "$1" = "$2" ] || fail "$3 (expected '$1', got '$2')"
+}
+
+assert_contains() {  # <haystack> <needle> <label>
+  case "$1" in
+  *"$2"*) : ;;
+  *) fail "$3 (missing: '$2')" ;;
+  esac
+}
+
+assert_not_contains() {  # <haystack> <needle> <label>
+  case "$1" in
+  *"$2"*) fail "$3 (unexpected: '$2')" ;;
+  *) : ;;
+  esac
+}
+
+assert_present() {  # <path> <label>
+  [ -e "$1" ] || fail "$2"
+}
+
+assert_absent() {  # <path> <label>
+  [ ! -e "$1" ] || fail "$2"
+}
+
+TMP_ROOT=
+
+cleanup() {
+  [ -n "${TMP_ROOT:-}" ] && rm -rf "$TMP_ROOT"
+  return 0
+}
+trap cleanup EXIT
+
+TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/fm-task-tmp-tests.XXXXXX") || fail "cannot create the fixture temp root"
+
+# A directory that stands in for a host's own temporary directory: the place a
+# host without a usable /tmp keeps its temporary files.
+HOST_TMP="$TMP_ROOT/host-tmp"
+mkdir -p "$HOST_TMP" || fail "cannot create the host temp fixture"
+
+dir_mode() {  # <path>
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
+}
+
+test_base_prefers_the_first_usable_candidate() {
+  local base
+  base=$(fm_task_tmp_base_pick "$HOST_TMP" "$TMP_ROOT/never-used") \
+    || fail "the usable candidate was not selected"
+  assert_equals "$HOST_TMP" "$base" "the first usable candidate was not the one selected"
+  pass "the first usable candidate is the base"
+}
+
+test_base_falls_back_to_the_host_temp_directory_without_a_usable_tmp() {
+  # A host without a usable /tmp: the primary candidate does not exist, so the
+  # host's own temporary directory is used instead.
+  local base
+  base=$(fm_task_tmp_base_pick "$TMP_ROOT/no-such-tmp" "$HOST_TMP") \
+    || fail "the host temp directory was not used when the primary candidate was missing"
+  assert_equals "$HOST_TMP" "$base" "the host temp directory was not selected"
+
+  # A primary candidate that is not a directory is not usable either.
+  printf 'not a directory\n' > "$TMP_ROOT/not-a-dir"
+  base=$(fm_task_tmp_base_pick "$TMP_ROOT/not-a-dir" "$HOST_TMP") \
+    || fail "the host temp directory was not used when the primary candidate was not a directory"
+  assert_equals "$HOST_TMP" "$base" "a non-directory candidate was selected as the base"
+  pass "a host without a usable /tmp resolves the host temp directory as the base"
+}
+
+test_base_refuses_when_no_candidate_is_usable() {
+  local base rc=0
+  base=$(fm_task_tmp_base_pick "$TMP_ROOT/no-such-tmp" "" 2>/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a base was selected although no candidate was usable"
+  assert_equals "" "$base" "a base was printed although no candidate was usable"
+  pass "no usable candidate refuses instead of naming a base"
+}
+
+test_base_on_this_host_is_usable() {
+  local base
+  base=$(fm_task_tmp_base) || fail "this host has no usable temporary directory"
+  [ -n "$base" ] || fail "this host resolved an empty temporary directory base"
+  fm_task_tmp_usable "$base" || fail "this host resolved a base that is not usable: $base"
+  # /tmp stays the base on a host that has one, so the existing per-task paths
+  # do not move.
+  if fm_task_tmp_usable /tmp; then
+    assert_equals "/tmp" "$base" "/tmp is usable on this host but was not selected as the base"
+  fi
+  pass "this host resolves a usable base for the per-task temporary paths"
+}
+
+test_task_temp_root_is_created_private() {
+  local root mode
+  root=$(fm_task_tmp_root "$HOST_TMP" "tmp-lib-private")
+  rm -rf "$root"
+  fm_task_tmp_private_dir "$root" "task temp root" \
+    || fail "the private task temp root was not created"
+  assert_present "$root" "the private task temp root was not created"
+  mode=$(dir_mode "$root")
+  assert_equals "700" "$mode" "the private task temp root is not mode 700"
+  assert_equals "1" "${FM_TASK_TMP_PRIVATE_DIR_CREATED:-}" \
+    "a freshly created task temp root was not reported as created"
+  pass "the per-task temp root is created as a private directory"
+}
+
+test_task_temp_root_refuses_an_existing_directory_that_is_not_private() {
+  local root out rc=0
+  root="$HOST_TMP/fm-tmp-lib-unsafe"
+  rm -rf "$root"
+  mkdir -p "$root"
+  chmod 770 "$root"
+  out=$(fm_task_tmp_private_dir "$root" "task temp root" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a group-writable task temp root was accepted"
+  assert_contains "$out" "already exists and is not a private directory owned by this user" \
+    "the refusal for an existing unsafe directory did not name that case"
+  assert_not_contains "$out" "could not create" \
+    "the refusal for an existing unsafe directory claimed it could not be created"
+  pass "an existing task temp root that is not private is refused as such"
+}
+
+test_task_temp_root_refuses_when_it_cannot_be_created() {
+  # The parent is a regular file, so the directory can never exist there.
+  local parent out rc=0
+  parent="$TMP_ROOT/not-a-parent-dir"
+  printf 'not a directory\n' > "$parent"
+  out=$(fm_task_tmp_private_dir "$parent/fm-tmp-lib-nope" "task temp root" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a task temp root under an unusable parent was accepted"
+  assert_contains "$out" "could not create the task temp root" \
+    "the refusal for a path that cannot be created did not name that case"
+  assert_not_contains "$out" "already exists" \
+    "the refusal for a path that cannot be created claimed the path already exists"
+  pass "a task temp root that cannot be created is refused as such"
+}
+
+# Build a fixture home whose bin/ is the real tree, so every library teardown
+# sources is present, and stub the three helpers that would reach a live host.
+make_fixture_home() {  # <id>
+  local id=$1 fake="$TMP_ROOT/$1-home" f base s
+  mkdir -p "$fake/bin/backends" "$fake/state" "$fake/data" "$fake/config"
+  for f in "$ROOT"/bin/*; do
+    base=$(basename "$f")
+    if [ -d "$f" ]; then
+      mkdir -p "$fake/bin/$base"
+      for s in "$f"/*; do
+        ln -s "$s" "$fake/bin/$base/$(basename "$s")"
+      done
+    else
+      ln -s "$f" "$fake/bin/$base"
+    fi
+  done
+  rm -f "$fake/bin/fm-guard.sh" "$fake/bin/fm-fleet-sync.sh" "$fake/bin/fm-tasks-axi-lib.sh"
+  cat > "$fake/bin/fm-guard.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$fake/bin/fm-guard.sh"
+  cat > "$fake/bin/fm-fleet-sync.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$fake/bin/fm-fleet-sync.sh"
+  cat > "$fake/bin/fm-tasks-axi-lib.sh" <<'SH'
+FM_TASKS_AXI_MIN=0.2.6
+fm_tasks_axi_backend() { printf 'markdown\n'; }
+fm_tasks_axi_backend_available() { return 1; }
+fm_tasks_axi_compatible() { return 1; }
+fm_backlog_backend_manual() { return 1; }
+SH
+  # fm-backend.sh is real, while its tmux adapter is stubbed so this test
+  # cannot depend on or mutate a host tmux server.
+  rm -f "$fake/bin/backends/tmux.sh"
+  cat > "$fake/bin/backends/tmux.sh" <<'SH'
+fm_backend_tmux_kill() { return 0; }
+SH
+  printf '%s' "$fake"
+}
+
+test_teardown_removes_the_task_temp_root_and_the_staged_launch_directory() {
+  # The task's temporary paths live under a base that is not /tmp, the shape a
+  # host without a usable /tmp produces. Teardown must remove both the temp
+  # root spawn recorded and the staged launch directory beside it.
+  local id=tmp-lib-teardown
+  local fake root launch token
+  fake=$(make_fixture_home "$id")
+  root=$(fm_task_tmp_root "$HOST_TMP" "$id")
+  token=$(printf '%s' "$(cd "$fake" && pwd -P)" | shasum -a 256 | awk '{print $1}')
+  launch=$(fm_task_launch_root "$HOST_TMP" "$id" "$token")
+  mkdir -p "$root/gotmp" "$launch" || fail "cannot create the fixture temp paths"
+  printf 'leftover\n' > "$root/gotmp/build-artifact"
+  cat > "$fake/state/$id.meta" <<META
+window=fakeses:fm-$id
+worktree=$TMP_ROOT/nonexistent-worktree-$id
+project=$TMP_ROOT/nonexistent-project-$id
+harness=claude
+kind=ship
+mode=no-mistakes
+yolo=off
+tasktmp=$root
+META
+  FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >/dev/null 2>&1 \
+    || fail "teardown exited non-zero with a recorded task temp root"
+  assert_absent "$root" "teardown did not remove the recorded task temp root"
+  assert_absent "$launch" "teardown did not remove the staged launch directory"
+  pass "teardown removes the task temp root and the staged launch directory under one base"
+}
+
+printf '1..8\n'
+test_base_prefers_the_first_usable_candidate
+test_base_falls_back_to_the_host_temp_directory_without_a_usable_tmp
+test_base_refuses_when_no_candidate_is_usable
+test_base_on_this_host_is_usable
+test_task_temp_root_is_created_private
+test_task_temp_root_refuses_an_existing_directory_that_is_not_private
+test_task_temp_root_refuses_when_it_cannot_be_created
+test_teardown_removes_the_task_temp_root_and_the_staged_launch_directory
+printf 'FM_TEST_COMPLETE\n'
