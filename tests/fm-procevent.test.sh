@@ -2701,7 +2701,15 @@ exec "$REAL_MKFIFO" "$@"
 SH
 chmod +x "$RF_BIN/mkfifo"
 RF_MKFIFO=$(command -v mkfifo)
-pe_register "$HRF" lavish aa-failed-src -- /bin/bash -c '[ -e "$1" ] || exit 75; printf "recovered\n"' _ "$HRF/recover" >/dev/null \
+RF_SOURCE="$TMP_ROOT/runner-failure-source"
+cat > "$RF_SOURCE" <<'SH'
+#!/usr/bin/env bash
+[ -e "$FM_HOME/recover" ] || exit 75
+grep -cF "source aa-failed-src runner exited" "$FM_HOME/state/.wake-queue" > "$FM_HOME/wakes-before-capture"
+printf 'recovered\n'
+SH
+chmod +x "$RF_SOURCE"
+pe_register "$HRF" lavish aa-failed-src -- "$RF_SOURCE" >/dev/null \
   || fail "could not register the runner failure fixture"
 : > "$HRF/state/procevent/.aa-failed-src.runner-attempt"
 for rf_attempt in 1 2; do
@@ -2759,6 +2767,29 @@ PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" pe "$HRF" start aa-failed-src >/de
   && fail "fixture runner did not fail before replacement"
 rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
 [ "$rf_owner" = failed ] || fail "fixture did not record the failure before replacement"
+rm -f -- "$HRF/wakes-before-capture"
+pe_register "$HRF" lavish zz-hold-src -- /bin/echo held >/dev/null
+hold_source_lock zz-hold-src "$HRF/retry-ready" "$HRF/retry-unlock"
+wait_for "$HRF/retry-ready" || fail "could not hold the later source lock for the recovery"
+FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 pe "$HRF" reconcile > "$HRF/recovery.out" &
+RF_RECONCILER=$!
+rf_recovered=0
+for _ in $(seq 1 100); do
+  if [ -s "$HRF/wakes-before-capture" ] && [ ! -e "$FM_PROCEVENT_CLAIM_ROOT/aa-failed-src.claim" ]; then
+    rf_recovered=1
+    break
+  fi
+  sleep 0.1
+done
+: > "$HRF/retry-unlock"
+wait "$HOLDER_PID"
+wait "$RF_RECONCILER" || fail "reconcile reported a failure after the retry recovered"
+[ "$rf_recovered" -eq 1 ] || fail "ownerless retry did not complete before confirmation"
+[ "$(cat "$HRF/wakes-before-capture")" -eq 2 ] \
+  || fail "ownerless retry ran before reconcile announced the new episode"
+pe "$HRF" retire zz-hold-src >/dev/null
+PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" pe "$HRF" start aa-failed-src >/dev/null 2>&1 \
+  && fail "fixture runner did not fail before replacement"
 pe "$HRF" register lavish aa-failed-src -- /bin/echo recovered >/dev/null
 rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
 [ "$rf_owner" = none ] || fail "replacement inherited the failed runner: $rf_owner"

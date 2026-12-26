@@ -1539,7 +1539,8 @@ EOF
       rm -f -- "$out"
       STAGED_OUTPUT=
     fi
-    if [ "$capture_state" = duplicate ]; then
+    if [ "$capture_state" = duplicate ] || { [ "$capture_state" = no-result ] \
+      && [ "$rc" -eq 75 ] && [ "$truncated" -eq 0 ]; }; then
       finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
     elif [ "$extension_owner" -eq 0 ] && [ "$adapter" = remote-reply ] \
       && [ "$rc" -eq 75 ] && [ "$truncated" -eq 0 ]; then
@@ -2007,6 +2008,11 @@ cmd_reconcile() {
           report_stranded_source "$id" "$FM_PROCEVENT_CLAIM_TOKEN" \
             "$(stranded_reused_pid_detail "$id")" || true
         elif [ "$claim_state" -eq 1 ]; then
+          launch_identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || launch_identity=
+          observe_abandoned_poll_locked "$id" "$launch_identity"
+          if runner_status=$(runner_failure_status "$id" "$launch_identity"); then
+            report_launch_failure "$id" "$launch_identity" "$runner_status" || true
+          fi
           if ! cleanup_extension_registration_invocations_locked "$id"; then
             uncertain=$((uncertain + 1))
             report_extension_cleanup_failure "$id" || true
@@ -2020,7 +2026,6 @@ cmd_reconcile() {
           # this stamp after it claims and before it runs the source command,
           # and nothing removes it on the way out, so an advanced or newly
           # appeared value is durable evidence the launch got going.
-          launch_identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || launch_identity=
           launch_mark=
           if [ -n "$launch_identity" ] \
             && launch_stamp=$(fm_procevent_launch_floor_stamp_path "$STATE" "$id" "$launch_identity"); then

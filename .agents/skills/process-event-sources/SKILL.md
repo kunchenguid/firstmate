@@ -126,7 +126,7 @@ The crew-hosted recovery ordering and arm-and-acknowledge rule are owned by the 
   Retirement stops future completions; it is independent of acknowledging a result already captured, which only `handled` does.
 
 `process-event source stranded` or `process-event source failed to start` (queue keys `procevent:<source-id>:stranded:<claim-token>` and `procevent:<source-id>:launch-failed:<registration-identity>-<episode-nonce>`)
-: Nothing was captured: the source named in the payload is registered but nothing is confirmed to be collecting from it. There is no result file to read and no `handled` call to make; the ordinary drain acknowledgement consumes the row.
+: The wake reports a launch or poll failure or a stranded claim. It carries no captured result. The ordinary drain acknowledgement consumes the row.
 : Follow the wake payload to identify the failure and what clears it.
   The [source operating contract](../../../docs/configuration.md#process-to-event-sources-stateprocevent) describes the difference between an unconfirmed launch and a recorded runner exit before capture.
 
