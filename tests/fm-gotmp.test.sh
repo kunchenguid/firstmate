@@ -30,8 +30,12 @@ pass() {
 }
 
 TMP_ROOT=
+# Teardown accepts only the real spawn path, so these ids carry this run's pid.
+RM_ID="td-rm-z2-$$"
+MISSING_ID="td-missing-z4-$$"
 
 cleanup() {
+  rm -rf "/tmp/fm-$RM_ID"
   if [ -n "${TMP_ROOT:-}" ]; then
     rm -rf "$TMP_ROOT"
   fi
@@ -147,8 +151,8 @@ META
 # --- fm-teardown side (real subprocess) ---
 
 test_teardown_removes_tasktmp_dir() {
-  local id=td-rm-z2
-  local task_tmp="$TMP_ROOT/fm-$id"
+  local id=$RM_ID
+  local task_tmp="/tmp/fm-$id"
   mkdir -p "$task_tmp/gotmp"
   printf 'leftover\n' > "$task_tmp/gotmp/build-artifact"
   local fake
@@ -253,8 +257,8 @@ META
 
 test_teardown_skips_gracefully_when_dir_missing() {
   # tasktmp= points to a path that does not exist. Teardown must not error.
-  local id=td-missing-z4
-  local task_tmp="$TMP_ROOT/never-created-fm-$id"
+  local id=$MISSING_ID
+  local task_tmp="/tmp/fm-$id"
   # Intentionally do NOT create $task_tmp.
   [ ! -e "$task_tmp" ] || fail "precondition: task_tmp should not exist yet"
   local fake
@@ -265,6 +269,35 @@ test_teardown_skips_gracefully_when_dir_missing() {
   pass "fm-teardown skips gracefully when tasktmp= points to a nonexistent dir"
 }
 
+test_teardown_refuses_unexpected_tasktmp() {
+  # A damaged or hand-edited record must not steer the rm -rf or the process reap.
+  local id=td-foreign-z5 other="$TMP_ROOT/unrelated" fake pid flag out rc
+  mkdir -p "$other"
+  printf 'keep\n' > "$other/file"
+  fake=$(make_fake_root "$id" "$other")
+  ( cd "$other" && exec sleep 300 ) &
+  pid=$!
+  for flag in "" --force; do
+    rc=0
+    out=$(FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" ${flag:+"$flag"} 2>&1) || rc=$?
+    if ! kill -0 "$pid" 2>/dev/null; then
+      fail "teardown ${flag:-without --force} killed a process in an unrelated directory"
+    fi
+    if [ "$rc" -eq 0 ] || [ ! -f "$other/file" ] || [ ! -f "$fake/state/$id.meta" ]; then
+      kill "$pid" 2>/dev/null
+      fail "teardown ${flag:-without --force} acted on an unexpected tasktmp (exit $rc)"
+    fi
+    case "$out" in
+      *"REFUSED: the tasktmp recorded for $id is not /tmp/fm-$id"*) ;;
+      *) kill "$pid" 2>/dev/null; fail "teardown refused for another reason: $out" ;;
+    esac
+  done
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  pass "fm-teardown refuses a tasktmp= other than the task's own root, even with --force"
+}
+
 test_teardown_removes_tasktmp_dir
 test_teardown_skips_gracefully_without_tasktmp
 test_teardown_skips_gracefully_when_dir_missing
+test_teardown_refuses_unexpected_tasktmp

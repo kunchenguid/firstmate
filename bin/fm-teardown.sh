@@ -317,7 +317,9 @@
 #     grace period to any survivor whose process identity still matches. Both
 #     roots are unique per task and never
 #     shared, so this can never reach another task's or the primary's
-#     processes. Idempotent: nothing left to find is a silent no-op.
+#     processes; a recorded tasktmp other than the root spawn creates refuses
+#     the whole teardown, --force included, before anything is reaped or
+#     removed. Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
 #     being reachable by Fix 2, because its working directory is wherever it
@@ -1307,7 +1309,13 @@ HOME_PATH=$(grep '^home=' "$META" | cut -d= -f2- || true)
 PR_URL=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
 # tasktmp is recorded by fm-spawn for tasks that set up a per-task temp root
 # (/tmp/fm-<id>/); absent for tasks spawned before that change, so tolerate empty.
+# The value steers a process reap and an rm -rf below, so a damaged or hand-edited
+# record must not point either at another directory.
 TASK_TMP=$(grep '^tasktmp=' "$META" | cut -d= -f2- || true)
+if [ -n "$TASK_TMP" ] && [ "$TASK_TMP" != "/tmp/fm-$ID" ]; then
+  echo "REFUSED: the tasktmp recorded for $ID is not /tmp/fm-$ID; nothing was removed. Correct or remove the tasktmp= line in $META, then retry." >&2
+  exit 1
+fi
 BUSY_GEN=$(fm_meta_get "$META" busy_gen)
 if [ -z "$BUSY_GEN" ]; then
   BUSY_GEN=$(cat "$STATE/$ID.busy-gen" 2>/dev/null || true)
