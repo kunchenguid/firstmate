@@ -1548,8 +1548,8 @@ EOF
     else
       finish_current_runner_attempt keep || die "cannot complete the source poll attempt: $id"
     fi
-    if [ "$extension_owner" -eq 0 ] && [ "$adapter" = remote-reply ] \
-      && { [ "$rc" -eq 75 ] || [ "$rc" -eq 76 ]; } && [ "$truncated" -eq 0 ] \
+    if [ "$extension_owner" -eq 0 ] \
+      && { [ "$rc" -eq 75 ] || { [ "$adapter" = remote-reply ] && [ "$rc" -eq 76 ]; }; } && [ "$truncated" -eq 0 ] \
       && adopt_relisten; then
       continue
     fi
@@ -1575,7 +1575,7 @@ EOF
         || { rm -f -- "$out"; die "cannot durably capture the result"; }
     fi
   fi
-  finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
+  finish_current_runner_attempt 0 || printf 'cannot clear the source poll attempt: %s\n' "$id" >&2
   [ "$extension_owner" -eq 1 ] || rm -f -- "$out"
   STAGED_OUTPUT=
   [ "$truncated" -eq 1 ] && printf 'truncated: %s at %s bytes\n' "$id" "$MAX_OUTPUT_BYTES" >&2
@@ -1903,7 +1903,7 @@ announce_source_once() {  # <marker> <generation> <key> <payload> [marker-record
   previous=$(cat -- "$marker" 2>/dev/null || true)
   [ "${previous%%[[:space:]]*}" != "$generation" ] || return 1
   (umask 077; printf '%s\n' "$record" > "$marker") || return 1
-  if ! fm_wake_append check "$key" "$payload"; then
+  if ! fm_wake_try_append check "$key" "$payload"; then
     rm -f -- "$marker"
     return 1
   fi

@@ -647,6 +647,7 @@ SH
 cat > "$ADAPTER_ROOT/bin/fm-procevent-applying.sh" <<'SH'
 #!/usr/bin/env bash
 case "${1-}" in
+  relisten) [ -e "$FM_HOME/state/relisten" ] ;;
   autohandle)
     printf '%s %s\n' "$2" "$3" >> "$FM_HOME/state/applied"
     "$FM_PROCEVENT_UNDER_TEST" handled "$2" "$3" >/dev/null
@@ -678,6 +679,46 @@ pe_adapter() {  # <home> <command>...: run the runner against the fixture adapte
   FM_ROOT_OVERRIDE="$ADAPTER_ROOT" FM_PROCEVENT_UNDER_TEST="$ROOT/bin/fm-procevent.sh" \
     FM_HOME="$home" "$ROOT/bin/fm-procevent.sh" "$@"
 }
+
+HCAP="$TMP_ROOT/capture-cleanup"; new_home "$HCAP"
+fm_test_track_procevent_home "$HCAP"
+CAP_BIN="$TMP_ROOT/capture-cleanup-bin"; mkdir "$CAP_BIN"
+cat > "$CAP_BIN/rm" <<'SH'
+#!/usr/bin/env bash
+for path in "$@"; do
+  case "$path" in
+    */.cleanup-src.launch-failed)
+      if [ -f "$FM_HOME/state/procevent-inbox/cleanup-src.1.result" ]; then
+        printf 'blocked\n' > "$FM_HOME/cleanup-blocked"
+        exit 1
+      fi
+      ;;
+  esac
+done
+exec "$REAL_RM" "$@"
+SH
+chmod +x "$CAP_BIN/rm"
+CAP_RM=$(command -v rm)
+: > "$HCAP/state/relisten"
+CAP_SOURCE="$TMP_ROOT/capture-cleanup-source"
+cat > "$CAP_SOURCE" <<'SH'
+#!/usr/bin/env bash
+if [ ! -e "$FM_HOME/empty-polled" ]; then
+  : > "$FM_HOME/empty-polled"
+  exit 75
+fi
+rm -f -- "$FM_HOME/state/relisten"
+printf 'completed result\n'
+SH
+chmod +x "$CAP_SOURCE"
+pe_adapter "$HCAP" register applying cleanup-src -- "$CAP_SOURCE" >/dev/null
+PATH="$CAP_BIN:$PATH" REAL_RM="$CAP_RM" FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 \
+  pe_adapter "$HCAP" start cleanup-src >/dev/null || fail "runner abandoned the relisten or the committed result"
+assert_present "$HCAP/cleanup-blocked" "fixture did not fail cleanup after capture"
+assert_present "$HCAP/state/procevent-inbox/cleanup-src.1.handled" "failed cleanup prevented handling the committed result"
+assert_present "$HCAP/state/procevent/.cleanup-src.runner-attempt" "failed cleanup discarded the attempt"
+pe_adapter "$HCAP" retire cleanup-src >/dev/null
+pass "an opted-in adapter relistens and handles its capture despite failed cleanup"
 
 HPUBLISH="$TMP_ROOT/hpublish"; new_home "$HPUBLISH"
 fm_test_track_procevent_home "$HPUBLISH"
@@ -2682,6 +2723,43 @@ uf_owner=$(pe "$HUF" list | awk '$1 == "unstartable-src" { print $3 }')
 [ "$uf_owner" = none ] || fail "the unstartable source reports an owner: $uf_owner"
 pe "$HUF" retire unstartable-src >/dev/null 2>&1 || true
 pass "reconcile reports a launch it could not confirm instead of counting it as a start"
+
+for wake_lock_name in .wake-queue.lock .watcher-down.lock; do
+  HWL="$TMP_ROOT/announcement-${wake_lock_name#.}"; new_home "$HWL"
+  pe_register "$HWL" lavish blocked-wake-src -- /bin/echo recovered >/dev/null
+  wl_registration="$HWL/state/procevent/blocked-wake-src.source"
+  awk '/^argv:$/ { print; exit } { print }' "$wl_registration" > "$HWL/invalid-registration"
+  cat "$HWL/invalid-registration" > "$wl_registration"
+  FM_HOME="$HWL" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    lock="$FM_HOME/state/$2"
+    fm_lock_acquire_wait "$lock" || exit 1
+    trap "fm_lock_release \"\$lock\"" EXIT
+    printf "held\n" > "$FM_HOME/wake-held"
+    while [ ! -e "$FM_HOME/release" ] && [ "$SECONDS" -lt 20 ]; do sleep 0.05; done
+  ' _ "$ROOT" "$wake_lock_name" &
+  WL_HOLDER=$!
+  wait_for "$HWL/wake-held" || fail "could not hold $wake_lock_name"
+  (
+    FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HWL" reconcile > "$HWL/reconcile.out"
+    printf '%s\n' "$?" > "$HWL/reconciled"
+  ) &
+  WL_RECONCILER=$!
+  wl_finished=0
+  wait_for "$HWL/reconciled" 60 && wl_finished=1
+  : > "$HWL/release"
+  wait "$WL_HOLDER"
+  wait "$WL_RECONCILER"
+  [ "$wl_finished" -eq 1 ] || fail "failure announcement waited for $wake_lock_name"
+  assert_contains "$(cat "$HWL/reconcile.out")" "failed=1" "lock contention hid the failed launch"
+  [ "$(launch_failed_wake_count "$HWL" blocked-wake-src)" -eq 0 ] || fail "wake bypassed $wake_lock_name"
+  FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HWL" reconcile >/dev/null \
+    && fail "the invalid registration unexpectedly recovered"
+  [ "$(launch_failed_wake_count "$HWL" blocked-wake-src)" -eq 1 ] \
+    || fail "the failed announcement was not retried after releasing $wake_lock_name"
+  pe "$HWL" retire blocked-wake-src >/dev/null
+done
+pass "failure announcements yield on lock contention and retry"
 
 # Hold a later source lock until the first runner has passed the launch stamp
 # and exited at the FIFO boundary. This rules out observing its transient claim.
