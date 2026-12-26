@@ -472,30 +472,55 @@ runner_failure_status() {  # <source-id> <registration-identity>
   [ -f "$file" ] && [ ! -L "$file" ] || return 1
   read -r -n 128 generation status < "$file" || return 1
   [ "$generation" = "$2" ] || return 1
-  case "$status" in ''|0|*[!0-9]*) return 1 ;; esac
-  [ "${#status}" -le 3 ] && printf '%s\n' "$status"
+  case "$status" in interrupted) ;; ''|0|*[!0-9]*) return 1 ;; esac
+  { [ "$status" = interrupted ] || [ "${#status}" -le 3 ]; } && printf '%s\n' "$status"
 }
 
-# Record only the runner's numeric exit status. Adapter diagnostics can include
-# untrusted payloads and are deliberately excluded from the local wake.
-record_runner_failure() {
-  local status=$1 file tmp
-  [ "$(fm_pr_file_identity "$STATE" 2>/dev/null)" = "$CLAIM_STATE_DEVICE:$CLAIM_STATE_INODE" ] \
-    && [ "$(fm_pr_file_identity "$(source_file "$CLAIM_ID")" 2>/dev/null)" = "$CLAIM_REG_IDENTITY" ] \
-    || return 0
-  file=$(runner_failure_file "$CLAIM_ID")
-  tmp=$(umask 077; mktemp "$file.XXXXXX") || return 1
-  if ! printf '%s %s\n' "$CLAIM_REG_IDENTITY" "$status" > "$tmp" \
-    || ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$file"; then
-    rm -f -- "$tmp"
-    return 1
+runner_attempt_file() { printf '%s/.%s.runner-attempt\n' "$REG" "$1"; }
+
+finish_runner_attempt_locked() {
+  local id=$1 identity=$2 status=$3 attempt generation sequence result file tmp
+  attempt=$(runner_attempt_file "$id")
+  [ -f "$attempt" ] && [ ! -L "$attempt" ] || return 0
+  read -r -n 128 generation sequence < "$attempt" || return 1
+  [ "$generation" = "$identity" ] || return 0
+  case "$sequence" in ''|*[!0-9]*) return 1 ;; esac
+  result="$(fm_procevent_inbox_dir "$STATE")/$id.$sequence.result"
+  if [ "$status" = 0 ] || { [ -f "$result" ] && [ ! -L "$result" ]; }; then
+    fm_procevent_failure_reset_locked "$REG" "$id"
+    return
+  fi
+  if [ "$status" != keep ]; then
+    file=$(runner_failure_file "$id")
+    tmp=$(umask 077; mktemp "$file.XXXXXX") || return 1
+    if ! printf '%s %s\n' "$identity" "$status" > "$tmp" \
+      || ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$file"; then
+      rm -f -- "$tmp"
+      return 1
+    fi
+  fi
+  rm -f -- "$attempt"
+}
+
+begin_runner_attempt_locked() {
+  local sequence
+  sequence=$(next_result_sequence "$CLAIM_ID") || return 1
+  (umask 077; printf '%s %s\n' "$CLAIM_REG_IDENTITY" "$sequence" > "$(runner_attempt_file "$CLAIM_ID")")
+}
+
+finish_current_runner_attempt_locked() {
+  if [ "$(fm_pr_file_identity "$STATE" 2>/dev/null)" = "$CLAIM_STATE_DEVICE:$CLAIM_STATE_INODE" ] \
+    && [ "$(fm_pr_file_identity "$(source_file "$CLAIM_ID")" 2>/dev/null)" = "$CLAIM_REG_IDENTITY" ]; then
+    finish_runner_attempt_locked "$CLAIM_ID" "$CLAIM_REG_IDENTITY" "$1"
   fi
 }
 
-clear_runner_failure() {
-  if runner_failure_status "$CLAIM_ID" "$CLAIM_REG_IDENTITY" >/dev/null; then
-    rm -f -- "$(runner_failure_file "$CLAIM_ID")" "$(launch_failed_file "$CLAIM_ID")"
-  fi
+finish_current_runner_attempt() {
+  local status=0
+  fm_procevent_source_lock_acquire "$CLAIM_ID" || return 1
+  finish_current_runner_attempt_locked "$1" || status=1
+  fm_procevent_source_lock_release "$CLAIM_ID" || return 1
+  return "$status"
 }
 
 # Let the source's own adapter apply and acknowledge one captured result. See
@@ -707,11 +732,11 @@ cmd_register_task() {
       fm_procevent_source_lock_release "$id"
       die "cannot stage the registration this re-arm replaces: $id"
     }
-    if ! cat -- "$(source_file "$id")" > "$prior_record"; then
+    if ! ln -f -- "$(source_file "$id")" "$prior_record"; then
       rm -f -- "$prior_record"
       [ -z "$reply_dest" ] || rm -f -- "$reply_dest"
       fm_procevent_source_lock_release "$id"
-      die "cannot read the registration this re-arm replaces: $id"
+      die "cannot retain the registration this re-arm replaces: $id"
     fi
   fi
   if [ -n "$reply_dest" ]; then
@@ -756,6 +781,7 @@ cmd_register_task() {
       die "cannot acknowledge captured round: $result"
     }
   done < <(source_pending "$id")
+  fm_procevent_failure_reset_locked "$REG" "$id"
   [ -z "$prior_record" ] || rm -f -- "$prior_record"
   for stale in "$REG/.$id.reply."*; do
     [ -e "$stale" ] || continue
@@ -1184,11 +1210,10 @@ cmd_start() {
   if [ "$claimed" -eq 0 ]; then
     rm -f -- "$REG/.$id.cleanup-failed"
   fi
-  fm_procevent_source_lock_release "$id"
   case "$claimed" in
     0) ;;
-    2) printf 'already owned: %s\n' "$id"; exit 0 ;;
-    *) die "cannot claim source: $id" ;;
+    2) fm_procevent_source_lock_release "$id"; printf 'already owned: %s\n' "$id"; exit 0 ;;
+    *) fm_procevent_source_lock_release "$id"; die "cannot claim source: $id" ;;
   esac
   CLAIM_ID=$id
   CLAIM_HOME=$FM_HOME
@@ -1198,31 +1223,32 @@ cmd_start() {
   CLAIM_STATE_DEVICE=$FM_PROCEVENT_CLAIM_STATE_DEVICE
   CLAIM_STATE_INODE=$FM_PROCEVENT_CLAIM_STATE_INODE
   STAGED_OUTPUT=
-  POLL_CAPTURED=0
   # Exit cleanup must not wait for the source lock: retire and reconcile hold it
   # while waiting for this runner, so blocking here creates a circular wait
   # broken only by KILL. On contention, leave the generation-bound claim for
   # the stopper or subsequent reconciliation to reclaim.
   release_start_claim() {
     local status=$?
-    if [ "$status" -ne 0 ] && [ "$POLL_CAPTURED" -eq 0 ]; then
-      record_runner_failure "$status" || true
-    fi
     extension_lifecycle_lock_release 2>/dev/null || true
     [ -z "$STAGED_OUTPUT" ] || rm -f -- "$STAGED_OUTPUT"
     fm_procevent_source_lock_try_acquire "$CLAIM_ID" 2>/dev/null || return 0
     if fm_procevent_claim_load_locked "$CLAIM_ID" 2>/dev/null \
       && [ "$FM_PROCEVENT_CLAIM_HOME" = "$CLAIM_HOME" ] \
       && [ "$FM_PROCEVENT_CLAIM_PID" = "$CLAIM_PID" ] \
-      && [ "$FM_PROCEVENT_CLAIM_TOKEN" = "$CLAIM_TOKEN" ] \
-      && [ "$FM_PROCEVENT_CLAIM_TERMINAL" = terminal ]; then
-      fm_procevent_source_lock_release "$CLAIM_ID" 2>/dev/null || true
-      return 0
+      && [ "$FM_PROCEVENT_CLAIM_TOKEN" = "$CLAIM_TOKEN" ]; then
+      if [ "$status" -ne 0 ]; then
+        finish_current_runner_attempt_locked "$status" || true
+      fi
+      if [ "$FM_PROCEVENT_CLAIM_TERMINAL" != terminal ]; then
+        fm_procevent_claim_release_locked "$CLAIM_ID" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN" 2>/dev/null || true
+      fi
     fi
-    fm_procevent_claim_release_locked "$CLAIM_ID" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN" 2>/dev/null || true
     fm_procevent_source_lock_release "$CLAIM_ID" 2>/dev/null || true
   }
   trap release_start_claim EXIT
+  finish_current_runner_attempt_locked interrupted && begin_runner_attempt_locked \
+    || die "cannot record the source poll attempt: $id"
+  fm_procevent_source_lock_release "$id"
   # 0 when this runner should poll again. The adapter's relisten command is the
   # only adapter-specific signal; a replacement registration is adopted only
   # when this claim still owns it and the registered command is unchanged.
@@ -1271,10 +1297,16 @@ cmd_start() {
         return 1
       fi
       CLAIM_REG_IDENTITY=$current
+      if ! exec 7<"$registration"; then
+        fm_procevent_source_lock_release "$id"
+        return 1
+      fi
     fi
-    fm_procevent_source_lock_release "$id" || return 1
-    exec 7<"$registration" || return 1
-    return 0
+    if ! begin_runner_attempt_locked; then
+      fm_procevent_source_lock_release "$id"
+      return 1
+    fi
+    fm_procevent_source_lock_release "$id"
   }
   # The inherited marker keeps the runner and its ordinary children from
   # accidentally refreshing the owner lease. A source that deliberately strips
@@ -1323,7 +1355,6 @@ cmd_start() {
   # One poll per iteration. A relisten adapter stays in this process; every
   # other adapter falls out after a single result.
   while :; do
-  POLL_CAPTURED=0
   truncated=0
   capture_state=
   published_capture=0
@@ -1345,7 +1376,6 @@ cmd_start() {
     2) [ "$extension_owner" -eq 1 ] || rm -f -- "$runner"; exit 0 ;;
     *) die "cannot enforce the source launch floor: $id" ;;
   esac
-  exec 7<&-
   if [ "$extension_owner" -eq 1 ]; then
     # This runner holds the claim and the source lock, so a runner record
     # already here was left by an earlier owner that died before removing it.
@@ -1410,7 +1440,7 @@ $capture_state
 EOF
     exec 9<&-
     case "$capture_state" in
-      captured|no-result) ;;
+      captured|duplicate|no-result) ;;
       failure) die "external source invocation failed: $id" ;;
       *) die "cannot safely stage the extension result" ;;
     esac
@@ -1485,16 +1515,22 @@ EOF
     esac
   fi
 
-  if [ "$capture_state" = no-result ] || { [ "$extension_owner" -eq 0 ] && [ "$rc" -ne 0 ] && [ ! -s "$out" ]; }; then
+  if [ "$capture_state" = no-result ] || [ "$capture_state" = duplicate ] || { [ "$extension_owner" -eq 0 ] && [ "$rc" -ne 0 ] && [ ! -s "$out" ]; }; then
     # No usable result. Leave the registration armed; only a clean empty
     # wait may continue under this owner. Failed reads await reconciliation.
     if [ "$extension_owner" -eq 0 ]; then
       rm -f -- "$out"
       STAGED_OUTPUT=
     fi
-    clear_runner_failure
-    if { [ "$capture_state" = no-result ] || [ "$rc" -eq 75 ]; } && adopt_relisten; then
-      continue
+    if [ "$capture_state" = duplicate ]; then
+      finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
+    elif [ "$extension_owner" -eq 0 ] && [ "$rc" -eq 75 ] && [ "$truncated" -eq 0 ]; then
+      finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
+      if adopt_relisten; then
+        continue
+      fi
+    else
+      finish_current_runner_attempt keep || die "cannot complete the source poll attempt: $id"
     fi
     if [ "$extension_owner" -eq 0 ]; then
       rm -f -- "$runner"
@@ -1518,8 +1554,7 @@ EOF
         || { rm -f -- "$out"; die "cannot durably capture the result"; }
     fi
   fi
-  POLL_CAPTURED=1
-  clear_runner_failure
+  finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
   [ "$extension_owner" -eq 1 ] || rm -f -- "$out"
   STAGED_OUTPUT=
   [ "$truncated" -eq 1 ] && printf 'truncated: %s at %s bytes\n' "$id" "$MAX_OUTPUT_BYTES" >&2
@@ -1807,7 +1842,9 @@ report_launch_failure() {  # <source-id> <registration-identity> [runner-exit-st
   local id=$1 identity=$2 status=${3-} episode nonce payload
   case "$identity" in ''|*[!0-9:]*) episode=unreadable ;; *) episode=${identity//:/-} ;; esac
   nonce="$RANDOM$RANDOM"
-  if [ -n "$status" ]; then
+  if [ "$status" = interrupted ]; then
+    payload="check: process-event source $id lost its runner before completing a poll. Reconcile reports failed= and retries the source. Run an attached bin/fm-procevent.sh start $id to inspect the runner."
+  elif [ -n "$status" ]; then
     payload="check: process-event source $id runner exited with status $status before capturing a result. Reconcile reports failed= and retries the source. Run an attached bin/fm-procevent.sh start $id to inspect the runner's diagnostic."
   else
     payload="check: process-event source $id is registered but its launch did not prove it took the source's claim within FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS, so nothing is confirmed to be collecting from it; reconcile reports that as failed= and keeps launching it every supervision cycle. If it stays that way, check the source command and the adapter binary the registration names, and run an attached bin/fm-procevent.sh start $id to reproduce a refusal on its stderr - the detached launch discards it, and a hand-run reconcile only counts it as failed=. A later cycle that finds the source owned ends this episode on its own, so a runner that was merely slow to claim needs nothing from you."
@@ -1984,6 +2021,7 @@ cmd_reconcile() {
             && [ ! -e "$(source_file "$id")" ] \
             && [ ! -L "$(source_file "$id")" ] \
             && fm_procevent_claim_reclaim_locked "$id" "$owner" "$pid" "$token" 2>/dev/null; then
+            fm_procevent_failure_reset_locked "$REG" "$id"
             stopped=$((stopped + 1))
           else
             uncertain=$((uncertain + 1))
@@ -2022,6 +2060,16 @@ cmd_reconcile() {
       id=${entry%%$'\t'*}
       launch_identity=${entry#*$'\t'}
       launch_identity=${launch_identity%%$'\t'*}
+      fm_procevent_source_lock_acquire "$id" || { uncertain=$((uncertain + 1)); continue; }
+      identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || identity=
+      if [ ! -f "$(source_file "$id")" ] || [ "$identity" != "$launch_identity" ]; then
+        if ! launch_entry_listed "$entry" "$unconfirmed"; then
+          started=$((started + 1))
+        fi
+        fm_procevent_source_lock_release "$id"
+        continue
+      fi
+      observe_abandoned_poll_locked "$id" "$identity"
       if runner_status=$(runner_failure_status "$id" "$launch_identity"); then
         failed=$((failed + 1))
         report_launch_failure "$id" "$launch_identity" "$runner_status" || true
@@ -2032,11 +2080,21 @@ cmd_reconcile() {
         started=$((started + 1))
         rm -f -- "$(launch_failed_file "$id")"
       fi
+      fm_procevent_source_lock_release "$id"
     done
   fi
   printf 'reconciled: published=%s started=%s stopped=%s uncertain=%s failed=%s\n' \
     "$published" "$started" "$stopped" "$uncertain" "$failed"
   [ "$failed" -eq 0 ]
+}
+
+observe_abandoned_poll_locked() {
+  local id=$1 identity=$2 state=0
+  [ -f "$(runner_attempt_file "$id")" ] || return 0
+  fm_procevent_claim_state_locked "$id" || state=$?
+  if [ "$state" -eq 1 ] && ! fm_procevent_claim_undisplaceable_locked "$id"; then
+    finish_runner_attempt_locked "$id" "$identity" interrupted
+  fi
 }
 
 # A confirmation loop asks this before it touches the source lock. A runner
@@ -2143,9 +2201,8 @@ generation_can_launch() {  # <source-id>
   return "$result"
 }
 
-# Public readiness for one source. Same evidence reconcile uses after a launch:
-# a live claim bound to this registration generation, or that generation's
-# launch stamp advancing without a recorded runner failure.
+# Public readiness for one source uses a live claim bound to this registration
+# generation or an advance of that generation's launch stamp.
 cmd_ensure_listening() {
   local id=${1-} identity before mark stamp deadline window started_once=0 listening
   [ "$#" -eq 1 ] || usage
@@ -2169,8 +2226,7 @@ cmd_ensure_listening() {
     if stamp=$(fm_procevent_launch_floor_stamp_path "$STATE" "$id" "$identity"); then
       mark=$(cat -- "$stamp" 2>/dev/null || true)
     fi
-    if [ -n "$mark" ] && [ "$mark" != "$before" ] \
-      && ! runner_failure_status "$id" "$identity" >/dev/null; then
+    if [ -n "$mark" ] && [ "$mark" != "$before" ]; then
       return 0
     fi
     if [ "$started_once" -eq 0 ] && generation_can_launch "$id"; then
@@ -2290,10 +2346,10 @@ cmd_handled() {
       fm_procevent_source_lock_release "$id"
       die "cannot stage the registration this conclusion retires: $id"
     }
-    if ! cat -- "$registration" > "$retained"; then
+    if ! ln -f -- "$registration" "$retained"; then
       rm -f -- "$retained"
       fm_procevent_source_lock_release "$id"
-      die "cannot read the registration this conclusion retires: $id"
+      die "cannot retain the registration this conclusion retires: $id"
     fi
     if ! rm -f -- "$registration" 2>/dev/null || [ -e "$registration" ] || [ -L "$registration" ]; then
       rm -f -- "$retained"
@@ -2305,6 +2361,7 @@ cmd_handled() {
   status=$?
   if [ "$conclude" -eq 1 ]; then
     if [ "$status" -eq 0 ]; then
+      fm_procevent_failure_reset_locked "$REG" "$id"
       rm -f -- "$(runner_file "$id")"
       rm -f -- "$retained"
     else
@@ -2429,7 +2486,7 @@ cmd_retire() {
   rm -f -- "$(source_file "$id")"
   rm -f -- "$(runner_file "$id")"
   rm -f -- "$(stranded_file "$id")"
-  rm -f -- "$(launch_failed_file "$id")" "$(runner_failure_file "$id")"
+  fm_procevent_failure_reset_locked "$REG" "$id"
   rm -f -- "$REG/.$id.cleanup-failed"
   rm -f -- "$REG/.$id.reply."*
   fm_procevent_source_lock_release "$id"
@@ -2625,6 +2682,7 @@ cmd_list() {
           owner=orphaned
         else
           identity=$(fm_pr_file_identity "$rec" 2>/dev/null) || identity=
+          finish_runner_attempt_locked "$id" "$identity" interrupted
           if runner_failure_status "$id" "$identity" >/dev/null; then
             owner=failed
           fi

@@ -2325,10 +2325,12 @@ kill -0 -"$sr_leader" 2>/dev/null && fail "fixture invalid: the owned group outl
 # Drift the live state root away from what the claim recorded.
 chmod 750 "$HSR/state" || fail "could not drift the state-root identity"
 
-sr_out=$(pe "$HSR" reconcile)
-assert_contains "$sr_out" "started=1" "a dead generation was not reclaimed after the state root drifted: $sr_out"
-# Reporting a start is not the same fact as listening: the previous behavior
-# reported exactly this while the replacement silently failed to claim.
+sr_rc=0
+sr_out=$(pe "$HSR" reconcile) || sr_rc=$?
+[ "$sr_rc" -ne 0 ] || fail "reconcile succeeded after the runner was killed before capture: $sr_out"
+assert_contains "$sr_out" "failed=1" "reconcile missed the abandoned attempt after the state root drifted"
+sr_wake=$(launch_failed_wake_payloads "$HSR" state-root-src)
+assert_contains "$sr_wake" "lost its runner before completing a poll" "wake explains the abandoned attempt"
 wait_for_lines "$SR_LOG" 2 \
   || fail "reconcile reported a start but no replacement source ever ran: $(cat "$SR_LOG")"
 sr_new=$(sed -n '2p' "$FM_PROCEVENT_CLAIM_ROOT/state-root-src.claim")
@@ -2693,7 +2695,7 @@ exec "$REAL_MKFIFO" "$@"
 SH
 chmod +x "$RF_BIN/mkfifo"
 RF_MKFIFO=$(command -v mkfifo)
-pe_register "$HRF" lavish aa-failed-src -- "$BLOCKER" "$HRF/never" "unreachable" >/dev/null
+pe_register "$HRF" lavish aa-failed-src -- /bin/bash -c '[ -e "$1" ] && printf "recovered\n"' _ "$HRF/recover" >/dev/null
 for rf_attempt in 1 2; do
   pe_register "$HRF" lavish zz-hold-src -- "$BLOCKER" "$HRF/release" "held" >/dev/null
   RF_READY="$HRF/ready-$rf_attempt"; RF_RELEASE="$HRF/unlock-$rf_attempt"
@@ -2736,6 +2738,19 @@ assert_contains "$rf_wake" "runner exited with status 1 before capturing a resul
 case "$rf_wake" in
   *"private fixture diagnostic"*) fail "wake copied the runner's diagnostic" ;;
 esac
+rf_out=$(pe "$HRF" start aa-failed-src) || fail "standalone source failure should stay silent"
+assert_contains "$rf_out" "no-result" "the failed retry produced no result"
+rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$rf_owner" = failed ] || fail "a failed retry cleared the runner failure"
+: > "$HRF/recover"
+pe "$HRF" start aa-failed-src >/dev/null || fail "retry could not capture a result"
+first_result "$HRF" aa-failed-src >/dev/null || fail "retry did not capture a result"
+rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$rf_owner" = none ] || fail "a successful retry did not clear the runner failure"
+PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" pe "$HRF" start aa-failed-src >/dev/null 2>&1 \
+  && fail "fixture runner did not fail before replacement"
+rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$rf_owner" = failed ] || fail "fixture did not record the failure before replacement"
 pe "$HRF" register lavish aa-failed-src -- /bin/echo recovered >/dev/null
 rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
 [ "$rf_owner" = none ] || fail "replacement inherited the failed runner: $rf_owner"

@@ -3888,7 +3888,8 @@ The generation's first launch is immediate, later launches share its monotonic p
 
 - Starting a runner is detached, so `reconcile` confirms a start from a live claim or an advancing launch-pacing stamp and counts unconfirmed launches in `failed=`, with a non-zero exit.
 - An unsuccessful runner exit before capture records its numeric exit status for that registration.
-  Reconciliation counts that failure even after the launch stamp advances, and `list` shows `failed` for an ownerless source with that record.
+  A poll attempt also leaves a record so reconciliation can detect a runner that disappeared before completion, even if its exit status could not be recorded.
+  Reconciliation counts these failures even after the launch stamp advances, and `list` shows `failed` for an ownerless source with a failed attempt.
   Reconciliation wakes once per failure episode and retries the source.
   A normally completed poll clears the record and ends the episode.
 - Both signals are durable evidence a runner claimed: ownership is the only evidence a runner still blocked on its source ever shows, and the stamp - written after the claim and before the source command runs, and removed only by registration replacement - covers a runner that claimed, ran and exited between two polls.
