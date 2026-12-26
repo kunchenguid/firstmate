@@ -259,7 +259,7 @@ fm_pr_github_host_export() {  # <host>
 # FM_PR_PATH instead, so a change on any instance resolves without a hardcoded
 # host.
 fm_pr_url_parse() {
-  local raw=${1-} pattern host path
+  local raw=${1-} pattern host path port
   local LC_ALL=C
   FM_PR_PROVIDER=
   FM_PR_URL=
@@ -289,17 +289,22 @@ fm_pr_url_parse() {
   # The path class contains "/" and "-", so this match is greedy to the last
   # "/-/merge_requests/". Any earlier separator therefore lands inside the
   # captured path, where the reserved "-" segment is refused.
-  pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9._/-]+)/-/merge_requests/([1-9][0-9]*)$'
+  # A self-hosted instance on a non-default port prints that port in its URLs,
+  # and glab names the host by host:port, so the port stays part of the host.
+  # The default :443 is not canonical and is refused.
+  pattern='^https://([a-z0-9.-]{1,253})(:[1-9][0-9]{0,4})?/([A-Za-z0-9._/-]+)/-/merge_requests/([1-9][0-9]*)$'
   if [[ "$raw" =~ $pattern ]]; then
     host=${BASH_REMATCH[1]}
-    path=${BASH_REMATCH[2]}
+    port=${BASH_REMATCH[2]#:}
+    path=${BASH_REMATCH[3]}
     fm_pr_forge_host_valid "$host" || return 1
+    [ -z "$port" ] || { [ "$port" -le 65535 ] && [ "$port" != 443 ]; } || return 1
     fm_pr_gitlab_path_valid "$path" || return 1
     FM_PR_PROVIDER=gitlab
     FM_PR_URL=$raw
-    FM_PR_HOST=$host
+    FM_PR_HOST=$host${port:+:$port}
     FM_PR_PATH=$path
-    FM_PR_NUMBER=${BASH_REMATCH[3]}
+    FM_PR_NUMBER=${BASH_REMATCH[4]}
     return 0
   fi
   # A Gerrit change URL is https://<host>/c/<project>/+/<number>. "+" is outside

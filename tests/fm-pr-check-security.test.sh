@@ -438,6 +438,9 @@ INVALID_URLS=(
   'https://gitlab.com/g/p/-/merge_requests/01'
   'https://GitLab.com/g/p/-/merge_requests/1'
   'https://gitlab.com:443/g/p/-/merge_requests/1'
+  'https://gitlab.com:65536/g/p/-/merge_requests/1'
+  'https://gitlab.com:0/g/p/-/merge_requests/1'
+  'https://gitlab.com:/g/p/-/merge_requests/1'
   'https://user@gitlab.com/g/p/-/merge_requests/1'
   'https://gitlab.com/g/p/-/merge_requests/1/'
   'https://gitlab.com/-/p/-/merge_requests/1'
@@ -610,6 +613,7 @@ https://gitlab.com/group/project/-/merge_requests/1|gitlab.com|group/project|1
 https://gitlab.com/group/sub/deep/project/-/merge_requests/42|gitlab.com|group/sub/deep/project|42
 https://gitlab.example.co.uk/g/p/-/merge_requests/7|gitlab.example.co.uk|g/p|7
 https://code.internal/team/tools/ci-runner/-/merge_requests/123456|code.internal|team/tools/ci-runner|123456
+https://git.example.org:8443/g/p/-/merge_requests/5|git.example.org:8443|g/p|5
 EOF
   # A Gerrit project is one nested name, so the whole path is the identity and
   # is never flattened into an owner/repository pair that cannot address it.
@@ -3808,6 +3812,30 @@ SH
   pass "Forgejo login match parses tea's JSON in every line shape, in the helper and the static poll"
 }
 
+test_gitlab_port_merge_watch() {
+  local dir state out url value
+  dir=$(make_case gitlab-port-merge-watch)
+  state="$dir/home/state"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  url=https://git.example.org:8443/g/p/-/merge_requests/5
+  write_poll_meta "$state" task-a "$url"
+  fm_pr_poll_prepare "$state" task-a gitlab "$url" git.example.org:8443 g/p 5 "$POLL" \
+    || fail "could not prepare a GitLab poll for a host with a port"
+  fm_pr_poll_publish_prepared || fail "could not publish a GitLab poll for a host with a port"
+  out=$(FM_TEST_GLAB_STATE=merged run_poll "$dir")
+  [ "$out" = merged ] || fail "GitLab poll for a host with a port did not emit merged: $out"
+  grep -qF -- '-R https://git.example.org:8443/g/p' "$dir/glab.log" \
+    || fail "GitLab poll did not address the instance on its port"
+  # A recorded port the URL parser refuses is refused by the poll too.
+  for value in git.example.org:443 git.example.org:0 git.example.org:08443 git.example.org:65536 git.example.org: git.example.org:84a3; do
+    printf '%s\n%s\n%s\n%s\n%s\n' gitlab "https://$value/g/p/-/merge_requests/5" "$value" g/p 5 > "$state/task-a.pr-poll"
+    : > "$dir/glab.log"
+    out=$(FM_TEST_GLAB_STATE=merged run_poll "$dir")
+    [ -z "$out" ] && [ ! -s "$dir/glab.log" ] || fail "GitLab poll accepted the host $value"
+  done
+  pass "GitLab poll watches a merge request on a non-default port"
+}
+
 test_gitlab_merge_watch() {
   local dir state out rc url value noglab nojq noperl entry bindir name wide train started elapsed poll_pid waited hung
   dir=$(make_case gitlab-merge-watch)
@@ -5715,6 +5743,7 @@ SH
 test_parser_matrix
 test_github_enterprise_config_resolution
 test_github_enterprise_hosts
+test_gitlab_port_merge_watch
 test_gitlab_merge_watch
 test_arming_baselines_an_already_degraded_change
 test_forgejo_merge_watch
