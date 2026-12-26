@@ -436,7 +436,8 @@
 #   $vars and silently breaks ad-hoc `for ... in $pairs` loops).
 # Launch delivery:
 #   Every pane-backed launch receives its complete command from a never-reused
-#   0600 file in a 0700 home-scoped task namespace under /tmp, while the pane
+#   0600 file in a 0700 home-scoped task namespace under the per-task temp base
+#   (bin/fm-task-tmp-lib.sh), while the pane
 #   receives only a short source line. T3 Code sends a thread message over
 #   /mcp instead and carries the encoded brief directly.
 #   This keeps commands beyond the terminal's roughly 1,024-byte input boundary
