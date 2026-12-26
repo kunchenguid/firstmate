@@ -1715,17 +1715,17 @@ EOF
 
 status_presentation_snapshot() {  # <state>
   local state=$1 f i task size exclude
-  local -a files=()
+  local -a log_paths=()
   exclude=$(status_scan_parent_channel_exclude "$state")
   for f in "$state"/*.status; do
     [ "$f" = "$exclude" ] && continue
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
-    files+=("$f")
+    log_paths+=("$f")
   done
-  [ "${#files[@]}" -gt 0 ] || return 0
-  _fm_status_stat_all "${files[@]}" || return 1
-  for i in "${!files[@]}"; do
-    task=${files[i]##*/}; task=${task%.status}
+  [ "${#log_paths[@]}" -gt 0 ] || return 0
+  _fm_status_stat_all "${log_paths[@]}" || return 1
+  for i in "${!log_paths[@]}"; do
+    task=${log_paths[i]##*/}; task=${task%.status}
     size=${_FM_STAT_SIZES[i]}
     case "$size" in ''|*[!0-9]*) return 1 ;; esac
     [ -n "${_FM_STAT_IDENTITIES[i]}" ] || return 1
@@ -1791,17 +1791,17 @@ EOF
 # precedence on that edge.
 status_snapshot_latest_events() {  # <state> <task-and-endpoint-snapshot>
   local state=$1 snapshot=$2 rows events logs='' task size ident _presented backstop i mtime end line
-  local -a tasks=() sizes=() idents=() backstops=() files=()
+  local -a tasks=() sizes=() idents=() backstops=() log_paths=()
   rows=$(_fm_status_presentation_rows "$state" "$snapshot") || return 1
   while IFS=$'\t' read -r task size ident _presented backstop; do
     [ -n "$task" ] && [ "$backstop" -lt "$size" ] || continue
     tasks+=("$task") sizes+=("$size") idents+=("$ident") backstops+=("$backstop")
-    files+=("$state/$task.status")
+    log_paths+=("$state/$task.status")
     logs="$logs$state/$task.status"$'\t'"$size"$'\n'
   done <<EOF
 $rows
 EOF
-  [ "${#files[@]}" -gt 0 ] || return 0
+  [ "${#log_paths[@]}" -gt 0 ] || return 0
   events=$(LC_ALL=C perl -MFcntl=:DEFAULT -e '
     FILE: while (my $row = <STDIN>) {
       my $i = $. - 1;
@@ -1836,7 +1836,7 @@ $logs
 EOF
   ) || return 0
   [ -n "$events" ] || return 0
-  _fm_status_stat_all "${files[@]}" || true
+  _fm_status_stat_all "${log_paths[@]}" || true
   while IFS= read -r line; do
     i=${line%%$'\t'*}; line=${line#*$'\t'}
     mtime=${line%%$'\t'*}; line=${line#*$'\t'}
@@ -2207,7 +2207,7 @@ EOF
 
 status_commit_presentation_snapshot() {  # <state> <snapshot>
   local state=$1 snapshot=$2 task endpoint ident f i=0 size tmp rows='' current='' committed='' _presented backstop acknowledged_task acknowledged_endpoint
-  local -a files=() endpoints=()
+  local -a log_paths=() endpoints=()
   tmp="$state/.status-presentation-cursor.tmp.$$"
   while IFS=$'\t' read -r task endpoint ident; do
     [ -n "$task" ] || continue
@@ -2215,12 +2215,12 @@ status_commit_presentation_snapshot() {  # <state> <snapshot>
     [ -n "$ident" ] || return 1
     f="$state/$task.status"
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
-    files+=("$f") endpoints+=("$endpoint")
+    log_paths+=("$f") endpoints+=("$endpoint")
     rows="$rows$task"$'\t'"$ident"$'\n'
   done <<EOF
 $snapshot
 EOF
-  _fm_status_stat_all ${files[@]+"${files[@]}"} || return 1
+  _fm_status_stat_all ${log_paths[@]+"${log_paths[@]}"} || return 1
   while IFS=$'\t' read -r task ident; do
     [ -n "$task" ] || continue
     size=${_FM_STAT_SIZES[i]}
