@@ -2675,6 +2675,73 @@ uf_owner=$(pe "$HUF" list | awk '$1 == "unstartable-src" { print $3 }')
 pe "$HUF" retire unstartable-src >/dev/null 2>&1 || true
 pass "reconcile reports a launch it could not confirm instead of counting it as a start"
 
+# Hold a later source lock until the first runner has passed the launch stamp
+# and exited at the FIFO boundary. This rules out observing its transient claim.
+HRF="$TMP_ROOT/hrf"; new_home "$HRF"
+RF_BIN="$TMP_ROOT/runner-failure-bin"
+mkdir "$RF_BIN"
+cat > "$RF_BIN/mkfifo" <<'SH'
+#!/usr/bin/env bash
+case "${*: -1}" in
+  */.aa-failed-src.*.launch-pipe)
+    printf 'attempt\n' >> "$FM_HOME/attempts"
+    printf 'private fixture diagnostic\n' >&2
+    exit 1
+    ;;
+esac
+exec "$REAL_MKFIFO" "$@"
+SH
+chmod +x "$RF_BIN/mkfifo"
+RF_MKFIFO=$(command -v mkfifo)
+pe_register "$HRF" lavish aa-failed-src -- "$BLOCKER" "$HRF/never" "unreachable" >/dev/null
+for rf_attempt in 1 2; do
+  pe_register "$HRF" lavish zz-hold-src -- "$BLOCKER" "$HRF/release" "held" >/dev/null
+  RF_READY="$HRF/ready-$rf_attempt"; RF_RELEASE="$HRF/unlock-$rf_attempt"
+  hold_source_lock zz-hold-src "$RF_READY" "$RF_RELEASE"
+  wait_for "$RF_READY" || fail "could not hold the later source lock"
+  (
+    for _ in $(seq 1 600); do
+      if [ "$(grep -c . "$HRF/attempts" 2>/dev/null)" = "$rf_attempt" ] \
+        && [ ! -e "$FM_PROCEVENT_CLAIM_ROOT/aa-failed-src.claim" ]; then
+        : > "$HRF/finished-$rf_attempt"
+        break
+      fi
+      sleep 0.05
+    done
+    : > "$RF_RELEASE"
+  ) &
+  RF_RELEASER=$!
+  rf_rc=0
+  rf_out=$(PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" \
+    FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 pe "$HRF" reconcile) || rf_rc=$?
+  wait "$RF_RELEASER"
+  wait "$HOLDER_PID" 2>/dev/null || true
+  assert_present "$HRF/finished-$rf_attempt" "fixture did not wait for the failed runner to exit"
+  compgen -G "$HRF/state/procevent/aa-failed-src.*.last-launch" >/dev/null \
+    || fail "fixture did not advance the launch stamp"
+  if first_result "$HRF" aa-failed-src >/dev/null; then
+    fail "fixture unexpectedly captured a result"
+  fi
+  assert_contains "$rf_out" "failed=1" "reconcile missed a failure after the launch stamp"
+  [ "$rf_rc" -ne 0 ] || fail "reconcile succeeded after the runner failed: $rf_out"
+  rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+  [ "$rf_owner" = failed ] || fail "list hid the failed runner: $rf_owner"
+  [ "$(launch_failed_wake_count "$HRF" aa-failed-src)" -eq 1 ] \
+    || fail "expected one wake for the continuing runner failure"
+  pe "$HRF" retire zz-hold-src >/dev/null
+done
+rf_wake=$(launch_failed_wake_payloads "$HRF" aa-failed-src)
+assert_contains "$rf_wake" "runner exited with status 1 before capturing a result" \
+  "wake explains the pre-capture exit"
+case "$rf_wake" in
+  *"private fixture diagnostic"*) fail "wake copied the runner's diagnostic" ;;
+esac
+pe "$HRF" register lavish aa-failed-src -- /bin/echo recovered >/dev/null
+rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$rf_owner" = none ] || fail "replacement inherited the failed runner: $rf_owner"
+pe "$HRF" retire aa-failed-src >/dev/null
+pass "a runner failure after its launch stamp is visible once per registration episode"
+
 # --- a launch that finished before the first poll is still confirmed ---------
 # Confirmation has to read evidence a finished runner leaves behind. A runner
 # removes its own runner record on the way out, so a source that claims, runs
