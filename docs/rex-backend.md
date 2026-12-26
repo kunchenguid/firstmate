@@ -85,6 +85,7 @@ Rex has no viewport-only capture, so the visible viewport is derived from one st
 The vt grid joins rows with CRLF, so an empty bottom row leaves the content ending in CRLF with that row implicit; the adapter restores it and takes the last `size.rows` rows as the viewport.
 A full-screen program's grid is the screen alone, so the derivation holds on both screens; a resize landing between the size read and the grid read can skew it by the size difference.
 The composer classifier reads that styled viewport with styling, row count, process identity, and the cursor row available, the same evidence tmux gives it: the shape holding the cursor is the composer, so furniture a harness draws below its composer cannot decide the verdict.
+A Vibe-shaped screen triggers the lazy foreground identity probe, and only a block whose foreground process is exactly `vibe-rs` takes its verdict from Vibe's ruled composer region; any other block uses the ordinary classifier.
 Where that cursor-anchored read is `unknown`, as for a harness that parks its cursor outside its composer, the cursorless read that takes the bottom-most shape decides instead.
 
 The `process` block method reports the foreground process with its cwd, its ancestors, and the last exit.

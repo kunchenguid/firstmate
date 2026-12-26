@@ -1,0 +1,69 @@
+# Mistral Vibe worker verification
+
+Audience: maintainer verification.
+
+Verified 2026-12-26 on Linux x86_64 with `vibe 3.2.4`, its bundled `vibe-rs` TUI, `rex 1.0.1` (API revision 31), and Mistral-hosted `mistral-5-flash` (`mistral-5-0-flash`, `thinking=low`).
+Prior 2026-10-26 verification covered `vibe 3.0.2` on macOS arm64 with tmux and a guarded non-default Herdr lab.
+The [adapter reference](../../.agents/skills/harness-adapters/references/harness/vibe.md) owns operating guidance and supported limits.
+
+## Refresh
+
+Commands run from the repository root:
+
+```sh
+vibe --version
+vibe --help
+bash tests/fm-vibe-harness.test.sh
+FM_VIBE_SIGNALS_LIVE=1 FM_VIBE_BACKEND=rex FM_VIBE_MODEL=mistral-5-flash FM_VIBE_EFFORT=low bash tests/fm-vibe-signals-live-e2e.test.sh
+FM_VIBE_SIGNALS_LIVE=1 FM_VIBE_BACKEND=tmux FM_VIBE_MODEL=mistral-5-flash FM_VIBE_EFFORT=low bash tests/fm-vibe-signals-live-e2e.test.sh
+```
+
+Exact live results on 2026-12-26:
+
+```text
+ok - vibe 3.2.4 (rex): real spawn, ancestry, busy/idle, draft, steer, interrupt, exit and replacement reply (model mistral-5-flash; effort low)
+ok - vibe 3.2.4 (tmux): real spawn, ancestry, busy/idle, draft, steer, interrupt, exit and replacement reply (model mistral-5-flash; effort low)
+```
+
+The guard spends model tokens and uses `fm_live_gate` opt-in policy.
+On Rex it starts an isolated private Rex server (`--exit-empty`), uses an isolated temporary `TREEHOUSE_ROOT`, and exercises `fm-spawn.sh`, `fm-busy-lib.sh`, `fm-composer-lib.sh`, `fm-send.sh`, and `fm-control.sh interrupt|exit|relaunch`.
+On tmux it captures the real spawn command with fixture allocation into an independent fixture repository and runs the actual command and Firstmate steering/control paths on a private tmux server.
+Both paths verify a new journal generation after replacement and preserve a pending composer draft until explicitly cleared by the test.
+
+## Native facts
+
+`vibe 3.2.4 --help` exposes `--trust` (invocation only), `--auto-approve` (alias `--yolo`), `--model <ALIAS>` (session only), `--thinking <LEVEL>` (session only), `--session-id <UUID>`, `--continue`, `--resume`, `--add-dir`, and `--workdir`.
+`fm-vibe-config.py` invokes Vibe's own Python config orchestrator with `OrgConfigService()` and `ModelCatalogService()` via `apply_cached_layers(orchestrator, org_svc, model_catalog=cat_svc)`, resolving catalog aliases (`mistral-5-flash` -> `mistral-5-0-flash`) and validating requested `--effort` against the model's curated `thinking_levels`.
+For `mistral-5-0-flash`, `thinking_levels` is `['low', 'high', 'max']`; passing `medium` or `xhigh` produces an HTTP 400 from the API, so `fm-vibe-config.py` refuses unsupported levels before spawn.
+Passing an unknown `--model` alias is also refused upfront without accepting Vibe's native fallback.
+
+Vibe 3.2.4 checks `$VIBE_HOME/cache.toml`'s `[update_cache]` on interactive startup and renders a blocking modal (`A new Vibe release is available`) whenever `latest_version > installed` and `dismissed_version != latest_version`, even when `VIBE_ENABLE_UPDATE_CHECKS=false` is set.
+`VIBE_ENABLE_UPDATE_CHECKS=false` suppresses background update fetches, and `fm-vibe-config.py --check-update-modal 3.2.4` refuses launch before opening a pane when an undismissed newer cached version would park startup.
+
+## Signals
+
+The exact foreground process name is `vibe-rs`; an unrelated `vibe-rs-helper` is not an agent.
+On Rex, `vibe-rs` also emits OSC 7501 `program_status` records (`state=working` while a turn runs and `state=done` on completion) with owner `vibe-rs`.
+Herdr's native agent catalog does not recognize Vibe, so endpoints recorded as Vibe use the shared pane-process classifier for liveness; a failed or foreign process read is unknown.
+The composer is a ruled `>` region below the approval label (`auto-approve` or `auto approve`, `accept edits`, `smart approve`, `ask`), optionally carrying a bottom-rule navigation hint (`Ctrl+X navigate`), and above Vibe's status footer (3.0.2 `[PID ...] ... tokens` or 3.2.4 `ctx ... <used>/<limit>`).
+Its screen verdict requires Vibe identity from the foreground process on tmux or Rex, or from the exact recorded endpoint on Herdr; a Vibe-shaped screen in another runtime falls through to the ordinary classifier.
+The portable guard checks both 3.0.2 and 3.2.4 composer shapes, trailing viewport padding, bottom-rule hints, blocking update modal detection, Rex identity/OSC-7501 classification, and non-Vibe lookalike fallthrough.
+The busy hint `Generating… (Ns Esc/Ctrl+C to interrupt)` is delivery evidence only, matched only for endpoints recorded as Vibe.
+
+Semantic state comes from the task's launch-generation journal directory (`VIBE_SESSION_LOGGING__SAVE_DIR`) and a unique session whose `origin_directory` matches the worker worktree.
+The checkpoint alone can remain at `latestTurn: null` while a turn runs.
+Committed journal `set_envelope` deltas supply `latestTurn.status=in_progress` while busy and `completed` after the reply.
+Malformed, missing, ambiguous, or partial data returns unknown rather than idle.
+
+## Workflow compatibility
+
+Vibe 3.2.4 loads project `AGENTS.md` files (walked from cwd up to trust root, plus lazy subdirectory injection) and user-level `$VIBE_HOME/AGENTS.md`.
+It does not automatically read `~/.claude/CLAUDE.md`; global operator instructions stored only there must be mirrored into `~/.vibe/AGENTS.md` or carried in the task brief.
+Vibe 3.2.4 discovers skills from `.agents/skills/`, `.vibe/skills/`, `~/.agents/skills/`, and `~/.vibe/skills/`; both `/demo-skill` slash invocation and discovery of `~/.agents/skills/no-mistakes` were verified live in headless runs against `vibe 3.2.4`.
+
+## Unverified boundaries
+
+One Escape was delivered and the agent remained alive; the adapter reports cancellation unconfirmed.
+Native session resume (`--session-id` / `--resume` / `--continue`), primary supervision, secondmate operation, and terminal backends outside tmux, Herdr, and Rex are not verified.
+No Firstmate turn-ended hook is installed.
+The adapter refuses versions other than 3.2.4 until live evidence is refreshed.
