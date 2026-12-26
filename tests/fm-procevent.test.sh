@@ -2325,6 +2325,12 @@ kill -0 -"$sr_leader" 2>/dev/null && fail "fixture invalid: the owned group outl
 # Drift the live state root away from what the claim recorded.
 chmod 750 "$HSR/state" || fail "could not drift the state-root identity"
 
+sr_attempt="$HSR/state/procevent/.state-root-src.runner-attempt"
+sr_owner=$(pe "$HSR" list | awk '$1 == "state-root-src" { print $3 }')
+[ "$sr_owner" = failed ] || fail "list missed the abandoned attempt: $sr_owner"
+assert_present "$sr_attempt" "list consumed the persisted poll attempt"
+assert_absent "$HSR/state/procevent/.state-root-src.runner-failure" "list wrote a failure record"
+
 sr_rc=0
 sr_out=$(pe "$HSR" reconcile) || sr_rc=$?
 [ "$sr_rc" -ne 0 ] || fail "reconcile succeeded after the runner was killed before capture: $sr_out"
@@ -2695,7 +2701,9 @@ exec "$REAL_MKFIFO" "$@"
 SH
 chmod +x "$RF_BIN/mkfifo"
 RF_MKFIFO=$(command -v mkfifo)
-pe_register "$HRF" lavish aa-failed-src -- /bin/bash -c '[ -e "$1" ] && printf "recovered\n"' _ "$HRF/recover" >/dev/null
+pe_register "$HRF" lavish aa-failed-src -- /bin/bash -c '[ -e "$1" ] || exit 75; printf "recovered\n"' _ "$HRF/recover" >/dev/null \
+  || fail "could not register the runner failure fixture"
+: > "$HRF/state/procevent/.aa-failed-src.runner-attempt"
 for rf_attempt in 1 2; do
   pe_register "$HRF" lavish zz-hold-src -- "$BLOCKER" "$HRF/release" "held" >/dev/null
   RF_READY="$HRF/ready-$rf_attempt"; RF_RELEASE="$HRF/unlock-$rf_attempt"
@@ -2809,6 +2817,45 @@ assert_contains "$fc_out" "failed=0" \
 pe "$HFC" retire aa-fast-src >/dev/null 2>&1 || true
 pe "$HFC" retire zz-hold-src >/dev/null 2>&1 || true
 pass "a launch that finished before confirmation looked is still reported as started"
+
+HCL="$TMP_ROOT/confirm-lock"; new_home "$HCL"
+CL_BIN="$TMP_ROOT/confirm-lock-bin"; mkdir "$CL_BIN"
+cat > "$CL_BIN/mkfifo" <<'SH'
+#!/usr/bin/env bash
+case "${*: -1}" in
+  */.confirm-lock-src.*.launch-pipe)
+    printf 'held\n' > "$FM_HOME/locked"
+    while [ ! -e "$FM_HOME/release" ] && [ "$SECONDS" -lt 15 ]; do sleep 0.05; done
+    ;;
+esac
+exec "$REAL_MKFIFO" "$@"
+SH
+chmod +x "$CL_BIN/mkfifo"
+CL_MKFIFO=$(command -v mkfifo)
+pe_register "$HCL" lavish confirm-lock-src -- /bin/echo released >/dev/null
+pe_register "$HCL" lavish zz-confirm-peer -- /bin/echo ready >/dev/null
+hold_source_lock zz-confirm-peer "$HCL/peer-ready" "$HCL/peer-release"
+wait_for "$HCL/peer-ready" || fail "could not hold the peer source lock"
+(
+  PATH="$CL_BIN:$PATH" REAL_MKFIFO="$CL_MKFIFO" FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 \
+    pe "$HCL" reconcile > "$HCL/reconcile.out"
+  printf '%s\n' "$?" > "$HCL/reconciled"
+) &
+CL_RECONCILER=$!
+cl_completed=0
+cl_locked=0
+wait_for "$HCL/locked" && cl_locked=1
+: > "$HCL/peer-release"
+wait "$HOLDER_PID"
+wait_for "$HCL/reconciled" 60 && cl_completed=1
+: > "$HCL/release"
+wait "$CL_RECONCILER"
+[ "$cl_locked" -eq 1 ] || fail "fixture never held the launched source lock"
+[ "$cl_completed" -eq 1 ] || fail "reconcile waited for the source lock beyond the confirmation deadline"
+assert_contains "$(cat "$HCL/reconcile.out")" "uncertain=1" "confirmed launch could not be classified under the held lock"
+pe "$HCL" retire confirm-lock-src >/dev/null
+pe "$HCL" retire zz-confirm-peer >/dev/null
+pass "launch classification shares the confirmation deadline"
 
 # --- a zero-padded confirm window is read as base 10 -------------------------
 # The window's validator reads base 10, so `08` is a value it accepts. Read as

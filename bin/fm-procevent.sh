@@ -478,26 +478,43 @@ runner_failure_status() {  # <source-id> <registration-identity>
 
 runner_attempt_file() { printf '%s/.%s.runner-attempt\n' "$REG" "$1"; }
 
-finish_runner_attempt_locked() {
-  local id=$1 identity=$2 status=$3 attempt generation sequence result file tmp
-  attempt=$(runner_attempt_file "$id")
-  [ -f "$attempt" ] && [ ! -L "$attempt" ] || return 0
-  read -r -n 128 generation sequence < "$attempt" || return 1
-  [ "$generation" = "$identity" ] || return 0
-  case "$sequence" in ''|*[!0-9]*) return 1 ;; esac
+runner_attempt_state() {
+  local id=$1 identity=$2 attempt=$3 generation sequence result
+  [ -f "$attempt" ] && [ ! -L "$attempt" ] || return 1
+  read -r -n 128 generation sequence < "$attempt" || return 3
+  [ "$generation" = "$identity" ] || return 1
+  case "$sequence" in ''|*[!0-9]*) return 3 ;; esac
   result="$(fm_procevent_inbox_dir "$STATE")/$id.$sequence.result"
-  if [ "$status" = 0 ] || { [ -f "$result" ] && [ ! -L "$result" ]; }; then
+  if [ -f "$result" ] && [ ! -L "$result" ]; then
+    return 2
+  fi
+  return 0
+}
+
+write_runner_record_locked() {
+  local file=$1 tmp
+  tmp=$(umask 077; mktemp "$file.XXXXXX") || return 1
+  if ! printf '%s %s\n' "$2" "$3" > "$tmp" \
+    || ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$file"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+finish_runner_attempt_locked() {
+  local id=$1 identity=$2 status=$3 attempt state=0
+  attempt=$(runner_attempt_file "$id")
+  runner_attempt_state "$id" "$identity" "$attempt" || state=$?
+  case "$state" in
+    1) return 0 ;;
+    3) rm -f -- "$attempt"; return ;;
+  esac
+  if [ "$status" = 0 ] || [ "$state" -eq 2 ]; then
     fm_procevent_failure_reset_locked "$REG" "$id"
     return
   fi
   if [ "$status" != keep ]; then
-    file=$(runner_failure_file "$id")
-    tmp=$(umask 077; mktemp "$file.XXXXXX") || return 1
-    if ! printf '%s %s\n' "$identity" "$status" > "$tmp" \
-      || ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$file"; then
-      rm -f -- "$tmp"
-      return 1
-    fi
+    write_runner_record_locked "$(runner_failure_file "$id")" "$identity" "$status" || return 1
   fi
   rm -f -- "$attempt"
 }
@@ -505,7 +522,7 @@ finish_runner_attempt_locked() {
 begin_runner_attempt_locked() {
   local sequence
   sequence=$(next_result_sequence "$CLAIM_ID") || return 1
-  (umask 077; printf '%s %s\n' "$CLAIM_REG_IDENTITY" "$sequence" > "$(runner_attempt_file "$CLAIM_ID")")
+  write_runner_record_locked "$(runner_attempt_file "$CLAIM_ID")" "$CLAIM_REG_IDENTITY" "$sequence"
 }
 
 finish_current_runner_attempt_locked() {
@@ -1524,7 +1541,8 @@ EOF
     fi
     if [ "$capture_state" = duplicate ]; then
       finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
-    elif [ "$extension_owner" -eq 0 ] && [ "$rc" -eq 75 ] && [ "$truncated" -eq 0 ]; then
+    elif [ "$extension_owner" -eq 0 ] && [ "$adapter" = remote-reply ] \
+      && [ "$rc" -eq 75 ] && [ "$truncated" -eq 0 ]; then
       finish_current_runner_attempt 0 || die "cannot complete the source poll attempt: $id"
       if adopt_relisten; then
         continue
@@ -1908,12 +1926,12 @@ stranded_leaderless_detail() {  # <source-id>
 
 cmd_reconcile() {
   local rec id published started=0 stopped=0 uncertain=0 failed=0 claim owner pid token identity claim_state stop_state task_pending
-  local launch_identity launch_stamp launch_mark unconfirmed entry runner_status
+  local launch_identity launch_stamp launch_mark unconfirmed entry runner_status window deadline
   local -a launched=()
   # Rejected before anything is launched, and by name. A window this command
   # cannot use makes every launch unconfirmable, so validating it later would
   # report a fleet of perfectly healthy runners as `failed=` and blame nothing.
-  fm_procevent_launch_confirm_seconds >/dev/null \
+  window=$(fm_procevent_launch_confirm_seconds) \
     || die "FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS must be whole seconds from $FM_PROCEVENT_LAUNCH_CONFIRM_MIN_SECONDS to $FM_PROCEVENT_LAUNCH_CONFIRM_MAX_SECONDS"
   owner_lease_refresh
   published=$(publish_pending)
@@ -2054,13 +2072,24 @@ cmd_reconcile() {
     done
   fi
   if [ "${#launched[@]}" -gt 0 ]; then
-    unconfirmed=$(confirm_launched_runners "${launched[@]}") \
+    deadline=$((SECONDS + 10#$window + 1))
+    unconfirmed=$(confirm_launched_runners "$deadline" "${launched[@]}") \
       || unconfirmed=$(printf '%s\n' "${launched[@]}")
     for entry in "${launched[@]}"; do
       id=${entry%%$'\t'*}
       launch_identity=${entry#*$'\t'}
       launch_identity=${launch_identity%%$'\t'*}
-      fm_procevent_source_lock_acquire "$id" || { uncertain=$((uncertain + 1)); continue; }
+      while ! fm_procevent_source_lock_try_acquire "$id"; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+          if launch_entry_listed "$entry" "$unconfirmed"; then
+            failed=$((failed + 1))
+          else
+            uncertain=$((uncertain + 1))
+          fi
+          continue 2
+        fi
+        sleep 0.05
+      done
       identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || identity=
       if [ ! -f "$(source_file "$id")" ] || [ "$identity" != "$launch_identity" ]; then
         if ! launch_entry_listed "$entry" "$unconfirmed"; then
@@ -2123,25 +2152,14 @@ launch_entry_listed() {  # <entry> <newline-separated entries>
 # board goes on presenting as armed while collecting nothing.
 #
 # Ownership confirms a runner still blocked on its source. The launch-pacing
-# stamp covers a runner that claimed, ran and exited between polls. A recorded
-# runner failure also settles the wait, but reconcile counts it as failed even
-# if the stamp advanced or the retry already took a claim.
+# stamp covers a runner that claimed, ran and exited between polls.
 #
 # Every launch shares ONE window rather than taking a window each, so a whole
 # fleet of failing sources costs a watcher cycle the same bounded wait as one.
-confirm_launched_runners() {  # <source-id><TAB><registration-identity><TAB><launch-stamp-before>...
-  local deadline window entry id rest identity before stamp mark
+confirm_launched_runners() {  # <deadline> <source-id><TAB><registration-identity><TAB><launch-stamp-before>...
+  local deadline=$1 entry id rest identity before stamp mark
+  shift
   local -a pending=("$@") remaining=()
-  window=$(fm_procevent_launch_confirm_seconds) || return 1
-  # A zero-padded window is a valid value to its validator, which reads base 10;
-  # reading it as octal here would silently shorten the window or abort this
-  # subshell under `set -u` and report every launch as failed.
-  # SECONDS is an integer clock that can tick at any moment after this
-  # assignment, so a deadline of exactly SECONDS + window waits anywhere in
-  # [window - 1, window] and a healthy launch could be reported failed for
-  # losing a second it was promised. The extra second bounds the wait to
-  # [window, window + 1] instead: never less than configured.
-  deadline=$((SECONDS + 10#$window + 1))
   while :; do
     remaining=()
     for entry in "${pending[@]+"${pending[@]}"}"; do
@@ -2149,8 +2167,7 @@ confirm_launched_runners() {  # <source-id><TAB><registration-identity><TAB><lau
       rest=${entry#*$'\t'}
       identity=${rest%%$'\t'*}
       before=${rest#*$'\t'}
-      if runner_failure_status "$id" "$identity" >/dev/null \
-        || generation_is_listening "$id" "$identity"; then
+      if generation_is_listening "$id" "$identity"; then
         continue
       fi
       mark=
@@ -2653,7 +2670,7 @@ cmd_sweep_home() {
 }
 
 cmd_list() {
-  local rec id adapter owner pending claim_state kind task identity
+  local rec id adapter owner pending claim_state kind task identity attempt_state
   owner_lease_refresh
   if ! fm_procevent_any_registered "$STATE"; then
     printf 'no sources registered\n'
@@ -2682,10 +2699,13 @@ cmd_list() {
           owner=orphaned
         else
           identity=$(fm_pr_file_identity "$rec" 2>/dev/null) || identity=
-          finish_runner_attempt_locked "$id" "$identity" interrupted
-          if runner_failure_status "$id" "$identity" >/dev/null; then
-            owner=failed
-          fi
+          attempt_state=0
+          runner_attempt_state "$id" "$identity" "$(runner_attempt_file "$id")" || attempt_state=$?
+          case "$attempt_state" in
+            0) owner=failed ;;
+            2) ;;
+            *) if runner_failure_status "$id" "$identity" >/dev/null; then owner=failed; fi ;;
+          esac
         fi
         ;;
       3) owner=orphaned ;;
