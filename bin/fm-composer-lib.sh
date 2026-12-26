@@ -46,6 +46,10 @@
 #               shape Cortex's identity could change. A probe answering
 #               `cortex` then proves it, as cortex=1 does. Other callers
 #               never see this sentinel for a titled box.
+#   vibe=1      the caller proved Vibe identity, by foreground process or the
+#               exact endpoint's recorded harness. Enables its ruled composer.
+#   vibe=ask    with identity=1, a Vibe-like footer requests the lazy probe;
+#               only an identity answering `vibe` enables that composer.
 #   rows=<n>    the capture's bounded row count (informational).
 #
 # THE STRICT BLANK-ROW RULE (captain decision blank-row-injection-posture,
@@ -592,6 +596,7 @@ fm_busy_lines_match() {  # [harness]
     case "$harness" in
       claude) regex=$FM_DELIVERY_CLAUDE_BUSY_REGEX_DEFAULT ;;
       devin) regex=$FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT ;;
+      vibe) regex='Esc/Ctrl\+C to interrupt|Generating…|Thinking…' ;;
       cortex) regex=$FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT ;;
       abacusai) regex=$FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT ;;
       hermes) regex='^[[:space:]]*─.*·[[:space:]]*[0-9]+([.][0-9]+)?s[[:space:]]*│|^[[:space:]]*([a-z0-9][a-z0-9_-]*[[:space:]]+)?❯[[:space:]]+Ctrl[+]C to interrupt…' ;;
@@ -2338,7 +2343,7 @@ fm_composer_selected_claude_input() {  # <plain-screen>
 # Skip the extra scan on ordinary panes without starting a subshell.
 _fm_composer_dialog_candidate() {  # <plain-screen>
   case "$1" in
-    *'Background work is running'*|*'Hooks need review'*|*'Lifecycle hooks from config and'*|*'t trust · esc back'*) return 0 ;;
+    *'Background work is running'*|*'Hooks need review'*|*'Lifecycle hooks from config and'*|*'t trust · esc back'*|*'A new Vibe release is available'*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -2374,6 +2379,11 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
     event == 1 && /^[ \t]*› \[!\][ \t]+[0-9]+[ \t]+/ { event = 2 }
     event == 2 && /^[ \t]*Trust[ \t]+.*review required[ \t\r]*$/ { event = 3 }
 
+    # Vibe 3.2.4 startup update modal: Enter accepts "Update now".
+    /^[ \t]*│[ \t]*A new Vibe release is available[ \t]*│[ \t\r]*$/ { vibe_upd = 1 }
+    vibe_upd == 1 && /^[ \t]*│[ \t]*Update now[ \t]+Continue with current version[ \t]*│[ \t\r]*$/ { vibe_upd = 2 }
+    vibe_upd == 2 && /^[ \t]*│[ \t]*←→ navigate[ \t]+Enter select[ \t]*│[ \t\r]*$/ { vibe_upd = 3 }
+
     /[^ \t\r]/ { last = $0 }
     END {
       if (claude_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/)
@@ -2383,6 +2393,8 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
       else if ((browser == 4 && last ~ /^[ \t]*(t trust all · enter review|enter details) · esc close[ \t\r]*$/) ||
                (event == 3 && last ~ /^[ \t]*t trust · esc back[ \t\r]*$/))
         printf "%s", "Codex hook browser"
+      else if (vibe_upd == 3 && last ~ /^[ \t]*└(─)+┘[ \t\r]*$/)
+        printf "%s", "Vibe update prompt"
       else exit 1
     }
   '
@@ -2451,9 +2463,42 @@ _fm_composer_hermes_state() {  # <screen> <styled>
     }'
 }
 
+# Vibe 3 rendered delivery shapes (3.0.2 PID/tokens footer and 3.2.4 ctx footer).
+# fm_vibe_screen_state <plain-screen> -> busy|idle|unknown
+# The composer must be the final ruled > region followed by Vibe's status
+# footer as the last non-blank row. The bottom rule may be solid or carry a
+# right-aligned navigation hint such as `Ctrl+X navigate`. Missing or changed
+# shapes stay unknown.
+fm_vibe_screen_state() {
+  printf '%s\n' "$1" | awk '
+    /[^[:space:]]/ { last_nonblank=NR }
+    /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/ { top=NR; glyph=0; bottom=0; footer=0 }
+    top && NR==top+1 && /^>[[:space:]]*/ { glyph=NR }
+    glyph && NR>glyph && /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/ { bottom=NR }
+    bottom && NR>bottom && (/\[PID [0-9]+\].*tokens/ || /ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$/) { footer=NR }
+    /Esc\/Ctrl\+C to interrupt/ { busy=NR }
+    END {
+      if (!top || !glyph || !bottom || !footer || footer!=last_nonblank) print "unknown";
+      else if (busy && busy==top-1) print "busy";
+      else print "idle";
+    }'
+}
+
+# fm_vibe_composer_state <plain-screen> -> empty|pending|unknown
+fm_vibe_composer_state() {
+  local state
+  state=$(fm_vibe_screen_state "$1")
+  [ "$state" != unknown ] || { printf 'unknown'; return; }
+  printf '%s\n' "$1" | awk '
+    /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/ { active=1; row=0; pending=0; next }
+    active && /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/ { active=0; next }
+    active { row++; if (row==1) sub(/^>[[:space:]]*/, ""); if ($0 ~ /[^[:space:]]/) pending=1 }
+    END { print pending ? "pending" : "empty" }'
+}
+
 fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
   local caps=$1 screen=$2 cy=${3:-} identity=${4:-}
-  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain dialog=
+  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 vibe_proven=0 vibe_ask=0 kv plain dialog=
   plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   if _fm_composer_dialog_candidate "$plain"; then
     dialog=$(_fm_composer_plain_blocking_dialog "$plain") || dialog=
@@ -2464,7 +2509,7 @@ fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
     printf '%s' "$dialog" > "$FM_COMPOSER_DIALOG_SINK" || true
   fi
   case "$dialog" in
-    'Codex hook review picker'|'Codex hook browser')
+    'Codex hook review picker'|'Codex hook browser'|'Vibe update prompt')
       # The highlighted row belongs to the overlay, not the composer. A
       # draft could be hidden behind it, so do not prove the composer empty.
       printf 'unknown'; return 0 ;;
@@ -2476,6 +2521,8 @@ fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
       identity=1) has_identity=1 ;;
       cortex=1) cortex_proven=1 ;;
       cortex=ask) cortex_ask=1 ;;
+      vibe=1) vibe_proven=1 ;;
+      vibe=ask) vibe_ask=1 ;;
     esac
   done <<EOF
 $caps
@@ -2489,11 +2536,26 @@ EOF
         local FM_COMPOSER_GHOST_LUMA_MAX=160
         ;;
       cortex) cortex_proven=1 ;;
+      vibe) vibe_proven=1 ;;
     esac
   fi
   [ "$cursor" = 1 ] || cy=''
   if [ -n "$cy" ]; then
     case "$cy" in *[!0-9]*) printf 'unknown'; return 0 ;; esac
+  fi
+  # A rendered footer can be transcript text in any harness. Only a proven
+  # Vibe pane may use its composer verdict; shape alone can request a probe.
+  if [ "$vibe_proven" = 1 ]; then
+    local vibe_verdict
+    vibe_verdict=$(fm_vibe_composer_state "$plain")
+    if [ "$vibe_verdict" != unknown ]; then
+      printf '%s' "$vibe_verdict"
+      return 0
+    fi
+  elif [ "$vibe_ask" = 1 ] && [ "$has_identity" = 1 ] && [ -z "$identity" ] \
+       && printf '%s\n' "$plain" | grep -qE '(\[PID [0-9]+\].*tokens|ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$)'; then
+    printf 'need-identity'
+    return 0
   fi
   if [ "$has_identity" = 1 ] && [ "${identity%%$'\t'*}" = hermes ]; then
     _fm_composer_hermes_state "$screen" "$styled"

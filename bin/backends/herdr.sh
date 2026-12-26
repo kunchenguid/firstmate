@@ -2451,7 +2451,27 @@ fm_backend_herdr_pane_agent_state() {  # <session> <pane_id>
   out=$(fm_backend_herdr_cli "$session" agent get "$pane_id" 2>&1)
   code=$(printf '%s' "$out" | jq -r '.error.code // empty' 2>/dev/null)
   if [ -n "$code" ]; then
-    [ "$code" = "agent_not_found" ] && printf 'no-agent' || printf 'unknown'
+    if [ "$code" = agent_not_found ]; then
+      # Herdr does not catalog Vibe 3's Rust TUI. Only a recorded Vibe
+      # endpoint needs process evidence in place of that absent registration;
+      # other harnesses retain Herdr's ordinary agent_not_found semantics.
+      local meta='' harness=''
+      if command -v fm_backend_meta_for_window >/dev/null 2>&1; then
+        meta=$(fm_backend_meta_for_window "$session:$pane_id" "${STATE:-${FM_STATE_OVERRIDE:-$FM_HOME/state}}" 2>/dev/null || true)
+        [ -z "$meta" ] || harness=$(fm_meta_get "$meta" harness)
+      fi
+      if [ "$harness" = vibe ]; then
+        case "$(fm_backend_herdr_pane_process_state "$session" "$pane_id")" in
+          agent|other) printf 'live' ;;
+          shell) printf 'no-agent' ;;
+          *) printf 'unknown' ;;
+        esac
+      else
+        printf 'no-agent'
+      fi
+    else
+      printf 'unknown'
+    fi
     return 0
   fi
   status=$(printf '%s' "$out" | jq -r '.result.agent.agent_status // empty' 2>/dev/null)
@@ -3418,6 +3438,15 @@ fm_backend_herdr_composer_state() {  # <target> -> empty|pending|pending-unprove
   else
     printf 'unknown'
     return 0
+  fi
+  # Vibe is not in Herdr's native agent catalog. Bind its capability to the
+  # exact recorded endpoint, never to a lookalike screen in another pane.
+  local meta=''
+  if command -v fm_backend_meta_for_window >/dev/null 2>&1; then
+    meta=$(fm_backend_meta_for_window "$target" "${STATE:-${FM_STATE_OVERRIDE:-$FM_HOME/state}}" 2>/dev/null || true)
+    if [ -n "$meta" ] && [ "$(fm_meta_get "$meta" harness)" = vibe ]; then
+      caps=$caps$'\nvibe=1'
+    fi
   fi
   verdict=$(fm_composer_classify_screen "$caps" "$cap")
   if [ "$verdict" = need-identity ]; then

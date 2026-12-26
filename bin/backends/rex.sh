@@ -1029,6 +1029,7 @@ fm_backend_rex_composer_identity() {  # <target>
         pi|pi-signed|pi-launcher|Pi) owner=pi ;;
         polytoken) owner=polytoken ;;
         command-code) owner=commandcode ;;
+        vibe-rs) owner=vibe ;;
       esac
       [ -z "$owner" ] || break
     done
@@ -1052,7 +1053,7 @@ EOF
 # (bin/fm-composer-lib.sh); the cursor is declared only when the read
 # reported one.
 fm_backend_rex_composer_caps() {  # <rows> [cursor]
-  printf 'styled=1\ncursor=%s\nidentity=1\nrows=%s\n' "${2:-0}" "${1:-0}"
+  printf 'styled=1\ncursor=%s\nidentity=1\nvibe=ask\nrows=%s\n' "${2:-0}" "${1:-0}"
 }
 
 # fm_backend_rex_composer_classify: one shared-classifier verdict for the

@@ -2828,7 +2828,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
 elif [ "$KIND" = secondmate ]; then
   case "${POS[1]:-}" in
-  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai | quarscope)
+  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai | quarscope | vibe)
     ARG3=${POS[1]:-}
     ;;
   *' '*)
@@ -3325,6 +3325,10 @@ launch_template() {
   quarscope) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI QUARSCOPE_HARNESS=1 QUARSCOPE_LIFECYCLE_HOOK=__QUARSCOPEHOOK__ FM_QUARSCOPE_STATE=__QUARSCOPESTATE__ FM_QUARSCOPE_ID=__QUARSCOPEID__ FM_QUARSCOPE_GEN=__QUARSCOPEGEN__ QUARSCOPE_DATA_DIR=__QUARSCOPEDATA__ __QUARSCOPEBIN__ --tui __MODELFLAG____EFFORTFLAG__--allow-shell --no-auto-skills __QUARSCOPEADDDIRS__ __QUARSCOPEPROMPT__' ;;
   # Hermes's native interactive query starts a visible TUI, never one-shot.
   hermes) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI FM_HERMES_HARNESS=hermes HERMES_HOME=__HERMESHOME__ HERMES_MANAGED_DIR=__HERMESHOOKS__ __HERMESBIN__ __HERMESPROFILE__chat --tui --yolo --accept-hooks -q "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  # Vibe 3.2.4 uses its Rust TUI with invocation-only trust and tool approval.
+  # Model and thinking-level pins are validated upfront via fm-vibe-config.py
+  # and passed natively as session-only --model/--thinking flags.
+  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI VIBE_ENABLE_UPDATE_CHECKS=false __VIBEBIN__ --trust --auto-approve __MODELFLAG____EFFORTFLAG__-- "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
   # only an absolute brief pointer after the TUI readiness gate below.
   # Its turn-end signal is a globally configured Stop hook plus a guarded
@@ -3483,7 +3487,9 @@ fi
 # carries no kiro wake protocol (kiro-cli 2.21.4).
 # quarscope has none either: only its interactive TUI worker lifecycle is
 # verified, and docs/supervision-protocols/ carries no quarscope wake protocol.
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = abacusai ] || [ "$HARNESS" = quarscope ]; }; then
+# vibe has none either: only its interactive TUI worker lifecycle is verified,
+# and docs/supervision-protocols/ carries no vibe wake protocol.
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = abacusai ] || [ "$HARNESS" = quarscope ] || [ "$HARNESS" = vibe ]; }; then
   echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no primary supervision protocol. Select a harness verified for secondmates." >&2
   exit 1
 fi
@@ -3584,7 +3590,32 @@ if [ "$KIND" != secondmate ]; then
   HIDDEN_TOOLS=$FM_TOOLS_HIDDEN
 fi
 
+if [ "$HARNESS" = vibe ]; then
+  case "$BACKEND" in
+  tmux | herdr | rex) ;;
+  *)
+    echo "error: vibe is verified on the tmux, herdr, and rex backends only; select backend tmux, herdr, or rex" >&2
+    exit 1
+    ;;
+  esac
+fi
+
 case "$HARNESS" in
+vibe)
+  VIBE_BIN=$(command -v vibe) || {
+    echo "error: vibe executable not found on PATH" >&2
+    exit 1
+  }
+  case "$("$VIBE_BIN" --version 2>/dev/null)" in
+  'vibe 3.2.4') ;;
+  *) echo "error: vibe requires live adapter verification for this version; verified version is 3.2.4" >&2; exit 1 ;;
+  esac
+  python3 "$SCRIPT_DIR/fm-vibe-config.py" --check-update-modal 3.2.4 || exit 1
+  VIBE_MODEL_ALIAS=
+  if { [ -n "$MODEL" ] && [ "$MODEL" != default ]; } || { [ -n "$EFFORT" ] && [ "$EFFORT" != default ]; }; then
+    VIBE_MODEL_ALIAS=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" "$VIBE_BIN" "${MODEL:-default}" "${EFFORT:-default}") || exit 1
+  fi
+  ;;
 devin)
   DEVIN_BIN=$(command -v devin) || {
     echo "error: devin executable not found on PATH" >&2
@@ -4136,6 +4167,9 @@ model_flag_for_harness() {
   polytoken)
     printf -- '--model %s ' "$(shell_quote "${POLYTOKEN_MODEL_REF:-$model}")"
     ;;
+  vibe)
+    printf -- '--model %s ' "$(shell_quote "${VIBE_MODEL_ALIAS:-$model}")"
+    ;;
   esac
 }
 
@@ -4221,6 +4255,13 @@ effort_flag_for_harness() {
     # a superset of the shared vocabulary, so every level maps straight across.
     case "$effort" in
     low | medium | high | xhigh | max) printf -- '--thinking %s ' "$(shell_quote "$effort")" ;;
+    esac
+    ;;
+  vibe)
+    # Vibe 3.2.4 --thinking accepts model-scoped levels validated upfront by
+    # bin/fm-vibe-config.py against the resolved model's thinking_levels.
+    case "$effort" in
+    off | low | medium | high | xhigh | max) printf -- '--thinking %s ' "$(shell_quote "$effort")" ;;
     esac
     ;;
   opencode)
@@ -8234,6 +8275,10 @@ hermes)
 cortex)
   LAUNCH=${LAUNCH//__CORTEXBIN__/"$(shell_quote "$CORTEX_BIN")"}
   LAUNCH=${LAUNCH//__CORTEXPLUGIN__/"$(shell_quote "$STATE_REAL/$ID.cortex-plugin")"}
+  ;;
+vibe)
+  LAUNCH=${LAUNCH//__VIBEBIN__/"$(shell_quote "$VIBE_BIN")"}
+  LAUNCH="VIBE_SESSION_LOGGING__SAVE_DIR=$(shell_quote "$STATE_REAL/$ID.vibe-sessions/${SPAWN_GEN}") $LAUNCH"
   ;;
 abacusai)
   LAUNCH=${LAUNCH//__ABACUSEXEC__/"$(shell_quote "$SCRIPT_DIR/fm-abacusai-exec.sh")"}

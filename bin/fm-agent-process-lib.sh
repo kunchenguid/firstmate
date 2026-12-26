@@ -64,8 +64,9 @@ fm_agent_process_classify_name() {  # <path> [argv0] -> agent|shell|other
     # Bun-compiled single binary, comm=cortex), and so is abacusai (verified,
     # abacusai 2.10.23: a native binary whose basename is abacusai).
     # QuarScope Harness sets process.title to `quarscope` on POSIX; its npm bin
-    # shim is quarscope-harness.
-    agy|antigravity|devin|command-code|polytoken|cortex|hermes|abacusai|quarscope|quarscope-harness) printf 'agent' ;;
+    # shim is quarscope-harness. vibe-rs is Vibe 3's exact Rust TUI name,
+    # anchored so vibe-rs-helper never matches.
+    agy|antigravity|devin|command-code|polytoken|cortex|hermes|abacusai|quarscope|quarscope-harness|vibe-rs) printf 'agent' ;;
     # kiro (Kiro CLI) is anchored for the same reason as muse, omp, and agy: its
     # live foreground process name is the bare word `kiro-cli` (verified,
     # kiro-cli 2.21.4: a toolbox/aim-sandbox wrapper whose comm and tmux

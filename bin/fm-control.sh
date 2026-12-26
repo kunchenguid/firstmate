@@ -1257,6 +1257,18 @@ resolve_relaunch_profile() {
     "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT" >/dev/null || return 1
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$account_mate" >/dev/null || return 1
+  # Reject unsupported Vibe replacements before stopping the old agent.
+  if [ "$TARGET_HARNESS" = vibe ]; then
+    case "$BACKEND" in tmux|herdr|rex) ;; *) die 'vibe is verified on tmux, herdr, and rex only' ;; esac
+    local vibe_bin
+    vibe_bin=$(command -v vibe) || die 'vibe executable not found on PATH'
+    [ "$("$vibe_bin" --version 2>/dev/null)" = 'vibe 3.2.4' ] || die 'vibe requires live adapter verification for this version; verified version is 3.2.4'
+    python3 "$SCRIPT_DIR/fm-vibe-config.py" --check-update-modal 3.2.4 || return 1
+    if { [ -n "$TARGET_MODEL" ] && [ "$TARGET_MODEL" != default ]; } \
+       || { [ -n "$TARGET_EFFORT" ] && [ "$TARGET_EFFORT" != default ]; }; then
+      python3 "$SCRIPT_DIR/fm-vibe-config.py" "$vibe_bin" "${TARGET_MODEL:-default}" "${TARGET_EFFORT:-default}" >/dev/null || return 1
+    fi
+  fi
   # Likewise polytoken's launch profile and wiring refusals
   # (bin/fm-polytoken-lib.sh owns them). The launch owner retires the prior
   # incarnation's own generated hook layer, so only one it did not generate

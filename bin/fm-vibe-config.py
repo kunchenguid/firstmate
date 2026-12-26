@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Validate a Vibe 3.2.4 model and thinking-level pin using its config loader.
+
+Usage: fm-vibe-config.py <vibe-executable> <model-alias-or-default> [effort-or-default]
+       fm-vibe-config.py --check-update-modal <installed-version>
+Print the canonical Vibe model alias only after both pins resolve cleanly.
+The packaged Python entrypoint is required; no config or credential is printed.
+"""
+import asyncio
+import contextlib
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+class ValidationError(ValueError):
+    """Actionable model or effort pin refusal."""
+
+
+def _version_tuple(raw):
+    parts = re.findall(r"\d+", str(raw))
+    return tuple(int(p) for p in parts) if parts else ()
+
+
+def _read_update_cache(cache_path):
+    in_section = False
+    values = {}
+    for raw in cache_path.read_text(errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_section = line[1:-1].strip() == "update_cache"
+            continue
+        if not in_section or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if key in ("latest_version", "dismissed_version"):
+            values[key] = val.strip()
+    return values
+
+
+def check_update_modal(installed_version):
+    vibe_home = Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe"))
+    cache_path = vibe_home / "cache.toml"
+    if not cache_path.is_file():
+        return 0
+    try:
+        update_cache = _read_update_cache(cache_path)
+    except OSError:
+        return 0
+    latest = update_cache.get("latest_version", "")
+    dismissed = update_cache.get("dismissed_version", "")
+    if not latest or dismissed == latest:
+        return 0
+    cur_t = _version_tuple(installed_version)
+    lat_t = _version_tuple(latest)
+    if cur_t and lat_t and lat_t > cur_t:
+        print(
+            f"error: Vibe {installed_version} has a cached update prompt ({installed_version} -> {latest}) "
+            f"in {cache_path} that blocks unattended startup; run 'vibe' once and choose "
+            "'Continue with current version' before spawning",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+async def validate(alias, effort):
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        from vibe.app_server._cached_layers import apply_cached_layers
+        from vibe.app_server._model_catalog_service import ModelCatalogService
+        from vibe.app_server._org_config_service import OrgConfigService
+        from vibe.core.config.default_orchestrator import build_default_orchestrator
+        from vibe.core.config.harness_files import init_harness_files_manager
+
+        init_harness_files_manager("user", "project")
+        orchestrator = await build_default_orchestrator()
+        await apply_cached_layers(
+            orchestrator,
+            OrgConfigService(),
+            model_catalog=ModelCatalogService(),
+        )
+        config = orchestrator.config
+        model = config.get_active_model()
+
+    if alias and alias != "default":
+        resolved = config.resolve_model_name(alias) if hasattr(config, "resolve_model_name") else alias
+        if getattr(config, "_missing_pin", None) or config.active_model != model.alias:
+            raise ValidationError(
+                f"error: Vibe model '{alias}' is not available in the installed configuration; refusing fallback"
+            )
+        if alias not in (model.alias, model.name) and resolved != model.alias:
+            raise ValidationError(
+                f"error: Vibe model '{alias}' resolved unexpectedly to '{model.alias}'; refusing fallback"
+            )
+
+    if effort and effort != "default":
+        levels = [str(level).strip().lower() for level in (getattr(model, "thinking_levels", None) or ())]
+        requested = effort.strip().lower()
+        if not requested or requested not in levels:
+            supported = ", ".join(levels) if levels else "none"
+            raise ValidationError(
+                f"error: Vibe model '{model.alias}' does not support effort '{effort}' (supported: {supported})"
+            )
+
+    print(model.alias)
+
+
+def main():
+    if len(sys.argv) < 3:
+        print(
+            "usage: fm-vibe-config.py <vibe-executable> <model-alias-or-default> [effort-or-default]",
+            file=sys.stderr,
+        )
+        return 2
+    if sys.argv[1] == "--check-update-modal":
+        return check_update_modal(sys.argv[2])
+    if sys.argv[1] == "--installed":
+        alias = sys.argv[2]
+        effort = sys.argv[3] if len(sys.argv) > 3 else ""
+        try:
+            asyncio.run(validate(alias, effort))
+        except ValidationError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        except Exception:
+            print(
+                "error: Vibe model pin could not be verified with its installed Python config loader; refusing fallback",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+
+    executable = sys.argv[1]
+    alias = sys.argv[2]
+    effort = sys.argv[3] if len(sys.argv) > 3 else ""
+    try:
+        with Path(executable).resolve().open() as entry:
+            shebang = entry.readline().strip()
+        interpreter = shebang.removeprefix("#!")
+        if not shebang.startswith("#!/") or not Path(interpreter).is_file():
+            raise ValueError("not a packaged Python entrypoint")
+        env = dict(os.environ)
+        if alias and alias != "default":
+            env["VIBE_ACTIVE_MODEL"] = alias
+        else:
+            env.pop("VIBE_ACTIVE_MODEL", None)
+        result = subprocess.run(
+            [interpreter, __file__, "--installed", alias or "default", effort or "default"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if result.returncode:
+            msg = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else ""
+            if msg.startswith("error: "):
+                print(msg, file=sys.stderr)
+                return 1
+            raise ValueError("validation failed")
+        lines = result.stdout.splitlines()
+        if len(lines) != 1 or not lines[0].strip():
+            raise ValueError("unexpected loader output")
+        print(lines[0].strip())
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print(
+            "error: Vibe model pin could not be verified with its installed Python config loader; refusing fallback",
+            file=sys.stderr,
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
