@@ -169,7 +169,6 @@ load_lab() {  # <root>: refuse anything up did not build, then load its record
   CLAUDE_STORE=$(rec_get "$ROOT" claude_store)
   PI_TRUST_STORE=$(rec_get "$ROOT" pi_trust_store)
   TREEHOUSE_DIR=$(rec_get "$ROOT" treehouse_dir)
-  TASK_TMP_BASE=$(rec_get "$ROOT" task_tmp_base)
 }
 
 # lab_socket: the explicit path of the lab's tmux socket, the one a lab process
@@ -541,11 +540,6 @@ cmd_up() {
   GATE="$LAB/data/$WORKER_ID/gate"
   PI_TRUST_BEFORE=$(digest "$PI_TRUST_STORE")
   treehouse_listing | sort > "$ROOT/.treehouse-before"
-  # The base the lab's spawns keep their per-task temporary paths under. The
-  # record carries it, so down removes them where they were created even when
-  # a later shell resolves a different base (contract:
-  # bin/fm-task-tmp-lib.sh).
-  TASK_TMP_BASE=$(fm_task_tmp_base) || TASK_TMP_BASE=
   {
     echo "$RECORD_TOKEN"
     echo "harness=$harness"
@@ -563,7 +557,6 @@ cmd_up() {
     echo "claude_store=$CLAUDE_STORE"
     echo "pi_trust_store=$PI_TRUST_STORE"
     echo "treehouse_dir=$TREEHOUSE_DIR"
-    echo "task_tmp_base=$TASK_TMP_BASE"
   } > "$ROOT/$RECORD_NAME"
   echo "lab: $ROOT (tear down with: $0 down $ROOT)"
 
@@ -838,11 +831,9 @@ cmd_down() {
   # A spawn keeps <base>/fm-<id> and <base>/fm-<id>+<sha256 of the spawning
   # home>. The second is scoped to this lab home for any task it spawned; the
   # first is removed only for the lab's own unique ids, since another home may
-  # share it. The base is the one the lab's spawns used: up recorded it, and a
-  # lab whose record carries none resolves it again.
+  # share it.
   home_hash=$(printf '%s' "$LAB" | shasum -a 256 | awk '{print $1}')
-  tmp_base=$TASK_TMP_BASE
-  [ -n "$tmp_base" ] || tmp_base=$(fm_task_tmp_base) || tmp_base=
+  tmp_base=$(fm_task_tmp_base) || tmp_base=
   ids=("$MATE_ID" "$WORKER_ID")
   for meta in "$LAB"/state/*.meta; do
     [ -f "$meta" ] && ids+=("$(basename "$meta" .meta)")
