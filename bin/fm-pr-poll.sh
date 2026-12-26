@@ -167,9 +167,19 @@ case "$provider" in
     esac
     ;;
   gitlab)
-    [ "${#host}" -ge 1 ] && [ "${#host}" -le 253 ] || exit 0
-    [ "$host" != github.com ] || exit 0
-    case "$host" in
+    # A self-hosted instance on a non-default port is recorded as host:port,
+    # with the same port rule as the URL parser.
+    hostname=${host%:*}
+    if [ "$hostname" != "$host" ]; then
+      port=${host##*:}
+      case "$port" in
+        ''|0*|*[!0-9]*|??????*) exit 0 ;;
+      esac
+      [ "$port" -le 65535 ] && [ "$port" != 443 ] || exit 0
+    fi
+    [ "${#hostname}" -ge 1 ] && [ "${#hostname}" -le 253 ] || exit 0
+    [ "$hostname" != github.com ] || exit 0
+    case "$hostname" in
       .*|*.|*..*|*[!a-z0-9.-]*) exit 0 ;;
     esac
     [ "${#path}" -ge 3 ] && [ "${#path}" -le 1024 ] || exit 0
