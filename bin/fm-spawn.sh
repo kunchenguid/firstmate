@@ -6564,13 +6564,14 @@ esac
 # can plant or swap a file in it. The staged launch command lives in a sibling
 # directory namespaced by home identity, not in this shared per-id root.
 #
-# The base is the host's own: /tmp when it is a usable directory, and the
-# host's temporary directory (TMPDIR) when it is not. A host without a usable
-# /tmp - a Termux phone on Android has none - can still launch a task, and the
-# teardown that later removes these paths resolves the same base
+# The base is the host's own: the system temporary root when it is a usable
+# directory, the host's temporary directory (TMPDIR) when it is not, and a
+# private per-user directory under $HOME when neither is. A host without a
+# usable /tmp - a Termux phone on Android has none - can still launch a task,
+# and the teardown that later removes these paths resolves the same base
 # (bin/fm-task-tmp-lib.sh owns it).
 TASK_TMP_BASE=$(fm_task_tmp_base) || {
-  echo "error: no usable temporary directory for the task temp root (tried /tmp and \$TMPDIR when set); refusing to stage the launch command there; set TMPDIR to a writable directory, then retry" >&2
+  echo "error: no usable temporary directory for the task temp root (tried $(fm_task_tmp_system_root), \$TMPDIR when set, and a private per-user directory under \$HOME); refusing to stage the launch command there; set TMPDIR to a writable directory, or free space under \$HOME, then retry" >&2
   exit 1
 }
 TASK_TMP=$(fm_task_tmp_root "$TASK_TMP_BASE" "$ID")

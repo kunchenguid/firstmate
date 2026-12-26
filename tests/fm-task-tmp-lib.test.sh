@@ -2,8 +2,9 @@
 # Behavior tests for the base of the per-task temporary paths (fm-task-tmp).
 #
 # bin/fm-task-tmp-lib.sh owns the base under which a task's temp root and the
-# staged launch directory live: /tmp when /tmp is a usable directory, and the
-# host's own temporary directory (TMPDIR) when it is not. A host without a
+# staged launch directory live: the host's system temporary root when it is
+# usable, the host's own temporary directory (TMPDIR) when it is not, and a
+# private per-user directory under $HOME when neither is. A host without a
 # usable /tmp - a Termux phone on Android has none, and exports
 # TMPDIR=<prefix>/tmp instead - must still be able to launch a task, and the
 # teardown that later removes those paths must resolve the same base.
@@ -68,6 +69,15 @@ trap cleanup EXIT
 
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/fm-task-tmp-tests.XXXXXX") || fail "cannot create the fixture temp root"
 
+# The base resolver the scrubbed-environment case below drives: it sources the
+# base owner and points its system temporary root at the path it is given,
+# which is how a host without a usable /tmp is simulated.
+cat > "$TMP_ROOT/base-resolver.sh" <<'SH'
+. "$1"
+fm_task_tmp_system_root() { printf '%s' "$2"; }
+fm_task_tmp_base
+SH
+
 # A directory that stands in for a host's own temporary directory: the place a
 # host without a usable /tmp keeps its temporary files.
 HOST_TMP="$TMP_ROOT/host-tmp"
@@ -107,6 +117,44 @@ test_base_refuses_when_no_candidate_is_usable() {
   [ "$rc" -ne 0 ] || fail "a base was selected although no candidate was usable"
   assert_equals "" "$base" "a base was printed although no candidate was usable"
   pass "no usable candidate refuses instead of naming a base"
+}
+
+test_base_resolves_the_per_user_directory_in_a_scrubbed_environment() {
+  # The transport that starts a phone's second mate runs the spawn under
+  # `env -i` with HOME and nothing else (bin/fm-remote-job-worker.sh), so a
+  # host whose system temporary root is unusable and whose TMPDIR is unset
+  # still needs a base: the private per-user directory under HOME. The
+  # resolver fixture points the system temporary root at a path that does not
+  # exist, which is what a host without /tmp looks like to the base owner.
+  local home="$TMP_ROOT/scrubbed-home" base mode root
+  mkdir -p "$home" || fail "cannot create the scrubbed home fixture"
+  base=$(env -i HOME="$home" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+    "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+    || fail "the base owner refused a base under a scrubbed environment"
+  assert_equals "$home/.cache/firstmate/tmp" "$base" \
+    "a scrubbed environment did not resolve the per-user base"
+  assert_present "$base" "the per-user base was not created"
+  mode=$(dir_mode "$base")
+  assert_equals "700" "$mode" "the per-user base is not mode 700"
+  fm_task_tmp_usable "$base" || fail "the per-user base is not usable: $base"
+  # The spawn creates the per-task temp root under the base, so the base has
+  # to hold one.
+  root=$(fm_task_tmp_root "$base" "scrubbed-task")
+  rm -rf "$root"
+  fm_task_tmp_private_dir "$root" "task temp root" \
+    || fail "the per-task temp root could not be created under the per-user base"
+  assert_present "$root" "the per-task temp root was not created under the per-user base"
+  mode=$(dir_mode "$root")
+  assert_equals "700" "$mode" "the per-task temp root under the per-user base is not mode 700"
+  rm -rf "$root"
+  # An existing base of this user is tightened to the privacy a fresh one gets.
+  chmod 770 "$base"
+  base=$(env -i HOME="$home" PATH="$PATH" bash "$TMP_ROOT/base-resolver.sh" \
+    "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+    || fail "an existing per-user base was refused"
+  mode=$(dir_mode "$base")
+  assert_equals "700" "$mode" "an existing per-user base was not tightened to mode 700"
+  pass "a scrubbed environment resolves the private per-user base"
 }
 
 test_base_on_this_host_is_usable() {
@@ -162,6 +210,12 @@ test_task_temp_root_refuses_when_it_cannot_be_created() {
     "the refusal for a path that cannot be created did not name that case"
   assert_not_contains "$out" "already exists" \
     "the refusal for a path that cannot be created claimed the path already exists"
+  # The refusal names the causes a mkdir can have instead of one of them: a
+  # full filesystem fails the same way as a parent that refuses the creation.
+  assert_not_contains "$out" "its parent directory does not allow creating it" \
+    "the refusal attributed the failure to the parent directory alone"
+  assert_contains "$out" "free space" \
+    "the refusal did not name the other cause a mkdir can have"
   pass "a task temp root that cannot be created is refused as such"
 }
 
@@ -237,10 +291,11 @@ META
   pass "teardown removes the task temp root and the staged launch directory under one base"
 }
 
-printf '1..8\n'
+printf '1..9\n'
 test_base_prefers_the_first_usable_candidate
 test_base_falls_back_to_the_host_temp_directory_without_a_usable_tmp
 test_base_refuses_when_no_candidate_is_usable
+test_base_resolves_the_per_user_directory_in_a_scrubbed_environment
 test_base_on_this_host_is_usable
 test_task_temp_root_is_created_private
 test_task_temp_root_refuses_an_existing_directory_that_is_not_private
