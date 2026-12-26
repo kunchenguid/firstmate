@@ -28,7 +28,8 @@ export PATH="$FAKEBIN:$PATH"
 t3_fake_start "$TMP_ROOT/server"
 WATCH_PID=
 PROVIDER_PID=
-# fm-spawn.sh creates each task's /tmp/fm-<id> outside TMP_ROOT, so every id a
+# fm-spawn.sh creates each task's temp root outside TMP_ROOT (/tmp/fm-<id> on a
+# host with a usable /tmp; bin/fm-task-tmp-lib.sh owns the base), so every id a
 # case spawns is recorded (t3_task_id) and its directory removed on exit.
 T3_TASK_IDS="$TMP_ROOT/task-ids"
 cleanup() {

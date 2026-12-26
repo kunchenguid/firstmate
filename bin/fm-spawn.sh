@@ -443,8 +443,10 @@
 #   This keeps commands beyond the terminal's roughly 1,024-byte input boundary
 #   intact, prevents a delayed source line from being rebound by a relaunch, and
 #   prevents equal task ids in different Firstmate homes from sharing a file.
-#   Spawn refuses an unsafe pre-existing task temp root or launch namespace, and
-#   task teardown removes only the current home's launch namespace.
+#   Spawn refuses a task temp root or launch namespace it cannot create or
+#   cannot keep private, and refuses outright when the host offers no usable
+#   temporary directory for them at all. Task teardown removes only the
+#   current home's launch namespace.
 # Launch environment (config/launch-env-allowlist):
 #   Absent means unchanged ambient inheritance. A present readable regular file
 #   opts every supported command-line launch (ship, scout, secondmate, raw

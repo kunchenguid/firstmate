@@ -3109,7 +3109,8 @@ EOF
 # statement. A `dir=$(herdr_case_or_skip ...)` would run add_herdr_ship_task in
 # a command-substitution subshell, where its TASK_TMPS registration would
 # mutate a discarded copy and the EXIT trap would never remove the
-# out-of-tmproot /tmp/fm-<id> root the spawn creates.
+# out-of-tmproot task temp root the spawn creates (/tmp/fm-<id> on a host with
+# a usable /tmp; bin/fm-task-tmp-lib.sh owns the base).
 HERDR_CASE_DIR=
 herdr_case_or_skip() {  # <name> <id> [session] [surviving-pane]
   HERDR_CASE_DIR=
