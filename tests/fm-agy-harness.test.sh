@@ -312,7 +312,7 @@ test_agy_classify_reports_unknown_when_the_marker_scrolls_out() {
   busy=$(fm_busy_classify tmux fake:win agy agy-case-1 "$statedir" 'turn running
 esc to cancel                                                           Gemini 3.8 Flash · low')
   [ "$busy" = "busy agy-regex" ] || fail "a busy tail must classify busy agy-regex, got '$busy'"
-  busy_shadowed=$(fm_busy_classify tmux fake:win agy agy-case-2 "$statedir" 'quoting ? for shortcuts
+  busy_shadowed=$(fm_busy_classify tmux fake:win agy agy-case-2 "$statedir" '? for shortcuts
 esc to cancel                                                           Gemini 4 Hydrogen · medium')
   [ "$busy_shadowed" = "busy agy-regex" ] || fail "a busy tail must beat an echoed idle line, got '$busy_shadowed'"
   idle=$(fm_busy_classify tmux fake:win agy agy-case-3 "$statedir" 'reply landed

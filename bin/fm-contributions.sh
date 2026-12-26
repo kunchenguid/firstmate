@@ -1074,7 +1074,7 @@ arm() {
                 )
             )' >/dev/null || need_rc=$?
       if [ "$need_rc" -eq 1 ]; then
-        "$SCRIPT_DIR/fm-check-unregister.sh" contributions >/dev/null 2>&1 || true
+        "$SCRIPT_DIR/fm-check-unregister.sh" contributions >/dev/null || fail 'failed to unregister contributions check'
         return 0
       elif [ "$need_rc" -ne 0 ]; then
         fail 'contribution ownership check failed'
