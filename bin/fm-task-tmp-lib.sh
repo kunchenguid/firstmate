@@ -91,9 +91,11 @@ fm_task_tmp_base_protects_children() {
 }
 
 # fm_task_tmp_dir_mode_uid <dir>
-# Prints "<mode> <owner-uid>" for <dir>, the mode in octal.
+# Prints "<mode> <owner-uid>" for <dir>, the mode in octal including the
+# sticky bit. GNU stat answers first; BSD stat (macOS) spells the whole mode as
+# its two fields %Mp (special bits) and %Lp (permissions).
 fm_task_tmp_dir_mode_uid() {
-  stat -c '%a %u' "$1" 2>/dev/null || stat -f '%A %u' "$1" 2>/dev/null
+  stat -c '%a %u' "$1" 2>/dev/null || /usr/bin/stat -f '%Mp%Lp %u' "$1" 2>/dev/null
 }
 
 # fm_task_tmp_mode_shared_writable <mode>

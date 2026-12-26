@@ -292,6 +292,23 @@ STUB
   pass "the registry validation stages under the resolved base, not a shared TMPDIR"
 }
 
+test_base_reads_modes_with_the_stock_system_stat() {
+  # The stock tools alone (no GNU stat on PATH, as on macOS) must report every
+  # permission bit and the sticky bit the protection check reads.
+  local dir="$TMP_ROOT/stat-modes" want info
+  mkdir "$dir" || fail "cannot create the mode fixture"
+  for want in 700 755 775 1777 750; do
+    chmod "$want" "$dir" || fail "cannot set mode $want on the fixture"
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    info=$(env -i PATH=/usr/bin:/bin bash -c '. "$1"; fm_task_tmp_dir_mode_uid "$2"' \
+      _ "$ROOT/bin/fm-task-tmp-lib.sh" "$dir") || fail "the stock stat could not read mode $want"
+    assert_equals "$((8#$want))" "$((8#${info%% *}))" "the stock stat misread mode $want"
+    assert_equals "$(id -u)" "${info##* }" "the stock stat misread the owner of mode $want"
+  done
+  chmod 700 "$dir"
+  pass "the stock system stat reports permission and sticky bits"
+}
+
 test_base_on_this_host_is_usable() {
   local base
   base=$(fm_task_tmp_base) || fail "this host has no usable temporary directory"
@@ -426,7 +443,7 @@ META
   pass "teardown removes the task temp root and the staged launch directory under one base"
 }
 
-printf '1..13\n'
+printf '1..14\n'
 test_base_prefers_the_first_usable_candidate
 test_base_falls_back_to_the_host_temp_directory_without_a_usable_tmp
 test_base_refuses_when_no_candidate_is_usable
@@ -435,6 +452,7 @@ test_base_resolves_a_relative_candidate_to_an_absolute_path
 test_base_resolves_the_per_user_directory_in_a_scrubbed_environment
 test_registry_validation_stages_without_a_usable_tmp
 test_registry_validation_does_not_stage_in_a_shared_tmpdir
+test_base_reads_modes_with_the_stock_system_stat
 test_base_on_this_host_is_usable
 test_task_temp_root_is_created_private
 test_task_temp_root_refuses_an_existing_directory_that_is_not_private
