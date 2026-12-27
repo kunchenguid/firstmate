@@ -2764,8 +2764,9 @@ for wake_lock_name in .wake-queue.lock .watcher-down.lock; do
   WL_HOLDER=$!
   wait_for "$HWL/wake-held" || fail "could not hold $wake_lock_name"
   (
-    FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HWL" reconcile > "$HWL/reconcile.out"
-    printf '%s\n' "$?" > "$HWL/reconciled"
+    wl_rc=0
+    FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HWL" reconcile > "$HWL/reconcile.out" || wl_rc=$?
+    printf '%s\n' "$wl_rc" > "$HWL/reconciled"
   ) &
   WL_RECONCILER=$!
   wl_finished=0
@@ -2774,6 +2775,7 @@ for wake_lock_name in .wake-queue.lock .watcher-down.lock; do
   wait "$WL_HOLDER"
   wait "$WL_RECONCILER"
   [ "$wl_finished" -eq 1 ] || fail "failure announcement waited for $wake_lock_name"
+  [ "$(cat "$HWL/reconciled")" -eq 1 ] || fail "unexpected reconcile status under $wake_lock_name"
   assert_contains "$(cat "$HWL/reconcile.out")" "failed=1" "lock contention hid the failed launch"
   [ "$(launch_failed_wake_count "$HWL" blocked-wake-src)" -eq 0 ] || fail "wake bypassed $wake_lock_name"
   FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HWL" reconcile >/dev/null \
