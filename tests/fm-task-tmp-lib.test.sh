@@ -304,6 +304,30 @@ STUB
   pass "the registry validation stages under the resolved base, not a shared TMPDIR"
 }
 
+test_herdr_presentation_lock_resolves_without_a_usable_system_root() {
+  # A host without /tmp still gets a presentation lock, and every login
+  # context of one account gets the same one whether or not it has TMPDIR.
+  local dir="$TMP_ROOT/herdr-lock" want tmpdir lock
+  mkdir -p "$dir/user" "$dir/tmpdir" || fail "cannot create the lock fixture"
+  want="$dir/user/.cache/firstmate/tmp/firstmate-herdr-presentation-$(id -u)"
+  for tmpdir in "" "$dir/tmpdir"; do
+    # shellcheck disable=SC2016 # Expanded by the child shell.
+    lock=$(env -i HOME="$dir/user" TMPDIR="$tmpdir" PATH="$PATH" bash --norc -c '
+      . "$1/bin/backends/herdr.sh"
+      no_tmp="$2/no-tmp"
+      fm_task_tmp_system_root() { printf "%s" "$no_tmp"; }
+      fm_backend_herdr_presentation_session_socket_path() { printf "%s/s.sock" "$2"; }
+      fm_backend_herdr_presentation_session_lock_path fmtest
+    ' _ "$ROOT" "$dir" 2>&1) || fail "no presentation lock without a usable /tmp: $lock"
+    case "$lock" in
+    "$want"/order-*.lock) ;;
+    *) fail "the presentation lock is not in the per-user namespace (TMPDIR='$tmpdir'): $lock" ;;
+    esac
+    assert_present "$want" "the presentation lock namespace was not created"
+  done
+  pass "the herdr presentation lock resolves without a usable /tmp, whatever TMPDIR is"
+}
+
 test_base_reads_modes_with_the_stock_system_stat() {
   # The stock tools alone (no GNU stat on PATH, as on macOS) must report every
   # permission bit and the sticky bit the protection check reads.
@@ -464,6 +488,7 @@ test_base_resolves_a_relative_candidate_to_an_absolute_path
 test_base_resolves_the_per_user_directory_in_a_scrubbed_environment
 test_registry_validation_stages_without_a_usable_tmp
 test_registry_validation_does_not_stage_in_a_shared_tmpdir
+test_herdr_presentation_lock_resolves_without_a_usable_system_root
 test_base_reads_modes_with_the_stock_system_stat
 test_base_on_this_host_is_usable
 test_task_temp_root_is_created_private

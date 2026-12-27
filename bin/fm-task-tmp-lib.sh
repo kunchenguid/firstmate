@@ -16,7 +16,9 @@
 #
 # Every script that computes these paths resolves the base here, so the spawn
 # that creates them and the teardown that later removes them always agree on
-# where they live. The per-task directories stay private (0700, owned by this
+# where they live. A path that processes must share to exclude each other, such
+# as a lock namespace, takes fm_task_tmp_account_base instead, which never
+# depends on TMPDIR. The per-task directories stay private (0700, owned by this
 # user, writable by nobody else) wherever the base is: the base only decides
 # where they are placed.
 #
@@ -192,6 +194,16 @@ fm_task_tmp_user_base() {
   fi
   fm_task_tmp_private_ok "$leaf" || return 1
   printf '%s' "$leaf"
+}
+
+# fm_task_tmp_account_base
+# Prints the base for a path that every process of this account must resolve
+# identically, such as a lock namespace: the system temporary root when it is
+# usable, else the private per-user directory under $HOME. TMPDIR is left out
+# on purpose: it differs between login contexts of one account and is absent
+# from some, which would give two processes two different locks.
+fm_task_tmp_account_base() {
+  fm_task_tmp_base_pick "$(fm_task_tmp_system_root)" || fm_task_tmp_user_base
 }
 
 # fm_task_tmp_base

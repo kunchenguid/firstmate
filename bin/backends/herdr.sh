@@ -78,6 +78,11 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # shellcheck source=bin/fm-composer-lib.sh
 . "$FM_BACKEND_HERDR_ROOT/bin/fm-composer-lib.sh"
 
+# Shared temporary-base resolution (bin/fm-task-tmp-lib.sh), which places the
+# presentation lock namespace on a host without a usable /tmp.
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$FM_BACKEND_HERDR_ROOT/bin/fm-task-tmp-lib.sh"
+
 # Shared, backend-neutral normalized-transition shape and the single-owner
 # status->action policy table (bin/fm-transition-lib.sh). This adapter's event
 # subscriber (fm_backend_herdr_wait_transition) normalizes every
@@ -793,14 +798,17 @@ fm_backend_herdr_projection_workspace_label() {  # <task-id> <projection-id>
 # and mode checks below and is refused, never adopted, chowned, or removed.
 # The uid rather than $XDG_RUNTIME_DIR names it because that variable can differ
 # or be absent between login contexts of one account, which would split one
-# session's lock across processes.
+# session's lock across processes. For the same reason its parent is
+# fm_task_tmp_account_base (bin/fm-task-tmp-lib.sh): /tmp, or the private
+# per-user directory on a host without a usable /tmp, never TMPDIR.
 fm_backend_herdr_presentation_lock_namespace() {
-  local uid
+  local uid base
   uid=$(id -u 2>/dev/null) || return 1
   case "$uid" in
     ''|*[!0-9]*) return 1 ;;
   esac
-  printf '/tmp/firstmate-herdr-presentation-%s' "$uid"
+  base=$(fm_task_tmp_account_base) || return 1
+  printf '%s/firstmate-herdr-presentation-%s' "$base" "$uid"
 }
 
 fm_backend_herdr_presentation_lock_namespace_mode() {
