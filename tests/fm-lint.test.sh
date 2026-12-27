@@ -1079,6 +1079,32 @@ test_two_pass_preserves_source_diagnostics() {
   pass "two-pass lint reports parse and array diagnostics exactly once"
 }
 
+test_two_pass_preserves_numeric_comparison_decisions() {
+  if ! pinned_ready; then
+    pass "SKIP (ShellCheck $REQUIRED not resolved): numeric comparison ownership"
+    return
+  fi
+  local tmp comparison out rc combined combined_rc expected actual
+  tmp=$(fm_test_tmproot fm-lint-number-comparisons)
+  for comparison in '[[ "$n" > 1.5 ]]' '[[ "$n" < 1.5 ]]' \
+    '[ "$n" \> 1.5 ]' '[ "$n" \< 1.5 ]' \
+    '[ "$n" \>= 1.5 ]' '[ "$n" \<= 1.5 ]'; do
+    printf '#!/usr/bin/env bash\nn=5\n# shellcheck disable=SC2071\n%s\n' "$comparison" > "$tmp/root.sh"
+    combined_rc=0
+    combined=$(shellcheck --norc --external-sources -- "$tmp/root.sh" 2>&1) || combined_rc=$?
+    rc=0
+    out=$(CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) || rc=$?
+    if [ "$comparison" = '[[ "$n" > 1.5 ]]' ]; then
+      [ "$combined_rc" -eq 0 ] || fail "the reported suppressed comparison must pass combined analysis"$'\n'"$combined"
+    fi
+    [ "$rc" -eq "$combined_rc" ] || fail "split numeric comparison changed the verdict"$'\n'"$out"
+    expected=$(printf '%s\n' "$combined" | grep -oE 'SC[0-9]+ \(' | LC_ALL=C sort)
+    actual=$(printf '%s\n' "$out" | grep -oE 'SC[0-9]+ \(' | LC_ALL=C sort)
+    [ "$actual" = "$expected" ] || fail "split numeric comparison changed diagnostics"$'\n'"$out"
+  done
+  pass "two-pass lint preserves suppressed numeric comparison decisions"
+}
+
 test_two_pass_execution_failure_outranks_findings() {
   local tmp fakebin out rc status reason failing_pass second_status expected_status
   tmp=$(fm_test_tmproot fm-lint-pass-failure)
@@ -2146,6 +2172,8 @@ SH
       "telemetry counted a source directive that the passing fallback did not follow"
     [ "$(awk -F '\t' '{print $1}' "$log")" = "$(printf 'yes\nno')" ] \
       || fail "memory failure must run sources once then retry without them"$'\n'"$(cat "$log")"
+    [ "$(tail -1 "$log" | cut -f 2)" = SC1091,SC2034,SC2153,SC2329 ] \
+      || fail "the memory retry did not exclude exactly the established cross-file codes"$'\n'"$(cat "$log")"
     [ "$(tail -1 "$log" | cut -f 3-4)" = "$(printf 'on\tnone')" ] \
       || fail "the memory retry must use full dataflow without an include filter"
     assert_contains "$out" "hit the memory ceiling with --external-sources (reason=memory rc=251)" \
@@ -2648,6 +2676,7 @@ test_merge_base_less_keeps_external_sources
 test_explicit_path_keeps_external_sources
 test_two_pass_judges_assignments_with_sources
 test_two_pass_preserves_source_diagnostics
+test_two_pass_preserves_numeric_comparison_decisions
 test_two_pass_execution_failure_outranks_findings
 test_fast_mode_on_a_local_branch_keeps_source_following
 test_changed_mode_hides_cross_file_codes_that_ci_still_sees
