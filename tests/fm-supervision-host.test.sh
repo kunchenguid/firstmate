@@ -215,6 +215,43 @@ test_arm_that_disappears_ends_the_wait() {
   pass "host: an arm that disappears without a close ends the wait within a probe"
 }
 
+# A stop that lands in the wait for the arm's close must run the whole cleanup:
+# the exit code is 128 plus the signal number, and no host state file remains.
+# The Bash abort this guards against misses some stops, so each signal stops
+# three hosts at different moments of the half-second probe.
+test_parked_host_stopped_by_a_signal_cleans_up() {
+  local home host_pid signal want f i
+  for signal in TERM HUP; do
+    for i in 1 2 3; do
+      home=$(make_home "park-stop-$signal-$i" attended)
+      start_host "$home"
+    done
+  done
+  for home in "$TMP_ROOT"/park-stop-*; do
+    wait_until 300 grep -qs '^watcher: started ' "$home/host.out" || fail "park-stop: the arm never reported in $home"
+  done
+  # Let the hosts settle into their half-second probes.
+  sleep 2.5
+  for home in "$TMP_ROOT"/park-stop-*; do
+    signal=${home##*/park-stop-}
+    host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+    [ -n "$host_pid" ] || fail "park-stop: no recorded host in $home"
+    kill -"${signal%-*}" "$host_pid"
+    sleep 0.17
+  done
+  for home in "$TMP_ROOT"/park-stop-*; do
+    signal=${home##*/park-stop-}
+    case "$signal" in TERM-*) want=143 ;; *) want=129 ;; esac
+    wait_until_deadline 60 host_exited "$home" || fail "park-stop $signal: the host did not exit"
+    expect_code "$want" "$(cat "$home/host.rc")" "park-stop $signal: the stopped host must exit with the signal's code"
+    for f in "$home/state/.supervision-host" "$home"/state/.supervision-host-arm.* "$home"/state/.supervision-host.tmp.*; do
+      [ ! -e "$f" ] || fail "park-stop $signal: the stopped host left $f behind"
+    done
+    stop_home_processes "$home"
+  done
+  pass "host: a parked host stopped by TERM or HUP exits with the signal's code and removes its state files"
+}
+
 test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main() {
   local home first drained
   home=$(make_home attended-routine attended)
@@ -1098,6 +1135,7 @@ if [ -n "${FM_TEST_STOCK_BASH:-}" ]; then
   fm_test_run \
     test_parked_host_starts_no_process_once_its_arm_reported \
     test_arm_that_disappears_ends_the_wait \
+    test_parked_host_stopped_by_a_signal_cleans_up \
     test_attended_main_only_close_passes_straight_to_main
   exit 0
 fi
@@ -1109,6 +1147,7 @@ fm_test_run \
   test_handback_diagnostic_headers \
   test_parked_host_starts_no_process_once_its_arm_reported \
   test_arm_that_disappears_ends_the_wait \
+  test_parked_host_stopped_by_a_signal_cleans_up \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
   test_engine_in_another_time_zone_handles_its_granted_rows \

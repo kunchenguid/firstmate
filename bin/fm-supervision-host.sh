@@ -678,18 +678,34 @@ mark_engine_compacted() {  # <ended>
 # process. Bash 3.2 has only whole-second read timeouts and keeps the child
 # sleep, as does any read that returns before its timeout, so the probe never
 # spins.
+# Bash aborts in a later command substitution when a trap exits from inside a
+# timed read, which cuts the cleanup short, so a stop caught there waits for
+# the read to return.
 PROBE_FD=
 PROBE_OPENED=0
+PROBE_READING=0
+STOP_RC=
 probe_interval() {
+  local rc
   if [ "$PROBE_OPENED" -eq 0 ]; then
     PROBE_OPENED=1
     open_probe_fd
   fi
   if [ -n "$PROBE_FD" ]; then
+    PROBE_READING=1
     read -r -t 0.5 -u "$PROBE_FD" _ 2>/dev/null
-    [ "$?" -le 128 ] || return 0
+    rc=$?
+    PROBE_READING=0
+    [ -z "$STOP_RC" ] || exit "$STOP_RC"
+    [ "$rc" -le 128 ] || return 0
   fi
   sleep 0.5
+}
+
+# shellcheck disable=SC2329 # Invoked by the HUP, TERM, and INT traps.
+stop_on_signal() {  # <exit-code>
+  STOP_RC=$1
+  [ "$PROBE_READING" -eq 1 ] || exit "$STOP_RC"
 }
 
 open_probe_fd() {
@@ -1329,9 +1345,9 @@ if ! host_still_owner; then
   stand_down "this session does not own supervision"
 fi
 trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 143' TERM
-trap 'exit 130' INT
+trap 'stop_on_signal 129' HUP
+trap 'stop_on_signal 143' TERM
+trap 'stop_on_signal 130' INT
 activate || { echo "supervision-host stood down: the host record could not be written"; exit 0; }
 log_line "start	gen=$GEN	primary=$PRIMARY"
 
