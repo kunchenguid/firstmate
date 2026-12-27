@@ -115,6 +115,7 @@ import {
   activateEligibleRowsOwner,
   afkPostureRecordPresent,
   awayPostureTailFor,
+  awayStandingDispatchEnabled,
   branchWakePrompt,
   deactivateEligibleRowsOwner,
   FM_BRANCH_DISPATCH_EVENT,
@@ -601,6 +602,7 @@ function collectMainDialog(sessionManager: ReadonlyEntries, collection: MirrorCo
 }
 
 export default function (pi: ExtensionAPI) {
+  if (process.env.FM_TASK_ID) return;
   type BranchSession = {
     session: AgentSession;
     sessionManager: SessionManager;
@@ -1545,7 +1547,7 @@ ${context.command}
     } catch {
       readback = "";
     }
-    return awayPostureTailFor(readback);
+    return awayPostureTailFor(readback, awayStandingDispatchEnabled(config));
   }
 
   function enqueueWake(message: string, acceptedGeneration: number, recoveryProbe = false, acceptedAwayOnly = false): Promise<void> {

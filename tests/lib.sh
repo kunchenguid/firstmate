@@ -98,6 +98,11 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND
 # can find the CLI; a case that verifies detection sets these itself.
 unset REX_SESSION REX_BLOCK
 
+# Clear the contributions reply-age override an operator shell exports; a
+# positive value adds a read to the contributions poll and changes the poll
+# cases' results. tests/fm-contributions.test.sh sets it in the cases that need it.
+unset FM_CONTRIBUTIONS_REPLY_AGE
+
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
 # there (for example a beads backend at its live backlog), so a copy points the
@@ -109,7 +114,6 @@ backend = "markdown"
 
 [markdown]
 path = "data/backlog.md"
-archive = "data/done-archive.md"
 done_keep = 10
 TOML
 }
@@ -678,6 +682,7 @@ while [ "$#" -gt 0 ]; do
         case ${gnu:i:1} in
           Y) bsd+=%m ;; s) bsd+=%z ;;
           d) bsd+=%d ;; i) bsd+=%i ;;
+          u) bsd+=%u ;; a) bsd+=%Lp ;; h) bsd+=%l ;;
           *) printf 'unsupported stat specifier: %%%s\n' "${gnu:i:1}" >&2; exit 1 ;;
         esac
       else
@@ -1121,4 +1126,16 @@ fm_test_base_path_sans() {
     done
   done
   printf '%s\n' "$dir"
+}
+
+link_real_pi_dependency() {
+  local package_dir=$1 fixture=$2 dependency=$3 candidate
+  for candidate in "$package_dir/node_modules/$dependency" "$package_dir/../../$dependency"; do
+    if [ -f "$candidate/package.json" ]; then
+      ln -s "$candidate" "$fixture/node_modules/$dependency" || return 1
+      return 0
+    fi
+  done
+  echo "missing Pi dependency $dependency: checked $package_dir/node_modules and $package_dir/../.." >&2
+  return 1
 }
