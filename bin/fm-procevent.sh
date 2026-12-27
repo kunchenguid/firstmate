@@ -1745,6 +1745,7 @@ start_owner_guard() {  # <source-id>
 cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file> <state-device> <state-inode>
   local id=${1-} pid=${2-} identity=${3-} ready=${4-} state_device=${5-} state_inode=${6-}
   local lease tick half misses=0 pid_state state_identity current_device current_inode lock_held
+  local lease_stop_file= lease_stop_token= lease_stop_registration= lease_term_sent=0
   [ "$#" -eq 6 ] || usage
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   case "$pid" in ''|*[!0-9]*) die "runner pid must be a positive integer: $pid" ;; esac
@@ -1807,6 +1808,7 @@ cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file
     misses=$((misses + 1))
     [ "$misses" -ge 2 ] || continue
     if [ "$current_device" != "$state_device" ] || [ "$current_inode" != "$state_inode" ]; then
+      lease_stop_file=
       stop_runner_pid "$pid" "$identity" && exit 0
       continue
     fi
@@ -1814,11 +1816,14 @@ cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file
     if fm_procevent_source_lock_try_acquire "$id"; then
       lock_held=1
     fi
+    lease_stop_file=
     if fm_procevent_claim_load_locked "$id" 2>/dev/null \
       && [ "$FM_PROCEVENT_CLAIM_PID" = "$pid" ] \
       && [ "$FM_PROCEVENT_CLAIM_IDENTITY" = "$identity" ] \
       && [ "$(fm_pr_file_identity "$STATE" 2>/dev/null)" = "$state_device:$state_inode" ]; then
-      write_runner_record_locked "$REG/.$id.runner-stop" "$FM_PROCEVENT_CLAIM_REG_IDENTITY" "$FM_PROCEVENT_CLAIM_TOKEN" || true
+      lease_stop_file="$REG/.$id.runner-stop"
+      lease_stop_token=$FM_PROCEVENT_CLAIM_TOKEN
+      lease_stop_registration=$FM_PROCEVENT_CLAIM_REG_IDENTITY
     fi
     if stop_runner_pid "$pid" "$identity"; then
       [ "$lock_held" -eq 1 ] || fm_procevent_source_lock_acquire "$id" || exit 0
@@ -2303,7 +2308,7 @@ cmd_ensure_listening() {
 # is made, because a reader who does not know it is open will read a bare refusal
 # as settled design and eventually relax it.
 runner_group_signal() {  # <signal> <pid> <identity> [proved]
-  local signal=$1 pid=$2 identity=$3 proved=${4-} state pgid
+  local signal=$1 pid=$2 identity=$3 proved=${4-} state pgid recorded_stop=0 recorded_token
   if [ -n "$proved" ]; then
     # This stop proved ownership before TERM; only its own escalation may reuse
     # that same proof within the same stop_runner_pid call. Re-reading the leader
@@ -2326,7 +2331,23 @@ runner_group_signal() {  # <signal> <pid> <identity> [proved]
   fi
   # KNOWN LIMIT: portable shell cannot make this verification and signal atomic,
   # so the PID and group could be reused in the interval between them.
-  kill -"$signal" -"$pid" 2>/dev/null || return 2
+  if [ "$signal" = TERM ] && [ -n "${lease_stop_file:-}" ] && [ "$lease_term_sent" -eq 0 ]; then
+    if write_runner_record_locked "$lease_stop_file" "$lease_stop_registration" "$lease_stop_token"; then
+      recorded_stop=1
+    fi
+  fi
+  if ! kill -"$signal" -"$pid" 2>/dev/null; then
+    if [ "$recorded_stop" -eq 1 ] \
+      && read -r -n 256 _ recorded_token 2>/dev/null < "$lease_stop_file" \
+      && [ "$recorded_token" = "$lease_stop_token" ]; then
+      rm -f -- "$lease_stop_file"
+    fi
+    return 2
+  fi
+  if [ "$recorded_stop" -eq 1 ]; then
+    lease_term_sent=1
+  fi
+  return 0
 }
 
 stop_runner_pid() {  # <pid> <identity>
