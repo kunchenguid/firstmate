@@ -797,8 +797,19 @@ propagate_shared_captain_preferences() {
   # aside before replacing or removing it.
   [ ! -L "$dest" ] || own_symlink=1
   if ! marker_state=$(fm_inherit_exclusion_marker_state "$dest") \
-    || { [ "$marker_state" = present ] && [ -L "$dest" ] && ! rm -f -- "$dest" 2>/dev/null; } \
-    || ! rm -f -- "$(fm_inherit_exclusion_marker "$dest")" 2>/dev/null; then
+    || { [ "$marker_state" = present ] && [ -L "$dest" ] && ! rm -f -- "$dest" 2>/dev/null; }; then
+    reason="failed to end the previous exclusion"
+    warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"
+    record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
+    return 1
+  fi
+  if { [ -e "$dest" ] || [ -L "$dest" ]; } && ! shared_captain_file_safe_existing "$dest"; then
+    reason="unsafe destination"
+    warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"
+    record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
+    return 1
+  fi
+  if ! rm -f -- "$(fm_inherit_exclusion_marker "$dest")" 2>/dev/null; then
     reason="failed to end the previous exclusion"
     warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"
     record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
@@ -807,12 +818,6 @@ propagate_shared_captain_preferences() {
 
   if [ -n "$src_hash" ]; then
     if [ -e "$dest" ] || [ -L "$dest" ]; then
-      if ! shared_captain_file_safe_existing "$dest"; then
-        reason="unsafe destination"
-        warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"
-        record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
-        return 1
-      fi
       dest_hash=$(fm_inherit_sha256 "$dest") || {
         reason="failed to hash destination"
         warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"
@@ -875,12 +880,6 @@ propagate_shared_captain_preferences() {
       rc=1
     fi
   elif [ -e "$dest" ] || [ -L "$dest" ]; then
-    if ! shared_captain_file_safe_existing "$dest"; then
-      reason="unsafe destination"
-      warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"
-      record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
-      return 1
-    fi
     if ! shared_captain_dir_safe "$dest_parent"; then
       reason="unsafe destination directory"
       warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest_parent" "$reason"

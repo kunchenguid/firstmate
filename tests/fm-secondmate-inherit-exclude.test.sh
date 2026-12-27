@@ -241,6 +241,37 @@ test_local_reinclusion_waits_for_a_usable_source() {
   pass "an unusable primary source leaves the home's own copy and marker in place"
 }
 
+test_local_refused_shared_reinclusion_keeps_marker() {
+  local rec primary work report source
+  for source in present absent; do
+    rec=$(new_pair "hardlink-$source")
+    primary=${rec%%|*}
+    work=${rec#*|}
+    exclude_for "$primary" work data/captain-shared.md
+    propagate_secondmate_inheritance "$primary" "$work" "" "" work || fail "propagation with a shared-file exclusion failed"
+    printf 'own preferences\n' > "$work/own-preferences"
+    ln "$work/own-preferences" "$work/data/captain-shared.md"
+    rm -f "$primary/config/secondmate-accounts/work/inherit-exclude"
+    [ "$source" = present ] || rm -f "$primary/data/captain-shared.md"
+    report="$TMP_ROOT/hardlink-$source.report"
+    if FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+      2> "$TMP_ROOT/hardlink-$source.err"; then
+      fail "a hardlinked shared file was accepted with the primary source $source"
+    fi
+    assert_grep "unsafe destination" "$TMP_ROOT/hardlink-$source.err" "hardlink refusal with the primary source $source"
+    assert_equals "$(report_status "$report" data/captain-shared.md)" error "hardlink status with the primary source $source"
+    assert_grep 'own preferences' "$work/data/captain-shared.md" "the refusal changed the home's own shared file"
+    assert_present "$work/data/.fm-inherit-captain-shared.md.excluded" "the refusal removed the marker with the primary source $source"
+
+    exclude_for "$primary" work data/captain-shared.md
+    report="$TMP_ROOT/hardlink-$source-restored.report"
+    FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+      || fail "restoring the exclusion refused the home's own shared file"
+    assert_equals "$(report_status "$report" data/captain-shared.md)" excluded "restored exclusion status"
+  done
+  pass "a refused shared-file re-inclusion keeps the home's own copy and marker"
+}
+
 test_local_refusals_change_nothing() {
   local rec primary work report err case_name
   for case_name in unknown spaced unreadable; do
@@ -611,6 +642,7 @@ test_local_reinclusion_replaces_home_owned_shared_symlink
 test_local_reinclusion_replaces_invalid_home_owned_budget
 test_local_reinclusion_reports_removed_symlinks
 test_local_reinclusion_waits_for_a_usable_source
+test_local_refused_shared_reinclusion_keeps_marker
 test_local_refusals_change_nothing
 test_config_push_honors_exclusion
 test_local_launch_refuses_unapplied_exclusion
