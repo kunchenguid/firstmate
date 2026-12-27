@@ -2268,6 +2268,7 @@ At the first convergence after an item becomes excluded, any copy already in the
 From then on the secondmate home owns that path: convergence leaves it untouched, and the home may hold its own value or none.
 An excluded `config/trace-context` also withholds the primary's frozen trace-context decision: that secondmate's launch carries an empty `FM_TRACE_CONTEXT`, so its home's own file, or its absence, decides, while the primary still records that secondmate task's own carrier.
 Removing the line ends the exclusion at the next convergence, which removes the marker and resumes primary-authoritative inheritance, first moving the home's own copy aside the same way whenever convergence would replace or remove it.
+A symlink at either transition is removed without a recovery copy, and its target is left untouched.
 An excluded `config/firstmate-role` carries no grant, and an excluded `data/captain-shared.md` loses its inherited receipt.
 Excluded items appear as `excluded` in propagation reports and as `excluded:` lines on the remote route, and are never listed as changed in config re-read instructions.
 A remote receiver too old to apply an exclusion refuses it rather than keeping its copy, so update that host's Firstmate copy.
