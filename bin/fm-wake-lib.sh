@@ -990,7 +990,6 @@ FM_RECOVERY_MARKER_TOKEN=
 FM_RECOVERY_MARKER_ACTION='none'
 FM_RECOVERY_MARKER_WRITTEN_TOKEN=
 FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
-FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
 
 # Token grammar (one owner): <pending|announced|acked>:<handling|downtime>:<generation>
 # docs/watcher-continuity.md owns the recovery-episode contract, including the
@@ -1049,30 +1048,32 @@ _fm_recovery_marker_write_locked() {
 # hands to main is that episode's delivery.
 _fm_recovery_marker_publish() {
   local marker=$1 kind=${2:-downtime} bound=${3:-} source=${4:-watcher}
-  local lock saved_token generation='' status=pending previous_append_token='' guard=${5:-}
-  if [ "$#" -ge 5 ]; then shift 5; else set --; fi
+  local lock="${marker}.lock" status=0
+  if [ -n "$bound" ]; then
+    fm_lock_acquire_wait_max "$lock" "$bound" || return 1
+  else
+    fm_lock_acquire_wait "$lock" || return 1
+  fi
+  _fm_recovery_marker_publish_locked "$marker" "$kind" "$source" "" || status=$?
+  fm_lock_release "$lock"
+  return "$status"
+}
+
+_fm_recovery_marker_publish_locked() {
+  local marker=$1 kind=$2 source=$3
+  local saved_token generation='' status=pending previous_append_token='' guard=$4
+  shift 4
   case "$kind" in handling|downtime) ;; *) return 1 ;; esac
   case "$source" in watcher|append|handback) ;; *) return 1 ;; esac
   if [ "$source" = append ]; then
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
-    FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
-  fi
-  lock="${marker}.lock"
-  if [ -n "$bound" ]; then
-    fm_lock_acquire_wait_max "$lock" "$bound" || return 1
-  elif [ "$source" = append ]; then
-    _fm_wake_append_lock "$lock" || return 1
-  else
-    fm_lock_acquire_wait "$lock" || return 1
   fi
   if [ -d "$marker" ] && [ ! -L "$marker" ]; then
-    fm_lock_release "$lock"
     return 1
   fi
   # A guarded append owns the queue lock already. Check after the last lock
   # wait and before publishing recovery evidence, including an absent marker.
   if [ -n "$guard" ] && ! "$guard" "$@"; then
-    fm_lock_release "$lock"
     return 3
   fi
   if [ "$kind" = downtime ]; then
@@ -1105,15 +1106,13 @@ _fm_recovery_marker_publish() {
     [ "$source" != handback ] || status=announced
   fi
   if ! _fm_recovery_marker_write_locked "$marker" "$kind" "$generation" "$status"; then
-    fm_lock_release "$lock"
     return 1
   fi
   if [ -n "$previous_append_token" ] \
     && [ "$previous_append_token" != "$FM_RECOVERY_MARKER_WRITTEN_TOKEN" ]; then
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=$previous_append_token
-    FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=$FM_RECOVERY_MARKER_WRITTEN_TOKEN
   fi
-  fm_lock_release "$lock"
+  return 0
 }
 
 _fm_recovery_marker_restore_token_locked() {
@@ -1126,22 +1125,12 @@ _fm_recovery_marker_restore_token_locked() {
 }
 
 _fm_wake_append_recovery_restore_locked() {
-  local marker="$STATE/.watcher-down" lock previous=$FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN
+  local marker="$STATE/.watcher-down" previous=$FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN
   [ -n "$previous" ] || return 0
-  lock="${marker}.lock"
-  _fm_wake_append_lock "$lock" || return 1
-  if ! fm_recovery_marker_read "$marker" \
-    || [ "$FM_RECOVERY_MARKER_TOKEN" != "$FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN" ]; then
-    fm_lock_release "$lock"
-    return 1
-  fi
   if ! _fm_recovery_marker_restore_token_locked "$marker" "$previous"; then
-    fm_lock_release "$lock"
     return 1
   fi
   FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
-  FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
-  fm_lock_release "$lock"
 }
 
 _fm_recovery_marker_begin_handling() {
@@ -2897,7 +2886,7 @@ fm_wake_append_guarded() {
 # their own write, then release.
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
-  local recovery_marker guard=${4:-}
+  local recovery_marker recovery_lock guard=${4:-}
   shift 3
   [ -z "$guard" ] || shift
   case "$kind" in
@@ -2912,7 +2901,9 @@ fm_wake_append_locked() {
   recovery_marker="$STATE/.watcher-down"
   status=0
 
-  _fm_recovery_marker_publish "$recovery_marker" downtime "" append "$guard" "$@" || status=$?
+  recovery_lock="${recovery_marker}.lock"
+  _fm_wake_append_lock "$recovery_lock" || return 1
+  _fm_recovery_marker_publish_locked "$recovery_marker" downtime append "$guard" "$@" || status=$?
   if [ "$status" -eq 0 ]; then
     seq=$(cat "$seq_file" 2>/dev/null || echo 0)
     case "$seq" in
@@ -2940,7 +2931,9 @@ fm_wake_append_locked() {
     _fm_wake_append_recovery_restore_locked || true
   else
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
-    FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
+  fi
+  fm_lock_release "$recovery_lock"
+  if [ "$status" -eq 0 ]; then
     _fm_wake_ring_doorbell
   fi
   return "$status"

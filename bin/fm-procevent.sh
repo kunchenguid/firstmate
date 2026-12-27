@@ -507,10 +507,15 @@ finish_runner_attempt_locked() {
   rm -f -- "$attempt"
 }
 
-begin_runner_attempt_locked() {
+begin_runner_attempt_or_exit_locked() {
   local sequence
-  sequence=$(next_result_sequence "$CLAIM_ID") || return 1
-  write_runner_record_locked "$(runner_attempt_file "$CLAIM_ID")" "$CLAIM_REG_IDENTITY" "$sequence"
+  if sequence=$(next_result_sequence "$CLAIM_ID") \
+    && write_runner_record_locked "$(runner_attempt_file "$CLAIM_ID")" "$CLAIM_REG_IDENTITY" "$sequence"; then
+    return 0
+  fi
+  write_runner_record_locked "$(runner_failure_file "$CLAIM_ID")" "$CLAIM_REG_IDENTITY" 1 || true
+  fm_procevent_source_lock_release "$CLAIM_ID"
+  die "cannot record the source poll attempt: $CLAIM_ID"
 }
 
 finish_current_runner_attempt_locked() {
@@ -1256,9 +1261,11 @@ cmd_start() {
     fm_procevent_source_lock_release "$CLAIM_ID" 2>/dev/null || true
   }
   trap release_start_claim EXIT
-  if ! { finish_current_runner_attempt_locked interrupted && begin_runner_attempt_locked; }; then
+  if ! finish_current_runner_attempt_locked interrupted; then
+    fm_procevent_source_lock_release "$id"
     die "cannot record the source poll attempt: $id"
   fi
+  begin_runner_attempt_or_exit_locked
   fm_procevent_source_lock_release "$id"
   # 0 when this runner should poll again. The adapter's relisten command is the
   # only adapter-specific signal; a replacement registration is adopted only
@@ -1313,10 +1320,7 @@ cmd_start() {
         return 1
       fi
     fi
-    if ! begin_runner_attempt_locked; then
-      fm_procevent_source_lock_release "$id"
-      return 1
-    fi
+    begin_runner_attempt_or_exit_locked
     fm_procevent_source_lock_release "$id"
   }
   # The inherited marker keeps the runner and its ordinary children from
