@@ -1793,9 +1793,22 @@ cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file
     # time inside the interval already budgeted rather than a second interval.
     misses=$((misses + 1))
     [ "$misses" -ge 2 ] || continue
+    if [ "$current_device" != "$state_device" ] || [ "$current_inode" != "$state_inode" ]; then
+      stop_runner_pid "$pid" "$identity" && exit 0
+      continue
+    fi
+    fm_procevent_source_lock_try_acquire "$id" || continue
     if stop_runner_pid "$pid" "$identity"; then
+      if fm_procevent_claim_load_locked "$id" 2>/dev/null \
+        && [ "$FM_PROCEVENT_CLAIM_PID" = "$pid" ] \
+        && [ "$FM_PROCEVENT_CLAIM_IDENTITY" = "$identity" ] \
+        && [ "$(fm_pr_file_identity "$STATE" 2>/dev/null)" = "$state_device:$state_inode" ]; then
+        rm -f -- "$(runner_attempt_file "$id")"
+      fi
+      fm_procevent_source_lock_release "$id"
       exit 0
     fi
+    fm_procevent_source_lock_release "$id"
     # Identity/group inspection and signalling can fail transiently. Keep the
     # guard alive so the next normal tick retries the same generation cleanup.
   done

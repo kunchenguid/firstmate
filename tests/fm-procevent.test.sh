@@ -236,6 +236,8 @@ for lease_entry in reconcile ensure-listening; do
       || fail "$lease_entry kept its runner alive after the owning home's lease expired"
     sleep 0.1
   done
+  assert_not_contains "$(lease_pe "$LEASE_HOME" list)" "failed" \
+    "an intentional lease shutdown must not look like an abandoned poll"
   lease_pe "$LEASE_HOME" retire "$lease_id" >/dev/null
   pass "$lease_entry refreshes at detached launch and still stops after owner lease expiry"
 done

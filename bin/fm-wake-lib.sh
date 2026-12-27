@@ -1111,6 +1111,7 @@ _fm_recovery_marker_publish_locked() {
   if [ -n "$previous_append_token" ] \
     && [ "$previous_append_token" != "$FM_RECOVERY_MARKER_WRITTEN_TOKEN" ]; then
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=$previous_append_token
+    published_recovery_token=$FM_RECOVERY_MARKER_WRITTEN_TOKEN
   fi
   return 0
 }
@@ -1127,6 +1128,10 @@ _fm_recovery_marker_restore_token_locked() {
 _fm_wake_append_recovery_restore_locked() {
   local marker="$STATE/.watcher-down" previous=$FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN
   [ -n "$previous" ] || return 0
+  if [ "${fm_wake_try_locks:-}" != 1 ] && { ! fm_recovery_marker_read "$marker" \
+    || [ "$FM_RECOVERY_MARKER_TOKEN" != "$published_recovery_token" ]; }; then
+    return 1
+  fi
   if ! _fm_recovery_marker_restore_token_locked "$marker" "$previous"; then
     return 1
   fi
@@ -2886,7 +2891,7 @@ fm_wake_append_guarded() {
 # their own write, then release.
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
-  local recovery_marker recovery_lock guard=${4:-}
+  local recovery_marker recovery_lock published_recovery_token= guard=${4:-}
   shift 3
   [ -z "$guard" ] || shift
   case "$kind" in
@@ -2904,6 +2909,9 @@ fm_wake_append_locked() {
   recovery_lock="${recovery_marker}.lock"
   _fm_wake_append_lock "$recovery_lock" || return 1
   _fm_recovery_marker_publish_locked "$recovery_marker" downtime append "$guard" "$@" || status=$?
+  if [ "${fm_wake_try_locks:-}" != 1 ]; then
+    fm_lock_release "$recovery_lock"
+  fi
   if [ "$status" -eq 0 ]; then
     seq=$(cat "$seq_file" 2>/dev/null || echo 0)
     case "$seq" in
@@ -2927,12 +2935,15 @@ fm_wake_append_locked() {
   if [ "$status" -eq 0 ]; then
     printf '%s\t%s\t%s\t%s\t%s\n' "$epoch" "$seq" "$kind" "$clean_key" "$clean_payload" >> "$FM_WAKE_QUEUE" || status=$?
   fi
-  if [ "$status" -ne 0 ]; then
+  if [ "${fm_wake_try_locks:-}" = 1 ]; then
+    [ "$status" -eq 0 ] || _fm_wake_append_recovery_restore_locked || true
+    fm_lock_release "$recovery_lock"
+  elif [ "$status" -ne 0 ] && [ -n "$FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN" ] \
+    && fm_lock_acquire_wait "$recovery_lock"; then
     _fm_wake_append_recovery_restore_locked || true
-  else
-    FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
+    fm_lock_release "$recovery_lock"
   fi
-  fm_lock_release "$recovery_lock"
+  FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
   if [ "$status" -eq 0 ]; then
     _fm_wake_ring_doorbell
   fi
