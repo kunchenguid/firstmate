@@ -17,9 +17,12 @@
 # paths follow sources with the selected dataflow mode.
 # A local source-following run without FM_LINT_REQUIRE_BOUNDS=1, --fast, or
 # --partition checks each root in two passes instead: dataflow without sources,
-# then sources without dataflow for SC1091, SC2034, SC2153, and SC2154. A
+# then sources without dataflow for SC1091, SC1094, SC2034, SC2128,
+# SC2153, SC2154, SC2178, and SC2179. A
 # finding that needs both at once is left to CI's source-aware dataflow pass:
-# every SC2329, and an SC2317 behind a sourced function that exits.
+# every SC2329, an SC2317 behind a sourced function that exits, and SC2086
+# when a root sets label=1, a helper sets label='two words', and the root
+# expands $label unquoted.
 # Tests stop source analysis at imported production modules because CI analyzes
 # every production shell separately as a canonical, source-aware root.
 # The default (no explicit-path) path also runs bin/fm-lint-workflows.sh so a
@@ -88,11 +91,11 @@
 # own ShellCheck process, unbounded, in the two-pass mode described above.
 #
 # If a source-following root exits with a memory failure, it is retried once
-# in the same two passes under the same memory limit and only the time
+# without --external-sources under the same memory limit and only the time
 # left in that root's original deadline; with under a second left, the
 # memory failure stands without a retry. A clean retry passes
-# with an explicit memory-fallback reason and warning. Only when the cross-file
-# pass also runs out of memory are all cross-file codes excluded.
+# with an explicit memory-fallback reason and warning; only the same
+# cross-file-dependent codes omitted in local no-source lint are excluded.
 # Other findings and failed retries still fail lint. The retry's diagnostics
 # replace the failed attempt's output; peak RSS is the maximum of both attempts.
 #
@@ -136,10 +139,10 @@ REQUIRED_SHELLCHECK=0.11.0
 LOCAL_NOX_EXCLUDE=SC1091,SC2034,SC2153,SC2329
 # The two-pass split moves SC2154 to the source-following pass as well: without
 # sources it reports every lowercase variable that a sourced file assigns.
-SPLIT_LOCAL_EXCLUDE=$LOCAL_NOX_EXCLUDE,SC2154
+SPLIT_LOCAL_EXCLUDE=$LOCAL_NOX_EXCLUDE,SC2154,SC1094,SC2128,SC2178,SC2179
 # The codes of the source-following pass; none of them needs dataflow. SC2329
 # needs sources and dataflow together, so only a full source-aware pass has it.
-CROSS_FILE_INCLUDE=SC1091,SC2034,SC2153,SC2154
+CROSS_FILE_INCLUDE=SC1091,SC1094,SC2034,SC2128,SC2153,SC2154,SC2178,SC2179
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
@@ -297,11 +300,11 @@ fm_lint_exec_root() {  # <path> <stdout-file> <stderr-file> <rss-file> <seconds>
 # dataflow without sources, then sources without dataflow for the cross-file
 # codes. ShellCheck inlines every followed source site again, and its dataflow
 # memory grows with that inlined size times the variables in scope.
-# Appends diagnostics to <diagnostics-file> and returns the first failing status
+# Appends diagnostics to <diagnostics-file> and returns execution failures before findings
 # in FM_LINT_SPLIT_RC and FM_LINT_SPLIT_REASON. FM_LINT_SPLIT_CROSS is the
 # cross-file pass's own reason; a memory failure there does not fail the root.
-fm_lint_split_root() {  # <path> <output-prefix> <diagnostics-file> <deadline-ms>
-  local path=$1 prefix=$2 diagnostics=$3 deadline_ms=$4 pass seconds reason arg
+fm_lint_split_root() {  # <path> <output-prefix> <diagnostics-file>
+  local path=$1 prefix=$2 diagnostics=$3 pass reason arg
   local -a pass_args
   FM_LINT_SPLIT_RC=0
   FM_LINT_SPLIT_REASON=ok
@@ -317,22 +320,16 @@ fm_lint_split_root() {  # <path> <output-prefix> <diagnostics-file> <deadline-ms
     else
       pass_args=("${FM_LINT_WORKER_ARGS[@]}" --extended-analysis=false "--include=$CROSS_FILE_INCLUDE")
     fi
-    seconds=$(( (deadline_ms - $(fm_lint_now_ms)) / 1000 ))
-    if [ "${FM_LINT_INTERNAL_BOUNDED:-none}" != none ] && [ "$seconds" -lt 1 ]; then
-      FM_LINT_LAST_RC=124
-      reason=timeout
-    else
-      fm_lint_exec_root "$path" "$prefix.$pass.out" "$prefix.$pass.err" "$prefix.$pass.rss" \
-        "$seconds" "${pass_args[@]}"
-      reason=$(fm_lint_classify_root "$FM_LINT_LAST_RC" "$prefix.$pass.err")
-      FM_LINT_SPLIT_RSS=$(fm_lint_max_root_rss "$FM_LINT_SPLIT_RSS" "$(fm_lint_root_rss "$prefix.$pass.rss")")
-      cat "$prefix.$pass.out" "$prefix.$pass.err" >> "$diagnostics"
-    fi
+    fm_lint_exec_root "$path" "$prefix.$pass.out" "$prefix.$pass.err" "$prefix.$pass.rss" \
+      "$FM_LINT_INTERNAL_ROOT_SECS" "${pass_args[@]}"
+    reason=$(fm_lint_classify_root "$FM_LINT_LAST_RC" "$prefix.$pass.err")
+    FM_LINT_SPLIT_RSS=$(fm_lint_max_root_rss "$FM_LINT_SPLIT_RSS" "$(fm_lint_root_rss "$prefix.$pass.rss")")
+    cat "$prefix.$pass.out" "$prefix.$pass.err" >> "$diagnostics"
     if [ "$pass" = cross ]; then
       FM_LINT_SPLIT_CROSS=$reason
       [ "$reason" != memory ] || continue
     fi
-    if [ "$FM_LINT_SPLIT_REASON" = ok ] && [ "$reason" != ok ]; then
+    if [ "$reason" != ok ] && { [ "$FM_LINT_SPLIT_REASON" = ok ] || [ "$reason" != findings ]; }; then
       FM_LINT_SPLIT_RC=$FM_LINT_LAST_RC
       FM_LINT_SPLIT_REASON=$reason
     fi
@@ -340,7 +337,7 @@ fm_lint_split_root() {  # <path> <output-prefix> <diagnostics-file> <deadline-ms
   done
 }
 
-# Run one selected root, retry memory failures in two cheaper passes, record
+# Run one selected root, retry memory failures without source following, record
 # its lifecycle in the roots log, and append the final diagnostics.
 fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
   local index=$1 path=$2 output_dir=$3 shard_index=$4
@@ -348,9 +345,12 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
   local root_err="$output_dir/root.$shard_index.$index.err"
   local rss_file="$output_dir/root.$shard_index.$index.rss"
   local split_prefix="$output_dir/root.$shard_index.$index.split"
-  local split_out="$output_dir/root.$shard_index.$index.split.out"
+  local fallback_out="$output_dir/root.$shard_index.$index.fallback.out"
+  local fallback_err="$output_dir/root.$shard_index.$index.fallback.err"
+  local fallback_rss="$output_dir/root.$shard_index.$index.fallback.rss"
   local start_ms end_ms duration_ms invocation_rc=0 reason rss_kib initial_rc initial_reason
   local deadline_ms fallback_secs
+  local -a fallback_args
   local final_follow_sources=${FM_LINT_INTERNAL_FOLLOW_SOURCES:-1}
   start_ms=$(fm_lint_now_ms)
   if [ -n "${FM_LINT_INTERNAL_ROOTS_LOG:-}" ]; then
@@ -366,7 +366,7 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
   if [ "${FM_LINT_INTERNAL_SPLIT:-0}" = 1 ]; then
     : > "$root_err"
     : > "$root_out"
-    fm_lint_split_root "$path" "$split_prefix" "$root_out" "$deadline_ms"
+    fm_lint_split_root "$path" "$split_prefix" "$root_out"
     invocation_rc=$FM_LINT_SPLIT_RC
     reason=$FM_LINT_SPLIT_REASON
   else
@@ -401,30 +401,30 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
     cat "$root_out" "$root_err" >> "$output_dir/shard.$shard_index.out"
   elif [ "$reason" = memory ] \
     && [ "${FM_LINT_INTERNAL_FOLLOW_SOURCES:-1}" -eq 1 ]; then
-    : > "$split_out"
-    fm_lint_split_root "$path" "$split_prefix" "$split_out" "$deadline_ms"
-    invocation_rc=$FM_LINT_SPLIT_RC
-    reason=$FM_LINT_SPLIT_REASON
-    rss_kib=$(fm_lint_max_root_rss "$(fm_lint_root_rss "$rss_file")" "$FM_LINT_SPLIT_RSS")
-    printf 'fm-lint: %s hit the memory ceiling with --external-sources (reason=%s rc=%s); retried in two passes' \
+    fallback_args=()
+    for arg in "${FM_LINT_WORKER_ARGS[@]}"; do
+      [ "$arg" = --external-sources ] || fallback_args+=("$arg")
+    done
+    [ -z "$LOCAL_NOX_EXCLUDE" ] || fallback_args+=("--exclude=$LOCAL_NOX_EXCLUDE")
+    fm_lint_exec_root "$path" "$fallback_out" "$fallback_err" "$fallback_rss" \
+      "$fallback_secs" "${fallback_args[@]}"
+    final_follow_sources=0
+    invocation_rc=$FM_LINT_LAST_RC
+    reason=$(fm_lint_classify_root "$invocation_rc" "$fallback_err")
+    rss_kib=$(fm_lint_max_root_rss \
+      "$(fm_lint_root_rss "$rss_file")" "$(fm_lint_root_rss "$fallback_rss")")
+    printf 'fm-lint: %s hit the memory ceiling with --external-sources (reason=%s rc=%s); retried without it' \
       "$path" "$initial_reason" "$initial_rc" >> "$output_dir/shard.$shard_index.out"
-    if [ "$FM_LINT_SPLIT_CROSS" = memory ] || [ "$FM_LINT_SPLIT_CROSS" = skipped ]; then
-      final_follow_sources=0
-    fi
-    if [ "$reason" != ok ]; then
-      printf '; fallback reason=%s rc=%s\n' "$reason" "$invocation_rc" \
+    if [ "$reason" = ok ]; then
+      reason=memory-fallback
+      invocation_rc=0
+      printf '; fallback passed with cross-file codes excluded (%s)\n' "$LOCAL_NOX_EXCLUDE" \
         >> "$output_dir/shard.$shard_index.out"
     else
-      reason=memory-fallback
-      if [ "$final_follow_sources" -eq 0 ]; then
-        printf '; fallback passed with cross-file codes excluded (%s)\n' "$SPLIT_LOCAL_EXCLUDE" \
-          >> "$output_dir/shard.$shard_index.out"
-      else
-        printf '; fallback passed, cross-file codes checked without dataflow (%s)\n' "$CROSS_FILE_INCLUDE" \
-          >> "$output_dir/shard.$shard_index.out"
-      fi
+      printf '; fallback reason=%s rc=%s\n' "$reason" "$invocation_rc" \
+        >> "$output_dir/shard.$shard_index.out"
     fi
-    cat "$split_out" >> "$output_dir/shard.$shard_index.out"
+    cat "$fallback_out" "$fallback_err" >> "$output_dir/shard.$shard_index.out"
   else
     rss_kib=$(fm_lint_root_rss "$rss_file")
     cat "$root_out" "$root_err" >> "$output_dir/shard.$shard_index.out"
