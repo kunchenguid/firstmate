@@ -155,8 +155,8 @@
 #   blocked backend contract. Default tmux spawns do not write backend= to meta;
 #   absent backend= means tmux. Orca, cmux, paseo, tern, and hc do not support
 #   --secondmate spawns.
-#   A rex crewmate or scout opens one tab in the Rex session the launching
-#   firstmate runs in when it runs directly inside Rex, otherwise in its home's
+#   A rex crewmate or scout opens a tab (or a config/rex-layout split) in the
+#   launcher's session when it runs directly inside Rex, otherwise in its home's
 #   own Rex session; a --secondmate launch opens its tab in that secondmate
 #   home's own Rex session (bin/backends/rex.sh owns placement).
 #   t3code is experimental (docs/t3code-backend.md): T3 Code
@@ -5210,12 +5210,12 @@ if [ "$RELAUNCH" -eq 1 ]; then
     #
     # Rex reaches here only on a PROVEN-gone block: its never-reused ids
     # answer a structured not-found from the server the record names
-    # (fm_control_endpoint_absence_verdict owns that argument). The tab is
+    # (fm_control_endpoint_absence_verdict owns that argument). The block is
     # re-created in the RECORDED session while that session survives. A Rex
     # session never survives its server, so when the session itself is gone
     # the task goes where an ordinary spawn from this seat would put it; that
     # is the reclaim that recovers a server restart. Both placements open the
-    # tab in reclaim mode, so a bare-shell husk an earlier refused reclaim left
+    # block in reclaim mode, so a bare-shell husk an earlier refused reclaim left
     # carrying this task's label is replaced rather than blocking every retry.
     fm_backend_rex_container_ensure || exit 1
     FM_REX_TASK_SERVER=$(fm_backend_rex_server_endpoint) || {

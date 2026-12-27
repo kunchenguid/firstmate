@@ -15,12 +15,12 @@
 #   done                             -> done ("PR ready" when the note has a URL)
 #   anything else                    -> clear (no record)
 #
-# The record's msg is the status note, clipped, and its title is the task's
-# tab label, fm-<task>. Rex then shows the tab's
+# The record's msg is the status note, clipped, and its title is the
+# task label, fm-<task>. Rex then shows the tab's
 # blocked symbol, session-picker indicator, Activity sidebar entry, and Dock
 # badge. Because the app notifies only for a pane's main program status, a
 # mark that changes to a new non-clear state also carries one OSC 777 desktop
-# notification titled with the tab label; a repair of a dropped record does
+# notification titled with the task label; a repair of a dropped record does
 # not notify again.
 #
 # Validation progress: while a no-mistakes ship's mark is clear and the
@@ -261,7 +261,7 @@ EOF
   return 0
 }
 
-# Collected rex tasks: "<task>\t<kind>\t<target>\t<tab-label>" each.
+# Collected rex tasks: "<task>\t<kind>\t<target>\t<task-label>" each.
 TASKS=()
 collect_tasks() { # [<task>]
   local only=${1:-} meta id kind target
