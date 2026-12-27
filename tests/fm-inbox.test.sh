@@ -5,7 +5,9 @@
 # between save and announce, saved-but-unannounced repair, the unknown
 # announced state of notes that predate the marker, bounded receipts JSON with
 # omission disclosure, the reply cursor's strict order, and the readiness
-# projection's model-aware verdict and unknown path. Human note/list/drain
+# projection's model-aware verdict and unknown path, and the wake drain's
+# re-listing of a note whose wake row was acknowledged unread (but not one
+# whose row is still queued). Human note/list/drain
 # behaviour stays unchanged when the new flags are omitted.
 set -euo pipefail
 
@@ -601,3 +603,113 @@ print([r for r in json.load(sys.stdin)["replies"] if r["id"] == "'"$nid_stdin"'"
 assert_equals "--help from stdin" "$reply_stdin_body" "stdin reply with leading dashes is preserved"
 
 pass "reply option parsing refuses unknown flags and handles --help without recording"
+
+# --- a note whose wake row was acknowledged unread is listed until acked -----
+
+DRAIN_BIN="$ROOT/bin/fm-wake-drain.sh"
+run_drain() {
+  local home=$1
+  shift
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$DRAIN_BIN" "$@" 2>&1
+}
+ack_args() {
+  printf '%s\n' "$1" | sed -n 's/^WAKE_ACK_REQUIRED:.*\(--ack-through [0-9]* --recovery-generation [^ ]*\)$/\1/p' | tail -n 1
+}
+
+home=$(make_home swallowed)
+: > "$home/config/supervision-host-off"
+sid=$(run_inbox "$home" note --json --request-id deck-merge-1 -- "merge https://example.test/pr/6" \
+  | json_get id) || fail "note for the swallow case failed"
+first=$(run_drain "$home") || fail "first drain failed"
+assert_contains "$first" "check: captain inbox note $sid" "the first drain presents the note's own row"
+assert_not_contains "$first" "PENDING CAPTAIN NOTES" "a note whose row this drain printed is not listed again"
+# The agent acknowledges the row without ever reading or acking the note.
+# shellcheck disable=SC2046
+run_drain "$home" $(ack_args "$first") >/dev/null || fail "acknowledging the unread row failed"
+second=$(run_drain "$home") || fail "second drain failed"
+assert_contains "$second" "PENDING CAPTAIN NOTES" "an acknowledged-but-pending note is listed on the empty-queue drain"
+assert_contains "$second" "$sid - merge https://example.test/pr/6" "the listing names the note and its text"
+assert_not_contains "$second" "is shortened" "a note shown in full carries no shortened-line hint"
+third=$(run_drain "$home") || fail "third drain failed"
+assert_contains "$third" "$sid - merge" "the listing repeats on every drain until the note is acked"
+run_inbox "$home" drain --ack "$sid" >/dev/null || fail "note ack failed"
+fourth=$(run_drain "$home") || fail "fourth drain failed"
+assert_not_contains "$fourth" "PENDING CAPTAIN NOTES" "an acknowledged note is no longer listed"
+pass "a captain note whose wake row was acknowledged unread is re-listed until the note is acknowledged"
+
+home=$(make_home swallowed-unannounced)
+: > "$home/config/supervision-host-off"
+set +e
+held=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+  "$isolated/bin/fm-inbox.sh" note --request-id unannounced-1 --json "not yet announced" 2>/dev/null)
+set -e
+assert_equals "False" "$(printf '%s' "$held" | json_get announced)" "the isolated note could not announce"
+out=$(run_drain "$home") || fail "drain over an unannounced note failed"
+assert_not_contains "$out" "PENDING CAPTAIN NOTES" "a note not yet announced is left to its own wake"
+pass "a saved but unannounced note is not listed as pending"
+
+home=$(make_home swallowed-many)
+: > "$home/config/supervision-host-off"
+long=$(printf 'x%.0s' $(seq 1 300))
+for n in $(seq 1 12); do
+  run_inbox "$home" note "note $n $long" >/dev/null || fail "seed note $n failed"
+done
+first=$(run_drain "$home") || fail "drain over many notes failed"
+# shellcheck disable=SC2046
+run_drain "$home" $(ack_args "$first") >/dev/null || fail "acknowledging many rows failed"
+out=$(run_drain "$home") || fail "drain listing many notes failed"
+shown=$(printf '%s\n' "$out" | grep -c ' - note [0-9]* x' || true)
+omitted=$(printf '%s\n' "$out" | sed -n 's/^PENDING CAPTAIN NOTES: \([0-9][0-9]*\) more omitted.*/\1/p')
+[ -n "$omitted" ] || fail "the bounded listing did not disclose what it left out"
+[ "$shown" -lt 12 ] || fail "the listing showed all 12 long notes instead of bounding them"
+assert_equals "12" "$((shown + omitted))" "every pending note is either shown or counted as omitted"
+pass "the pending captain notes listing is bounded"
+assert_contains "$out" "is shortened; read its full text with bin/fm-inbox.sh list before acting on it" \
+  "a shortened note line tells the reader where its full text is"
+pass "a shortened pending note line points at the full text"
+
+# A note of three-byte characters must take no more room than an ASCII note of
+# the same visible shape: the listing's limits are byte limits.
+ascii_lines=$(printf '%s\n' "$out" | grep ' - note [0-9]* x')
+home=$(make_home swallowed-multibyte)
+: > "$home/config/supervision-host-off"
+wide=$(printf '\xe5\xad\x97%.0s' $(seq 1 300))
+for n in $(seq 1 12); do
+  run_inbox "$home" note "note $n $wide" >/dev/null || fail "seed multibyte note $n failed"
+done
+first=$(run_drain "$home") || fail "drain over multibyte notes failed"
+# shellcheck disable=SC2046
+run_drain "$home" $(ack_args "$first") >/dev/null || fail "acknowledging multibyte rows failed"
+out=$(run_drain "$home") || fail "drain listing multibyte notes failed"
+wide_lines=$(printf '%s\n' "$out" | grep " - note [0-9]* $(printf '\xe5\xad\x97')" || true)
+[ -n "$wide_lines" ] || fail "no multibyte note was listed"
+max_line_bytes() { printf '%s\n' "$1" | while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C wc -c; done | sort -n | tail -n 1; }
+ascii_max=$(max_line_bytes "$ascii_lines")
+wide_max=$(max_line_bytes "$wide_lines")
+[ "$wide_max" -le "$ascii_max" ] \
+  || fail "a multibyte note line takes $wide_max bytes, more than the $ascii_max of a capped ASCII line"
+ascii_total=$(printf '%s\n' "$ascii_lines" | LC_ALL=C wc -c)
+wide_total=$(printf '%s\n' "$wide_lines" | LC_ALL=C wc -c)
+[ "$wide_total" -le $((ascii_total + ascii_max + 1)) ] \
+  || fail "multibyte note lines take $wide_total bytes against $ascii_total for ASCII"
+printf '%s\n' "$wide_lines" | python3 -c 'import sys; sys.stdin.buffer.read().decode("utf-8")' \
+  || fail "a shortened multibyte note line is not valid UTF-8"
+wide_shown=$(printf '%s\n' "$wide_lines" | grep -c . || true)
+wide_omitted=$(printf '%s\n' "$out" | sed -n 's/^PENDING CAPTAIN NOTES: \([0-9][0-9]*\) more omitted.*/\1/p')
+assert_equals "12" "$((wide_shown + ${wide_omitted:-0}))" "every multibyte note is either shown or counted as omitted"
+pass "the pending captain notes listing counts multibyte text in bytes"
+
+home=$(make_home branch-held-note)
+bid=$(run_inbox "$home" note --json -- "merge https://example.test/pr/7" | json_get id) \
+  || fail "note for the branch-held case failed"
+bseq=$(awk -F '\t' -v key="inbox:$bid" '$4 == key { print $2 }' "$home/state/.wake-queue")
+[ -n "$bseq" ] || fail "the note's wake row is missing"
+FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-wake-grant.sh" activate "$$" note-held \
+  || fail "branch owner activation failed"
+FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-wake-grant.sh" publish note-held "$bseq" \
+  || fail "branch grant publication failed"
+out=$(run_drain "$home") || fail "main drain beside a branch-held note failed"
+assert_contains "$out" "WAKE ROWS HELD BY SUPERVISION BRANCH" "the note's row is held by the branch"
+assert_not_contains "$out" "PENDING CAPTAIN NOTES" "main does not list a note whose row the branch still holds"
+pass "a captain note whose wake row a live branch grant holds is not listed by main"

@@ -3,9 +3,10 @@
 # optionally acknowledge handled records,
 # annotate every unread line for validated signal status keys, surface unread
 # informational status lines, latest captain-facing statuses not covered by a
-# newer branch outcome, OPEN DECISIONS, captain-call record divergence, and on
-# a supervision-host home the supervision session's new and unprocessed
-# outcomes (BRANCH OUTCOMES), then assert liveness.
+# newer branch outcome, OPEN DECISIONS, captain-call record divergence,
+# announced captain inbox notes never acknowledged, and on a supervision-host
+# home the supervision session's new and unprocessed outcomes (BRANCH
+# OUTCOMES), then assert liveness.
 #
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
@@ -611,6 +612,63 @@ EOF
   printf 'RECORD DIVERGENCE: reconcile each one - record the captain'"'"'s own words with bin/fm-captain-hold.sh answer <task> --decision-file <path>, or re-open the status decision when that resolution was not the captain'"'"'s word.\n' || return 1
 }
 
+# Print PENDING CAPTAIN NOTES: every announced captain inbox note still in
+# state/inbox whose wake row is no longer queued. A note's single check row is
+# consumed by any --ack-through that covers it, read or not, and fm-inbox.sh
+# never announces a note twice, so without this a filtered drain loses the note
+# for good. A note whose row is still queued, for main or a branch grant, is
+# presented by that row instead. Run it under FM_WAKE_QUEUE_LOCK, which
+# fm-inbox.sh holds while it appends a note's row and writes its announced
+# marker. A note that tracks announcement but is not yet announced is left to
+# fm-inbox.sh's announce path, which owns both markers.
+print_pending_captain_notes_section_locked() {
+  [ "$ACTOR" = main ] || return 0
+  local queued note id body shown=0 omitted=0 truncated=0
+  local output='' used=0 bytes item_bytes=220 global_bytes=2000
+  queued=$(awk -F '\t' 'NF >= 5 { print $4 }' "$FM_WAKE_QUEUE") || return 1
+
+  for note in "$STATE"/inbox/*.note; do
+    [ -f "$note" ] || continue
+    id=${note##*/}
+    id=${id%.note}
+    if [ ! -f "$STATE/inbox/.announced/$id" ] \
+      && sed -n '/^--$/q;/^announce_marker=1$/p' "$note" | grep -q .; then
+      continue
+    fi
+    if printf '%s\n' "$queued" | grep -qxF "inbox:$id"; then
+      continue
+    fi
+    if [ "$omitted" -gt 0 ]; then
+      omitted=$((omitted + 1))
+      continue
+    fi
+    body=$(awk 'found { print; next } /^--$/ { found=1 }' "$note" \
+      | LC_ALL=C head -c "$item_bytes" | tr '\n\t' '  ')
+    cap_outcome_line "$id - $body" $((item_bytes - 1))
+    bytes=$((OUTCOME_LINE_BYTES + 1))
+    if [ $((used + bytes)) -gt "$global_bytes" ]; then
+      omitted=$((omitted + 1))
+      continue
+    fi
+    [ "$OUTCOME_LINE" = "$id - $body" ] || truncated=1
+    output="$output$OUTCOME_LINE
+"
+    used=$((used + bytes))
+    shown=$((shown + 1))
+  done
+
+  [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || return 0
+  printf 'PENDING CAPTAIN NOTES (announced, never acknowledged - its wake row may already be gone):\n' || return 1
+  printf '%s' "$output" || return 1
+  if [ "$omitted" -gt 0 ]; then
+    printf 'PENDING CAPTAIN NOTES: %d more omitted (byte cap); bin/fm-inbox.sh list shows them all\n' "$omitted" || return 1
+  fi
+  if [ "$truncated" -eq 1 ]; then
+    printf 'PENDING CAPTAIN NOTES: a line ending in [truncated] is shortened; read its full text with bin/fm-inbox.sh list before acting on it\n' || return 1
+  fi
+  printf 'PENDING CAPTAIN NOTES: handle each as the captain'"'"'s words, then bin/fm-inbox.sh drain --ack <id>\n' || return 1
+}
+
 # Print BRANCH OUTCOMES: what the supervision host's session recorded since
 # main last drained (docs/supervision-host.md "Captain outcomes"). Off Pi this
 # presentation is what the Pi branch's transcript entries are. It runs only for
@@ -1036,9 +1094,11 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
       ;;
     pending:handling:*|announced:handling:*) RECOVERY_ACK_REQUIRED=true ;;
   esac
+  PENDING_NOTES=$(print_pending_captain_notes_section_locked) || PENDING_NOTES=
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
   (print_status_presentation) || true
+  [ -z "$PENDING_NOTES" ] || printf '%s\n' "$PENDING_NOTES" || true
   print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
     printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
@@ -1058,9 +1118,11 @@ if [ "$ACTOR" = main ]; then
     # drain that prints nothing while the queue is visibly non-empty reads as a
     # lost wake, and leaves the caller with no idea who owns what is queued.
     print_branch_held_notice
+    PENDING_NOTES=$(print_pending_captain_notes_section_locked) || PENDING_NOTES=
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     DRAIN_LOCK_HELD=false
     (print_status_presentation) || true
+    [ -z "$PENDING_NOTES" ] || printf '%s\n' "$PENDING_NOTES" || true
     print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
     assert_watcher_liveness
     exit "$BRANCH_OUTCOMES_RC"
@@ -1124,10 +1186,12 @@ if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh 
   "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2 && [ "$ACTOR" = main ]; then
   record_main_presented_rows_locked || rm -f -- "$MAIN_PRESENTED_FILE" || true
 fi
+PENDING_NOTES=$(print_pending_captain_notes_section_locked) || PENDING_NOTES=
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
 
 (print_status_presentation "$RAW_ROWS") || true
+[ -z "$PENDING_NOTES" ] || printf '%s\n' "$PENDING_NOTES" || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
 assert_watcher_liveness
 exit "$BRANCH_OUTCOMES_RC"
