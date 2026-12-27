@@ -2535,6 +2535,55 @@ EOF
   pass "a claimed heartbeat row on a non-heartbeat away wake lifts task scoping for the fleet report"
 }
 
+test_away_tail_names_the_standing_dispatch_only_under_the_opt_in_flag() {
+  local flag repo home out status
+  for flag in absent present; do
+    repo="$TMP_ROOT/away-standing-tail-$flag-root"
+    home="$TMP_ROOT/away-standing-tail-$flag-home"
+    mkdir -p "$home/state" "$home/config"
+    [ "$flag" = absent ] || : > "$home/config/away-standing-dispatch"
+    install_pi_branch_extension_fixture "$repo"
+    PLUGIN="$repo/.pi/extensions/fm-branch-supervision.ts" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" EXPECT_FLAG="$flag" \
+      DRIVER_PRELUDE="$DRIVER_PRELUDE" node --input-type=module > "$TMP_ROOT/node-output" 2>&1 <<'EOF'
+const prelude = process.env.DRIVER_PRELUDE;
+await eval(`(async () => { ${prelude}; globalThis.__t = { fire, settle, home, realRoot, bus, makeOffer, approvedProject, defaultSessionCtx }; })()`);
+const { fire, settle, home, realRoot, bus, makeOffer, approvedProject, defaultSessionCtx } = globalThis.__t;
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+
+const entered = spawnSync("bash", [`${realRoot}/bin/fm-afk-contract.sh`, "enter"], {
+  encoding: "utf8",
+  env: { ...process.env, FM_HOME: home, FM_STATE_OVERRIDE: `${home}/state` },
+});
+if (entered.status !== 0) throw new Error(`fm-afk-contract.sh enter failed: ${entered.stderr}`);
+await fire("session_start", {}, defaultSessionCtx);
+writeFileSync(`${home}/state/.wake-queue`, "1\t1\tsignal\tbranch-driver.status\tsignal: branch-driver.status\n");
+let finishPrompt;
+globalThis.__fmOnBranchPrompt = () => new Promise((resolve) => { finishPrompt = resolve; });
+const offer = makeOffer("signal: branch-driver.status", [approvedProject], false, true);
+bus.emit("fm-branch-supervision:dispatch", offer);
+if (!offer.accepted) throw new Error("the away wake was refused");
+await settle(() => (globalThis.__fmPrompts ?? []).length === 1, "away branch prompt");
+const prompt = globalThis.__fmPrompts[0];
+if (!prompt.includes("POSTURE: AWAY.")) throw new Error(`the away wake lost its tail: ${prompt}`);
+const named = prompt.includes("This home enables config/away-standing-dispatch");
+if (process.env.EXPECT_FLAG === "present" && !named) throw new Error(`the flag is present but the tail does not name the standing dispatch: ${prompt}`);
+if (process.env.EXPECT_FLAG === "absent" && prompt.includes("away-standing-dispatch")) {
+  throw new Error(`the flag is absent but the tail names the standing dispatch: ${prompt}`);
+}
+const report = globalThis.__fmSessions[0].options.customTools.find((tool) => tool.name === "fm_branch_report");
+await report.execute("r1", { task: "branch-driver", verdict: "routine", summary: "worker healthy" }, undefined, undefined, {});
+finishPrompt();
+await offer.settlement;
+process.exit(0);
+EOF
+    status=$?
+    out=$(cat "$TMP_ROOT/node-output")
+    expect_code 0 "$status" "the away tail must match the opt-in flag ($flag): $out"
+  done
+  pass "Pi branch: the away tail names the standing-order dispatch only under config/away-standing-dispatch"
+}
+
 test_branch_predrain_recheck_keeps_a_heartbeat_a_co_present_check_arrives_under() {
   local repo home out status
   repo="$TMP_ROOT/predrain-recheck-root"
@@ -5338,6 +5387,43 @@ EOF
   pass "second-mate signal rows route by their new span while crewmate and stale routing stay unchanged"
 }
 
+link_real_pi_dependency() {
+  local package_dir=$1 fixture=$2 dependency=$3 candidate
+  for candidate in "$package_dir/node_modules/$dependency" "$package_dir/../../$dependency"; do
+    if [ -f "$candidate/package.json" ]; then
+      ln -s "$candidate" "$fixture/node_modules/$dependency" || return 1
+      return 0
+    fi
+  done
+  echo "missing Pi dependency $dependency: checked $package_dir/node_modules and $package_dir/../.." >&2
+  return 1
+}
+
+test_real_pi_dependency_layouts() {
+  local install package_dir fixture dependency layout out
+  install="$TMP_ROOT/dependency-layouts"
+  package_dir="$install/node_modules/@earendil-works/pi-coding-agent"
+  fixture="$install/fixture"
+  mkdir -p "$fixture/node_modules/@earendil-works"
+  for dependency in @earendil-works/pi-tui @earendil-works/pi-ai typebox; do
+    for layout in "$package_dir/../.." "$package_dir/node_modules"; do
+      mkdir -p "$layout/$dependency"
+      printf '%s\n' "$layout" > "$layout/$dependency/package.json"
+      link_real_pi_dependency "$package_dir" "$fixture" "$dependency" \
+        || fail "could not link $dependency from $layout"
+      [ "$(cat "$fixture/node_modules/$dependency/package.json")" = "$layout" ] \
+        || fail "wrong dependency selected for $dependency from $layout"
+      rm "$fixture/node_modules/$dependency"
+    done
+  done
+  if out=$(link_real_pi_dependency "$package_dir" "$fixture" missing-package 2>&1); then
+    fail "missing Pi dependency unexpectedly linked"
+  fi
+  [[ "$out" == *"missing Pi dependency missing-package:"* ]] \
+    || fail "missing dependency diagnostic did not name the package: $out"
+  pass "real Pi dependencies resolve siblings and prefer nested packages, with a clear missing-package failure"
+}
+
 # The model picker's bounded scrolling and its search ranking are Pi's own
 # SelectList and fuzzyFilter, so the guarantee only holds while the installed
 # Pi still exports them and still bounds what it renders. Stubs cannot answer
@@ -5357,7 +5443,8 @@ test_real_pi_picker_primitives_stay_bounded_and_searchable() {
   mkdir -p "$fixture/lib" "$fixture/node_modules/@earendil-works"
   cp "$ROOT/.pi/extensions/lib/fm-branch-model-picker.ts" "$fixture/lib/fm-branch-model-picker.ts"
   ln -s "$package_dir" "$fixture/node_modules/@earendil-works/pi-coding-agent"
-  ln -s "$package_dir/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
+  link_real_pi_dependency "$package_dir" "$fixture" @earendil-works/pi-tui \
+    || fail "could not link the installed Pi picker dependency"
   original_dir=$PWD
   cd "$fixture" || fail "could not enter the Pi picker primitives fixture"
   LIB="$fixture/lib/fm-branch-model-picker.ts" PI_VERSION_FILE="$package_dir/package.json" \
@@ -5524,9 +5611,11 @@ test_outcomes_tool_uses_stock_execution_and_export_consumers() {
   cp "$ROOT/.pi/extensions/lib/fm-calm-visibility.ts" "$fixture/.pi/extensions/lib/fm-calm-visibility.ts"
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$fixture/.pi/extensions/lib/fm-operational-input.ts"
   ln -s "$package_dir" "$fixture/node_modules/@earendil-works/pi-coding-agent"
-  ln -s "$package_dir/node_modules/@earendil-works/pi-tui" "$fixture/node_modules/@earendil-works/pi-tui"
-  ln -s "$package_dir/node_modules/@earendil-works/pi-ai" "$fixture/node_modules/@earendil-works/pi-ai"
-  ln -s "$package_dir/node_modules/typebox" "$fixture/node_modules/typebox"
+  local dependency
+  for dependency in @earendil-works/pi-tui @earendil-works/pi-ai typebox; do
+    link_real_pi_dependency "$package_dir" "$fixture" "$dependency" \
+      || fail "could not link the installed Pi rendering dependency $dependency"
+  done
 
   out=$(cd "$fixture" && EXT="$fixture/.pi/extensions/fm-branch-supervision.ts" PI_PACKAGE_DIR="$package_dir" node --input-type=module 2>&1 <<'JS'
 import { pathToFileURL } from "node:url";
@@ -6232,6 +6321,7 @@ EOF
   pass "an extension-registered provider resolves in the isolated branch runtime"
 }
 
+test_real_pi_dependency_layouts
 test_outcomes_tool_call_headers_follow_the_loaded_pi_version
 test_outcomes_tool_uses_stock_execution_and_export_consumers
 test_real_pi_picker_primitives_stay_bounded_and_searchable
@@ -6252,6 +6342,7 @@ test_away_record_parks_main_and_presents_after_archive
 test_away_unchanged_held_outcome_reaches_the_captain_once_until_a_new_event
 test_away_only_wake_rejects_when_record_is_archived_before_drain
 test_away_claimed_heartbeat_on_a_task_wake_lifts_task_scoping
+test_away_tail_names_the_standing_dispatch_only_under_the_opt_in_flag
 test_branch_predrain_recheck_keeps_a_heartbeat_a_co_present_check_arrives_under
 test_branch_report_refuses_a_task_the_wake_did_not_name
 test_branch_predrain_recheck_excludes_new_main_owned_row_without_deferring_eligible_work

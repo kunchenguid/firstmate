@@ -462,6 +462,10 @@ OTHER_PID=$!
 printf '%s\n' "$OTHER_PID" > "$STATE_ROOT/worker.pid"
 printf '%s\n' "$OTHER_PID" > "$STATE_ROOT/worker.lock/pid"
 touch -t 200001010000 "$STATE_ROOT/worker.ready" "$STATE_ROOT/worker.lock"
+# The killed owner's heartbeat loop can pass its ownership check just before the
+# kill and land its touch after the aging above, so readiness must come from the
+# replacement's own ownership record, never from a fresh mtime alone.
+touch -c "$STATE_ROOT/worker.ready"
 fm_remote_job_ensure_worker "$REMOTE_ROOT" "$ACCOUNT_HOME" \
   || fail "$FM_REMOTE_JOB_ERROR"
 kill -0 "$OTHER_PID" 2>/dev/null || fail "stale worker state caused an unrelated process to be signaled"
@@ -1040,7 +1044,7 @@ for _ in $(seq 1 100); do
   sleep 0.05
 done
 if kill -0 "$LOST_TERM_PID" 2>/dev/null; then
-  fail "a burst of TERMs after ownership loss left the old worker alive"
+  fail "a burst of TERMs after ownership loss left the old worker alive (stderr: $(cat "$TMP_ROOT/replacement-lost.err"))"
 fi
 wait "$LOST_TERM_PID" 2>/dev/null || true
 LOST_DEAD_PID=$LOST_TERM_PID
@@ -1063,7 +1067,7 @@ for _ in $(seq 1 100); do
   sleep 0.05
 done
 if kill -0 "$REPLACEMENT_OWNER_PID" 2>/dev/null; then
-  fail "the replacement owner did not finish its own TERM shutdown"
+  fail "the replacement owner did not finish its own TERM shutdown (stderr: $(cat "$TMP_ROOT/replacement-owner.err"))"
 fi
 wait "$REPLACEMENT_OWNER_PID" 2>/dev/null || true
 REPLACEMENT_OWNER_PID=
@@ -1191,7 +1195,7 @@ until [ "$(ps -o state= -p "$STALL_REPLACEMENT_PID" 2>/dev/null | cut -c1)" = Z 
 done
 [ "$(ps -o state= -p "$STALL_REPLACEMENT_PID" 2>/dev/null | cut -c1)" = Z ] \
   || ! kill -0 "$STALL_REPLACEMENT_PID" 2>/dev/null \
-  || fail "the replacement did not finish its own TERM shutdown"
+  || fail "the replacement did not finish its own TERM shutdown (stderr: $(cat "$TMP_ROOT/stall-replacement.err"))"
 wait "$STALL_REPLACEMENT_PID" 2>/dev/null || true
 STALL_REPLACEMENT_PID=
 STALL_JOB_GROUP=
