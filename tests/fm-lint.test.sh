@@ -392,13 +392,11 @@ fi
 mode=on
 follow=no
 exclude=none
-include=none
 while [ "\$#" -gt 0 ] && [ "\$1" != -- ]; do
   case "\$1" in
     --extended-analysis=false) mode=off ;;
     --external-sources) follow=yes ;;
     --exclude=*) exclude=\${1#--exclude=} ;;
-    --include=*) include=\${1#--include=} ;;
     --exclude)
       shift
       exclude=\${1:-none}
@@ -415,7 +413,7 @@ fi
 [ "\$#" -eq 0 ] || shift
 printf '%s\n' "\$@" >> "$log"
 if [ -n "\${FM_TEST_CALL_LOG:-}" ]; then
-  printf '%s\t%s\t%s\t%s\t%s\n' "\$@" "\$follow" "\$exclude" "\$mode" "\$include" >> "\$FM_TEST_CALL_LOG"
+  printf '%s\t%s\t%s\n' "\$@" "\$follow" "\$mode" >> "\$FM_TEST_CALL_LOG"
 fi
 exit 0
 SH
@@ -863,13 +861,12 @@ fm_lint_assert_flag_log() {
     || fail "ShellCheck flags were not external-sources=$expected_follow exclude=$expected_exclude"$'\n'"$(cat "$flag_log")"
 }
 
-# The local unbounded contract: each root gets dataflow without sources, then
-# the cross-file codes with sources and without dataflow - never both at once.
+# The local unbounded contract: each root gets sources without dataflow, then
+# dataflow without sources - never both at once.
 fm_lint_assert_two_pass() {
   local call_log=$1 root expected
   expected=$(while IFS= read -r root; do
-    printf '%s\tno\tSC1091,SC2034,SC2153,SC2329,SC2154,SC1094,SC2128,SC2178,SC2179\ton\tnone\n' "$root"
-    printf '%s\tyes\tnone\toff\tSC1091,SC1094,SC2034,SC2128,SC2153,SC2154,SC2178,SC2179\n' "$root"
+    printf '%s\tyes\toff\n%s\tno\ton\n' "$root" "$root"
   done <<< "$2" | LC_ALL=C sort)
   [ "$(LC_ALL=C sort "$call_log")" = "$expected" ] \
     || fail "each expected root must receive exactly one invocation per mode"$'\n'"$(cat "$call_log")"
@@ -1046,35 +1043,44 @@ test_two_pass_preserves_source_diagnostics() {
   fi
   local tmp code declaration action out rc
   tmp=$(fm_test_tmproot fm-lint-source-diagnostics)
-  for code in SC1094 SC2128 SC2178 SC2179; do
+  for code in SC1094 SC2128 SC2178 SC2179 SC2190 SC2164 SC2086; do
     declaration='items=(one two)'
     case "$code" in
       SC1094) declaration='for f; do'; action=: ;;
       SC2128) action='echo "$items"' ;;
       SC2178) action='items=scalar; echo "${items[@]}"' ;;
       SC2179) action='items+=scalar; echo "${items[@]}"' ;;
+      SC2190) declaration='declare -A items'; action='items=(value); printf "%s\n" "${items[@]}"' ;;
+      SC2164) declaration='set -e'; action='cd "$1"' ;;
+      SC2086) declaration=':'; action='value=$1; printf "%s\n" $value' ;;
     esac
     printf '#!/usr/bin/env bash\n%s\n' "$declaration" > "$tmp/lib.sh"
     printf '#!/usr/bin/env bash\n# shellcheck source=%s/lib.sh\n. "$1"\n%s\n' "$tmp" "$action" > "$tmp/root.sh"
     rc=0
     out=$(CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) || rc=$?
+    if [ "$code" = SC2164 ]; then
+      [ "$rc" -eq 0 ] || fail "sourced errexit did not suppress SC2164"$'\n'"$out"
+      assert_not_contains "$out" SC2164 "sourced errexit still reported SC2164"
+      continue
+    fi
     [ "$rc" -eq 1 ] || fail "$code did not fail lint (exit $rc)"$'\n'"$out"
     [ "$(printf '%s\n' "$out" | grep -c "$code (")" -eq 1 ] \
       || fail "$code must be reported exactly once"$'\n'"$out"
-    if [ "$code" != SC1094 ]; then
+    case "$code" in SC2128|SC2178|SC2179)
       printf '#!/usr/bin/env bash\nitems=(one two)\n# shellcheck source=%s/lib.sh\n. "$1"\n%s\n' "$tmp" "$action" > "$tmp/root.sh"
       rc=0
       out=$(CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) || rc=$?
       [ "$rc" -eq 1 ] || fail "root-local $code did not fail lint"$'\n'"$out"
       [ "$(printf '%s\n' "$out" | grep -c "$code (")" -eq 1 ] \
         || fail "root-local $code must be reported exactly once"$'\n'"$out"
-    fi
+      ;;
+    esac
   done
   pass "two-pass lint reports parse and array diagnostics exactly once"
 }
 
 test_two_pass_execution_failure_outranks_findings() {
-  local tmp fakebin out rc status reason
+  local tmp fakebin out rc status reason failing_pass second_status expected_status
   tmp=$(fm_test_tmproot fm-lint-pass-failure)
   fakebin=$(fm_fakebin "$tmp")
   printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/root.sh"
@@ -1084,28 +1090,46 @@ if [ "${1:-}" = --version ]; then
   printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
   exit 0
 fi
-case " $* " in
-  *" --external-sources "*)
-    printf 'source-pass diagnostic\n' >&2
-    exit "$FM_TEST_PASS_STATUS"
-    ;;
-esac
-printf 'SC2086: dataflow diagnostic\n'
-exit 1
+pass=dataflow
+case " $* " in *" --external-sources "*) pass=source ;; esac
+printf '%s-pass diagnostic\n' "$pass"
+if [ "$pass" = "$FM_TEST_FAILING_PASS" ]; then
+  exit "$FM_TEST_PASS_STATUS"
+fi
+exit "$FM_TEST_SECOND_STATUS"
+
 SH
   chmod +x "$fakebin/shellcheck"
-  for status in 2 137; do
-    case "$status" in 2) reason=error:2 ;; 137) reason=signal:KILL ;; esac
-    rc=0
-    out=$(PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 \
-      FM_TEST_PASS_STATUS="$status" "$LINT" --telemetry "$tmp/result.tsv" "$tmp/root.sh" 2>&1) || rc=$?
-    [ "$rc" -ne 0 ] || fail "a failed source pass passed lint"
-    assert_contains "$out" 'SC2086: dataflow diagnostic' "dataflow diagnostics were lost"
-    assert_contains "$out" 'source-pass diagnostic' "source diagnostics were lost"
-    assert_contains "$out" "reason=$reason rc=$status" "execution failure was masked by findings"
-    awk -F '\t' -v status="$status" -v reason="$reason" \
-      '$1 == "end" && $9 == status && $10 == reason { found=1 } END { exit !found }' \
-      "$tmp/result.roots.tsv" || fail "telemetry masked the execution failure"
+  for failing_pass in source dataflow; do
+    for second_status in 0 1 3; do
+      for status in 2 137 251; do
+        [ "$failing_pass:$status" != source:251 ] || continue
+        case "$status" in 2) reason=error:2 ;; 137) reason=signal:KILL ;; 251) reason=memory ;; esac
+        rc=0
+        out=$(PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 \
+          FM_TEST_FAILING_PASS="$failing_pass" FM_TEST_SECOND_STATUS="$second_status" \
+          FM_TEST_PASS_STATUS="$status" "$LINT" --telemetry "$tmp/result.tsv" "$tmp/root.sh" 2>&1) || rc=$?
+        expected_status=$status
+        if [ "$failing_pass" = dataflow ] && [ "$second_status" = 3 ]; then
+          expected_status=3
+          reason=error:3
+        fi
+        [ "$rc" -eq "$expected_status" ] || fail "execution status $expected_status became $rc"$'\n'"$out"
+        assert_contains "$out" 'dataflow-pass diagnostic' "dataflow diagnostics were lost"
+        assert_contains "$out" 'source-pass diagnostic' "source diagnostics were lost"
+        [ "$(printf '%s\n' "$out" | grep -c '^dataflow-pass diagnostic$')" -eq 1 ] \
+          || fail "dataflow ran more than once"$'\n'"$out"
+        [ "$(printf '%s\n' "$out" | grep -c '^source-pass diagnostic$')" -eq 1 ] \
+          || fail "source analysis ran more than once"$'\n'"$out"
+        assert_contains "$out" "reason=$reason rc=$expected_status" "execution failure was masked by findings"
+        awk -F '\t' -v status="$expected_status" -v reason="$reason" \
+          '$1 == "end" && $9 == status && $10 == reason { found=1 } END { exit !found }' \
+          "$tmp/result.roots.tsv" || fail "telemetry masked the execution failure"
+        awk -F '\t' -v status="$expected_status" \
+          '$1 == "result_exit" && $2 == status { found=1 } END { exit !found }' \
+          "$tmp/result.tsv" || fail "final telemetry lost the execution status"
+      done
+    done
   done
   pass "two-pass execution failures take precedence while preserving both diagnostics"
 }
@@ -2071,7 +2095,7 @@ test_root_memory_limit_reports_a_named_death() {
 }
 
 test_memory_failure_retries_without_external_sources() {
-  local tmp fakebin fixture out rc log rss_kib require_bounds=0 mode passes
+  local tmp fakebin fixture out rc log rss_kib require_bounds=0 mode
   local -a modes=(0)
   if fm_lint_bounds_supported; then
     require_bounds=1
@@ -2090,15 +2114,19 @@ if [ "${1:-}" = --version ]; then
 fi
 follow=no
 exclude=none
+mode=on
+include=none
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --external-sources) follow=yes ;;
+    --extended-analysis=false) mode=off ;;
+    --include=*) include=${1#--include=} ;;
     --exclude=*) exclude=${1#--exclude=} ;;
   esac
   shift
 done
 shift
-printf '%s\t%s\n' "$follow" "$exclude" >> "$FM_TEST_FALLBACK_LOG"
+printf '%s\t%s\t%s\t%s\n' "$follow" "$exclude" "$mode" "$include" >> "$FM_TEST_FALLBACK_LOG"
 if [ "$follow" = yes ]; then
   printf 'shellcheck: Heap exhausted;\n' >&2
   exit 251
@@ -2116,19 +2144,14 @@ SH
     assert_grep $'source_directives\t1' "$tmp/pass.$mode.tsv" "telemetry lost the root's source directive"
     assert_grep $'source_followed_directives\t0' "$tmp/pass.$mode.tsv" \
       "telemetry counted a source directive that the passing fallback did not follow"
-    if [ "$mode" -eq 1 ]; then
-      passes=$'yes\tnone\nno\tSC1091,SC2034,SC2153,SC2329'
-      assert_contains "$out" "hit the memory ceiling with --external-sources (reason=memory rc=251)" \
-        "the fallback was not identified in the output"
-      assert_contains "$out" "fallback passed with cross-file codes excluded (SC1091,SC2034,SC2153,SC2329)" \
-        "the narrower fallback result was not disclosed"
-    else
-      passes=$'no\tSC1091,SC2034,SC2153,SC2329,SC2154,SC1094,SC2128,SC2178,SC2179\nyes\tnone'
-      assert_contains "$out" "cross-file codes excluded (SC1091,SC2034,SC2153,SC2329,SC2154,SC1094,SC2128,SC2178,SC2179)" \
-        "the unchecked source-pass codes were not disclosed"
-    fi
-    [ "$(cat "$log")" = "$passes" ] \
-      || fail "the memory failure used the wrong passes"$'\n'"$(cat "$log")"
+    [ "$(awk -F '\t' '{print $1}' "$log")" = "$(printf 'yes\nno')" ] \
+      || fail "memory failure must run sources once then retry without them"$'\n'"$(cat "$log")"
+    [ "$(tail -1 "$log" | cut -f 3-4)" = "$(printf 'on\tnone')" ] \
+      || fail "the memory retry must use full dataflow without an include filter"
+    assert_contains "$out" "hit the memory ceiling with --external-sources (reason=memory rc=251)" \
+      "the fallback was not identified in the output"
+    assert_contains "$out" "fallback passed with cross-file codes excluded (SC1091,SC2034,SC2153,SC2329)" \
+      "the narrower fallback result was not disclosed"
     awk -F '\t' '$1 == "end" && $3 ~ /teardown\.sh$/ && $9 == 0 && $10 == "memory-fallback" { found=1 } END { exit !found }' \
       "$tmp/pass.$mode.roots.tsv" || fail "the clean fallback was not recorded distinctly"
     rss_kib=$(awk -F '\t' '$1 == "end" && $3 ~ /teardown\.sh$/ { print $11 }' "$tmp/pass.$mode.roots.tsv")
