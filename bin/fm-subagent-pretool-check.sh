@@ -25,9 +25,9 @@
 # It matches a delegation-SHAPED tool name rather than a fixed list, so a future
 # tool that ships before anyone updates a local deny list is still refused.
 #
-# The guard is narrow by design. It classifies ONE thing: the shape of the tool
-# name. It makes no judgment about whether the work should be delegated at all,
-# which is a reasoning boundary no tool-shape hook can enforce.
+# The guard classifies tool-name shape, with an opt-in read-only subtype
+# exception for Claude's Agent stdin payload. Whether to delegate a given
+# piece of work remains an intake decision.
 # See docs/subagent-guard.md for the complete contract and validation record.
 #
 # Usage:
@@ -35,6 +35,8 @@
 #   bin/fm-subagent-pretool-check.sh --tool '<tool-name>'
 #
 # Stdin mode extracts .tool_name for Claude and Codex, or .toolName for Grok.
+# With the per-home opt-in, --claude mode also checks .tool_input.subagent_type
+# and .tool_input.isolation for Agent calls.
 # CLI mode is for adapters that already hold the tool name (OpenCode, Pi).
 #
 # Exit/output contract (identical shape to bin/fm-cd-pretool-check.sh):
@@ -92,6 +94,8 @@ Usage: fm-subagent-pretool-check.sh [--tool <tool-name>] [--claude|--agy]
 With no --tool, reads a PreToolUse-style JSON payload on stdin (Claude/Codex
 tool_name, Grok toolName, or Antigravity toolCall.name).
 Denies a delegation-SHAPED tool name in a genuine primary home.
+With config/allow-claude-readonly-agents present, --claude allows a non-isolated
+Agent stdin call with the exact web-fetch or Explore subtype.
 Claude primaries may also add an untracked per-home permissions.deny list that
 removes known delegation tools from the model schema before this hook is needed.
 Do not ship that Claude-only list in tracked project settings, because linked
@@ -237,6 +241,16 @@ STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 # shellcheck source=bin/fm-primary-scope-lib.sh
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+
+if [ "$CLAUDE_MODE" -eq 1 ] && [ "$TOOL_SET" -eq 0 ] && [ "$TOOL" = Agent ] &&
+   [ -f "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/allow-claude-readonly-agents" ]; then
+  # Compare JSON strings directly to preserve case, type, and trailing whitespace.
+  if printf '%s' "$PAYLOAD" | jq -e '.tool_name == "Agent" and
+      (.tool_input.subagent_type | . == "Explore" or . == "web-fetch") and
+      .tool_input.isolation == null' >/dev/null 2>&1; then
+    exit 0
+  fi
+fi
 
 # Name the dedicated scout entry point only when this home carries it; degrade
 # to the two-step brief-then-spawn path when it does not, rather than naming a
