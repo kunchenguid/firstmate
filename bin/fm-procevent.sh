@@ -1731,7 +1731,7 @@ start_owner_guard() {  # <source-id>
 # proves its own owner through that home's own lease.
 cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file> <state-device> <state-inode>
   local id=${1-} pid=${2-} identity=${3-} ready=${4-} state_device=${5-} state_inode=${6-}
-  local lease tick half misses=0 pid_state state_identity current_device current_inode
+  local lease tick half misses=0 pid_state state_identity current_device current_inode lock_held
   [ "$#" -eq 6 ] || usage
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   case "$pid" in ''|*[!0-9]*) die "runner pid must be a positive integer: $pid" ;; esac
@@ -1797,18 +1797,22 @@ cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file
       stop_runner_pid "$pid" "$identity" && exit 0
       continue
     fi
-    fm_procevent_source_lock_try_acquire "$id" || continue
+    lock_held=0
+    if fm_procevent_source_lock_try_acquire "$id"; then
+      lock_held=1
+    fi
     if stop_runner_pid "$pid" "$identity"; then
+      [ "$lock_held" -eq 1 ] || fm_procevent_source_lock_acquire "$id" || exit 0
       if fm_procevent_claim_load_locked "$id" 2>/dev/null \
         && [ "$FM_PROCEVENT_CLAIM_PID" = "$pid" ] \
         && [ "$FM_PROCEVENT_CLAIM_IDENTITY" = "$identity" ] \
         && [ "$(fm_pr_file_identity "$STATE" 2>/dev/null)" = "$state_device:$state_inode" ]; then
-        rm -f -- "$(runner_attempt_file "$id")"
+        finish_runner_attempt_locked "$id" "$FM_PROCEVENT_CLAIM_REG_IDENTITY" keep
       fi
       fm_procevent_source_lock_release "$id"
       exit 0
     fi
-    fm_procevent_source_lock_release "$id"
+    [ "$lock_held" -eq 0 ] || fm_procevent_source_lock_release "$id"
     # Identity/group inspection and signalling can fail transiently. Keep the
     # guard alive so the next normal tick retries the same generation cleanup.
   done
