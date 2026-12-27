@@ -746,7 +746,7 @@ copy_shared_captain_file() {
 # shellcheck disable=SC2034 # FM_INHERIT_EXCLUSION_FAILED, as for propagate_secondmate_inheritance.
 propagate_shared_captain_preferences() {
   local src_data=$1 dest_data=$2 excluded=${3:-0} src dest src_hash dest_hash dest_parent dest_home
-  local quarantine inherited_hash reason rc missing
+  local quarantine inherited_hash reason rc missing marker_state
   [ -n "$src_data" ] || return 1
   [ -n "$dest_data" ] || return 1
   src="$src_data/$FM_SHARED_CAPTAIN_FILE"
@@ -769,10 +769,12 @@ propagate_shared_captain_preferences() {
     shared_captain_remove_inherited_receipt "$dest_parent" || true
     return 0
   fi
-  # Ending an exclusion only removes its marker here: the receipt was removed
-  # with the exclusion, so the convergence below already moves a divergent
-  # local copy aside before replacing or removing it.
-  if ! fm_inherit_exclusion_marker_state "$dest" >/dev/null \
+  # Ending an exclusion removes a home-owned symlink, which the convergence
+  # below would refuse as unsafe, and then the marker: the receipt was removed
+  # with the exclusion, so the convergence already moves a divergent local copy
+  # aside before replacing or removing it.
+  if ! marker_state=$(fm_inherit_exclusion_marker_state "$dest") \
+    || { [ "$marker_state" = present ] && [ -L "$dest" ] && ! rm -f -- "$dest" 2>/dev/null; } \
     || ! rm -f -- "$(fm_inherit_exclusion_marker "$dest")" 2>/dev/null; then
     reason="failed to end the previous exclusion"
     warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"

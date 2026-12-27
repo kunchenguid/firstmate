@@ -125,6 +125,29 @@ test_local_exclusion_honored_and_existing_copy_converges() {
   pass "removing the exclusion resumes inheritance and keeps the secondmate's own copy"
 }
 
+test_local_reinclusion_replaces_home_owned_shared_symlink() {
+  local rec primary work report
+  rec=$(new_pair symlink-reinclude)
+  primary=${rec%%|*}
+  work=${rec#*|}
+  exclude_for "$primary" work data/captain-shared.md
+  propagate_secondmate_inheritance "$primary" "$work" "" "" work || fail "propagation with a shared-file exclusion failed"
+  printf '# the home keeps its own preferences\n' > "$work/data/own-preferences.md"
+  ln -s own-preferences.md "$work/data/captain-shared.md"
+  propagate_secondmate_inheritance "$primary" "$work" "" "" work || fail "an excluded home's own symlink was refused"
+
+  rm -f "$primary/config/secondmate-accounts/work/inherit-exclude"
+  report="$TMP_ROOT/symlink-reinclude.report"
+  FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+    || fail "ending the exclusion left the home's own symlink blocking inheritance"
+  [ ! -L "$work/data/captain-shared.md" ] || fail "ending the exclusion kept the home's own symlink"
+  cmp -s "$primary/data/captain-shared.md" "$work/data/captain-shared.md" || fail "the shared file did not converge after re-inclusion"
+  assert_absent "$work/data/.fm-inherit-captain-shared.md.excluded" "re-inclusion kept the marker"
+  assert_equals "$(report_status "$report" data/captain-shared.md)" pushed "re-included captain-shared.md status"
+  assert_grep 'own preferences' "$work/data/own-preferences.md" "ending the exclusion touched the symlink's target"
+  pass "ending a shared-file exclusion replaces the home's own symlink and resumes inheritance"
+}
+
 test_local_refusals_change_nothing() {
   local rec primary work report err case_name
   for case_name in unknown spaced unreadable; do
@@ -479,6 +502,7 @@ test_remote_exclusion() {
 
 test_absent_file_keeps_full_inheritance
 test_local_exclusion_honored_and_existing_copy_converges
+test_local_reinclusion_replaces_home_owned_shared_symlink
 test_local_refusals_change_nothing
 test_config_push_honors_exclusion
 test_local_launch_refuses_unapplied_exclusion
