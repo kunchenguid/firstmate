@@ -170,24 +170,66 @@ test_base_refuses_a_shared_directory_that_cannot_protect_the_staged_names() {
 
 test_base_refuses_a_private_directory_under_an_ancestor_others_can_rename_in() {
   # Renaming a directory takes write access to its parent only, so a private
-  # base under a shared, non-sticky ancestor can be replaced as a whole.
-  local home="$TMP_ROOT/ancestor-home" shared="$TMP_ROOT/ancestor-shared" mode base
-  mkdir -p "$home" "$shared/middle/private" || fail "cannot create the ancestor fixture"
-  chmod 0700 "$shared/middle/private" || fail "cannot make the candidate private"
-  for mode in 0777 0770; do
-    chmod "$mode" "$shared" || fail "cannot set mode $mode on the ancestor"
-    base=$(env -i HOME="$home" TMPDIR="$shared/middle/private" PATH="$PATH" bash --norc \
-      "$TMP_ROOT/base-resolver.sh" "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
-      || fail "the base owner refused every base"
-    assert_equals "$home/.cache/firstmate/tmp" "$base" \
-      "a private directory under a mode $mode ancestor was selected as the base"
-  done
-  chmod 1777 "$shared" || fail "cannot make the ancestor sticky"
-  base=$(env -i HOME="$home" TMPDIR="$shared/middle/private" PATH="$PATH" bash --norc \
+  # base under a world-writable, non-sticky ancestor can be replaced as a whole.
+  # A group-writable ancestor is trusted: group membership is admin controlled.
+  local home="$TMP_ROOT/ancestor-home" scratch="$TMP_ROOT/scratch" mode base
+  mkdir -p "$home" "$scratch/alice" || fail "cannot create the ancestor fixture"
+  chmod 0700 "$scratch/alice" || fail "cannot make the candidate private"
+  chmod 0777 "$scratch" || fail "cannot make the ancestor world-writable"
+  base=$(env -i HOME="$home" TMPDIR="$scratch/alice" PATH="$PATH" bash --norc \
     "$TMP_ROOT/base-resolver.sh" "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
-    || fail "the base owner refused a base under a sticky ancestor"
-  assert_equals "$shared/middle/private" "$base" "a base under a sticky ancestor was not selected"
+    || fail "the base owner refused every base"
+  assert_equals "$home/.cache/firstmate/tmp" "$base" \
+    "a private directory under a world-writable ancestor was selected as the base"
+  for mode in 0770 1777; do
+    chmod "$mode" "$scratch" || fail "cannot set mode $mode on the ancestor"
+    base=$(env -i HOME="$home" TMPDIR="$scratch/alice" PATH="$PATH" bash --norc \
+      "$TMP_ROOT/base-resolver.sh" "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+      || fail "the base owner refused a base under a mode $mode ancestor"
+    assert_equals "$scratch/alice" "$base" "a base under a mode $mode ancestor was not selected"
+  done
+  # The private per-user directory is held to the same ancestor rule.
+  chmod 0777 "$home" || fail "cannot make the home fixture world-writable"
+  if base=$(env -i HOME="$home" PATH="$PATH" bash --norc "$TMP_ROOT/base-resolver.sh" \
+    "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root"); then
+    fail "a per-user base under a world-writable ancestor was selected: $base"
+  fi
+  chmod 0700 "$home"
   pass "a base whose ancestors let other users rename entries is refused"
+}
+
+test_base_accepts_the_termux_directory_layout() {
+  # Android's layout above Termux's $PREFIX/tmp: group-writable directories,
+  # two of them owned by the system account (uid 1000). That ownership cannot
+  # be created here, so the mode and owner lookup is stubbed for the fixture.
+  local device="$TMP_ROOT/termux" files base want tmpdir
+  mkdir -p "$device/data/data/com.termux/files/usr/tmp" "$device/data/data/com.termux/files/home" \
+    || fail "cannot create the Termux fixture"
+  device=$(cd "$device" && pwd -P)
+  files="$device/data/data/com.termux/files"
+  chmod 0700 "$files/usr/tmp" || fail "cannot make the Termux temp directory private"
+  for tmpdir in "$files/usr/tmp" ""; do
+    want=${tmpdir:-$files/home/.cache/firstmate/tmp}
+    # shellcheck disable=SC2016 # Expanded by the child shell.
+    base=$(env -i HOME="$files/home" TMPDIR="$tmpdir" PATH="$PATH" bash --norc -c '
+      . "$1/bin/fm-task-tmp-lib.sh"
+      device=$2
+      eval "real_$(declare -f fm_task_tmp_dir_mode_uid)"
+      fm_task_tmp_dir_mode_uid() {
+        case "$1" in
+        "$device") echo "755 0" ;;
+        "$device/data" | "$device/data/data") echo "771 1000" ;;
+        "$device/data/data/com.termux/files") echo "771 $UID" ;;
+        "$device/data/data/com.termux" | "$device/data/data/com.termux/files/usr"*) echo "700 $UID" ;;
+        *) real_fm_task_tmp_dir_mode_uid "$1" ;;
+        esac
+      }
+      fm_task_tmp_system_root() { printf "%s" "$device/no-tmp"; }
+      fm_task_tmp_base
+    ' _ "$ROOT" "$device") || fail "the Termux layout was refused (TMPDIR='$tmpdir')"
+    assert_equals "$want" "$base" "the Termux layout did not resolve the expected base"
+  done
+  pass "the Termux directory layout is accepted"
 }
 
 test_base_resolves_a_relative_candidate_to_an_absolute_path() {
@@ -501,12 +543,13 @@ META
   pass "teardown removes the task temp root and the staged launch directory under one base"
 }
 
-printf '1..16\n'
+printf '1..17\n'
 test_base_prefers_the_first_usable_candidate
 test_base_falls_back_to_the_host_temp_directory_without_a_usable_tmp
 test_base_refuses_when_no_candidate_is_usable
 test_base_refuses_a_shared_directory_that_cannot_protect_the_staged_names
 test_base_refuses_a_private_directory_under_an_ancestor_others_can_rename_in
+test_base_accepts_the_termux_directory_layout
 test_base_resolves_a_relative_candidate_to_an_absolute_path
 test_base_resolves_the_per_user_directory_in_a_scrubbed_environment
 test_registry_validation_stages_without_a_usable_tmp

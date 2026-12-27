@@ -29,8 +29,13 @@
 # it (a directory this user owns that nobody else can write in) or when it is
 # sticky and owned by root or by this user (there only the owner of an entry
 # may remove it), and the private per-user directory is the fallback when no
-# candidate qualifies. The same holds for every ancestor of a candidate, since
-# whoever can rename one can replace the whole base below it.
+# candidate qualifies. Every ancestor of a candidate, and of the per-user
+# directory, is checked too, since whoever can rename one can replace the whole
+# base below it: an ancestor is refused when other users can write in it and it
+# is not sticky. A group-writable ancestor is trusted, because the
+# administrator controls group membership, and an ancestor's owner is not
+# checked: Android owns /data and /data/data, above every Termux directory,
+# with a system account.
 #
 # The base is always an absolute path. The pane that sources the staged
 # launch file and the teardown that removes it run in another directory, so a
@@ -75,8 +80,8 @@ fm_task_tmp_usable() {
 # Succeeds when <dir> protects the names of the per-task directories created
 # inside it. The directory is judged by the one it points at, so a symlinked
 # system temporary root is judged by the directory behind it. Every ancestor of
-# that directory must be owned by root or by this user, and be sticky when
-# anybody but its owner can write in it.
+# that directory must be sticky when other users (the mode's "other" class) can
+# write in it; its group bits and its owner are not checked.
 fm_task_tmp_base_protects_children() {
   local dir=$1 physical ancestor info mode uid
   physical=$(cd -- "$dir" 2>/dev/null && pwd -P) || return 1
@@ -86,11 +91,9 @@ fm_task_tmp_base_protects_children() {
     ancestor=${ancestor:-/}
     info=$(fm_task_tmp_dir_mode_uid "$ancestor") || return 1
     mode=${info%% *}
-    uid=${info##* }
-    [ "$uid" = 0 ] || [ -O "$ancestor" ] || return 1
-    if fm_task_tmp_mode_shared_writable "$mode"; then
-      fm_task_tmp_mode_sticky "$mode" || return 1
-    fi
+    case "$mode" in
+    *[2367]) fm_task_tmp_mode_sticky "$mode" || return 1 ;;
+    esac
   done
   info=$(fm_task_tmp_dir_mode_uid "$physical") || return 1
   mode=${info%% *}
@@ -192,7 +195,8 @@ fm_task_tmp_base_pick() {
 # (0700, owned by this user), because a per-task directory can only be created
 # under a base that already exists. An existing directory of this user is
 # tightened to the same privacy the per-task directories get; one this user
-# does not own is refused.
+# does not own is refused, and so is one whose ancestors let other users
+# replace it.
 fm_task_tmp_user_base() {
   local home=${HOME:-} parent leaf
   [ -n "$home" ] || return 1
@@ -208,6 +212,7 @@ fm_task_tmp_user_base() {
     chmod 700 "$leaf" 2>/dev/null || return 1
   fi
   fm_task_tmp_private_ok "$leaf" || return 1
+  fm_task_tmp_base_protects_children "$leaf" || return 1
   printf '%s' "$leaf"
 }
 
