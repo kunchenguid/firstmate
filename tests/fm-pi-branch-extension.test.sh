@@ -5387,18 +5387,6 @@ EOF
   pass "second-mate signal rows route by their new span while crewmate and stale routing stay unchanged"
 }
 
-link_real_pi_dependency() {
-  local package_dir=$1 fixture=$2 dependency=$3 candidate
-  for candidate in "$package_dir/node_modules/$dependency" "$package_dir/../../$dependency"; do
-    if [ -f "$candidate/package.json" ]; then
-      ln -s "$candidate" "$fixture/node_modules/$dependency" || return 1
-      return 0
-    fi
-  done
-  echo "missing Pi dependency $dependency: checked $package_dir/node_modules and $package_dir/../.." >&2
-  return 1
-}
-
 test_real_pi_dependency_layouts() {
   local install package_dir fixture dependency layout out
   install="$TMP_ROOT/dependency-layouts"
