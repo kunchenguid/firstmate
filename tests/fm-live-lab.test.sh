@@ -395,6 +395,26 @@ assert_contains "$out" "removed: 2 Claude project entries" "down reports the rem
 kill "$STRAY" "$STRAY_CHILD" 2>/dev/null || true
 pass "down stops only recorded lab processes, removes trust entries and task temp dirs"
 
+# The base up used need not be the one down's shell resolves: down follows the
+# recorded tasktmp, and the recorded base for a spawn that left no task record.
+B=$(make_lab b claude)
+BH="$B/home"
+B_HASH=$(printf '%s' "$BH" | shasum -a 256 | awk '{print $1}')
+META_BASE="$TMP_ROOT/meta-base"
+UP_BASE="$TMP_ROOT/up-base"
+printf 'tmp_base=%s\n' "$UP_BASE" >> "$B/.fm-live-lab"
+fm_write_meta "$BH/state/$MATE_ID.meta" "window=firstmate:fm-$MATE_ID" "tasktmp=$META_BASE/fm-$MATE_ID"
+rm -f "$BH/state/$WORKER_ID.meta"
+mkdir -p "$META_BASE/fm-$MATE_ID" "$META_BASE/fm-$MATE_ID+$B_HASH" \
+  "$UP_BASE/fm-$WORKER_ID" "$UP_BASE/fm-$WORKER_ID+$B_HASH"
+out=$("$LIVE_LAB" down "$B" 2>&1)
+expect_code 0 "$?" "down of a lab whose base differs from this shell's succeeds: $out"
+assert_absent "$META_BASE/fm-$MATE_ID" "down removes the recorded task temp dir"
+assert_absent "$META_BASE/fm-$MATE_ID+$B_HASH" "down removes the launch dir beside the recorded task temp dir"
+assert_absent "$UP_BASE/fm-$WORKER_ID" "down removes a failed spawn's task temp dir under the recorded base"
+assert_absent "$UP_BASE/fm-$WORKER_ID+$B_HASH" "down removes a failed spawn's launch dir under the recorded base"
+pass "down removes task temp dirs under the bases the lab recorded, not one it resolves itself"
+
 # The Claude store up selected is the one check and down use, even from a later
 # shell with another CLAUDE_CONFIG_DIR, and a symlinked store stays a symlink.
 SC="$TMP_ROOT/claude-config"

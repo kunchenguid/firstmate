@@ -106,8 +106,9 @@
 # lab's recorded launch pane PIDs and their descendants, and the lab's private
 # tmux server, which it touches only while that server's socket exists;
 # runs bin/fm-lab-home.sh teardown; removes the task temp and launch dirs the
-# lab's spawns kept under the base the lab's spawns used, including a failed
-# spawn's; removes every project entry at or under <lab-root> from the
+# lab's spawns kept, under the base of each task's recorded tasktmp and the base
+# up recorded (which covers a failed spawn with no task record), whatever
+# TMPDIR down's own shell has; removes every project entry at or under <lab-root> from the
 # recorded Claude store, following a symlinked store to its target
 # (compare-and-swap atomic replace, unrelated entries kept); reports a changed
 # Pi trust store or a new ~/.treehouse entry without touching either; and
@@ -171,6 +172,7 @@ load_lab() {  # <root>: refuse anything up did not build, then load its record
   CLAUDE_STORE=$(rec_get "$ROOT" claude_store)
   PI_TRUST_STORE=$(rec_get "$ROOT" pi_trust_store)
   TREEHOUSE_DIR=$(rec_get "$ROOT" treehouse_dir)
+  TMP_BASE=$(rec_get "$ROOT" tmp_base)
 }
 
 # lab_socket: the explicit path of the lab's tmux socket, the one a lab process
@@ -559,6 +561,9 @@ cmd_up() {
     echo "claude_store=$CLAUDE_STORE"
     echo "pi_trust_store=$PI_TRUST_STORE"
     echo "treehouse_dir=$TREEHOUSE_DIR"
+    # The lab's processes get this shell's HOME and TMPDIR, so they resolve this
+    # base; down may run from a shell that would resolve another.
+    echo "tmp_base=$(fm_task_tmp_base)"
   } > "$ROOT/$RECORD_NAME"
   echo "lab: $ROOT (tear down with: $0 down $ROOT)"
 
@@ -784,7 +789,7 @@ NODE
 
 cmd_down() {
   load_lab "${1:-}"
-  local rc=0 pids pairs pid start survivors n removed added id meta dir home_hash groups pgid own_group caller_group details
+  local rc=0 pids pairs pid start survivors n removed added id meta dir base recorded home_hash groups pgid own_group caller_group details
   local -a ids=()
   pids=$(lab_pids)
   pairs='' groups=''
@@ -835,21 +840,26 @@ cmd_down() {
   # first is removed only for the lab's own unique ids, since another home may
   # share it.
   home_hash=$(printf '%s' "$LAB" | shasum -a 256 | awk '{print $1}')
-  tmp_base=$(fm_task_tmp_base) || tmp_base=
+  # A record written by an earlier build has no tmp_base.
+  [ -n "$TMP_BASE" ] || TMP_BASE=$(fm_task_tmp_base) || TMP_BASE=
   ids=("$MATE_ID" "$WORKER_ID")
   for meta in "$LAB"/state/*.meta; do
     [ -f "$meta" ] && ids+=("$(basename "$meta" .meta)")
   done
   for id in "${ids[@]}"; do
     [ -n "$id" ] || continue
-    [ -n "$tmp_base" ] || continue
-    task_tmp=$(fm_task_tmp_root "$tmp_base" "$id")
-    launch_tmp=$(fm_task_launch_root "$tmp_base" "$id" "$home_hash")
-    for dir in "$launch_tmp" "$task_tmp"; do
-      [ "$dir" != "$task_tmp" ] || [ "$id" = "$MATE_ID" ] || [ "$id" = "$WORKER_ID" ] || continue
-      if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then
-        rm -rf "$dir" && echo "removed: task temp $dir"
-      fi
+    recorded=$(sed -n 's/^tasktmp=//p' "$LAB/state/$id.meta" 2>/dev/null | tail -n 1)
+    case "$recorded" in /*"/fm-$id") recorded=${recorded%/*} ;; *) recorded= ;; esac
+    for base in "$recorded" "$TMP_BASE"; do
+      [ -n "$base" ] || continue
+      task_tmp=$(fm_task_tmp_root "$base" "$id")
+      launch_tmp=$(fm_task_launch_root "$base" "$id" "$home_hash")
+      for dir in "$launch_tmp" "$task_tmp"; do
+        [ "$dir" != "$task_tmp" ] || [ "$id" = "$MATE_ID" ] || [ "$id" = "$WORKER_ID" ] || continue
+        if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then
+          rm -rf "$dir" && echo "removed: task temp $dir"
+        fi
+      done
     done
   done
   if [ -f "$LAB/.fm-lab-home" ]; then
