@@ -467,14 +467,24 @@ runner_failure_status() {  # <source-id> <registration-identity>
 runner_attempt_file() { printf '%s/.%s.runner-attempt\n' "$REG" "$1"; }
 
 runner_attempt_state() {
-  local id=$1 identity=$2 attempt=$3 generation sequence result
+  local id=$1 identity=$2 attempt=$3 generation sequence token result stopped_token
   [ -f "$attempt" ] && [ ! -L "$attempt" ] || return 1
-  read -r -n 128 generation sequence < "$attempt" || return 3
+  read -r -n 256 generation sequence token < "$attempt" || return 3
   [ "$generation" = "$identity" ] || return 1
-  case "$sequence" in ''|*[!0-9]*) return 3 ;; esac
-  result="$(fm_procevent_inbox_dir "$STATE")/$id.$sequence.result"
-  if [ -f "$result" ] && [ ! -L "$result" ]; then
-    return 2
+  case "$sequence" in
+    pending) ;;
+    ''|*[!0-9]*) return 3 ;;
+    *)
+      result="$(fm_procevent_inbox_dir "$STATE")/$id.$sequence.result"
+      if [ -f "$result" ] && [ ! -L "$result" ]; then
+        return 2
+      fi
+      ;;
+  esac
+  if [ -n "$token" ] \
+    && read -r -n 256 _ stopped_token 2>/dev/null < "$REG/.$id.runner-stop" \
+    && [ "$stopped_token" = "$token" ]; then
+    return 4
   fi
   return 0
 }
@@ -496,6 +506,7 @@ finish_runner_attempt_locked() {
   case "$state" in
     1) return 0 ;;
     3) rm -f -- "$attempt"; return ;;
+    4) [ "$status" = 0 ] || status=keep ;;
   esac
   if [ "$status" = 0 ] || [ "$state" -eq 2 ]; then
     fm_procevent_failure_reset_locked "$REG" "$id"
@@ -507,10 +518,12 @@ finish_runner_attempt_locked() {
   rm -f -- "$attempt"
 }
 
+record_runner_capture_sequence() {
+  write_runner_record_locked "$(runner_attempt_file "$CLAIM_ID")" "$CLAIM_REG_IDENTITY" "$1 $CLAIM_TOKEN"
+}
+
 begin_runner_attempt_or_exit_locked() {
-  local sequence
-  if sequence=$(next_result_sequence "$CLAIM_ID") \
-    && write_runner_record_locked "$(runner_attempt_file "$CLAIM_ID")" "$CLAIM_REG_IDENTITY" "$sequence"; then
+  if record_runner_capture_sequence "${1:-pending}"; then
     return 0
   fi
   write_runner_record_locked "$(runner_failure_file "$CLAIM_ID")" "$CLAIM_REG_IDENTITY" 1 || true
@@ -1265,7 +1278,7 @@ cmd_start() {
     fm_procevent_source_lock_release "$id"
     die "cannot record the source poll attempt: $id"
   fi
-  begin_runner_attempt_or_exit_locked
+  begin_runner_attempt_or_exit_locked "${extension_sequence:-pending}"
   fm_procevent_source_lock_release "$id"
   # 0 when this runner should poll again. The adapter's relisten command is the
   # only adapter-specific signal; a replacement registration is adopted only
@@ -1800,6 +1813,12 @@ cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file
     lock_held=0
     if fm_procevent_source_lock_try_acquire "$id"; then
       lock_held=1
+    fi
+    if fm_procevent_claim_load_locked "$id" 2>/dev/null \
+      && [ "$FM_PROCEVENT_CLAIM_PID" = "$pid" ] \
+      && [ "$FM_PROCEVENT_CLAIM_IDENTITY" = "$identity" ] \
+      && [ "$(fm_pr_file_identity "$STATE" 2>/dev/null)" = "$state_device:$state_inode" ]; then
+      write_runner_record_locked "$REG/.$id.runner-stop" "$FM_PROCEVENT_CLAIM_REG_IDENTITY" "$FM_PROCEVENT_CLAIM_TOKEN" || true
     fi
     if stop_runner_pid "$pid" "$identity"; then
       [ "$lock_held" -eq 1 ] || fm_procevent_source_lock_acquire "$id" || exit 0

@@ -1136,6 +1136,9 @@ fm_procevent_capture() {
   fi
   seq=1
   while [ -e "$inbox/$id.$seq.result" ]; do seq=$((seq + 1)); done
+  if declare -F record_runner_capture_sequence >/dev/null; then
+    record_runner_capture_sequence "$seq" || return 1
+  fi
   dest="$inbox/$id.$seq.result"
   adapter_dest="$inbox/$id.$seq.adapter"
   if [ "$#" -eq 5 ]; then
