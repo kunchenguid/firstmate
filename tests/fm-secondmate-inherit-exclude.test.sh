@@ -148,6 +148,99 @@ test_local_reinclusion_replaces_home_owned_shared_symlink() {
   pass "ending a shared-file exclusion replaces the home's own symlink and resumes inheritance"
 }
 
+test_local_reinclusion_replaces_invalid_home_owned_budget() {
+  local rec primary work report kind copies
+  local FM_INHERITABLE_CONFIG="crew-harness startup-memory-budget"
+  for kind in symlink malformed; do
+    rec=$(new_pair "budget-$kind")
+    primary=${rec%%|*}
+    work=${rec#*|}
+    printf '4096\n' > "$primary/config/startup-memory-budget"
+    exclude_for "$primary" work config/startup-memory-budget
+    propagate_secondmate_inheritance "$primary" "$work" "" "" work || fail "$kind budget exclusion failed"
+    case $kind in
+    symlink)
+      printf '2048\n' > "$work/own-budget"
+      ln -s ../own-budget "$work/config/startup-memory-budget"
+      copies=0
+      ;;
+    malformed)
+      printf '2048' > "$work/config/startup-memory-budget"
+      copies=1
+      ;;
+    esac
+    rm -f "$primary/config/secondmate-accounts/work/inherit-exclude"
+    report="$TMP_ROOT/budget-$kind.report"
+    FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+      || fail "ending the exclusion left the home's $kind budget blocking inheritance"
+    [ ! -L "$work/config/startup-memory-budget" ] || fail "ending the exclusion kept the home's budget symlink"
+    cmp -s "$primary/config/startup-memory-budget" "$work/config/startup-memory-budget" \
+      || fail "the budget did not converge over a $kind home value"
+    assert_absent "$work/config/.fm-inherit-startup-memory-budget.excluded" "$kind budget re-inclusion kept the marker"
+    assert_equals "$(aside_copies "$work/config" startup-memory-budget)" "$copies" "$kind budget recovery copies"
+    assert_equals "$(report_status "$report" startup-memory-budget)" pushed "$kind budget status"
+  done
+  pass "ending a budget exclusion replaces a home-owned symlink or malformed value"
+}
+
+test_local_reinclusion_reports_removed_symlinks() {
+  local rec primary work report
+  rec=$(new_pair symlink-absent)
+  primary=${rec%%|*}
+  work=${rec#*|}
+  exclude_for "$primary" work config/crew-dispatch.json data/captain-shared.md
+  propagate_secondmate_inheritance "$primary" "$work" "" "" work || fail "propagation with exclusions failed"
+  printf 'own\n' > "$work/own"
+  ln -s ../own "$work/config/crew-dispatch.json"
+  ln -s ../own "$work/data/captain-shared.md"
+  rm -f "$primary/config/secondmate-accounts/work/inherit-exclude" \
+    "$primary/config/crew-dispatch.json" "$primary/data/captain-shared.md"
+  report="$TMP_ROOT/symlink-absent.report"
+  FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+    || fail "ending exclusions of items the primary lacks failed"
+  [ ! -L "$work/config/crew-dispatch.json" ] || fail "the home's config symlink outlived its exclusion"
+  [ ! -L "$work/data/captain-shared.md" ] || fail "the home's shared-file symlink outlived its exclusion"
+  assert_equals "$(report_status "$report" crew-dispatch.json)" pushed "removed config symlink status"
+  assert_equals "$(report_status "$report" data/captain-shared.md)" pushed "removed shared-file symlink status"
+  assert_contains "$(fm_config_reread_changed_items "$report")" crew-dispatch.json "removed config symlink reread"
+  assert_grep own "$work/own" "ending the exclusion touched the symlink's target"
+  pass "ending an exclusion reports a removed home-owned symlink as a change"
+}
+
+test_local_reinclusion_waits_for_a_usable_source() {
+  local rec primary work report kind
+  for kind in directory dangling; do
+    rec=$(new_pair "bad-source-$kind")
+    primary=${rec%%|*}
+    work=${rec#*|}
+    exclude_for "$primary" work config/crew-dispatch.json data/captain-shared.md
+    propagate_secondmate_inheritance "$primary" "$work" "" "" work || fail "propagation with exclusions failed"
+    printf 'own rules\n' > "$work/config/crew-dispatch.json"
+    printf 'own preferences\n' > "$work/own-preferences"
+    ln -s ../own-preferences "$work/data/captain-shared.md"
+    rm -f "$primary/config/secondmate-accounts/work/inherit-exclude" \
+      "$primary/config/crew-dispatch.json" "$primary/data/captain-shared.md"
+    case $kind in
+    directory) mkdir "$primary/config/crew-dispatch.json" "$primary/data/captain-shared.md" ;;
+    dangling)
+      ln -s missing "$primary/config/crew-dispatch.json"
+      ln -s missing "$primary/data/captain-shared.md"
+      ;;
+    esac
+    report="$TMP_ROOT/bad-source-$kind.report"
+    if FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work 2>/dev/null; then
+      fail "a $kind primary source was accepted"
+    fi
+    assert_equals "$(report_status "$report" crew-dispatch.json)" error "$kind config source status"
+    assert_equals "$(report_status "$report" data/captain-shared.md)" error "$kind shared source status"
+    assert_grep 'own rules' "$work/config/crew-dispatch.json" "a $kind source cost the home its own rules"
+    [ -L "$work/data/captain-shared.md" ] || fail "a $kind source cost the home its own shared-file symlink"
+    assert_present "$work/config/.fm-inherit-crew-dispatch.json.excluded" "a $kind source removed the config marker"
+    assert_present "$work/data/.fm-inherit-captain-shared.md.excluded" "a $kind source removed the shared-file marker"
+  done
+  pass "an unusable primary source leaves the home's own copy and marker in place"
+}
+
 test_local_refusals_change_nothing() {
   local rec primary work report err case_name
   for case_name in unknown spaced unreadable; do
@@ -483,6 +576,18 @@ test_remote_exclusion() {
   assert_equals "$(aside_copies "$REMOTE_HOME/config" crew-dispatch.json)" 2 "remote re-inclusion lost the home's own copy"
   pass "remote re-inclusion resumes inheritance and keeps the home's own copy"
 
+  exclude_for "$REMOTE_PARENT" work config/crew-dispatch.json
+  push_remote >/dev/null 2>&1 || fail "remote push restoring the exclusion failed"
+  ln -s "$TMP_ROOT/home-dispatch.json" "$REMOTE_HOME/config/crew-dispatch.json"
+  rm -f "$REMOTE_PARENT/config/secondmate-accounts/work/inherit-exclude"
+  mv "$REMOTE_PARENT/config/crew-dispatch.json" "$TMP_ROOT/parent-dispatch.json"
+  out=$(push_remote 2>&1) || fail "remote push ending an exclusion of an absent item failed: $out"
+  assert_contains "$out" "removed: config/crew-dispatch.json" "remote removed symlink output"
+  [ ! -L "$REMOTE_HOME/config/crew-dispatch.json" ] || fail "the remote home's symlink outlived its exclusion"
+  mv "$TMP_ROOT/parent-dispatch.json" "$REMOTE_PARENT/config/crew-dispatch.json"
+  push_remote >/dev/null 2>&1 || fail "remote push restoring the item failed"
+  pass "remote re-inclusion reports a removed home-owned symlink as a change"
+
   cp "$REMOTE_HOME/config/.fm-inherit-crew-harness.generation" "$TMP_ROOT/remote-record-before"
   exclude_for "$REMOTE_PARENT" work config/crew-dispatch.json config/unknown
   if out=$(push_remote 2>&1); then fail "remote push accepted a malformed exclusion file"; fi
@@ -503,6 +608,9 @@ test_remote_exclusion() {
 test_absent_file_keeps_full_inheritance
 test_local_exclusion_honored_and_existing_copy_converges
 test_local_reinclusion_replaces_home_owned_shared_symlink
+test_local_reinclusion_replaces_invalid_home_owned_budget
+test_local_reinclusion_reports_removed_symlinks
+test_local_reinclusion_waits_for_a_usable_source
 test_local_refusals_change_nothing
 test_config_push_honors_exclusion
 test_local_launch_refuses_unapplied_exclusion

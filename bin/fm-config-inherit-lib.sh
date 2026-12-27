@@ -746,13 +746,14 @@ copy_shared_captain_file() {
 # shellcheck disable=SC2034 # FM_INHERIT_EXCLUSION_FAILED, as for propagate_secondmate_inheritance.
 propagate_shared_captain_preferences() {
   local src_data=$1 dest_data=$2 excluded=${3:-0} src dest src_hash dest_hash dest_parent dest_home
-  local quarantine inherited_hash reason rc missing marker_state
+  local quarantine inherited_hash reason rc missing marker_state own_symlink=0
   [ -n "$src_data" ] || return 1
   [ -n "$dest_data" ] || return 1
   src="$src_data/$FM_SHARED_CAPTAIN_FILE"
   dest="$dest_data/$FM_SHARED_CAPTAIN_FILE"
   dest_parent=${dest%/*}
   dest_home=${dest_data%/data}
+  src_hash=
   rc=0
 
   if [ "$excluded" = 1 ]; then
@@ -769,19 +770,6 @@ propagate_shared_captain_preferences() {
     shared_captain_remove_inherited_receipt "$dest_parent" || true
     return 0
   fi
-  # Ending an exclusion removes a home-owned symlink, which the convergence
-  # below would refuse as unsafe, and then the marker: the receipt was removed
-  # with the exclusion, so the convergence already moves a divergent local copy
-  # aside before replacing or removing it.
-  if ! marker_state=$(fm_inherit_exclusion_marker_state "$dest") \
-    || { [ "$marker_state" = present ] && [ -L "$dest" ] && ! rm -f -- "$dest" 2>/dev/null; } \
-    || ! rm -f -- "$(fm_inherit_exclusion_marker "$dest")" 2>/dev/null; then
-    reason="failed to end the previous exclusion"
-    warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"
-    record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
-    return 1
-  fi
-
   if [ -e "$src" ] || [ -L "$src" ]; then
     if ! shared_captain_file_safe_existing "$src"; then
       reason="unsafe primary source"
@@ -802,6 +790,22 @@ propagate_shared_captain_preferences() {
       record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
       return 1
     }
+  fi
+  # Ending an exclusion removes a home-owned symlink, which the convergence
+  # below would refuse as unsafe, and then the marker: the receipt was removed
+  # with the exclusion, so the convergence already moves a divergent local copy
+  # aside before replacing or removing it.
+  [ ! -L "$dest" ] || own_symlink=1
+  if ! marker_state=$(fm_inherit_exclusion_marker_state "$dest") \
+    || { [ "$marker_state" = present ] && [ -L "$dest" ] && ! rm -f -- "$dest" 2>/dev/null; } \
+    || ! rm -f -- "$(fm_inherit_exclusion_marker "$dest")" 2>/dev/null; then
+    reason="failed to end the previous exclusion"
+    warn_inheritable_config_error "$FM_SHARED_CAPTAIN_REL" "$dest" "$reason"
+    record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" error "$reason"
+    return 1
+  fi
+
+  if [ -n "$src_hash" ]; then
     if [ -e "$dest" ] || [ -L "$dest" ]; then
       if ! shared_captain_file_safe_existing "$dest"; then
         reason="unsafe destination"
@@ -897,7 +901,11 @@ propagate_shared_captain_preferences() {
     fi
   else
     shared_captain_remove_inherited_receipt "$dest_parent" || true
-    record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" unchanged ""
+    if [ "$own_symlink" = 1 ]; then
+      record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" pushed "mirrored primary absence"
+    else
+      record_inheritable_config_result "$FM_SHARED_CAPTAIN_REL" unchanged ""
+    fi
   fi
   return "$rc"
 }
@@ -935,7 +943,7 @@ propagate_secondmate_inheritance() {
 # shellcheck disable=SC2034 # FM_INHERIT_EXCLUSION_FAILED, as above.
 propagate_inheritable_config() {
   local src_config=$1 dest_config=$2 src_home=${3:-${1%/*}} id=${4:-} item src dest source_present reason rc
-  local prior_dest_config=${FM_INHERIT_DEST_CONFIG-} role_stage='' excluded='' reinclude_note marker_state
+  local prior_dest_config=${FM_INHERIT_DEST_CONFIG-} role_stage='' excluded='' reinclude_note reinclude_existed marker_state
   [ -n "$src_config" ] || return 1
   [ -n "$dest_config" ] || return 1
   if [ -n "$id" ] && ! excluded=$(fm_config_inherit_exclusions "$src_config" "$id"); then
@@ -1042,23 +1050,19 @@ propagate_inheritable_config() {
           continue
         fi
       fi
-      if [ -e "$dest" ] || [ -L "$dest" ]; then
-        if ! fm_startup_memory_budget_file_valid "$dest"; then
-          reason="unsafe or invalid destination: $FM_STARTUP_MEMORY_BUDGET_ERROR"
-          warn_inheritable_config_error "$item" "$dest" "$reason"
-          record_inheritable_config_result "$item" error "$reason"
-          rc=1
-          continue
-        fi
-      fi
     fi
     reinclude_note=
-    if [ -e "$(fm_inherit_exclusion_marker "$dest")" ] || [ -L "$(fm_inherit_exclusion_marker "$dest")" ]; then
+    reinclude_existed=0
+    if { [ "$source_present" != 1 ] || { [ -f "$src" ] && [ -r "$src" ]; }; } \
+      && { [ -e "$(fm_inherit_exclusion_marker "$dest")" ] || [ -L "$(fm_inherit_exclusion_marker "$dest")" ]; }; then
       if ! destination_allows_inherited_item "$dest_config" "$item"; then
         reason=$(inheritable_config_skip_reason)
         warn_inheritable_config_skip "$item" "$dest_config" "$reason"
         record_inheritable_config_result "$item" skipped "$reason"
         continue
+      fi
+      if [ -e "$dest" ] || [ -L "$dest" ]; then
+        reinclude_existed=1
       fi
       if ! reinclude_note=$(fm_inherit_reinclude_dest "$dest" "$src" "$source_present"); then
         reason="failed to end the previous exclusion of"
@@ -1068,10 +1072,17 @@ propagate_inheritable_config() {
         continue
       fi
     fi
-    if [ -n "$reinclude_note" ]; then
-      reinclude_note="moved the secondmate's own copy aside to $reinclude_note"
-      if [ "$source_present" != 1 ]; then
-        record_inheritable_config_result "$item" pushed "mirrored primary absence; $reinclude_note"
+    [ -z "$reinclude_note" ] || reinclude_note="moved the secondmate's own copy aside to $reinclude_note"
+    if [ "$source_present" != 1 ] && [ "$reinclude_existed" = 1 ]; then
+      record_inheritable_config_result "$item" pushed "mirrored primary absence${reinclude_note:+; $reinclude_note}"
+      continue
+    fi
+    if [ "$item" = "$FM_STARTUP_MEMORY_BUDGET_FILE" ] && { [ -e "$dest" ] || [ -L "$dest" ]; }; then
+      if ! fm_startup_memory_budget_file_valid "$dest"; then
+        reason="unsafe or invalid destination: $FM_STARTUP_MEMORY_BUDGET_ERROR"
+        warn_inheritable_config_error "$item" "$dest" "$reason"
+        record_inheritable_config_result "$item" error "$reason"
+        rc=1
         continue
       fi
     fi

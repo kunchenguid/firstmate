@@ -224,9 +224,10 @@ require_empty_commitment() {
 MOVED_ASIDE=
 move_aside() { # <reason>
   local quarantine
+  [ -e "$DEST" ] || [ -L "$DEST" ] || return 0
   quarantine=$(fm_inherit_quarantine_aside "$DEST") || die "cannot move aside the existing copy of $REL"
-  [ -n "$quarantine" ] || return 0
   MOVED_ASIDE=1
+  [ -n "$quarantine" ] || return 0
   printf 'quarantined: %s (%s)\n' "${quarantine#"$HOME_REAL/"}" "$1" >&2
 }
 
