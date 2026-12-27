@@ -1045,6 +1045,7 @@ test_two_pass_preserves_source_diagnostics() {
   tmp=$(fm_test_tmproot fm-lint-source-diagnostics)
   for code in SC1094 SC2128 SC2178 SC2179 SC2190 SC2164 SC2086; do
     declaration='items=(one two)'
+    # shellcheck disable=SC2016 # The fixtures intentionally contain unexpanded parameters.
     case "$code" in
       SC1094) declaration='for f; do'; action=: ;;
       SC2128) action='echo "$items"' ;;
@@ -1055,6 +1056,7 @@ test_two_pass_preserves_source_diagnostics() {
       SC2086) declaration=':'; action='value=$1; printf "%s\n" $value' ;;
     esac
     printf '#!/usr/bin/env bash\n%s\n' "$declaration" > "$tmp/lib.sh"
+    # shellcheck disable=SC2016 # The fixture intentionally contains an unexpanded parameter.
     printf '#!/usr/bin/env bash\n# shellcheck source=%s/lib.sh\n. "$1"\n%s\n' "$tmp" "$action" > "$tmp/root.sh"
     rc=0
     out=$(CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) || rc=$?
@@ -1067,6 +1069,7 @@ test_two_pass_preserves_source_diagnostics() {
     [ "$(printf '%s\n' "$out" | grep -c "$code (")" -eq 1 ] \
       || fail "$code must be reported exactly once"$'\n'"$out"
     case "$code" in SC2128|SC2178|SC2179)
+      # shellcheck disable=SC2016 # The fixture intentionally contains an unexpanded parameter.
       printf '#!/usr/bin/env bash\nitems=(one two)\n# shellcheck source=%s/lib.sh\n. "$1"\n%s\n' "$tmp" "$action" > "$tmp/root.sh"
       rc=0
       out=$(CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) || rc=$?
@@ -1086,6 +1089,7 @@ test_two_pass_preserves_numeric_comparison_decisions() {
   fi
   local tmp comparison out rc combined combined_rc expected actual
   tmp=$(fm_test_tmproot fm-lint-number-comparisons)
+  # shellcheck disable=SC2016 # The fixtures intentionally contain unexpanded parameters.
   for comparison in '[[ "$n" > 1.5 ]]' '[[ "$n" < 1.5 ]]' \
     '[ "$n" \> 1.5 ]' '[ "$n" \< 1.5 ]' \
     '[ "$n" \>= 1.5 ]' '[ "$n" \<= 1.5 ]'; do
