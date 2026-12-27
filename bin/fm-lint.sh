@@ -8,7 +8,7 @@
 # The explicit --fast mode is local-only and disables ShellCheck's extended
 # dataflow analysis while preserving ordinary shell lint checks and source
 # following. CI attempts --norc --external-sources with full dataflow for each
-# canonical root; main and merge-base-less runs elsewhere use the two passes
+# canonical root; eligible local source-following runs use the two passes
 # described below. An ordinary
 # local branch (changed-file mode, including the no-mistakes lint step) drops
 # --external-sources, keeps dataflow, and excludes SC1091, SC2034, SC2153,
@@ -18,7 +18,7 @@
 # A local source-following run without FM_LINT_REQUIRE_BOUNDS=1, --fast, or
 # --partition checks each root in two passes instead: sources without dataflow,
 # then dataflow without sources. Rules that use control flow analysis belong
-# to the dataflow pass; all other rules belong to the source pass.
+# to the dataflow pass; other supported rules belong to the source pass.
 # The dataflow pass judges a root without its sourced files, so rules can miss
 # findings (SC2071, SC2086, SC2317) or add findings (SC2086, SC2324) when the
 # answer depends on sourced state. SC2329 is never reported in two-pass mode.
@@ -85,9 +85,10 @@
 # actually bound a probe command and that the host accepts the memory limit
 # BEFORE any root starts; when either check fails the run refuses with a
 # named error, so a required-bounds run never lints uncapped. Without
-# FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
+# FM_LINT_REQUIRE_BOUNDS=1 (a local developer lint, where hosts like macOS
 # cannot apply the address-space limit at all) each root still runs in its
-# own ShellCheck process, unbounded, in the two-pass mode described above.
+# own ShellCheck process, unbounded, with the analysis mode selected above.
+# Two-pass roots do not collect peak RSS; their roots-log value is unavailable.
 #
 # If a source-following root (or the source pass in two-pass mode) exits
 # with a memory failure, it is retried once
@@ -97,7 +98,8 @@
 # with an explicit memory-fallback reason and warning; only the same
 # cross-file-dependent codes omitted in local no-source lint are excluded.
 # Other findings and failed retries still fail lint. The retry's diagnostics
-# replace the failed attempt's output; peak RSS is the maximum of both attempts.
+# replace the failed attempt's output; peak RSS is the maximum of the measured
+# attempts when available.
 #
 # Per-root evidence is incremental: workers append begin/end records (root,
 # mode, shard, start, end, duration, final exit status, reason, peak RSS when
