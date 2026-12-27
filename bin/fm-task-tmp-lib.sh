@@ -29,7 +29,8 @@
 # it (a directory this user owns that nobody else can write in) or when it is
 # sticky and owned by root or by this user (there only the owner of an entry
 # may remove it), and the private per-user directory is the fallback when no
-# candidate qualifies.
+# candidate qualifies. The same holds for every ancestor of a candidate, since
+# whoever can rename one can replace the whole base below it.
 #
 # The base is always an absolute path. The pane that sources the staged
 # launch file and the teardown that removes it run in another directory, so a
@@ -73,10 +74,24 @@ fm_task_tmp_usable() {
 # fm_task_tmp_base_protects_children <dir>
 # Succeeds when <dir> protects the names of the per-task directories created
 # inside it. The directory is judged by the one it points at, so a symlinked
-# system temporary root is judged by the directory behind it.
+# system temporary root is judged by the directory behind it. Every ancestor of
+# that directory must be owned by root or by this user, and be sticky when
+# anybody but its owner can write in it.
 fm_task_tmp_base_protects_children() {
-  local dir=$1 physical info mode uid
+  local dir=$1 physical ancestor info mode uid
   physical=$(cd -- "$dir" 2>/dev/null && pwd -P) || return 1
+  ancestor=$physical
+  while [ "$ancestor" != "/" ]; do
+    ancestor=${ancestor%/*}
+    ancestor=${ancestor:-/}
+    info=$(fm_task_tmp_dir_mode_uid "$ancestor") || return 1
+    mode=${info%% *}
+    uid=${info##* }
+    [ "$uid" = 0 ] || [ -O "$ancestor" ] || return 1
+    if fm_task_tmp_mode_shared_writable "$mode"; then
+      fm_task_tmp_mode_sticky "$mode" || return 1
+    fi
+  done
   info=$(fm_task_tmp_dir_mode_uid "$physical") || return 1
   mode=${info%% *}
   uid=${info##* }

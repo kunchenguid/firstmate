@@ -168,6 +168,28 @@ test_base_refuses_a_shared_directory_that_cannot_protect_the_staged_names() {
   pass "a base that cannot protect the staged names is refused in favour of the private one"
 }
 
+test_base_refuses_a_private_directory_under_an_ancestor_others_can_rename_in() {
+  # Renaming a directory takes write access to its parent only, so a private
+  # base under a shared, non-sticky ancestor can be replaced as a whole.
+  local home="$TMP_ROOT/ancestor-home" shared="$TMP_ROOT/ancestor-shared" mode base
+  mkdir -p "$home" "$shared/middle/private" || fail "cannot create the ancestor fixture"
+  chmod 0700 "$shared/middle/private" || fail "cannot make the candidate private"
+  for mode in 0777 0770; do
+    chmod "$mode" "$shared" || fail "cannot set mode $mode on the ancestor"
+    base=$(env -i HOME="$home" TMPDIR="$shared/middle/private" PATH="$PATH" bash --norc \
+      "$TMP_ROOT/base-resolver.sh" "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+      || fail "the base owner refused every base"
+    assert_equals "$home/.cache/firstmate/tmp" "$base" \
+      "a private directory under a mode $mode ancestor was selected as the base"
+  done
+  chmod 1777 "$shared" || fail "cannot make the ancestor sticky"
+  base=$(env -i HOME="$home" TMPDIR="$shared/middle/private" PATH="$PATH" bash --norc \
+    "$TMP_ROOT/base-resolver.sh" "$ROOT/bin/fm-task-tmp-lib.sh" "$TMP_ROOT/no-such-system-root") \
+    || fail "the base owner refused a base under a sticky ancestor"
+  assert_equals "$shared/middle/private" "$base" "a base under a sticky ancestor was not selected"
+  pass "a base whose ancestors let other users rename entries is refused"
+}
+
 test_base_resolves_a_relative_candidate_to_an_absolute_path() {
   # The pane that sources the staged launch file and the teardown that
   # removes it run in another directory, so the base has to be an absolute
@@ -479,11 +501,12 @@ META
   pass "teardown removes the task temp root and the staged launch directory under one base"
 }
 
-printf '1..15\n'
+printf '1..16\n'
 test_base_prefers_the_first_usable_candidate
 test_base_falls_back_to_the_host_temp_directory_without_a_usable_tmp
 test_base_refuses_when_no_candidate_is_usable
 test_base_refuses_a_shared_directory_that_cannot_protect_the_staged_names
+test_base_refuses_a_private_directory_under_an_ancestor_others_can_rename_in
 test_base_resolves_a_relative_candidate_to_an_absolute_path
 test_base_resolves_the_per_user_directory_in_a_scrubbed_environment
 test_registry_validation_stages_without_a_usable_tmp
