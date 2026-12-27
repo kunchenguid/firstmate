@@ -479,7 +479,7 @@ META
   pass "teardown removes the task temp root and the staged launch directory under one base"
 }
 
-printf '1..14\n'
+printf '1..15\n'
 test_base_prefers_the_first_usable_candidate
 test_base_falls_back_to_the_host_temp_directory_without_a_usable_tmp
 test_base_refuses_when_no_candidate_is_usable
