@@ -272,6 +272,24 @@ test_local_refused_shared_reinclusion_keeps_marker() {
   pass "a refused shared-file re-inclusion keeps the home's own copy and marker"
 }
 
+test_refusal_after_a_valid_line_prints_one_reason() {
+  local rec primary work report path reason
+  rec=$(new_pair refuse-second-line)
+  primary=${rec%%|*}
+  work=${rec#*|}
+  exclude_for "$primary" work config/crew-dispatch.json config/no-such-item
+  path="$primary/config/secondmate-accounts/work/inherit-exclude"
+  reason="$path: line 2 names config/no-such-item, which is not an inherited item"
+  report="$TMP_ROOT/refuse-second-line.report"
+  if FM_CONFIG_INHERIT_REPORT="$report" propagate_secondmate_inheritance "$primary" "$work" "" "" work \
+    2> "$TMP_ROOT/refuse-second-line.err"; then
+    fail "an unknown item after a valid line was accepted"
+  fi
+  assert_equals "$(cat "$TMP_ROOT/refuse-second-line.err")" "error: $reason" "refusal after a valid line"
+  assert_equals "$(cat "$report")" "secondmate-accounts/work/inherit-exclude"$'\terror\t'"$reason" "refusal report after a valid line"
+  pass "a refusal after a valid line prints only its own reason"
+}
+
 test_local_refusals_change_nothing() {
   local rec primary work report err case_name
   for case_name in unknown spaced unreadable; do
@@ -643,6 +661,7 @@ test_local_reinclusion_replaces_invalid_home_owned_budget
 test_local_reinclusion_reports_removed_symlinks
 test_local_reinclusion_waits_for_a_usable_source
 test_local_refused_shared_reinclusion_keeps_marker
+test_refusal_after_a_valid_line_prints_one_reason
 test_local_refusals_change_nothing
 test_config_push_honors_exclusion
 test_local_launch_refuses_unapplied_exclusion

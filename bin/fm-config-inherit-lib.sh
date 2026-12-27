@@ -189,6 +189,7 @@ fm_config_inherit_exclusions() {
     open(my $fh, "<", $f) or do { print "cannot read the file: $!"; exit 4; };
     my $body = do { local $/; <$fh> } // "";
     my $n = 0;
+    my @accepted;
     for my $line (split /\n/, $body, -1) {
       $n++;
       next if $line eq "" || $line =~ /\A#/;
@@ -200,8 +201,9 @@ fm_config_inherit_exclusions() {
         print "line $n names $line, which is not an inherited item";
         exit 6;
       }
-      print "$line\n";
+      push @accepted, $line;
     }
+    print map { "$_\n" } @accepted;
   ' -- "$path" $items)
   rc=$?
   case "$rc" in
