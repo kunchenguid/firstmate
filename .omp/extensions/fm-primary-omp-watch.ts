@@ -13,7 +13,11 @@
 //     actionable close persists the replacement handoff and the next owning
 //     session_start, in this process or a later one, replays it. Replaying a
 //     wake main has already drained is harmless (the queue is durable and the
-//     drain is idempotent); losing one across /new is not.
+//     drain is idempotent); losing one across /new is not. A replay therefore
+//     coalesces byte-identical pending records to one send and caps itself at
+//     replayActionableLimit distinct wakes, while a wake omp accepted without
+//     consuming persists an accepted marker its successor replays past that
+//     cap; coalescePendingActionables owns those rules.
 //   - Replacement shutdown retires the established predecessor arm before the
 //     successor arms; unlike Pi, it is not retained until a distinct active
 //     successor generation commits its own arm, so omp keeps the plain
@@ -98,6 +102,10 @@ type PendingActionableClose = {
   message: string;
   predecessorArmPid: string;
   delivered?: true;
+  // omp accepted this wake's send but the generation was replaced before
+  // consumption: the successor must replay it, never drop it (not even under
+  // the replay cap).
+  accepted?: true;
 };
 
 type ReplacementActionableHandoff = {
@@ -158,6 +166,9 @@ const armReadyTimeoutMs = positiveInteger(
 );
 const hostReadyTimeoutMs = Math.max(armReadyTimeoutMs, 30000);
 const armRetireTimeoutMs = positiveInteger("FM_WATCH_ARM_RETIRE_TIMEOUT_MS", 1000);
+// One replay delivers at most this many distinct wakes, matching the eight-line
+// cap hostWakeMessage applies to one host close.
+const replayActionableLimit = 8;
 const repairOnlyHint = "call fm_watch_arm_omp again only after a later notification says the cycle is missing, failed, or unhealthy";
 const shuttingDownMessage = "watcher: not armed - omp session is shutting down";
 
@@ -341,7 +352,9 @@ function validatePendingActionable(value: unknown): PendingActionableClose {
     typeof (value as { predecessorArmPid?: unknown }).predecessorArmPid !== "string" ||
     !/^[0-9]*$/.test((value as { predecessorArmPid: string }).predecessorArmPid) ||
     ((value as { delivered?: unknown }).delivered !== undefined &&
-      (value as { delivered?: unknown }).delivered !== true)
+      (value as { delivered?: unknown }).delivered !== true) ||
+    ((value as { accepted?: unknown }).accepted !== undefined &&
+      (value as { accepted?: unknown }).accepted !== true)
   ) {
     throw new Error(`invalid omp replacement actionable handoff at ${actionableHandoff}`);
   }
@@ -528,6 +541,9 @@ async function stopSessionGeneration(generation: SessionGeneration, replacement:
   let persistedTokens = "";
   try {
     if (replacement && generation.pendingActionables.length > 0) {
+      for (const pending of generation.pendingActionables) {
+        if (generation.unconsumedWakes.has(pending.token)) pending.accepted = true;
+      }
       persistReplacementHandoff(generation.pendingActionables);
       persistedTokens = generation.pendingActionables.map((pending) => pending.token).join("\n");
     }
@@ -714,11 +730,12 @@ export default function (pi: ExtensionAPI) {
   function surfaceCleanupFailure(
     owner: SessionGeneration,
     error: unknown,
+    phase: "delivered" | "replayed" = "delivered",
   ): void {
     const detail = error instanceof Error ? error.message : String(error);
     if (owner.cleanupFailure === detail) return;
     owner.cleanupFailure = detail;
-    surfaceFailure(owner, `watcher: FAILED - omp extension could not clear a delivered replacement-session actionable wake\n${detail}`);
+    surfaceFailure(owner, `watcher: FAILED - omp extension could not clear a ${phase} replacement-session actionable wake\n${detail}`);
   }
 
   function schedulePendingCleanup(owner: SessionGeneration): void {
@@ -729,6 +746,37 @@ export default function (pi: ExtensionAPI) {
     }, retryDelay(1));
     timer.unref();
     owner.cleanupTimer = timer;
+  }
+
+  // A replay can carry one wake many times: an undrained notification stays
+  // pending across every arm and is persisted with each replacement, so the
+  // accumulated copies are byte-identical. Deliver each identical message once,
+  // keeping the earliest record (its predecessor is the arm this batch
+  // replaced), and cap one replay at replayActionableLimit distinct wakes.
+  // Only the replay/batch paths call this, so one notify is still one send.
+  function coalescePendingActionables(owner: SessionGeneration): void {
+    const seen = new Set<string>();
+    const distinct = owner.pendingActionables.filter((pending) => {
+      if (seen.has(pending.message)) return false;
+      seen.add(pending.message);
+      return true;
+    });
+    const keep = new Set(
+      distinct.slice(-replayActionableLimit).map((pending) => pending.token),
+    );
+    for (const pending of owner.pendingActionables.slice()) {
+      if (keep.has(pending.token)) continue;
+      if (pending.accepted) continue;
+      if (owner.unconsumedWakes.has(pending.token)) continue;
+      if (replacementCoordinator.deliveries.has(pending.token)) continue;
+      try {
+        finishPendingActionable(owner, pending);
+      } catch (error) {
+        // Keep the record rather than drop a wake: a replay may deliver it
+        // twice, but losing it is worse.
+        surfaceCleanupFailure(owner, error, "replayed");
+      }
+    }
   }
 
   async function processPendingActionables(owner: SessionGeneration): Promise<void> {
@@ -844,6 +892,7 @@ export default function (pi: ExtensionAPI) {
   const receiveReplacementActionable: ReplacementActionableReceiver = (pending) => {
     if (!generationIsLive(generation)) return;
     enqueuePendingActionable(generation, pending);
+    coalescePendingActionables(generation);
     void processPendingActionables(generation);
   };
 
@@ -1093,6 +1142,7 @@ export default function (pi: ExtensionAPI) {
     for (const actionable of [...pending, ...inProcessPending]) {
       enqueuePendingActionable(owner, actionable);
     }
+    coalescePendingActionables(owner);
     if (owner.pendingActionables.length > 0) {
       if (loadFailure) surfaceFailure(owner, loadFailure);
       const armResult = startArm(owner, owner.pendingActionables[0].predecessorArmPid);
