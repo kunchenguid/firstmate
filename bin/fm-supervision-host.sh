@@ -195,7 +195,8 @@
 # (probe_interval: no child process on Bash 4.1 and later, a child sleep on
 # Bash 3.2) within the unchanged POLL-cadence maintenance and boundary checks;
 # close observation and a shell-only caught signal may wait that interval plus
-# work/scheduling time. No stop-signal disposition or cleanup bound changes.
+# work/scheduling time. A stop still exits 128 plus the signal number, after the
+# same bounded cleanup.
 # FM_TEST_SUPERVISION_HOST_CLOCK names a file holding the park's elapsed
 # seconds, which the park and turn boundary checks read in place of SECONDS
 # only when FM_TEST_SEAM=1; tests/lib.sh arms the marker for isolated suites.
