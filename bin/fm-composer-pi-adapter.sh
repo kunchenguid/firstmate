@@ -51,6 +51,13 @@ FM_COMPOSER_PI_TERMINAL_ERROR_RE_DEFAULT='^Error: Codex error: The usage limit h
 # Fixed bug-report hint row pi 0.87.1 draws under every error banner.
 FM_COMPOSER_PI_ERROR_HINT_RE_DEFAULT='^If this looks like a pi bug, /bug sends a report to the developers\.$'
 
+fm_composer_pi_adapter_has_stale_status() {  # <identity>
+  case "$1" in
+    $'pi\tworking'|$'pi\tblocked'|$'pi\tunknown') return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # 0 when $1 is one of the pinned version strings (exact match after trim).
 fm_composer_pi_adapter_version_pinned() {  # <version>
   local v=${1:-} pin

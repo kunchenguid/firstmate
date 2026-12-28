@@ -1071,7 +1071,7 @@ fm_backend_rex_composer_classify() {  # <target> <screen> <cursor-row>
     if ! identity=$(fm_backend_rex_composer_identity "$target" 2>/dev/null) || [ -z "$identity" ]; then
       identity='probe-absent'
     fi
-    if [[ "$remote" != 1 && ( "$identity" = $'pi\tworking' || "$identity" = $'pi\tblocked' || "$identity" = $'pi\tunknown' ) ]] \
+    if [ "$remote" != 1 ] && fm_composer_pi_adapter_has_stale_status "$identity" \
        && ! FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_local_server_ensure 2>/dev/null; then
       remote=1
     fi

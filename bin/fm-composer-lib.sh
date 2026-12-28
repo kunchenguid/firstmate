@@ -193,8 +193,13 @@
 # The named, version-pinned Pi rendered-screen adapter (VISION.md) owns the
 # Pi banner recognition used by the separated-shape classifier below. Every
 # consumer that ships or links this library must ship the adapter beside it.
+FM_COMPOSER_LIB_DIR=${BASH_SOURCE[0]%/*}
+[ "$FM_COMPOSER_LIB_DIR" != "${BASH_SOURCE[0]}" ] || FM_COMPOSER_LIB_DIR=.
+case "$FM_COMPOSER_LIB_DIR" in
+  /*) ;;
+  *) FM_COMPOSER_LIB_DIR=${PWD%/}/$FM_COMPOSER_LIB_DIR ;;
+esac
 # shellcheck source=bin/fm-composer-pi-adapter.sh
-FM_COMPOSER_LIB_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd) || return 1
 . "$FM_COMPOSER_LIB_DIR/fm-composer-pi-adapter.sh" || return 1
 
 # fm_composer_strip_ansi: drop every CSI escape sequence, leaving plain text.
@@ -2741,16 +2746,13 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
     printf 'pending'
     return 0
   fi
-  case "$agent_status" in
-    idle|done) printf 'empty' ;;
-    working|blocked|unknown)
-      if [ "$agent" = pi ] && _fm_composer_pi_pair_rules_match "$screen" \
-        && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
-        printf 'empty'
-      else
-        printf 'unknown'
-      fi
-      ;;
-    *) printf 'unknown' ;;
-  esac
+  if [ "$agent_status" = idle ] || [ "$agent_status" = done ]; then
+    printf 'empty'
+  elif fm_composer_pi_adapter_has_stale_status "$identity" \
+    && _fm_composer_pi_pair_rules_match "$screen" \
+    && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
+    printf 'empty'
+  else
+    printf 'unknown'
+  fi
 }

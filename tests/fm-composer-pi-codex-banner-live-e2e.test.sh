@@ -36,17 +36,11 @@ set -u
 
 fm_live_gate default-on FM_COMPOSER_PI_BANNER_LIVE pi tmux node
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
 SOCKET="fm-pi-banner-$$"
 SESSION="pibanner"
 WIN="pi"
 CHECKED=0
 STUB_PID=
-
-fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
-pass() { printf 'ok - %s\n' "$1"; }
-note() { printf '# %s\n' "$1"; }
 
 cleanup() {
   tmux -L "$SOCKET" kill-server 2>/dev/null || true
@@ -69,8 +63,6 @@ chmod +x "$WORK/tmux"
 PATH="$WORK:$PATH"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-tmux-lib.sh"
-# shellcheck source=/dev/null
-. "$ROOT/bin/fm-composer-lib.sh"
 
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$ROOT/bin/fm-timeout-lib.sh"
@@ -167,7 +159,7 @@ plain=$(printf '%s\n' "$styled" | fm_composer_strip_ansi)
 
 banner_row=$(printf '%s\n' "$plain" | grep -m1 'Codex error' || true)
 fm_composer_normalize_trim_var banner_row
-note "pi ($VERSION): rendered banner row: $banner_row"
+printf '# pi (%s): rendered banner row: %s\n' "$VERSION" "$banner_row"
 expected_banner='Error: Codex error: The usage limit has been reached'
 [ "$banner_row" = "$expected_banner" ] \
   || fail "pi ($VERSION): the rendered banner '$banner_row' differs from the expected Pi banner"
