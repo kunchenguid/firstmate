@@ -2679,6 +2679,18 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
   fi
 }
 
+# The stale-status banner exception also needs the pair's two rules to match:
+# a rule pasted into a draft would otherwise be read as the opening separator.
+_fm_composer_pi_pair_rules_match() {  # <screen>
+  local plain open close
+  plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
+  open=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_PI_OPEN" "$plain")
+  close=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_PI_CLOSE" "$plain")
+  fm_composer_normalize_trim_var open
+  fm_composer_normalize_trim_var close
+  [ "$open" = "$close" ]
+}
+
 # The pi separated-shape verdict: identity + structure conjunction (herdr's
 # rule, now fleet-wide). A missing identity capability keeps the shape
 # unknown; an unfetched identity on an identity-capable backend asks the
@@ -2732,7 +2744,8 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   case "$agent_status" in
     idle|done) printf 'empty' ;;
     working|blocked|unknown)
-      if [ "$agent" = pi ] && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
+      if [ "$agent" = pi ] && _fm_composer_pi_pair_rules_match "$screen" \
+        && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
         printf 'empty'
       else
         printf 'unknown'

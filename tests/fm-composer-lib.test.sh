@@ -1001,6 +1001,16 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
   assert_screen "a draft under a working title stays pending on tmux" pending "$CAPS_TMUX" "$draft" 2 "$id"
   out=$(FM_COMPOSER_HARNESS=pi fm_composer_extract_selected_content "$CAPS_STYLED" "$draft")
   [ "$out" = 'keep this draft' ] || fail "the Working title draft must remain extractable, got '$out'"
+  # A banner and a SHORTER rule pasted into the real composer must not settle
+  # a stale status: the scan takes the pasted rule as the opening separator, so
+  # the exception also requires the pair's two rules to match. Captured from a
+  # live pi 1.3.0 draft; idle and done read this screen as empty on main too.
+  long_rule=$(printf '─%.0s' {1..40})
+  pasted=$' hello\n '"$banner"$'\n '"$hint"$'\n\n'"$long_rule"$'\n '"$banner"$'\n ────────────────────────\n\n'"$long_rule"$'\n/path\n0.0%/272k (auto)   gpt-5.5 • medium'
+  for st in working unknown blocked; do
+    assert_screen "a pasted banner and shorter rule stay unknown with pi $st" unknown \
+      "$CAPS_STYLED" "$pasted" '' "$(printf 'pi\t%s' "$st")"
+  done
   # Typed text under the banner is still pending, never empty.
   assert_screen "typed text under the banner stays pending" pending "$CAPS_STYLED" \
     $' '"$banner"$'\n\n────────────────────────\nfix the flaky test\n────────────────────────\n/path' '' "$id"
