@@ -9,7 +9,7 @@
 # rule beneath it are vendor-rendered, so per
 # .agents/skills/firstmate-coding-guidelines the byte fixtures in
 # tests/fm-composer-lib.test.sh are not enough on their own: this guard
-# launches the INSTALLED pi in an isolated tmux server against a local stub
+# launches a pinned pi in an isolated tmux server against a local stub
 # Codex endpoint that answers every request with the usage-limit stream
 # error, submits one prompt, captures the resulting screen with styling
 # preserved, and requires the shared classifier to read it `empty` under the
@@ -17,7 +17,8 @@
 # incident left behind, and under the cursor-anchored tmux read. It also
 # requires Pi's rendered banner row to match the declared pattern, so a Pi
 # release that respells the banner fails here naming pi and `pi --version`
-# instead of silently returning the fleet to the refusal.
+# instead of silently returning the fleet to the refusal. For other installed
+# releases, it checks refusal against the recorded 0.85.1 banner shape.
 #
 # No provider request leaves the machine: the stub answers on 127.0.0.1, the
 # fake Codex credential is a structurally valid JWT carrying only the account
@@ -71,21 +72,30 @@ PATH="$WORK:$PATH"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
 
-export FM_COMPOSER_PI_EXECUTABLE=pi
-VERSION=$(pi --version 2>/dev/null | head -1)
-[ -n "$VERSION" ] || VERSION='version-unknown'
-# This guard launches `pi`, so it names that executable the way fm-control,
-# fm-send and fm-crew-state name the recorded harness; an unrelated pi-signed on
-# PATH then cannot change the verdict. A pinned release must read
-# the banner screen empty; an unpinned one must keep the adapter's refusal (a
-# stale status stays unknown) and is named so its pin can be refreshed, rather
-# than turning every newer Pi release into a red build.
-if fm_composer_pi_adapter_version_pinned "$VERSION"; then
-  PINNED=1
-else
-  PINNED=0
-  note "pi $VERSION is outside the pinned banner-adapter set ($FM_COMPOSER_PI_BANNER_PINNED_VERSIONS); verifying the adapter refuses it. Refresh the pin after this guard passes with FM_COMPOSER_PI_BANNER_PINNED_VERSIONS='$VERSION'"
-fi
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$ROOT/bin/fm-timeout-lib.sh"
+export FM_COMPOSER_HARNESS=pi
+VERSION=$(fm_run_timed 2 pi --version </dev/null 2>/dev/null) || fail "pi --version did not complete successfully"
+VERSION=${VERSION%%$'\n'*}
+VERSION=${VERSION#"${VERSION%%[![:space:]]*}"}
+VERSION=${VERSION%"${VERSION##*[![:space:]]}"}
+VERSION=${VERSION:-version unavailable on stdout}
+CAPS_CURSORLESS=$(printf 'styled=1\ncursor=0\nidentity=1\nrows=%s' "$FM_COMPOSER_CAPTURE_LINES")
+case "$VERSION" in
+  0.85.1|0.87.1|0.99.2|1.0.0|1.3.0) ;;
+  *)
+    recorded=$' \e[38;2;204;102;102mError: Codex error: The usage limit has been reached\e[39m\n\n────────────────────────\n\n────────────────────────\n/path\n0.0%'
+    for status in working unknown idle; do
+      expected=unknown
+      [ "$status" != idle ] || expected=empty
+      verdict=$(fm_composer_classify_screen "$CAPS_CURSORLESS" "$recorded" '' "$(printf 'pi\t%s' "$status")")
+      [ "$verdict" = "$expected" ] \
+        || fail "pi ($VERSION): recorded banner classified '$verdict', expected '$expected' with $status status"
+      pass "pi ($VERSION): recorded banner classifies $expected with $status status"
+    done
+    exit 0
+    ;;
+esac
 
 # The stub Codex endpoint: every SSE request answers with the exact stream
 # error event Pi's Codex provider turns into `Codex error: <message>`; the
@@ -137,19 +147,6 @@ done
 tmux send-keys -t "$SESSION:$WIN" -l 'hello there'
 tmux send-keys -t "$SESSION:$WIN" Enter
 
-# An unsupported Pi is intentionally unverified: it may render a different
-# error surface, or no Codex banner at all. Require only the live version
-# refusal here; the rendered-banner assertions below belong to verified pins.
-if [ "$PINNED" = 0 ]; then
-  if fm_composer_pi_adapter_installed_pinned; then
-    fail "pi ($VERSION): an unsupported release was accepted by the banner adapter"
-  fi
-  CHECKED=$((CHECKED + 1))
-  pass "pi ($VERSION): unsupported release remains unverified and fails closed"
-  exit 0
-fi
-
-CAPS_CURSORLESS=$(printf 'styled=1\ncursor=0\nidentity=1\nrows=%s' "$FM_COMPOSER_CAPTURE_LINES")
 styled=''
 plain=''
 i=0
@@ -177,17 +174,13 @@ expected_banner='Error: Codex error: The usage limit has been reached'
 
 for status in working unknown idle; do
   verdict=$(fm_composer_classify_screen "$CAPS_CURSORLESS" "$styled" '' "$(printf 'pi\t%s' "$status")")
-  # idle is the ordinary settled status and reads empty without the adapter;
-  # working and unknown read empty only through the pinned banner adapter.
-  expected=empty
-  [ "$PINNED" = 1 ] || [ "$status" = idle ] || expected=unknown
-  if [ "$verdict" = "$expected" ]; then
+  if [ "$verdict" = empty ]; then
     CHECKED=$((CHECKED + 1))
-    pass "pi ($VERSION): banner screen classifies $expected on the cursorless styled read with a $status status"
+    pass "pi ($VERSION): banner screen classifies empty on the cursorless styled read with a $status status"
   else
     printf '# pi pane tail at failure:\n' >&2
     printf '%s\n' "$plain" | grep '[^[:space:]]' | tail -8 | sed 's/^/#   /' >&2
-    fail "pi ($VERSION): banner screen classified '$verdict', expected '$expected', on the cursorless styled read with a $status status"
+    fail "pi ($VERSION): banner screen classified '$verdict', expected 'empty', on the cursorless styled read with a $status status"
   fi
 done
 verdict=$(fm_composer_classify_screen "$CAPS_CURSORLESS" "$styled" '' probe-absent)

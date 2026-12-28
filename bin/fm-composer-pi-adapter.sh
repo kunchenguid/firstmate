@@ -12,25 +12,17 @@
 #   - pi 0.87.1: banner plus one fixed "/bug sends a report" hint row
 #   - pi 0.99.2, 1.0.0, 1.3.0: same banner plus hint-row shape as 0.87.1
 #
-# The adapter reads the installed release from the first line of `--version`,
-# once per process per executable. A caller that knows the task names the Pi
-# executable that drew the pane in FM_COMPOSER_PI_EXECUTABLE (`pi` or
-# `pi-signed`, from the task's recorded harness); the adapter then checks only
-# that executable. Unset (or any other value), the pane's executable is unknown
-# because the identity probe reports `pi` for both, so the adapter checks every
-# Pi executable on PATH and requires at least one to exist and all found to be
-# pinned. Outside the pin set, or when no version can be read, the adapter
-# refuses the banner-as-empty verdict so an unpinned Pi
-# rendering cannot become a shared empty proof and the classifier keeps its
-# ordinary unknown answer. The live guard proves the pinned shape on a pinned
-# install, and on an unpinned install proves that refusal and names the release
-# whose pin needs refreshing.
+# FM_COMPOSER_HARNESS selects `pi` or `pi-signed` from the task record.
+# With any other value or no value, at least one of those executables must
+# exist on PATH and all that exist must be pinned.
+# The check reads the Pi release from PATH and caches it per process.
+# After a Pi update, the check can use the wrong release for a worker until
+# that worker restarts.
 #
 # A caller that cannot prove the pane is on this host sets
-# FM_COMPOSER_PI_REMOTE_TARGET=1. The adapter then refuses the local PATH
-# version as proof, because it may describe a different host from the pane,
-# and accepts only FM_COMPOSER_PI_HOST_VERSION. bin/backends/rex.sh sets it
-# for every Rex server not proven to be on this machine.
+# FM_COMPOSER_PI_REMOTE_TARGET=1. The adapter then refuses the banner
+# exception. bin/backends/rex.sh sets it for every Rex server whose locality
+# it cannot prove.
 # Sourced only from bin/fm-composer-lib.sh. Not a standalone entrypoint.
 
 # shellcheck shell=bash
@@ -64,46 +56,37 @@ fm_composer_pi_adapter_version_pinned() {  # <version>
   local v=${1:-} pin
   v=${v#"${v%%[![:space:]]*}"}
   v=${v%"${v##*[![:space:]]}"}
-  # Accept "0.85.1" or "pi 0.85.1"; anything after the version word is ignored,
-  # but the version itself must equal a pin exactly (1.0.0 never admits 1.0.01).
-  v=${v#pi }
-  v=${v#Pi }
-  [ -n "$v" ] || return 1
-  v=${v%%[[:space:]]*}
   for pin in $FM_COMPOSER_PI_BANNER_PINNED_VERSIONS; do
     [ "$v" = "$pin" ] && return 0
   done
   return 1
 }
 
-# 0 when the Pi release(s) behind the pane are pinned. The identity probe
-# reports `pi` for both `pi` and `pi-signed`, so only a caller that knows the
-# task can say which executable drew the pane. With FM_COMPOSER_PI_EXECUTABLE
-# naming `pi` or `pi-signed`, only that executable is checked and it must be on
-# PATH. Otherwise every Pi executable found on PATH is checked and at least one
-# must be found. Each `--version` first line is read at most once per process
-# (cached in globals, no subshell); a checked executable that is unpinned or
-# prints no version keeps the banner unproven.
+fm_composer_pi_adapter_read_version() {  # <executable>
+  local output
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$FM_COMPOSER_LIB_DIR/fm-timeout-lib.sh" || return 1
+  output=$(fm_run_timed 2 "$1" --version </dev/null 2>/dev/null) || return 1
+  printf '%s' "${output%%$'\n'*}"
+}
+
 fm_composer_pi_adapter_installed_pinned() {
   local exe found=0 v candidates='pi pi-signed'
-  if [ "${FM_COMPOSER_PI_REMOTE_TARGET:-}" = 1 ]; then
-    fm_composer_pi_adapter_version_pinned "${FM_COMPOSER_PI_HOST_VERSION:-}"
-    return
-  fi
-  case "${FM_COMPOSER_PI_EXECUTABLE:-}" in
-    pi|pi-signed) candidates=$FM_COMPOSER_PI_EXECUTABLE ;;
+  [ "${FM_COMPOSER_PI_REMOTE_TARGET:-}" != 1 ] || return 1
+  case "${FM_COMPOSER_HARNESS:-}" in
+    pi|pi-signed) candidates=$FM_COMPOSER_HARNESS ;;
   esac
   for exe in $candidates; do
     command -v "$exe" >/dev/null 2>&1 || continue
     found=1
     if [ "$exe" = pi ]; then
       if [ -z "${_FM_COMPOSER_PI_VERSION_PI+x}" ]; then
-        _FM_COMPOSER_PI_VERSION_PI=$(pi --version 2>/dev/null | head -1) || _FM_COMPOSER_PI_VERSION_PI=
+        _FM_COMPOSER_PI_VERSION_PI=$(fm_composer_pi_adapter_read_version "$exe") || _FM_COMPOSER_PI_VERSION_PI=
       fi
       v=$_FM_COMPOSER_PI_VERSION_PI
     else
       if [ -z "${_FM_COMPOSER_PI_VERSION_SIGNED+x}" ]; then
-        _FM_COMPOSER_PI_VERSION_SIGNED=$(pi-signed --version 2>/dev/null | head -1) || _FM_COMPOSER_PI_VERSION_SIGNED=
+        _FM_COMPOSER_PI_VERSION_SIGNED=$(fm_composer_pi_adapter_read_version "$exe") || _FM_COMPOSER_PI_VERSION_SIGNED=
       fi
       v=$_FM_COMPOSER_PI_VERSION_SIGNED
     fi
@@ -119,7 +102,6 @@ fm_composer_pi_adapter_installed_pinned() {
 # unpinned Pi rendering cannot prove emptiness through this path.
 fm_composer_pi_adapter_terminal_banner_above() {  # <screen>
   local screen=$1 row raw trimmed hint_seen=0
-  fm_composer_pi_adapter_installed_pinned || return 1
   # Requires the shared scan context from fm-composer-lib.sh.
   [ -n "${FM_COMPOSER_SCAN_PI_OPEN:-}" ] || return 1
   row=$((FM_COMPOSER_SCAN_PI_OPEN - 1))
@@ -129,7 +111,8 @@ fm_composer_pi_adapter_terminal_banner_above() {  # <screen>
     if [ -n "$trimmed" ]; then
       if fm_composer_idle_matches "$trimmed" \
         "$FM_COMPOSER_PI_TERMINAL_ERROR_RE_DEFAULT" sensitive; then
-        return 0
+        fm_composer_pi_adapter_installed_pinned
+        return
       fi
       if [ "$hint_seen" = 0 ] && fm_composer_idle_matches "$trimmed" \
         "$FM_COMPOSER_PI_ERROR_HINT_RE_DEFAULT" sensitive; then

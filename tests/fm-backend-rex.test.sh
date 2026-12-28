@@ -460,7 +460,7 @@ test_composer_pi_banner_needs_a_server_on_this_host() {
   printf ' Error: Codex error: The usage limit has been reached\r\n\r\n────────────────────────\r\n\r\n────────────────────────\r\n/path\r\n0.0%%\n' \
     >"$dir/fake/capture/$u.vt"
   banner_state() {  # [VAR=value...]
-    rex_env "$dir" "PATH=$dir/pi-bin:$PATH" FM_COMPOSER_PI_EXECUTABLE=pi "$@" "fm_backend_composer_state rex '$t'"
+    rex_env "$dir" "PATH=$dir/pi-bin:$PATH" FM_COMPOSER_HARNESS=pi "$@" "fm_backend_composer_state rex '$t'"
   }
 
   : >"$dir/fake/log"
@@ -468,8 +468,6 @@ test_composer_pi_banner_needs_a_server_on_this_host() {
 
   printf 'tcp://other-host:7777' >"$dir/fake/endpoint"
   assert_equals unknown "$(banner_state)" "a pane on another host must not be vouched for by this host's Pi"
-  assert_equals unknown "$(banner_state FM_COMPOSER_PI_HOST_VERSION=0.85.1)" \
-    "an inherited host version was not read from this pane's host"
   assert_grep 'rex --autostart=false whoami' "$dir/fake/log" "the locality read must never start a server"
   rm -f "$dir/fake/endpoint"
 
@@ -479,8 +477,6 @@ test_composer_pi_banner_needs_a_server_on_this_host() {
 
   assert_equals unknown "$(banner_state FM_COMPOSER_PI_REMOTE_TARGET=1)" \
     "a caller's remote declaration survives a local server"
-  assert_equals empty "$(banner_state FM_COMPOSER_PI_REMOTE_TARGET=1 FM_COMPOSER_PI_HOST_VERSION=0.85.1)" \
-    "a caller that read the pane host's pinned version is accepted"
   pass "fm_backend_composer_state rex: the Pi banner proof binds to this host's Pi only for a unix:// server"
 }
 

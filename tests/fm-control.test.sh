@@ -1300,7 +1300,7 @@ test_pi_parked_on_codex_usage_limit_banner_still_exits() {
   out=$(run_control "$dir" t1 exit); rc=$?
   [ "$rc" -ne 0 ] || fail "an unpinned pi release must not prove the banner screen empty"$'\n'"$out"
   [ -z "$(literals "$dir")" ] || fail "nothing may be typed under an unpinned pi release, got: $(literals "$dir")"
-  # With no override, fm-control names the task's recorded Pi executable to the
+  # fm-control names the task's recorded Pi executable to the
   # adapter, so only that executable's release decides. A pi-signed worker on a
   # pinned pi-signed exits over the banner even beside an unpinned pi, and a pi
   # worker on that same install keeps the refusal.
@@ -1314,7 +1314,7 @@ test_pi_parked_on_codex_usage_limit_banner_still_exits() {
     printf '#!/bin/sh\nprintf "%%s\\n" 9.9.9\n' > "$dir/fakebin/pi"
     printf '#!/bin/sh\nprintf "%%s\\n" 1.0.0\n' > "$dir/fakebin/pi-signed"
     chmod +x "$dir/fakebin/pi" "$dir/fakebin/pi-signed"
-    out=$(unset FM_COMPOSER_PI_EXECUTABLE; run_control "$dir" t1 exit); rc=$?
+    out=$(run_control "$dir" t1 exit); rc=$?
     want_quit=0
     [ "$exe_harness" = pi-signed ] && want_quit=1
     if [ "$want_quit" = 1 ]; then

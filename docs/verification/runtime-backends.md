@@ -1135,7 +1135,8 @@ The guard passed against the installed version, exercising the adapter's install
 Pi 1.3.0 renders the same usage-limit banner and fixed bug-report hint as the earlier pinned releases.
 The stale `working` and `unknown` identities classify `empty`, while an absent Pi identity remains `unknown`.
 
-Refresh the pin only after the candidate-pin guard passes, then verify the default:
+To verify a candidate release, add its exact version to the adapter pin list and the guard's expected release list in a local checkout.
+Run the guard below with the candidate on PATH and retain the pin only if the live checks pass.
 
 ```sh
 FM_COMPOSER_PI_BANNER_LIVE=1 bash bin/fm-test-run.sh tests/fm-composer-pi-codex-banner-live-e2e.test.sh
@@ -1158,7 +1159,8 @@ ok - live pi banner guard verified 5 live surface(s)
 Verified on 2026-10-02 on macOS arm64 with the same live guard and stub Codex endpoint as the 2026-09-25 entry below, against pi 0.87.1 (installed), and pi 0.99.2 and 1.0.0 installed into isolated npm prefixes from `@earendil-works/pi-coding-agent`.
 All three render the banner as `Error: Codex error: The usage limit has been reached` followed by the fixed bug-report hint row, and each classified the banner screen `empty` on all five live surfaces, so 0.99.2 and 1.0.0 joined the adapter's pin set.
 The guard exercises the adapter's own `pi --version` read that production callers use.
-On a release outside the immutable pin set, the guard proves the adapter's refusal instead of failing the build; the installed release remains unverified and stale `working` and `unknown` statuses stay `unknown`, while `idle` retains the ordinary `empty` verdict.
+On an unpinned release, the guard classifies the recorded 0.85.1 banner using the installed executable's version.
+It requires `unknown` for `working` and `unknown` statuses and `empty` for `idle`.
 
 ```text
 # pi (1.0.0): rendered banner row: Error: Codex error: The usage limit has been reached

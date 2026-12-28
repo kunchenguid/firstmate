@@ -2674,8 +2674,8 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
 # The one status the structure CAN disprove is a stale one: a live pi whose
 # last non-blank row above the pair is its terminal provider-error banner
 # (fm_composer_pi_adapter_terminal_banner_above, version-pinned) has ended its turn on that banner
-# whatever its integration last reported, so that shape reads empty on every
-# registered status (issue #5000). Only a pi identity reaches that exception:
+# even with a stale working, blocked or unknown status (issue #5000).
+# Only a pi identity reaches that exception:
 # the pin and the banner shape are Pi's, so a polytoken keeps the strict rule.
 # A blocked pi's menu, a running pi's
 # retitled rule, and a fresh prompt all displace the banner from that row.
@@ -2707,6 +2707,10 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
     printf 'unknown'
     return 0
   fi
+  case "$agent_status" in
+    idle|done|working|blocked|unknown) ;;
+    *) printf 'unknown'; return 0 ;;
+  esac
   state=$(_fm_composer_classify_pi_rows "$screen" "$styled")
   if [ "$state" = pending ]; then
     printf 'pending'
@@ -2714,7 +2718,7 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   fi
   case "$agent_status" in
     idle|done) printf 'empty' ;;
-    *)
+    working|blocked|unknown)
       if [ "$agent" = pi ] && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
         printf 'empty'
       else

@@ -913,7 +913,7 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
   # placeholder) for as long as the worker sits there, and the pair used to
   # read `unknown` on exactly the pane fm-control must reclaim. The banner
   # plus a solid opening rule plus an empty interior is the settled-turn proof
-  # the status failed to deliver, so every registered status now reads empty.
+  # the status failed to deliver, so each recognized status reads empty.
   local banner screen st id out
   banner='Error: Codex error: The usage limit has been reached'
   screen=$' hello there\n\n '"$banner"$'\n\n────────────────────────\n\n────────────────────────\n/path/to/worktree\n0.0%/272k (auto)   gpt-5.5 • medium'
@@ -921,6 +921,11 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
     id=$(printf 'pi\t%s' "$st")
     assert_screen "banner over an empty pair with pi $st on herdr" empty "$CAPS_STYLED" "$screen" '' "$id"
     assert_screen "banner over an empty pair with pi $st on tmux" empty "$CAPS_TMUX" "$screen" 5 "$id"
+  done
+  for st in '' unrecognized; do
+    id=$(printf 'pi\t%s' "$st")
+    assert_screen "banner with malformed Pi status '$st' on herdr" unknown "$CAPS_STYLED" "$screen" '' "$id"
+    assert_screen "banner with malformed Pi status '$st' on tmux" unknown "$CAPS_TMUX" "$screen" 5 "$id"
   done
   # The styled row pi actually draws: a red truecolor banner. Styling neither
   # hides the banner nor is required for it.
@@ -985,48 +990,30 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
 test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
   # Outside the pin set the named adapter must refuse the banner-as-empty
   # verdict so an unpinned Pi rendering cannot prove emptiness.
-  local banner screen id out
+  local banner screen st id out
   banner='Error: Codex error: The usage limit has been reached'
   screen=$' hello there\n\n '"$banner"$'
 \n────────────────────────\n\n────────────────────────\n/path\n0.0%'
   id=$(printf 'pi\tworking')
-  printf '#!/bin/sh\nprintf "0.0.0\\n"\n' > "$FM_PI_TEST_BIN/pi"
-  chmod +x "$FM_PI_TEST_BIN/pi"
-  out=$(FM_COMPOSER_PI_EXECUTABLE=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
-  [ "$out" = unknown ] \
-    || fail "unpinned adapter version must not settle a stale status via the banner, got '$out'"
-  printf '#!/bin/sh\nprintf "0.85.1\\n"\n' > "$FM_PI_TEST_BIN/pi"
-  chmod +x "$FM_PI_TEST_BIN/pi"
-  unset _FM_COMPOSER_PI_VERSION_PI _FM_COMPOSER_PI_VERSION_SIGNED
-  out=$(FM_COMPOSER_PI_EXECUTABLE=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
-  [ "$out" = empty ] \
-    || fail "pinned adapter version must still settle the banner, got '$out'"
-  out=$(FM_COMPOSER_PI_EXECUTABLE=pi FM_COMPOSER_PI_REMOTE_TARGET=1 \
+  out=$(FM_COMPOSER_HARNESS=pi FM_COMPOSER_PI_REMOTE_TARGET=1 \
     fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
   [ "$out" = unknown ] \
     || fail "a remote target must not trust the local Pi version, got '$out'"
-  out=$(FM_COMPOSER_PI_EXECUTABLE=pi FM_COMPOSER_PI_REMOTE_TARGET=1 \
-    FM_COMPOSER_PI_HOST_VERSION=0.85.1 \
-    fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
-  [ "$out" = empty ] \
-    || fail "a remote target must accept only its explicit host version, got '$out'"
-  # The adapter reads the installed `pi --version` itself, so a pinned install
-  # settles the banner and an
-  # unpinned or absent pi keeps refusing.
   # Hermetic PATH: a private dir holding only the fake Pi executables plus the
   # host tools the classifier needs, so no host pi or pi-signed is ever found.
   local fakebin tool src pi_v signed_v exe want n case_
   fakebin=$(mktemp -d "${TMPDIR:-/tmp}/fm-composer-pi-version.XXXXXX")
-  for tool in head tr sed awk grep cat wc cut env dirname basename sort uniq; do
+  for tool in tr sed awk grep cat wc cut env dirname basename sort uniq bash timeout gtimeout perl mktemp rm sleep; do
     src=$(command -v "$tool" 2>/dev/null) || continue
     case "$src" in /*) ln -s "$src" "$fakebin/$tool" ;; esac
   done
   # Fields: installed pi version, installed pi-signed version, the executable a
-  # caller that knows the task names in FM_COMPOSER_PI_EXECUTABLE ('-' = unset,
+  # caller that knows the task names in FM_COMPOSER_HARNESS ('-' = unset,
   # the all-installed-pinned fallback), and the expected verdict.
   for case_ in "0.87.1 absent - empty" "1.0.0 absent - empty" "9.9.9 absent - unknown" \
     "absent 0.99.2 - empty" "absent 9.9.9 - unknown" "0.99.2 9.9.9 - unknown" \
     "9.9.9 0.99.2 - unknown" "0.85.1 1.0.0 - empty" "absent absent - unknown" \
+    "9.9.9 0.99.2 codex unknown" "0.99.2 1.0.0 codex empty" \
     "9.9.9 0.99.2 pi-signed empty" "0.99.2 9.9.9 pi empty" \
     "0.99.2 9.9.9 pi-signed unknown" "9.9.9 0.99.2 pi unknown" \
     "0.99.2 absent pi-signed unknown" "absent 1.0.0 pi-signed empty"; do
@@ -1041,9 +1028,9 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
       chmod +x "$fakebin/pi-signed"
     fi
     out=$(
-      unset FM_COMPOSER_PI_EXECUTABLE _FM_COMPOSER_PI_VERSION_PI _FM_COMPOSER_PI_VERSION_SIGNED
+      unset FM_COMPOSER_HARNESS _FM_COMPOSER_PI_VERSION_PI _FM_COMPOSER_PI_VERSION_SIGNED
       # shellcheck disable=SC2030 # each case runs in its own subshell on purpose
-      [ "$exe" = - ] || export FM_COMPOSER_PI_EXECUTABLE="$exe"
+      [ "$exe" = - ] || export FM_COMPOSER_HARNESS="$exe"
       PATH="$fakebin"
       fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id"
     )
@@ -1052,9 +1039,9 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
     # Each executable runs once per process across two classifications.
     rm -f "$fakebin/count"
     (
-      unset FM_COMPOSER_PI_EXECUTABLE _FM_COMPOSER_PI_VERSION_PI _FM_COMPOSER_PI_VERSION_SIGNED
+      unset FM_COMPOSER_HARNESS _FM_COMPOSER_PI_VERSION_PI _FM_COMPOSER_PI_VERSION_SIGNED
       # shellcheck disable=SC2031 # each case runs in its own subshell on purpose
-      [ "$exe" = - ] || export FM_COMPOSER_PI_EXECUTABLE="$exe"
+      [ "$exe" = - ] || export FM_COMPOSER_HARNESS="$exe"
       PATH="$fakebin"
       fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" >/dev/null
       fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" >/dev/null
@@ -1063,6 +1050,29 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
     [ "$n" = 0 ] \
       || { rm -rf "$fakebin"; fail "pi=$pi_v pi-signed=$signed_v: each Pi executable must run at most once per process"; }
   done
+  printf '#!/bin/sh\necho probe >> "%s/count"\ncat "%s/version"\n' "$fakebin" "$fakebin" > "$fakebin/pi"
+  chmod +x "$fakebin/pi"
+  for pi_v in 'Pi 1.3.0' 'pi 1.3.0' '1.3.0 custom' $'\n1.3.0'; do
+    printf '%s\n' "$pi_v" > "$fakebin/version"
+    out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
+    [ "$out" = unknown ] || fail "only a complete pinned first line may settle the banner, got '$out' for '$pi_v'"
+  done
+  printf ' \t1.3.0 \r\nsecond line\n' > "$fakebin/version"
+  out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
+  [ "$out" = empty ] || fail "a pinned first line with outer whitespace must settle the banner, got '$out'"
+
+  rm -f "$fakebin/count"
+  for st in working blocked; do
+    id=$(printf 'pi\t%s' "$st")
+    out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "${screen/$banner/Waiting for input}" '' "$id")
+    [ "$out" = unknown ] || fail "an empty pair without the banner must read unknown, got '$out'"
+  done
+  [ ! -e "$fakebin/count" ] || fail "composer reads without the banner must not probe Pi"
+  printf '#!/bin/sh\nprintf "1.3.0\\n"\nexec sleep 10\n' > "$fakebin/pi"
+  local started=$SECONDS
+  out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
+  [ "$out" = unknown ] && [ "$((SECONDS - started))" -lt 8 ] \
+    || fail "a hanging Pi version probe must promptly refuse, got '$out'"
   rm -rf "$fakebin"
   pass 'pi codex banner adapter requires a pinned version: only the named Pi executable when the caller knows it, every installed one otherwise'
 }

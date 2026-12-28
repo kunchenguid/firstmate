@@ -1066,7 +1066,7 @@ fm_backend_rex_composer_caps() {  # <rows> [cursor]
 # the Pi banner adapter refuses.
 fm_backend_rex_composer_classify() {  # <target> <screen> <cursor-row>
   local target=$1 screen=$2 cy=$3 caps verdict identity
-  local remote=${FM_COMPOSER_PI_REMOTE_TARGET:-} host_version=${FM_COMPOSER_PI_HOST_VERSION:-}
+  local remote=${FM_COMPOSER_PI_REMOTE_TARGET:-}
   caps=$(fm_backend_rex_composer_caps "$(printf '%s\n' "$screen" | wc -l | tr -d '[:space:]')" "${cy:+1}")
   verdict=$(fm_composer_classify_screen "$caps" "$screen" "$cy")
   if [ "$verdict" = need-identity ]; then
@@ -1075,9 +1075,9 @@ fm_backend_rex_composer_classify() {  # <target> <screen> <cursor-row>
     fi
     case "$(fm_backend_rex_server_endpoint read)" in
       unix://*) ;;
-      *) remote=1 host_version= ;;
+      *) remote=1 ;;
     esac
-    verdict=$(FM_COMPOSER_PI_REMOTE_TARGET=$remote FM_COMPOSER_PI_HOST_VERSION=$host_version \
+    verdict=$(FM_COMPOSER_PI_REMOTE_TARGET=$remote \
       fm_composer_classify_screen "$caps" "$screen" "$cy" "$identity")
     [ "$verdict" != need-identity ] || verdict=unknown
   fi
