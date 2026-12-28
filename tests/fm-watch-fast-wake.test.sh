@@ -355,7 +355,7 @@ test_pi_bare_turnend_survives_delayed_agent_settled_idle() {
 }
 
 test_frequent_progress_doorbells_cannot_starve_inactive_reconcile() {
-  local dir state cfg out window old_window gen old_gen feeder_pid
+  local dir state cfg out window old_window gen old_gen feeder_pid lock_holder i
   dir=$(make_case doorbell-no-starve-inactive)
   state="$dir/state"
   cfg="$dir/config"
@@ -398,12 +398,28 @@ test_frequent_progress_doorbells_cannot_starve_inactive_reconcile() {
   # seen earlier, and age .inactive-outcome-reconcile past its 60s cadence so
   # only fm-inactive-reconcile.sh scan can surface it.
   sleep 0.2
+  # Hold the scan's own lock while the sibling is introduced and aged: a scan
+  # that started before the sibling existed would otherwise rewrite the cadence
+  # marker after it is aged, and the next scan would be 60s away.
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    fm_lock_acquire_wait "$2/.inactive-outcome-reconcile.lock" || exit 1
+    : > "$3/scan-lock-held"
+    while [ ! -e "$3/release-scan-lock" ]; do sleep 0.02; done
+    fm_lock_release "$2/.inactive-outcome-reconcile.lock"
+  ' _ "$ROOT" "$state" "$dir" &
+  lock_holder=$!
+  i=0
+  while [ "$i" -lt 300 ] && [ ! -e "$dir/scan-lock-held" ]; do sleep 0.02; i=$((i + 1)); done
+  [ -e "$dir/scan-lock-held" ] || { : > "$dir/release-scan-lock"; reap "$lock_holder"; reap "$feeder_pid"; reap "$FAST_WATCH_PID"; fail "could not take the inactive scan lock"; }
   printf 'window=%s\nworktree=%s\nkind=scout\nharness=pi\nbackend=tmux\n' "$old_window" "$dir/wt-old" > "$state/oldfail1.meta"
   printf 'failed [at=1700000000]: crashed earlier\n' > "$state/oldfail1.status"
   old_gen=$("$BUSY_EVENT" arm "$state" oldfail1)
   "$BUSY_EVENT" apply "$state" oldfail1 idle --gen "$old_gen" --source pi-ext --event agent-settled
   touch -t 202001010000 "$state/oldfail1.meta" "$state/oldfail1.status" "$state/.inactive-outcome-reconcile"
   printf '%s' "$(seen_sig "$state/oldfail1.status")" > "$state/.seen-oldfail1_status"
+  : > "$dir/release-scan-lock"
+  wait "$lock_holder" 2>/dev/null || true
 
   if ! wait_for_exit "$FAST_WATCH_PID" 100; then
     kill "$feeder_pid" 2>/dev/null || true
