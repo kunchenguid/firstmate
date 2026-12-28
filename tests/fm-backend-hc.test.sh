@@ -77,7 +77,7 @@ setup_case() {  # <name> -> sets D, FB, HOMEDIR
 hc_shell() {  # <script>
   FAKE_HC_DIR=$D PATH="${CASE_PATH_PREFIX:+$CASE_PATH_PREFIX:}$FB:$PATH" FM_HC_BIN=${CASE_HC_BIN:-$FB/hc} \
     FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
-    HC_SESSION=fmtest bash -c '
+    HC_SESSION=fmtest FM_HC_KEEP_TASKS=${CASE_HC_KEEP_TASKS:-0} bash -c '
       . "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"
       fm_backend_source hc || { echo "source failed" >&2; exit 90; }
       HOMETAG=$(fm_backend_hometag)
@@ -125,19 +125,84 @@ test_create_task_is_independent_labeled_and_refuses_duplicates() {
   local out tag
   setup_case create
   printf '{"address":"t9"}\n' > "$D/run.json"
-  out=$(hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+  out=$(hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj')
   assert_equals "$out" t9 "create_task prints the new address"
   tag=$(hometag_of)
   out=$(grep $'\x1frun\x1f' "$D/log")
+  assert_not_contains "$out" --keep "default task terminals must not be kept"
   for want in HC_SESSION=fmtest --no-parent --outlive-parent --no-notify $'--cwd\x1f/proj' \
     "firstmate.task=fm-a1" "firstmate.home=$tag" "herdr.space=fm-$tag" "herdr.tab=$tag-fm-a1"; do
     assert_contains "$out" "$want" "hc run must carry $want"
   done
   printf '{"terminals":[{"address":"t9"}]}\n' > "$D/ls.json"
   : > "$D/log"
-  expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj'
+  expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj'
   assert_not_contains "$(cat "$D/log")" $'\x1frun\x1f' "a live duplicate must not start a second terminal"
   pass "hc: create_task starts an independent labeled terminal and refuses a duplicate"
+}
+
+test_create_task_keeps_terminal_only_when_requested() {
+  setup_case keep
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  CASE_HC_KEEP_TASKS=1 hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /worktree /proj' \
+    >/dev/null || fail "opted-in create_task must succeed"
+  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" $'\x1f--keep\x1f' "an opted-in terminal must pass --keep to hc run"
+  pass "hc: create_task passes --keep on opt-in"
+}
+
+# expected_hash <sha256-prefix> <cksum-crc-hex>: the suffix this host yields,
+# the leading SHA-256 hex where shasum or sha256sum exists, else the POSIX
+# cksum CRC in hex. Both constants are precomputed from the exact name.
+expected_hash() {
+  if command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$2"
+  fi
+}
+
+# config/hc-spaces picks the Herdr.app space: absent keeps one space per
+# home, `project` gives one per home and project directory (expected hashes
+# come from expected_hash on the exact directory name), FM_HC_SPACE pins
+# one id over both, comments are ignored, and an unknown or doubled value
+# refuses before hc run.
+test_create_task_space_follows_hc_spaces() {
+  local tag out demo
+  setup_case spaces
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  tag=$(hometag_of)
+  demo="fm-$tag-demo-$(expected_hash 2a97516c cbe1a486)"
+  mkdir -p "$HOMEDIR/config"
+  printf 'project\n' > "$HOMEDIR/config/hc-spaces"
+  hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt/1/demo "/x/projects/My Proj"' >/dev/null \
+    || fail "a project-space create_task must succeed"
+  out=$(grep $'\x1frun\x1f' "$D/log")
+  assert_contains "$out" "herdr.space=fm-$tag-My-Proj-$(expected_hash 87f66ddd ac82c9c1)"$'\x1f' "project mode must name the space after the sanitized project directory plus a hash of its exact name"
+  assert_contains "$out" $'--cwd\x1f/wt/1/demo' "the project argument must not change the terminal cwd"
+  : > "$D/log"
+  hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt/2 /x/projects/My-Proj' >/dev/null || fail "a second project-space create_task must succeed"
+  out=$(grep $'\x1frun\x1f' "$D/log")
+  assert_contains "$out" "herdr.space=fm-$tag-My-Proj-$(expected_hash e0b656d0 024a9a99)"$'\x1f' "names that sanitize alike must get different spaces"
+  : > "$D/log"
+  printf 'home\n' > "$HOMEDIR/config/hc-spaces"
+  hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt /x/projects/demo' >/dev/null || fail "home mode must succeed"
+  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" "herdr.space=fm-$tag"$'\x1f' "home mode keeps the one home space"
+  : > "$D/log"
+  printf 'project\n' > "$HOMEDIR/config/hc-spaces"
+  FM_HC_SPACE=pinned hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt /x/projects/demo' >/dev/null || fail "a pinned space must succeed"
+  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" "herdr.space=pinned"$'\x1f' "FM_HC_SPACE must win over config/hc-spaces"
+  : > "$D/log"
+  printf '# group by project\n\n  project  # one space each\n' > "$HOMEDIR/config/hc-spaces"
+  hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt /x/projects/demo' >/dev/null || fail "a commented value must succeed"
+  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" "herdr.space=$demo"$'\x1f' "comments, blank lines, and surrounding whitespace must be ignored"
+  : > "$D/log"
+  printf 'per-project\n' > "$HOMEDIR/config/hc-spaces"
+  expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt /x/projects/demo'
+  assert_not_contains "$(cat "$D/log")" $'\x1frun\x1f' "an unknown config/hc-spaces value must not start a terminal"
+  printf 'home\nproject\n' > "$HOMEDIR/config/hc-spaces"
+  expect_refused hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /wt /x/projects/demo'
+  assert_not_contains "$(cat "$D/log")" $'\x1frun\x1f' "two config/hc-spaces values must not start a terminal"
+  pass "hc: config/hc-spaces selects one space per home or per project, FM_HC_SPACE pins it, and a bad value refuses"
 }
 
 # make_platform_fakebin <dir>: a `uname` that reports FAKE_UNAME (or fails
@@ -196,7 +261,7 @@ test_create_task_shell_follows_the_host_platform() {
       MINGW*|MSYS*|CYGWIN*) want=$(expected_run_line "$tag" 'C:\Git\usr\bin\bash.exe' -l) ;;
       *) want=$(expected_run_line "$tag") ;;
     esac
-    out=$(FAKE_UNAME=$os CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+    out=$(FAKE_UNAME=$os CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj')
     assert_equals t9 "$out" "create_task on $os prints the new address"
     assert_equals "$want" "$(grep $'\x1frun\x1f' "$D/log")" "hc run arguments on $os"
     case "$os" in
@@ -206,7 +271,7 @@ test_create_task_shell_follows_the_host_platform() {
     esac
   done
   : > "$D/log"
-  out=$(FAKE_UNAME_FAIL=1 CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+  out=$(FAKE_UNAME_FAIL=1 CASE_PATH_PREFIX=$pb hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj')
   assert_equals t9 "$out" "create_task without a readable platform prints the new address"
   assert_equals "$(expected_run_line "$tag")" "$(grep $'\x1frun\x1f' "$D/log")" \
     "an unreadable platform keeps hc's default shell"
@@ -224,7 +289,7 @@ test_create_task_refuses_an_unresolved_git_bash() {
     : > "$D/log"
     rc=0
     err=$(FAKE_UNAME=MINGW64_NT-10.0 FAKE_CYGPATH=$mode CASE_PATH_PREFIX=$pb \
-      hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj' 2>&1 >/dev/null) || rc=$?
+      hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj /proj' 2>&1 >/dev/null) || rc=$?
     [ "$rc" -ne 0 ] || fail "an unresolved Git Bash ($mode) must refuse"
     assert_contains "$err" "Git Bash" "the refusal ($mode) names Git Bash"
     assert_equals "" "$(cat "$D/log")" "an unresolved Git Bash ($mode) must not reach hc"
@@ -379,6 +444,9 @@ test_container_ensure_gates_binary_version_and_generation() {
   : > "$D/log"
   FAKE_HC_VERSION=0.1.9 expect_refused hc_shell 'fm_backend_hc_container_ensure'
   FAKE_HC_VERSION=bogus expect_refused hc_shell 'fm_backend_hc_container_ensure'
+  CASE_HC_KEEP_TASKS=1 FAKE_HC_VERSION=0.1.14 expect_refused hc_shell 'fm_backend_hc_container_ensure'
+  CASE_HC_KEEP_TASKS=1 FAKE_HC_VERSION=0.1.15 hc_shell 'fm_backend_hc_container_ensure' >/dev/null \
+    || fail "hc 0.1.15 must accept kept tasks"
   FAKE_HC_GENERATION=2 expect_refused hc_shell 'fm_backend_hc_container_ensure'
   FAKE_HC_GENERATION=1 hc_shell 'fm_backend_hc_container_ensure' >/dev/null \
     || fail "generation 1 must be accepted"
@@ -457,6 +525,8 @@ fm_test_run \
   test_hc_is_spawn_capable_and_needs_app_signals \
   test_required_tool_check_uses_the_adapter_resolver \
   test_create_task_is_independent_labeled_and_refuses_duplicates \
+  test_create_task_keeps_terminal_only_when_requested \
+  test_create_task_space_follows_hc_spaces \
   test_create_task_shell_follows_the_host_platform \
   test_create_task_refuses_an_unresolved_git_bash \
   test_control_interrupt_delivers_the_harness_keys \
