@@ -3916,13 +3916,16 @@ If either lock is busy, reconciliation continues and can try the wake again if t
 A fresh episode gets a fresh key because the watcher surfaces each key once.
 
 - An unconfirmed-launch wake says the runner did not prove it took the claim within the window.
-  The episode ends when the source confirms a launch.
-- A runner-failure wake reports the runner's recorded exit status before capture.
+  A later confirmed launch ends the episode or, if a runner failure was recorded, lets reconciliation report that failure separately.
+- A runner-failure wake reports a recorded nonzero runner exit during poll setup or processing before capture.
+  Recording is best-effort and requires the current registration.
+  A runner that disappears without recording an exit has no runner-failure status to report.
   Reconcile attempts to announce an existing ownerless runner failure before starting the retry.
   A retry taking the claim or advancing the stamp does not clear that failure.
   Durable capture, a verified extension duplicate or empty poll, or a completed empty remote-reply window clears the episode when cleanup succeeds.
   Remote poll preemption preserves the failure.
-  A failure to clear the recorded failure is reported on stderr, and the runner continues processing the poll outcome.
+  Recovery bookkeeping tries the source lock without waiting.
+  If the lock is busy or cleanup fails, the runner reports the cleanup problem on stderr and continues processing the poll outcome.
   Replacing or retiring the registration also ends the episode.
 - Reconcile continues to retry eligible sources, including when a wake cannot be queued.
   If the failure persists, inspect the command and adapter in the registration.
@@ -3930,7 +3933,8 @@ A fresh episode gets a fresh key because the watcher surfaces each key once.
 - The watcher presents launch and runner failures under `process-event source failed to start` and stranded claims under `process-event source stranded`.
 
 An extension invocation cleanup refusal prevents a replacement launch and increments `uncertain=` instead of `failed=`.
-It also publishes one durable wake per source failure episode using the `launch-failed` key family and `process-event source failed to start` headline.
+It also publishes one durable wake per cleanup-refusal episode using the `launch-failed` key family and `process-event source failed to start` headline.
+Stranded-claim and extension cleanup-refusal wakes use the ordinary blocking append path.
 The payload points to the extension host's cleanup diagnostic in the source's home and effective state root, without copying package diagnostics into the wake.
 Reconciliation preserves the registration and retries cleanup on later cycles.
 Successful reconciliation cleanup, an attached start that acquires the claim, or reconciliation observing a live owner clears the cleanup announcement marker, so another refusal on the same registration receives a fresh wake key.

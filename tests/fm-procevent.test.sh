@@ -2895,7 +2895,8 @@ pe "$HRF" retire aa-failed-src >/dev/null
 pass "a runner failure after its launch stamp is visible once per registration episode"
 
 HFL="$TMP_ROOT/failure-lock"; new_home "$HFL"
-cat > "$RF_BIN/rm" <<'SH'
+FL_BIN="$TMP_ROOT/failure-lock-bin"; mkdir "$FL_BIN"
+cat > "$FL_BIN/rm" <<'SH'
 #!/usr/bin/env bash
 case "${*: -1}" in
   */.aa-failed-src.*.output)
@@ -2910,10 +2911,10 @@ case "${*: -1}" in
 esac
 exec "$REAL_RM" "$@"
 SH
-chmod +x "$RF_BIN/rm"
+chmod +x "$FL_BIN/rm"
 pe_register "$HFL" lavish aa-failed-src -- /bin/echo recovered >/dev/null
 RF_RM=$(command -v rm)
-PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" REAL_RM="$RF_RM" \
+PATH="$FL_BIN:$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" REAL_RM="$RF_RM" \
   FAILURE_LOCK_TEST=1 pe "$HFL" start aa-failed-src > "$HFL/start.out" 2>&1 &
 FL_RUNNER=$!
 wait_for "$HFL/exiting" || fail "runner did not reach staged-output cleanup: $(cat "$HFL/start.out")"
