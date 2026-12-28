@@ -385,10 +385,10 @@
 #   second for 60 polls, or for the positive integer of seconds in this home's
 #   optional config/worktree-wait (docs/configuration.md "Worktree wait"), and
 #   never fewer than the 2 polls one accepted read needs to be confirmed. The
-#   bound counts the seconds slept between polls, so the time each pane probe
-#   takes adds to it. A value that is not a positive integer of at most 9 digits,
-#   or a path that is not a readable regular file, refuses the fresh spawn before
-#   any endpoint, worktree, or record exists.
+#   bound counts the total time spent sleeping in the polling loop, so the time
+#   each pane probe takes adds to it. A value that is not a positive integer of
+#   at most 9 digits, or a path that is not a readable regular file, refuses the
+#   fresh spawn before any endpoint, worktree, or record exists.
 #   The root home acquires every task slot from Treehouse's default pool; a
 #   local secondmate home passes `--root` so its slot comes from a pool outside
 #   the Firstmate home and is a worktree of that home's own clone, never
