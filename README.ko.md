@@ -114,7 +114,7 @@ Codex에서는 `/` 대신 `$`를 사용합니다.
 ## 문서
 
 - [설정](docs/configuration.md), [원격 세컨드메이트](docs/remote-secondmates.md), [Calm](docs/calm.md), [음성](docs/voice-relay.md), [알림](docs/wedge-alarm.md), [사용량 경고](docs/usage-warner.md), [활동 기록](docs/fleet-ledger.md)
-- 팀 실행 환경: 기본값 [tmux](docs/tmux-backend.md), [Herdr](docs/herdr-backend.md), 실험적 지원 [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md), [hc](docs/hc-backend.md)
+- 팀 실행 환경: 기본값 [tmux](docs/tmux-backend.md), [Herdr](docs/herdr-backend.md), 실험적 지원 [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [Paradev](docs/paradev-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md), [hc](docs/hc-backend.md)
 - 유지보수 담당자용: [모든 페이지와 대상 독자](docs/documentation-audiences.md)
 
 ## 기여하기

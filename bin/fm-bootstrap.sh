@@ -899,6 +899,7 @@ manual_install_url() {
     paseo) echo "https://paseo.sh" ;;
     rex) echo "https://www.superlogical.com/rex" ;;
     tern) echo "https://stencil.so/tern" ;;
+    superset) echo "https://docs.paradev.com/cli/cli-reference (the CLI ships with the Paradev desktop app)" ;;
     cursor-agent) echo "https://cursor.com/cli" ;;
     *) return 1 ;;
   esac
@@ -916,7 +917,7 @@ missing_tool_diagnostic() {
 # Required-tool detection follows the RESOLVED backend, not a one-size default:
 # a universal toolchain every home needs plus the backend-specific delta owned by
 # fm_backend_required_tools (bin/fm-backend.sh). So a herdr/zellij/cmux/tern home is
-# never told tmux is missing, and only orca drops treehouse. A backend value with
+# never told tmux is missing, and only orca and paradev drop treehouse. A backend value with
 # no verified dependency set is reported before the universal checks continue.
 COMMON_TOOLS="node git gh no-mistakes gh-axi chrome-devtools-axi tasks-axi quota-axi"
 BACKEND=$(fm_backend_name)
@@ -1415,7 +1416,7 @@ backlog_record_reconcile() {
       return 2
     fi
     if [ "$(fm_meta_get "$meta" kind)" != secondmate ] \
-       && [ "$(fm_meta_get "$meta" cleanup_recovery)" != orca ]; then
+       && ! fm_backend_owns_worktree "$(fm_meta_get "$meta" cleanup_recovery)"; then
       row=
       if fm_backlog_row_probe "$DATA" "$id"; then
         row=$FM_BACKLOG_ROW_STATE
@@ -1504,7 +1505,7 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ] && local_phase; then
           exit 1
         fi
         if [ "$(fm_meta_get "$BOOTSTRAP_BACKLOG_META" kind)" != secondmate ] \
-           && [ "$(fm_meta_get "$BOOTSTRAP_BACKLOG_META" cleanup_recovery)" != orca ]; then
+           && ! fm_backend_owns_worktree "$(fm_meta_get "$BOOTSTRAP_BACKLOG_META" cleanup_recovery)"; then
           BOOTSTRAP_BACKLOG_GATE_KIND=ship
           break
         fi
@@ -1545,8 +1546,8 @@ detect_local_tools() {
     command -v "$t" >/dev/null || missing_tool_diagnostic "$t"
   done
   # The treehouse version-floor and lease/root upgrade check is only relevant when
-  # the resolved backend actually requires treehouse (every backend except orca,
-  # which owns its own worktrees); an orca home must not be told to upgrade a
+  # the resolved backend actually requires treehouse (every backend except orca and paradev,
+  # which owns its own worktrees); an orca or paradev home must not be told to upgrade a
   # provider it never uses.
   if fm_backend_list_contains "$TOOLS" treehouse \
     && command -v treehouse >/dev/null 2>&1; then

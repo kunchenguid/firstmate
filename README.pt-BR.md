@@ -114,7 +114,7 @@ O Codex usa `$` no lugar de `/`.
 ## Documentação
 
 - [Configuração](docs/configuration.md), [segundos imediatos remotos](docs/remote-secondmates.md), [Calm](docs/calm.md), [voz](docs/voice-relay.md), [alertas](docs/wedge-alarm.md), [avisos de uso](docs/usage-warner.md) e [registro de atividades](docs/fleet-ledger.md)
-- Onde a equipe trabalha: [tmux](docs/tmux-backend.md) por padrão, [Herdr](docs/herdr-backend.md) e, em caráter experimental, [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) e [hc](docs/hc-backend.md)
+- Onde a equipe trabalha: [tmux](docs/tmux-backend.md) por padrão, [Herdr](docs/herdr-backend.md) e, em caráter experimental, [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [Paradev](docs/paradev-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) e [hc](docs/hc-backend.md)
 - Para quem mantém o projeto: [todas as páginas e seus públicos](docs/documentation-audiences.md)
 
 ## Contribua

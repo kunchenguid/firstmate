@@ -113,7 +113,7 @@ Codex uses `$` in place of `/`.
 ## Docs
 
 - [Configuration](docs/configuration.md), [remote second mates](docs/remote-secondmates.md), [Calm](docs/calm.md), [voice](docs/voice-relay.md), [alerts](docs/wedge-alarm.md), [usage warnings](docs/usage-warner.md) and the [activity ledger](docs/fleet-ledger.md)
-- Where the crew runs: [tmux](docs/tmux-backend.md) by default, [Herdr](docs/herdr-backend.md), and experimentally [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) and [hc](docs/hc-backend.md)
+- Where the crew runs: [tmux](docs/tmux-backend.md) by default, [Herdr](docs/herdr-backend.md), and experimentally [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md), [hc](docs/hc-backend.md) and [Paradev](docs/paradev-backend.md)
 - For maintainers: [every page and who it is for](docs/documentation-audiences.md)
 
 ## Contributing

@@ -114,7 +114,7 @@ Codex verwendet `$` anstelle von `/`.
 ## Dokumentation
 
 - [Konfiguration](docs/configuration.md), [entfernte Second Mates](docs/remote-secondmates.md), [Calm](docs/calm.md), [Sprache](docs/voice-relay.md), [Alarme](docs/wedge-alarm.md), [Nutzungswarnungen](docs/usage-warner.md) und das [Aktivitätsprotokoll](docs/fleet-ledger.md)
-- Wo die Crew läuft: standardmäßig [tmux](docs/tmux-backend.md), außerdem [Herdr](docs/herdr-backend.md) und experimentell [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) und [hc](docs/hc-backend.md)
+- Wo die Crew läuft: standardmäßig [tmux](docs/tmux-backend.md), außerdem [Herdr](docs/herdr-backend.md) und experimentell [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [Paradev](docs/paradev-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) und [hc](docs/hc-backend.md)
 - Für Maintainer: [alle Seiten und ihre Zielgruppen](docs/documentation-audiences.md)
 
 ## Mitwirken

@@ -124,7 +124,7 @@ git clone https://github.com/kunchenguid/firstmate && cd firstmate && claude
 ## الوثائق
 
 - [الإعداد](docs/configuration.md)، و[المساعدون الثانويون عن بُعد](docs/remote-secondmates.md)، و[Calm](docs/calm.md)، و[الصوت](docs/voice-relay.md)، و[التنبيهات](docs/wedge-alarm.md)، و[تحذيرات الاستخدام](docs/usage-warner.md)، و[سجل النشاط](docs/fleet-ledger.md)
-- بيئات عمل الفريق: [tmux](docs/tmux-backend.md) افتراضياً، و[Herdr](docs/herdr-backend.md)، وبصورة تجريبية [Zellij](docs/zellij-backend.md) و[Orca](docs/orca-backend.md) و[cmux](docs/cmux-backend.md) و[Paseo](docs/paseo-backend.md) و[Rex](docs/rex-backend.md) و[T3 Code](docs/t3code-backend.md) و[tern](docs/tern-backend.md) و[hc](docs/hc-backend.md)
+- بيئات عمل الفريق: [tmux](docs/tmux-backend.md) افتراضياً، و[Herdr](docs/herdr-backend.md)، وبصورة تجريبية [Zellij](docs/zellij-backend.md) و[Orca](docs/orca-backend.md) و[Paradev](docs/paradev-backend.md) و[cmux](docs/cmux-backend.md) و[Paseo](docs/paseo-backend.md) و[Rex](docs/rex-backend.md) و[T3 Code](docs/t3code-backend.md) و[tern](docs/tern-backend.md) و[hc](docs/hc-backend.md)
 - للقائمين على الصيانة: [كل صفحة والجمهور الموجّهة إليه](docs/documentation-audiences.md)
 
 ## المساهمة

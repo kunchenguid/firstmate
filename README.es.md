@@ -114,7 +114,7 @@ Codex usa `$` en lugar de `/`.
 ## Documentación
 
 - [Configuración](docs/configuration.md), [segundos oficiales remotos](docs/remote-secondmates.md), [Calm](docs/calm.md), [voz](docs/voice-relay.md), [alertas](docs/wedge-alarm.md), [avisos de uso](docs/usage-warner.md) y [registro de actividad](docs/fleet-ledger.md)
-- Dónde se ejecuta la tripulación: [tmux](docs/tmux-backend.md) de forma predeterminada, [Herdr](docs/herdr-backend.md) y, de forma experimental, [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) y [hc](docs/hc-backend.md)
+- Dónde se ejecuta la tripulación: [tmux](docs/tmux-backend.md) de forma predeterminada, [Herdr](docs/herdr-backend.md) y, de forma experimental, [Zellij](docs/zellij-backend.md), [Orca](docs/orca-backend.md), [Paradev](docs/paradev-backend.md), [cmux](docs/cmux-backend.md), [Paseo](docs/paseo-backend.md), [Rex](docs/rex-backend.md), [T3 Code](docs/t3code-backend.md), [tern](docs/tern-backend.md) y [hc](docs/hc-backend.md)
 - Para quienes mantienen el proyecto: [todas las páginas y a quién se dirigen](docs/documentation-audiences.md)
 
 ## Contribuir

@@ -428,7 +428,7 @@ fm_control_backend_supports_key() {  # <backend> <key>
 
 # Whether <backend> has a recovery-grade agent-state classifier (its
 # state-verified answer). tmux, herdr, rex, and t3code implement
-# fm_backend_agent_state; zellij, orca, cmux, and paseo report `unverified`,
+# fm_backend_agent_state; zellij, orca, cmux, paseo, and paradev report `unverified`,
 # and tern's `tern process` and hc's `hc get` classifiers answer for display
 # but are not promoted, so no reading of theirs can prove an agent stopped.
 # The control plane refuses a stop-proving verb there instead of reporting an
@@ -453,7 +453,7 @@ fm_control_backend_exit_supported() {  # <backend>
 # (T3 main; older nightlies refused a driver change outright), never the fresh
 # agent a relaunch promises. So t3code has no replacement to launch and a relaunch
 # is refused before anything is stopped (docs/t3code-backend.md "Active
-# limits"). zellij, orca, cmux, and paseo never reach this answer: they fail
+# limits"). zellij, orca, cmux, paseo, and paradev never reach this answer: they fail
 # fm_control_backend_state_verified first.
 fm_control_backend_relaunch_supported() {  # <backend>
   fm_control_backend_capable "${1-}" relaunch
