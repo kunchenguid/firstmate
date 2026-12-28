@@ -465,6 +465,15 @@ The host reads its presence at each main-only pass-through, so enabling it needs
 Removing it, or turning the supervision host off, stops further cycle replacement and leaves the current watcher for the ordinary next park.
 [Supervision host](supervision-host.md#attended) owns the behavior.
 
+### Outcome count on the acknowledgement line (config/ack-outcome-count)
+
+Create the empty, home-local `config/ack-outcome-count` file to make the wake drain's `WAKE_ACK_REQUIRED` line count the supervision outcomes its BRANCH OUTCOMES section presents.
+The flag is off when absent, is not inherited, and has no effect where the drain does not present that section.
+With it present, the line opens with `branch-outcomes=<count> (full reader: bin/fm-branch-outcome.sh list).`, so an output filter that keeps only that line still shows that outcomes are waiting.
+The count is read before the section marks any outcome read, reads `unknown` when the outcome store cannot be read, and acknowledges nothing.
+The drain reads the file at every run, so enabling it needs no session restart.
+[Supervision host](supervision-host.md#captain-outcomes) owns the section.
+
 ## Codex native Stop park (config/codex-stop-park)
 
 Create the empty, home-local `config/codex-stop-park` file to let a Codex primary wait for watcher wakes outside the model between turns.
