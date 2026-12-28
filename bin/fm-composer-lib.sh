@@ -90,15 +90,8 @@
 #                different, self-proving thing: real claude 2.x draws exactly
 #                that (`─` rule, `❯`+NBSP, `─` rule), so the glyph inside the
 #                pair carries the shape and no identity is needed.
-#                A live pi whose identity STATUS is stale is the one admitted
-#                exception to the idle/done requirement (issue #5000): when the
-#                last non-blank row above the pair's solid opening rule is the
-#                fixed terminal provider-error banner pi draws once a turn has
-#                ended (FM_COMPOSER_PI_TERMINAL_ERROR_RE_DEFAULT in the Pi adapter), the
-#                banner plus the solid rule plus the empty interior is the
-#                settled-turn proof the status failed to deliver. The identity
-#                must still name a live pi; probe-absent and foreign identities
-#                stay `unknown`.
+#                See docs/configuration.md "Pi composer banner recovery" for
+#                the stale-status exception to the idle/done requirement.
 #
 # THE COMPOSER FOOTER ZONE (task firstmate-doorbell-vals-pending-p1): a
 # harness draws its own furniture BELOW the composer - a user statusLine, a

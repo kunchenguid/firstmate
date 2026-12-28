@@ -1137,10 +1137,16 @@ The stale `working` and `unknown` identities classify `empty`, while an absent P
 
 To verify a candidate release, add its exact version to the adapter pin list and the guard's expected release list in a local checkout.
 Run the guard below with the candidate on PATH and retain the pin only if the live checks pass.
+The guard runs by default when `pi`, `tmux`, and `node` are installed.
+It uses a loopback endpoint and spends no model tokens.
 
 ```sh
 FM_COMPOSER_PI_BANNER_LIVE=1 bash bin/fm-test-run.sh tests/fm-composer-pi-codex-banner-live-e2e.test.sh
 ```
+
+The cursorless cases use a real Pi capture with supplied status values.
+They exercise the shared classifier with Herdr's profile outside the Herdr backend.
+The portable case `test_composer_pi_banner_requires_live_process_and_known_status` in [the Herdr backend tests](../../tests/fm-backend-herdr.test.sh) covers the foreground process check through the backend interface.
 
 The guard produced:
 
@@ -1178,11 +1184,7 @@ Verified on 2026-09-25 on macOS arm64 (Darwin 25.5.0) against pi 0.85.1 with Her
 Pi renders that turn end as one red truecolor row, `Error: Codex error: The usage limit has been reached`, then a blank row, its solid opening rule, the empty composer row, its solid closing rule, and the path and model footer; while the turn is running the opening rule is retitled `── ⠏ Working ──`, which is no longer a solid separator.
 The unmodified integration reported `working` at the prompt and `idle` once the error rendered, so on this pi and integration the status recovers; the fix covers the status that does not follow the failed turn, which is what issue #5000's two incidents left behind on the pi and integration installed before 2026-09-22.
 
-The live guard is the command that refreshes this entry:
-
-```sh
-tests/fm-composer-pi-codex-banner-live-e2e.test.sh
-```
+Use the [live guard command above](#2026-10-21-pi-codex-usage-limit-banner-on-pi-130) to refresh this entry.
 
 Observed output:
 
@@ -2173,7 +2175,7 @@ ok - forced teardown retains a nested secondmate home and its grandchild's Herdr
 Real captures verified these active distinctions:
 
 - Claude and Codex use bare `❯` and `›` agent composers.
-- Pi uses content between complete separator rows and requires exact native Pi identity.
+- See [Pi composer states](../herdr-backend.md#pi-composer-states) for Herdr's Pi composer and foreground process checks.
 - Dim or faint suggestion text is ghost content, while normally styled text is pending input.
 - Grok dark truecolor placeholders are ghost content, while bright truecolor typed input remains pending.
 - On a kiro pane only, a near-achromatic truecolor run up to `FM_COMPOSER_GHOST_GRAY_LUMA_MAX` is ghost content, while a chromatic glyph at similar luminance stays real; every other harness keeps the shared ceiling, so Claude's grey slash-command input stays typed input.

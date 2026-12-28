@@ -679,6 +679,25 @@ The comment above that function in `bin/fm-backend.sh` is the single owner of it
 
 The compatibility helper `fm_backend_agent_alive` continues to collapse those detailed results to `alive`, `dead`, or `unknown` for older callers.
 
+### Pi composer banner recovery
+
+Firstmate can recognize an empty Pi composer after a turn ends on the Codex usage limit, even when the backend still reports `working`, `blocked`, or `unknown`.
+The selected separator pair must enclose an empty composer within `FM_COMPOSER_PI_MAX_LINES` (eight rows by default).
+Its opening and closing rules must match after ANSI removal and trimming.
+The exact Codex usage-limit banner must be the last nonblank row above the pair, apart from one optional Pi bug-report hint.
+This exception requires a Pi identity and a release pinned in the [Pi banner adapter](../bin/fm-composer-pi-adapter.sh).
+Literal pipes inside a recognized Pi composer count as draft text.
+
+Firstmate checks the executable on the local PATH.
+When the caller supplies `pi` or `pi-signed` as the recorded harness in `FM_COMPOSER_HARNESS`, only that executable must be present and pinned.
+Otherwise, at least one of those executables must be present and every one found must be pinned.
+After an upgrade or PATH change, the executable on PATH can differ from the release running in an existing pane.
+
+The matching-rule check applies only to the stale-status exception.
+The normal `idle` and `done` paths can still read a draft as empty if it contains the banner, a shorter rule, and a blank final line.
+This limit also applies to tmux when its status probe reports `idle`.
+See the [Herdr foreground check](herdr-backend.md#pi-composer-states), [Rex locality check](rex-backend.md#current-operation-and-safety), and [live banner evidence](verification/runtime-backends.md#2026-10-21-pi-codex-usage-limit-banner-on-pi-130).
+
 ### Dependency and socket checks
 
 - A herdr spawn additionally version-gates against the installed `herdr` binary's protocol and requires `jq`, refusing loudly on an incompatible or missing installation.
@@ -4261,11 +4280,6 @@ FM_INBOX_STT_MODEL=     # overrides config/inbox-stt-model for fm-inbox.sh say
 FM_INBOX_ASK_MODEL=     # overrides config/inbox-ask-model for fm-inbox.sh ask
 FM_INBOX_PROFILE=       # overrides config/inbox-profile; explicitly empty forces ambient credentials
 ```
-
-When a caller supplies the recorded harness as `FM_COMPOSER_HARNESS`, the Pi banner adapter checks only the named executable for `pi` or `pi-signed`.
-For any other value or no value, it requires at least one of those executables on PATH and checks all that it finds.
-The check reads the Pi release currently on PATH.
-After a Pi update, the check can use the wrong release for an existing worker until that worker restarts.
 
 `FM_WEDGE_MAX_ESCALATIONS` bounds wedge escalations, not detection, so while its markers stand the dead-endpoint report is still consulted ahead of the short-circuit and reports a proven-gone endpoint exactly once per incarnation.
 The cap covers the wedge timer, which is where a BUSY pane whose agent is still generating output is escalated once its busy age crosses `FM_BUSY_TURN_MAX_SECS`, including the early crossing an opted-in model-stream silence causes.

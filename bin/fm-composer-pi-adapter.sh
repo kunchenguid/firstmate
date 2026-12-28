@@ -6,23 +6,16 @@
 # break on that vendor's next release. This file owns Pi's Codex usage-limit
 # banner recognition for composer classification (issue #5000).
 #
-# Verified pins (refresh via tests/fm-composer-pi-codex-banner-live-e2e.test.sh
-# and docs/verification/runtime-backends.md "Pi Codex usage-limit banner"):
-#   - pi 0.85.1: banner alone above the separator pair
-#   - pi 0.87.1: banner plus one fixed "/bug sends a report" hint row
-#   - pi 0.99.2, 1.0.0, 1.3.0: same banner plus hint-row shape as 0.87.1
+# See docs/verification/runtime-backends.md "Pi Codex usage-limit banner" for
+# the evidence and the command to verify a new release.
 #
-# FM_COMPOSER_HARNESS selects `pi` or `pi-signed` from the task record.
-# With any other value or no value, at least one of those executables must
-# exist on PATH and all that exist must be pinned.
-# The check reads the Pi release currently on PATH.
-# After a Pi update, the check can use the wrong release for a worker until
-# that worker restarts.
+# See docs/configuration.md "Pi composer banner recovery" for executable
+# selection and the PATH version limit.
 #
 # A caller that cannot prove the pane is on this host sets
 # FM_COMPOSER_PI_REMOTE_TARGET=1. The adapter then refuses the banner
 # exception. bin/backends/rex.sh sets it for every Rex server whose locality
-# it cannot prove.
+# it cannot prove when checking a Pi stale-status candidate.
 # Sourced only from bin/fm-composer-lib.sh. Not a standalone entrypoint.
 
 # shellcheck shell=bash
@@ -41,8 +34,8 @@ FM_COMPOSER_PI_BANNER_PINNED_VERSIONS='0.85.1 0.87.1 0.99.2 1.0.0 1.3.0'
 # turn ENDED: a running pi retitles its opening rule (`── ⠏ Working ──`), which
 # is no longer a solid separator and dissolves the pair, and a new prompt pushes
 # transcript rows between the banner and the rule. The match is exact and
-# case-sensitive, so a similar message from another provider, a worker
-# discussing this text, or a wrapped copy of it never qualifies.
+# case-sensitive, so variants from other providers and wrapped messages
+# do not qualify.
 # From pi 0.87.1 on, pi draws the fixed bug-report hint directly below EVERY
 # error banner. It is vendor boilerplate attached to the banner, not a
 # transcript row proving a new turn, so the scan skips at most one occurrence.
