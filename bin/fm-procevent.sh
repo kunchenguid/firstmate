@@ -487,7 +487,7 @@ update_runner_failure_locked() {
 
 clear_runner_failure() {
   local status=0
-  if fm_procevent_source_lock_acquire "$CLAIM_ID"; then
+  if fm_procevent_source_lock_try_acquire "$CLAIM_ID"; then
     update_runner_failure_locked 0 || status=1
     fm_procevent_source_lock_release "$CLAIM_ID" || status=1
   else
@@ -1227,16 +1227,6 @@ cmd_start() {
     fm_procevent_source_lock_release "$CLAIM_ID"
     die "$1"
   }
-  fail_poll() {
-    if fm_procevent_source_lock_acquire "$CLAIM_ID"; then
-      if fm_procevent_claim_load_locked "$CLAIM_ID" 2>/dev/null \
-        && [ "$FM_PROCEVENT_CLAIM_TOKEN" = "$CLAIM_TOKEN" ]; then
-        fail_poll_locked "$1"
-      fi
-      fm_procevent_source_lock_release "$CLAIM_ID"
-    fi
-    die "$1"
-  }
   trap release_start_claim EXIT
   fm_procevent_source_lock_release "$id"
   # 0 when this runner should poll again. The adapter's relisten command is the
@@ -1410,11 +1400,11 @@ cmd_start() {
       || die "cannot release the source launch boundary: $id"
     wait "$launch_pid" || {
       rm -f -- "$REG/$launch_ready" "$launch_reply"
-      fail_poll "cannot safely stage the extension result"
+      die "cannot safely stage the extension result"
     }
     [ -s "$REG/$launch_ready" ] || {
       rm -f -- "$REG/$launch_ready" "$launch_reply"
-      fail_poll "cannot establish the source launch boundary: $id"
+      die "cannot establish the source launch boundary: $id"
     }
     IFS= read -r capture_state < "$launch_reply" || capture_state=
     rm -f -- "$REG/$launch_ready" "$launch_reply"
@@ -1424,8 +1414,8 @@ EOF
     exec 9<&-
     case "$capture_state" in
       captured|duplicate|no-result) ;;
-      failure) fail_poll "external source invocation failed: $id" ;;
-      *) fail_poll "cannot safely stage the extension result" ;;
+      failure) die "external source invocation failed: $id" ;;
+      *) die "cannot safely stage the extension result" ;;
     esac
     if [ "$capture_state" = captured ]; then
       FM_PROCEVENT_CAPTURE_RESERVATION_TERMINAL=$reservation_terminal
@@ -1489,7 +1479,7 @@ EOF
     case "$bound_rc" in
       0) ;;
       3) truncated=1 ;;
-      *) fail_poll "cannot bound source output" ;;
+      *) die "cannot bound source output" ;;
     esac
   fi
 
@@ -1529,10 +1519,10 @@ EOF
   else
     if [ -n "$task_owner" ]; then
       durable=$(fm_procevent_capture "$STATE" "$id" "$adapter" "$out" "$task_owner") \
-        || { rm -f -- "$out"; fail_poll "cannot durably capture the result"; }
+        || { rm -f -- "$out"; die "cannot durably capture the result"; }
     else
       durable=$(fm_procevent_capture "$STATE" "$id" "$adapter" "$out") \
-        || { rm -f -- "$out"; fail_poll "cannot durably capture the result"; }
+        || { rm -f -- "$out"; die "cannot durably capture the result"; }
     fi
   fi
   poll_active=0
