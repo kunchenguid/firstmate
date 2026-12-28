@@ -122,8 +122,10 @@
 #     earlier Stop started; a blocker it cannot record undoes the stop. When a
 #     secondmate's parent channel cannot take the report, the continuation is
 #     kept and "resolving" follows the restored count, so the next failure that
-#     trips the breaker retries the report. A count already at 3 has reached the
-#     parent, so a later failure stops without a new report.
+#     trips the breaker retries the report. "3 reporting <error>" is a stop whose
+#     records are not finished: the next StopFailure, whatever its error, finishes
+#     them for that saved error. A count already at 3 without "reporting" has
+#     reached the parent, so a later failure stops without a new report.
 #     The next ordinary Stop resolves it and resets the count; a resolution it cannot
 #     deliver leaves "resolving" (alone or after a restarted count), which the
 #     next Stop retries while StopFailures count from 0 again. It runs before the
@@ -287,36 +289,49 @@ if ! fm_session_lock_owned_by_self "$STATE"; then
 fi
 
 # --- opt-in turn-failure stop (header "StopFailure circuit breaker") ---------
+turn_failure_save() {  # <value>
+  { printf '%s\n' "$1" > "$TURN_FAILURE_COUNT.tmp" && mv -f "$TURN_FAILURE_COUNT.tmp" "$TURN_FAILURE_COUNT"; } 2>/dev/null && return 0
+  rm -f "$TURN_FAILURE_COUNT.tmp" 2>/dev/null
+  return 1
+}
+
 # Returns 1 only when this StopFailure must not schedule another turn.
 turn_failure_stop() {
-  local prev='' count='' pending='' error line rc=0
+  local prev='' count='' pending='' cause='' error line rc=0
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
     [ -e "$CONFIG/claude-turn-failure-stop" ] || return 0
   else
     # Not gated on the flag: a blocker recorded before the flag was removed still resolves.
     [ -f "$TURN_FAILURE_COUNT" ] || return 0
   fi
-  fm_lock_acquire_wait "$TURN_FAILURE_COUNT.lock" || return 0
+  # Bounded: an unreclaimable lock must not hold the hook until Claude kills it, which would drop the continuation.
+  fm_lock_acquire_wait_max "$TURN_FAILURE_COUNT.lock" 10 || return 0
   { IFS= read -r prev < "$TURN_FAILURE_COUNT"; } 2>/dev/null || true
-  read -r count pending <<< "$prev"
+  read -r count pending cause <<< "$prev"
   case "$count" in 1|2|3) ;; resolving) pending=resolving; count=0 ;; *) count=0 ;; esac
-  [ "$pending" = resolving ] || pending=
+  case "$pending" in resolving|reporting) ;; *) pending= ;; esac
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
-    if [ "$count" = 3 ]; then
+    if [ "$count" = 3 ] && [ "$pending" != reporting ]; then
       fm_lock_release "$TURN_FAILURE_COUNT.lock"
       return 1
     fi
-    error=$(printf '%s' "$PAYLOAD" | jq -r '.error // empty | strings' 2>/dev/null || true)
-    case "$error" in
-      authentication_failed|oauth_org_not_allowed|account_on_hold|billing_error|invalid_request|model_not_found|cloud_credential_error) count=3 ;;
-      *) error=transient_or_unknown; count=$((count + 1)) ;;
-    esac
-    # A blocker published without a saved count would never be resolved, so a failed save keeps the continuation.
-    if ! { printf '%s\n' "$count${pending:+ $pending}" > "$TURN_FAILURE_COUNT.tmp" && mv -f "$TURN_FAILURE_COUNT.tmp" "$TURN_FAILURE_COUNT"; } 2>/dev/null \
-      || [ "$count" -lt 3 ]; then
-      rm -f "$TURN_FAILURE_COUNT.tmp" 2>/dev/null
-      fm_lock_release "$TURN_FAILURE_COUNT.lock"
-      return 0
+    if [ "$pending" = reporting ]; then
+      # The saved cause keeps the retried line equal to one already written, so neither record gets a second blocker.
+      error=$cause
+      # If the retry fails too, the count to restore must not be a tripped one.
+      prev='0 resolving'
+    else
+      error=$(printf '%s' "$PAYLOAD" | jq -r '.error // empty | strings' 2>/dev/null || true)
+      case "$error" in
+        authentication_failed|oauth_org_not_allowed|account_on_hold|billing_error|invalid_request|model_not_found|cloud_credential_error) count=3 ;;
+        *) error=transient_or_unknown; count=$((count + 1)) ;;
+      esac
+      [ "$count" -lt 3 ] || pending="reporting $error"
+      # A blocker published without a saved count would never be resolved, so a failed save keeps the continuation.
+      if ! turn_failure_save "$count${pending:+ $pending}" || [ "$count" -lt 3 ]; then
+        fm_lock_release "$TURN_FAILURE_COUNT.lock"
+        return 0
+      fi
     fi
     line="blocked [key=claude-turn-failure]: Claude cannot complete turns ($error). Automatic continuations stopped. Correct the account or service error and send a new prompt."
   elif [ "$count" -ge 3 ] || [ -n "$pending" ]; then
@@ -345,7 +360,7 @@ turn_failure_stop() {
   # 1 is a main home, which has no parent to tell.
   [ "$?" -le 1 ] || rc=1
   if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
-    # A count of 3 never reaches here: the early return above stops a stop the parent already heard of.
+    # A finished stop never reaches here: the early return above stops a stop the parent already heard of.
     if [ "$rc" -ne 0 ]; then
       read -r count _ <<< "$prev"
       case "$count" in 1|2) ;; *) count=0 ;; esac
@@ -353,6 +368,8 @@ turn_failure_stop() {
       fm_lock_release "$TURN_FAILURE_COUNT.lock"
       return 0
     fi
+    # If this save fails, the next StopFailure repeats both records, which are written only once.
+    turn_failure_save 3
     fm_lock_release "$TURN_FAILURE_COUNT.lock"
     return 1
   fi

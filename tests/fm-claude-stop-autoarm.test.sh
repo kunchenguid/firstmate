@@ -791,6 +791,102 @@ test_turn_failure_stop_tripped_stop_is_not_republished() {
   pass "auto-arm: a failure after a tripped stop neither re-records nor re-reports the blocker"
 }
 
+# A hook killed after it saved the trip but before the parent heard of it must
+# not count as a finished stop: the next failure, whatever its error, delivers
+# the missing report once, and a good turn still resolves an unfinished stop.
+test_turn_failure_stop_interrupted_report_is_retried() {
+  local dir rc point next
+  for point in before-blocker before-parent-report; do
+    for next in failure unreported-failure stop; do
+      dir=$(make_secondmate_dir "$TMP_ROOT/turn-failure-interrupted-$point-$next")
+      : > "$dir/config/claude-turn-failure-stop"
+      : > "$dir/state/task.meta"
+      printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=parent\n' > "$dir/.fm-secondmate-parent"
+      write_arm_fixture "$dir" actionable
+      # The hook loads this library between saving the count and recording the stop.
+      mv "$dir/bin/fm-parent-channel-lib.sh" "$dir/bin/real-parent-channel-lib.sh"
+      if [ "$point" = before-blocker ]; then
+        printf 'kill -9 "$$"\n' > "$dir/bin/fm-parent-channel-lib.sh"
+      else
+        printf '. "$SCRIPT_DIR/real-parent-channel-lib.sh"\nfm_parent_channel_report() { kill -9 "$$"; }\n' > "$dir/bin/fm-parent-channel-lib.sh"
+      fi
+      run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed"}' >/dev/null 2>&1; rc=$?
+      expect_code 137 "$rc" "$point: the fixture must kill the hook"
+      [ ! -e "$dir/state/parent-replies.status" ] || fail "$point: the killed hook must not have reached the parent"
+      mv -f "$dir/bin/real-parent-channel-lib.sh" "$dir/bin/fm-parent-channel-lib.sh"
+      if [ "$next" = stop ]; then
+        run_autoarm "$dir" >/dev/null 2>&1; rc=$?
+        expect_code 2 "$rc" "$point: a successful turn must keep its ordinary rewake"
+        assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "$point: a good turn must resolve an unfinished stop"
+        [ ! -e "$dir/state/.claude-turn-failure-count" ] || fail "$point: a good turn must clear an unfinished stop"
+        continue
+      fi
+      if [ "$next" = unreported-failure ]; then
+        rm -f "$dir/.fm-secondmate-parent"
+        FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"server_error"}' >/dev/null 2>&1; rc=$?
+        expect_code 2 "$rc" "$point: a retry the parent cannot hear must keep its continuation"
+        continue
+      fi
+      for _ in 1 2; do
+        FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"server_error"}' >/dev/null 2>&1; rc=$?
+        expect_code 0 "$rc" "$point: a failure after an interrupted stop must stay stopped"
+        assert_grep 'Claude cannot complete turns (authentication_failed)' "$dir/state/parent-replies.status" "$point: the retried report must name the error that stopped the mate"
+        [ "$(grep -c 'blocked \[key=claude-turn-failure\]' "$dir/state/parent-replies.status")" = 1 ] || fail "$point: the parent must hear the stop exactly once"
+        [ "$(grep -c 'blocked \[key=claude-turn-failure\]' "$dir/state/supervisor-health.status")" = 1 ] || fail "$point: the home must record the stop exactly once"
+      done
+    done
+  done
+  pass "auto-arm: a stop interrupted before its parent report is finished by the next failure or resolved by a good turn"
+}
+
+# A count file saved before unfinished stops were recorded holds a bare 3, or 3
+# with an undelivered resolution: both are finished stops and stay stopped.
+test_turn_failure_stop_existing_count_values_stay_finished() {
+  local dir rc value
+  for value in '3' '3 resolving'; do
+    dir=$(make_primary_dir "$TMP_ROOT/turn-failure-existing-${value// /-}")
+    : > "$dir/config/claude-turn-failure-stop"
+    : > "$dir/state/task.meta"
+    write_arm_fixture "$dir" actionable
+    printf '%s\n' "$value" > "$dir/state/.claude-turn-failure-count"
+    run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"server_error"}' >/dev/null 2>&1; rc=$?
+    expect_code 0 "$rc" "a saved count of '$value' must stay stopped"
+    [ ! -e "$dir/state/supervisor-health.status" ] || fail "a saved count of '$value' must not be reported again"
+    run_autoarm "$dir" >/dev/null 2>&1; rc=$?
+    expect_code 2 "$rc" "a successful turn must keep its ordinary rewake"
+    assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "a good turn must resolve a saved count of '$value'"
+  done
+  pass "auto-arm: existing count-file values are still read as finished stops"
+}
+
+# A real directory at the lock path that holds a foreign file cannot be
+# reclaimed. The hook must give up on it and keep the continuation, not wait
+# until Claude kills it.
+test_turn_failure_stop_unreclaimable_lock_keeps_continuation() {
+  local dir rc hook_pid i=0
+  dir=$(make_primary_dir "$TMP_ROOT/turn-failure-stuck-lock")
+  : > "$dir/config/claude-turn-failure-stop"
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  mkdir -p "$dir/state/.claude-turn-failure-count.lock/foreign"
+  ( FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=0 run_autoarm "$dir" '{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"authentication_failed"}' >/dev/null 2>&1; echo "$?" > "$dir/hook-rc" ) &
+  hook_pid=$!
+  while [ ! -s "$dir/hook-rc" ] && [ "$i" -lt 600 ]; do
+    sleep 0.1; i=$((i + 1))
+  done
+  if [ ! -s "$dir/hook-rc" ]; then
+    # Removing the lock lets the waiting hook finish.
+    rm -rf "$dir/state/.claude-turn-failure-count.lock"
+    wait "$hook_pid"
+    fail "the hook kept waiting on a lock that cannot be reclaimed"
+  fi
+  wait "$hook_pid"
+  rc=$(cat "$dir/hook-rc")
+  expect_code 2 "$rc" "a failure whose lock cannot be reclaimed must keep its continuation"
+  [ ! -e "$dir/state/supervisor-health.status" ] || fail "a hook without the lock must not record a stop"
+  pass "auto-arm: an unreclaimable turn-failure lock keeps the continuation"
+}
+
 # With the flag, a Stop hook from an earlier turn may still be waiting on its
 # watcher when the next turn fails with an account error. Once the breaker
 # stops continuations, that earlier hook must not wake the session either.
@@ -2700,6 +2796,9 @@ test_turn_failure_stop_unrecorded_blocker_keeps_continuation
 test_turn_failure_stop_silences_an_earlier_waiting_hook
 test_turn_failure_stop_removed_flag_releases_a_tripped_count
 test_turn_failure_stop_tripped_stop_is_not_republished
+test_turn_failure_stop_interrupted_report_is_retried
+test_turn_failure_stop_existing_count_values_stay_finished
+test_turn_failure_stop_unreclaimable_lock_keeps_continuation
 test_stopfailure_failure_continuations_are_paced
 test_stopfailure_paced_rewake_honors_afk_and_need_after_wait
 test_attached_cycle_end_starts_handling_successor
