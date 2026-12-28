@@ -51,7 +51,8 @@
 # carries it.
 # Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>] [--closes <issue>]
 # --upstream-consent records the captain's one-off approval for this task to
-# publish to firstmate's own upstream repository; promotion applies the same
+# publish to that repository when the project is firstmate's own or its lineage
+# cannot be determined; promotion applies the same
 # self-repository publication gate as bin/fm-spawn.sh (bin/fm-role-lib.sh), so
 # a promoted scout cannot gain authority a fresh ship spawn would be refused.
 # --closes names the one issue the promoted ship fixes, explicitly and never

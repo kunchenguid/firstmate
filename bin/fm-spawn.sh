@@ -4744,9 +4744,10 @@ if [ "$KIND" = ship ]; then
     fi
   fi
   # Self-repository publication gate (bin/fm-role-lib.sh): a ship task whose
-  # project is firstmate's own repository may launch a publishing contract only
-  # under an explicit grant - this home's maintainer scope in
-  # config/firstmate-role, or this one task's recorded upstream consent. Every
+  # project is firstmate's own repository, or whose lineage cannot be
+  # determined, may launch a publishing contract only under an explicit grant -
+  # this home's maintainer scope in config/firstmate-role, or this one task's
+  # recorded upstream consent. Every
   # other project passes through unchanged; local-only publishes nothing and
   # never reaches this gate.
   if [ "$MODE" != local-only ]; then
