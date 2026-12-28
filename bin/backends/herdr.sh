@@ -3395,13 +3395,25 @@ fm_backend_herdr_agent_identity_raw() {  # <session> <pane> -> <agent>\t<status>
 # backing the shared classifier's separated (pi) shape - the genuine herdr
 # primitive no other backend has natively.
 fm_backend_herdr_composer_identity() {  # <target> -> "<agent>\t<status>"
-  local identity
   fm_backend_herdr_parse_target "$1" || return 1
-  identity=$(fm_backend_herdr_agent_identity_raw "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE") || return 1
-  if [ "${identity%%$'\t'*}" = pi ]; then
-    [ "$(fm_backend_herdr_pane_process_state_sample "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" = agent ] || return 1
-  fi
-  printf '%s\n' "$identity"
+  fm_backend_herdr_agent_identity_raw "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE"
+}
+
+fm_backend_herdr_pane_foreground_pi() {  # <session> <pane>
+  local info
+  info=$(fm_backend_herdr_cli "$1" pane process-info --pane "$2" 2>/dev/null) || return 1
+  printf '%s' "$info" | jq -e --arg pane "$2" '
+    def pi_name:
+      select(type == "string") | split("/") | last | ltrimstr("-")
+      | . == "pi" or . == "pi-signed" or . == "pi-launcher" or . == "Pi";
+    .result as $result
+    | $result.process_info as $process
+    | $result.type == "pane_process_info" and $process.pane_id == $pane
+      and ($process.foreground_processes | type == "array")
+      and any($process.foreground_processes[];
+        (.pid | type == "number" and . > 1)
+        and any(.name, .argv0, .argv[0]; pi_name))
+  ' >/dev/null 2>&1
 }
 
 # fm_backend_herdr_composer_state: thin adapter - capture plus capabilities
@@ -3441,7 +3453,11 @@ fm_backend_herdr_composer_state() {  # <target> -> empty|pending|pending-unprove
       identity='probe-absent'
     fi
     verdict=$(fm_composer_classify_screen "$caps" "$cap" '' "$identity")
-    [ "$verdict" != need-identity ] || verdict=unknown
+    if [ "$verdict" = need-identity ] \
+       || { [ "$verdict" = empty ] && [ "${identity%%$'\t'*}" = pi ] \
+            && ! fm_backend_herdr_pane_foreground_pi "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE"; }; then
+      verdict=unknown
+    fi
   fi
   printf '%s' "$verdict"
 }

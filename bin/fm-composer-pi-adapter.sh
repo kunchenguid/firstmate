@@ -15,7 +15,7 @@
 # FM_COMPOSER_HARNESS selects `pi` or `pi-signed` from the task record.
 # With any other value or no value, at least one of those executables must
 # exist on PATH and all that exist must be pinned.
-# The check reads the Pi release from PATH and caches it per process.
+# The check reads the Pi release currently on PATH.
 # After a Pi update, the check can use the wrong release for a worker until
 # that worker restarts.
 #
@@ -79,17 +79,7 @@ fm_composer_pi_adapter_installed_pinned() {
   for exe in $candidates; do
     command -v "$exe" >/dev/null 2>&1 || continue
     found=1
-    if [ "$exe" = pi ]; then
-      if [ -z "${_FM_COMPOSER_PI_VERSION_PI+x}" ]; then
-        _FM_COMPOSER_PI_VERSION_PI=$(fm_composer_pi_adapter_read_version "$exe") || _FM_COMPOSER_PI_VERSION_PI=
-      fi
-      v=$_FM_COMPOSER_PI_VERSION_PI
-    else
-      if [ -z "${_FM_COMPOSER_PI_VERSION_SIGNED+x}" ]; then
-        _FM_COMPOSER_PI_VERSION_SIGNED=$(fm_composer_pi_adapter_read_version "$exe") || _FM_COMPOSER_PI_VERSION_SIGNED=
-      fi
-      v=$_FM_COMPOSER_PI_VERSION_SIGNED
-    fi
+    v=$(fm_composer_pi_adapter_read_version "$exe") || return 1
     fm_composer_pi_adapter_version_pinned "$v" || return 1
   done
   [ "$found" = 1 ]
@@ -107,7 +97,7 @@ fm_composer_pi_adapter_terminal_banner_above() {  # <screen>
   row=$((FM_COMPOSER_SCAN_PI_OPEN - 1))
   while [ "$row" -ge 0 ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    trimmed=$(_fm_composer_row_content "$raw" 0)
+    _fm_composer_unbordered_row_content_var "$raw" 0 trimmed
     if [ -n "$trimmed" ]; then
       if fm_composer_idle_matches "$trimmed" \
         "$FM_COMPOSER_PI_TERMINAL_ERROR_RE_DEFAULT" sensitive; then

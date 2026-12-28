@@ -4245,7 +4245,7 @@ FM_INBOX_PROFILE=       # overrides config/inbox-profile; explicitly empty force
 
 When a caller supplies the recorded harness as `FM_COMPOSER_HARNESS`, the Pi banner adapter checks only the named executable for `pi` or `pi-signed`.
 For any other value or no value, it requires at least one of those executables on PATH and checks all that it finds.
-The check reads the Pi release from PATH and caches it per process.
+The check reads the Pi release currently on PATH.
 After a Pi update, the check can use the wrong release for an existing worker until that worker restarts.
 
 `FM_WEDGE_MAX_ESCALATIONS` bounds wedge escalations, not detection, so while its markers stand the dead-endpoint report is still consulted ahead of the short-circuit and reports a proven-gone endpoint exactly once per incarnation.

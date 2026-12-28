@@ -783,12 +783,11 @@ It hands the visible pane's ANSI viewport plus Herdr's capability facts to the f
 
 A blocked Pi is parked on an interactive prompt, so its blank composer region is a menu's and not a free composer's.
 That state defers instead of proving emptiness.
-An empty Pi separator pair needs a live Pi identity and a status of `idle` or `done`.
+An empty Pi separator pair needs a Pi registration, a Pi process in the foreground, and a status of `idle` or `done`.
 The version-pinned [Pi banner adapter](../bin/fm-composer-pi-adapter.sh) can also settle a `working`, `blocked`, or `unknown` status left by an ended turn.
 An incomplete pair, an over-tall pair, or a missing or invalid identity leaves the verdict `unknown`.
-Text in a valid composer stays `pending`.
+Text in a valid composer stays `pending` even if the status or process evidence is unavailable.
 Herdr reads identity only when the classifier needs it.
-For a Pi registration, it also requires [positive process evidence](#stale-agent-registrations).
 
 ### Placeholder and ghost text
 

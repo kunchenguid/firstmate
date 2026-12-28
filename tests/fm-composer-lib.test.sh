@@ -23,7 +23,7 @@ set -u
 
 # Use fixture Pi executables for modeled screens; the adapter always reads their
 # actual --version output, just as production callers do.
-FM_PI_TEST_BIN=$(mktemp -d "${TMPDIR:-/tmp}/fm-composer-pi-test.XXXXXX")
+FM_PI_TEST_BIN=$(fm_test_tmproot fm-composer-pi-test) || fail "could not create the Pi test root"
 printf '#!/bin/sh\nprintf "0.85.1\\n"\n' > "$FM_PI_TEST_BIN/pi"
 printf '#!/bin/sh\nprintf "0.85.1\\n"\n' > "$FM_PI_TEST_BIN/pi-signed"
 chmod +x "$FM_PI_TEST_BIN/pi" "$FM_PI_TEST_BIN/pi-signed"
@@ -914,7 +914,7 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
   # read `unknown` on exactly the pane fm-control must reclaim. The banner
   # plus a solid opening rule plus an empty interior is the settled-turn proof
   # the status failed to deliver, so each recognized status reads empty.
-  local banner screen st id out
+  local banner screen st id out draft owner
   banner='Error: Codex error: The usage limit has been reached'
   screen=$' hello there\n\n '"$banner"$'\n\n────────────────────────\n\n────────────────────────\n/path/to/worktree\n0.0%/272k (auto)   gpt-5.5 • medium'
   for st in idle 'done' working unknown blocked; do
@@ -926,6 +926,12 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
     id=$(printf 'pi\t%s' "$st")
     assert_screen "banner with malformed Pi status '$st' on herdr" unknown "$CAPS_STYLED" "$screen" '' "$id"
     assert_screen "banner with malformed Pi status '$st' on tmux" unknown "$CAPS_TMUX" "$screen" 5 "$id"
+    draft=${screen/$'─\n\n─'/$'─\nkeep this draft\n─'}
+    for owner in pi polytoken; do
+      id=$(printf '%s\t%s' "$owner" "$st")
+      assert_screen "$owner draft with malformed status '$st' on herdr" pending "$CAPS_STYLED" "$draft" '' "$id"
+      assert_screen "$owner draft with malformed status '$st' on tmux" pending "$CAPS_TMUX" "$draft" 5 "$id"
+    done
   done
   # The styled row pi actually draws: a red truecolor banner. Styling neither
   # hides the banner nor is required for it.
@@ -974,6 +980,15 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
     "${screen/$banner/error: codex error: the usage limit has been reached}" '' "$id"
   assert_screen "a worker discussing the banner stays unknown" unknown "$CAPS_STYLED" \
     "${screen/$banner/I saw: Error: Codex error: The usage limit has been reached}" '' "$id"
+  assert_screen "pipes around the banner stay unknown" unknown "$CAPS_STYLED" \
+    "${screen/$banner/|$banner|}" '' "$id"
+  assert_screen "pipes around the bug-report hint stay unknown" unknown "$CAPS_STYLED" \
+    "${screen_hint/$hint/|$hint|}" '' "$id"
+  draft=${screen/$'─\n\n─'/$'─\n||\n─'}
+  assert_screen "a pair of literal pipes is a draft on herdr" pending "$CAPS_STYLED" "$draft" '' "$id"
+  assert_screen "a pair of literal pipes is a draft on tmux" pending "$CAPS_TMUX" "$draft" 5 "$id"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$draft")
+  [ "$out" = '||' ] || fail "selected Pi draft must retain both pipes, got '$out'"
   assert_screen "a transcript row under the banner stays unknown" unknown "$CAPS_STYLED" \
     "${screen/$banner/$banner$'\n'  retrying with a fresh prompt}" '' "$id"
   # A RUNNING pi retitles its opening rule (`── ⠏ Working ──`, live pi
@@ -1001,9 +1016,9 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
     || fail "a remote target must not trust the local Pi version, got '$out'"
   # Hermetic PATH: a private dir holding only the fake Pi executables plus the
   # host tools the classifier needs, so no host pi or pi-signed is ever found.
-  local fakebin tool src pi_v signed_v exe want n case_
-  fakebin=$(mktemp -d "${TMPDIR:-/tmp}/fm-composer-pi-version.XXXXXX")
-  for tool in tr sed awk grep cat wc cut env dirname basename sort uniq bash timeout gtimeout perl mktemp rm sleep; do
+  local fakebin tool src pi_v signed_v exe want case_
+  fakebin=$(fm_test_tmproot fm-composer-pi-version) || fail "could not create the Pi version test root"
+  for tool in tr sed awk grep cat wc cut env dirname basename bash timeout gtimeout perl mktemp rm sleep; do
     src=$(command -v "$tool" 2>/dev/null) || continue
     case "$src" in /*) ln -s "$src" "$fakebin/$tool" ;; esac
   done
@@ -1018,37 +1033,23 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
     "0.99.2 9.9.9 pi-signed unknown" "9.9.9 0.99.2 pi unknown" \
     "0.99.2 absent pi-signed unknown" "absent 1.0.0 pi-signed empty"; do
     read -r pi_v signed_v exe want <<< "$case_"
-    rm -f "$fakebin/pi" "$fakebin/pi-signed" "$fakebin/count"
+    rm -f "$fakebin/pi" "$fakebin/pi-signed"
     if [ "$pi_v" != absent ]; then
-      printf '#!/bin/sh\necho pi >> "%s/count"\nprintf "%%s\\n" %s\n' "$fakebin" "$pi_v" > "$fakebin/pi"
+      printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$pi_v" > "$fakebin/pi"
       chmod +x "$fakebin/pi"
     fi
     if [ "$signed_v" != absent ]; then
-      printf '#!/bin/sh\necho signed >> "%s/count"\nprintf "%%s\\n" %s\n' "$fakebin" "$signed_v" > "$fakebin/pi-signed"
+      printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$signed_v" > "$fakebin/pi-signed"
       chmod +x "$fakebin/pi-signed"
     fi
     out=$(
-      unset FM_COMPOSER_HARNESS _FM_COMPOSER_PI_VERSION_PI _FM_COMPOSER_PI_VERSION_SIGNED
-      # shellcheck disable=SC2030 # each case runs in its own subshell on purpose
+      unset FM_COMPOSER_HARNESS
       [ "$exe" = - ] || export FM_COMPOSER_HARNESS="$exe"
       PATH="$fakebin"
       fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id"
     )
     [ "$out" = "$want" ] \
-      || { rm -rf "$fakebin"; fail "pi=$pi_v pi-signed=$signed_v executable=$exe must read '$want', got '$out'"; }
-    # Each executable runs once per process across two classifications.
-    rm -f "$fakebin/count"
-    (
-      unset FM_COMPOSER_HARNESS _FM_COMPOSER_PI_VERSION_PI _FM_COMPOSER_PI_VERSION_SIGNED
-      # shellcheck disable=SC2031 # each case runs in its own subshell on purpose
-      [ "$exe" = - ] || export FM_COMPOSER_HARNESS="$exe"
-      PATH="$fakebin"
-      fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" >/dev/null
-      fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" >/dev/null
-    )
-    n=$(sort "$fakebin/count" 2>/dev/null | uniq -c | awk '$1 != 1' | wc -l | tr -d ' ')
-    [ "$n" = 0 ] \
-      || { rm -rf "$fakebin"; fail "pi=$pi_v pi-signed=$signed_v: each Pi executable must run at most once per process"; }
+      || fail "pi=$pi_v pi-signed=$signed_v executable=$exe must read '$want', got '$out'"
   done
   printf '#!/bin/sh\necho probe >> "%s/count"\ncat "%s/version"\n' "$fakebin" "$fakebin" > "$fakebin/pi"
   chmod +x "$fakebin/pi"
@@ -1060,6 +1061,14 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
   printf ' \t1.3.0 \r\nsecond line\n' > "$fakebin/version"
   out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
   [ "$out" = empty ] || fail "a pinned first line with outer whitespace must settle the banner, got '$out'"
+  (
+    export PATH="$fakebin" FM_COMPOSER_HARNESS=pi
+    fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" > "$fakebin/verdict"
+    [ "$(< "$fakebin/verdict")" = empty ] || fail "the pinned executable must settle the banner"
+    printf '9.9.9\n' > "$fakebin/version"
+    fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" > "$fakebin/verdict"
+    [ "$(< "$fakebin/verdict")" = unknown ] || fail "a second read must refuse the updated unpinned executable"
+  ) || fail "a version change on PATH must change the verdict"
 
   rm -f "$fakebin/count"
   for st in working blocked; do
@@ -1073,7 +1082,6 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
   out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
   [ "$out" = unknown ] && [ "$((SECONDS - started))" -lt 8 ] \
     || fail "a hanging Pi version probe must promptly refuse, got '$out'"
-  rm -rf "$fakebin"
   pass 'pi codex banner adapter requires a pinned version: only the named Pi executable when the caller knows it, every installed one otherwise'
 }
 

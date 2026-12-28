@@ -220,11 +220,9 @@ fm_backend_rex_container_ensure() {
 # fm_backend_rex_server_endpoint: the server address the CLI resolves from this
 # process, as `rex whoami` reports it. Recorded at spawn as rex_server so the
 # control plane can refuse an absence claim read from a different server.
-# `read` asks without ever starting a server, for passive reads.
-fm_backend_rex_server_endpoint() {  # [read]
-  local out endpoint call=fm_backend_rex_cli
-  [ "${1:-}" != read ] || call=fm_backend_rex_read
-  out=$("$call" whoami --json 2>/dev/null) || return 1
+fm_backend_rex_server_endpoint() {
+  local out endpoint
+  out=$(fm_backend_rex_cli whoami --json 2>/dev/null) || return 1
   endpoint=$(printf '%s' "$out" | jq -r '.endpoint // empty' 2>/dev/null)
   case "$endpoint" in
     ''|*[[:space:]]*) return 1 ;;
@@ -1073,7 +1071,7 @@ fm_backend_rex_composer_classify() {  # <target> <screen> <cursor-row>
     if ! identity=$(fm_backend_rex_composer_identity "$target" 2>/dev/null) || [ -z "$identity" ]; then
       identity='probe-absent'
     fi
-    case "$(fm_backend_rex_server_endpoint read)" in
+    case "$(FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_server_endpoint)" in
       unix://*) ;;
       *) remote=1 ;;
     esac

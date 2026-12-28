@@ -644,13 +644,23 @@ test_composer_pi_banner_requires_live_process_and_known_status() (
   chmod +x "$TMP_ROOT/composer-pi-banner-bin/pi"
   export PATH="$TMP_ROOT/composer-pi-banner-bin:$PATH" FM_COMPOSER_HARNESS=pi
   screen=$' Error: Codex error: The usage limit has been reached\n\n────────────────────────\n\n────────────────────────\n/path\n0.0%'
+  blank_screen=$screen
   process_reply=$(pi_process_info)
+  agent=pi
+  process_rc=0
+  styled_rc=0
   # shellcheck disable=SC2329
   fm_backend_herdr_cli() {
     case "$2 $3" in
-      'agent get') printf '{"result":{"agent":{"agent":"pi"%s}}}' "$status_field" ;;
-      'pane read') printf '%s\n' "$screen" ;;
-      'pane process-info') printf '%s' "$process_reply" ;;
+      'agent get') printf '{"result":{"agent":{"agent":"%s"%s}}}' "$agent" "$status_field" ;;
+      'pane get') printf '{"result":{"pane":{"pane_id":"w1:p2"}}}' ;;
+      'pane read')
+        if [[ " $* " = *' --format ansi '* ]] && [ "$styled_rc" != 0 ]; then
+          return "$styled_rc"
+        fi
+        printf '%s\n' "$screen"
+        ;;
+      'pane process-info') printf '%s' "$process_reply"; return "$process_rc" ;;
       'status --json') printf '{"server":{"running":true}}' ;;
       *) return 1 ;;
     esac
@@ -664,6 +674,28 @@ test_composer_pi_banner_requires_live_process_and_known_status() (
     out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
     [ "$out" = unknown ] || fail "a live Pi with missing or invalid status must read unknown, got '$out'"
   done
+  screen=${blank_screen/$'─\n\n─'/$'─\nkeep this draft\n─'}
+  process_rc=1
+  process_reply=
+  for styled_rc in 0 1; do
+    for status_field in '' ',"agent_status":"idle"'; do
+      for agent in pi polytoken; do
+        out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+        [ "$out" = pending ] || fail "$agent draft with unreadable process info must stay pending, got '$out'"
+      done
+    done
+  done
+  styled_rc=0
+  agent=pi
+  status_field=',"agent_status":"working"'
+  screen=$blank_screen
+  out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+  [ "$out" = unknown ] || fail "the Pi banner without readable foreground evidence must read unknown, got '$out'"
+  process_rc=0
+  process_reply='{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":4242,"foreground_processes":[{"pid":4243,"name":"codex","argv0":"codex"}]}}}'
+  out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+  [ "$out" = unknown ] || fail "the Pi banner with a different foreground harness must read unknown, got '$out'"
+
   sleep 30 &
   shell_pid=$!
   trap 'kill "$shell_pid" 2>/dev/null || true' EXIT
@@ -674,7 +706,23 @@ test_composer_pi_banner_requires_live_process_and_known_status() (
     out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
     [ "$out" = unknown ] || fail "a retained Pi $status registration over a shell must read unknown, got '$out'"
   done
-  pass "Herdr admits the Pi banner only with process evidence and a recognized status"
+  ps_fixture="$TMP_ROOT/composer-pi-banner-bin/ps"
+  cat > "$ps_fixture" <<'SH'
+#!/bin/sh
+case "$1" in
+  -axo) printf '4242 1 zsh\n4243 4242 pi\n' ;;
+  -p) [ "$2" = 4243 ] && printf 'pi\n' ;;
+esac
+SH
+  chmod +x "$ps_fixture"
+  export FM_HERDR_PS_BIN="$ps_fixture"
+  process_reply=$(shell_only_process_info 4242)
+  status_field=',"agent_status":"working"'
+  out=$(fm_backend_herdr_pane_agent_state fmtest w1:p2)
+  [ "$out" = live ] || fail "the background Pi must count as live for recovery, got '$out'"
+  out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+  [ "$out" = unknown ] || fail "a background Pi cannot prove the foreground composer empty, got '$out'"
+  pass "Herdr preserves drafts and requires foreground Pi for emptiness"
 )
 
 test_stale_registration_over_a_shell_only_pane_is_agent_free() {

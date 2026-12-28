@@ -1492,17 +1492,22 @@ _fm_composer_screen_row() {  # <n> <screen>
   printf '%s\n' "$2" | sed -n "$(($1 + 1))p"
 }
 
-# _fm_composer_row_content: extract the classification content of one raw row:
-# ghost-strip when styled, plain otherwise, normalize-trim, and strip one
-# matching pair of side border glyphs.
-_fm_composer_row_content() {  # <raw-row> <styled> -> content on stdout
-  local raw=$1 styled=$2 stripped
-  if [ "$styled" = 1 ]; then
-    stripped=$(printf '%s\n' "$raw" | fm_composer_strip_ghost)
+_fm_composer_unbordered_row_content_var() {  # <raw-row> <styled> <out-var>
+  local _fm_row_content
+  if [ "$2" = 1 ]; then
+    _fm_row_content=$(printf '%s\n' "$1" | fm_composer_strip_ghost)
   else
-    stripped=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
+    _fm_row_content=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   fi
-  fm_composer_normalize_trim_var stripped
+  fm_composer_normalize_trim_var _fm_row_content
+  printf -v "$3" '%s' "$_fm_row_content"
+}
+
+# _fm_composer_row_content: extract row content and strip one matching pair
+# of side border glyphs.
+_fm_composer_row_content() {  # <raw-row> <styled> -> content on stdout
+  local stripped
+  _fm_composer_unbordered_row_content_var "$1" "$2" stripped
   case "$stripped" in
     '│'*'│') stripped=${stripped#│}; stripped=${stripped%│} ;;
     '┃'*'┃') stripped=${stripped#┃}; stripped=${stripped%┃} ;;
@@ -2223,7 +2228,11 @@ EOF
   fi
   while [ "$row" -le "$FM_COMPOSER_SELECTED_LAST" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    content=$(_fm_composer_row_content "$raw" "$styled")
+    if [ "$FM_COMPOSER_SELECTED_KIND" = pi ]; then
+      _fm_composer_unbordered_row_content_var "$raw" "$styled" content
+    else
+      content=$(_fm_composer_row_content "$raw" "$styled")
+    fi
     placeholder_position=0
     case "$FM_COMPOSER_SELECTED_KIND" in
       bare)
@@ -2629,8 +2638,7 @@ _fm_composer_classify_pi_rows() {  # <screen> <styled>
   row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    content=$(_fm_composer_row_content "$raw" "$styled")
-    fm_composer_normalize_trim_var content
+    _fm_composer_unbordered_row_content_var "$raw" "$styled" content
     if [ -n "$content" ]; then
       printf 'pending'
       return 0
@@ -2707,10 +2715,6 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
     printf 'unknown'
     return 0
   fi
-  case "$agent_status" in
-    idle|done|working|blocked|unknown) ;;
-    *) printf 'unknown'; return 0 ;;
-  esac
   state=$(_fm_composer_classify_pi_rows "$screen" "$styled")
   if [ "$state" = pending ]; then
     printf 'pending'
@@ -2725,5 +2729,6 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
         printf 'unknown'
       fi
       ;;
+    *) printf 'unknown' ;;
   esac
 }
