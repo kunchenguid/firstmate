@@ -2085,6 +2085,119 @@ SH
   pass "completion and verification compare backend identities for entries and current or stored origins"
 }
 
+test_stale_scout_retires_without_touching_reissued_slot() {
+  local home stale=old-scout live=new-scout id slot phase show
+  home=$(make_home reissued-slot)
+  slot="$home/pool/1/sample"
+  mkdir -p "$home/pool/1" "$home/projects/sample"
+  git -C "$home/projects/sample" init -q
+  git -C "$home/projects/sample" -c user.name=test -c user.email=test@example.invalid \
+    commit --allow-empty -qm fixture
+  git -C "$home/projects/sample" worktree add -q --detach "$slot"
+  printf '{"worktrees":[{"name":"1","path":"%s"}]}\n' "$slot" > "$home/pool/treehouse-state.json"
+  printf 'live work\n' > "$slot/sentinel"
+  for id in "$stale" "$live"; do
+    tasks_in "$home" add "$id" "Investigate sample ($id)" --kind scout --repo sample --start >/dev/null
+    fm_write_meta "$home/state/$id.meta" "kind=scout" "project=$home/projects/sample" \
+      "worktree=$slot" "window=fixture:fm-$id" "endpoint_task_id=$id" "spawn_gen=fixture-$id"
+    mkdir -p "$home/data/$id"
+    printf '# Sample findings\n' > "$home/data/$id/report.md"
+    printf 'done: report complete\n' > "$home/state/$id.status"
+  done
+  run_captain "$home" hold "$stale" --reason "captain choice pending" >/dev/null
+  run_captain "$home" complete "$live" --none >/dev/null || fail "could not attest the live scout"
+
+  cat > "$home/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows)
+    case "$FM_TEST_PHASE" in
+      unreadable) printf 'inventory failed\n' >&2; exit 1 ;;
+      both) printf 'fm-old-scout\n' ;;
+    esac
+    printf 'fm-new-scout\n'
+    ;;
+  *) printf 'tmux %s\n' "$*" >> "$FM_TEST_RUNTIME_LOG" ;;
+esac
+SH
+  cat > "$home/fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+printf 'treehouse %s\n' "$*" >> "$FM_TEST_RUNTIME_LOG"
+SH
+  local -x FM_TEST_RUNTIME_LOG="$home/runtime.log"
+  : > "$FM_TEST_RUNTIME_LOG"
+
+  for phase in both unreadable missing; do
+    if FM_TEST_PHASE="$phase" run_teardown "$home" "$live" > "$home/slot.out" 2> "$home/slot.err"; then
+      fail "the live scout returned a still-contested slot ($phase)"
+    fi
+    assert_grep 'is also task' "$home/slot.err" "live scout did not reach the collision gate"
+    if [ "$phase" != missing ]; then
+      if FM_TEST_PHASE="$phase" run_teardown "$home" "$stale" > "$home/slot.out" 2> "$home/slot.err"; then
+        fail "stale scout retired with $phase endpoint evidence"
+      fi
+      assert_grep 'is also task' "$home/slot.err" "ambiguous collision stopped at the wrong gate"
+    fi
+  done
+
+  if FM_TEST_PHASE=missing run_teardown "$home" "$stale" > "$home/slot.out" 2> "$home/slot.err"; then
+    fail "stale scout retired without its completion attestation"
+  fi
+  assert_grep 'has not passed the captain-call completion gate' "$home/slot.err" \
+    "stale scout did not reach the completion gate"
+  complete_through_sibling "$home" "$stale" >/dev/null || fail "could not attest the stale scout"
+
+  cp "$home/state/$stale.meta" "$home/scout.meta"
+  git -C "$home/projects/sample" switch -qc "fm/$stale"
+  git -C "$home/projects/sample" -c user.name=test -c user.email=test@example.invalid \
+    commit --allow-empty -qm unlanded
+  sed 's/^kind=scout$/kind=ship/' "$home/scout.meta" > "$home/state/$stale.meta"
+  printf 'branch=fm/%s\n' "$stale" >> "$home/state/$stale.meta"
+  if FM_TEST_PHASE=missing run_teardown "$home" "$stale" > "$home/slot.out" 2> "$home/slot.err"; then
+    fail "stale ship retired with an unlanded task branch"
+  fi
+  assert_grep 'is also task' "$home/slot.err" "stale ship did not reach the collision gate"
+  assert_present "$home/state/$stale.meta" "ship refusal removed metadata"
+  mv "$home/scout.meta" "$home/state/$stale.meta"
+
+  # Use a structured pane-not-found response for the stale endpoint on the
+  # successful attempt, while the current owner's exact tmux window is live.
+  sed 's/^window=.*/window=lab:w1:p2/' "$home/state/$stale.meta" > "$home/scout.meta"
+  printf '%s\n' backend=herdr herdr_session=lab herdr_workspace_id=w1 \
+    herdr_tab_id=w1:t2 herdr_pane_id=w1:p2 >> "$home/scout.meta"
+  mv "$home/scout.meta" "$home/state/$stale.meta"
+  cat > "$home/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+printf 'herdr %s\n' "$*" >> "$FM_TEST_RUNTIME_LOG"
+if [ "$*" = 'pane get w1:p2 --session lab' ]; then
+  printf '{"error":{"code":"pane_not_found"}}\n'
+fi
+exit 1
+SH
+  chmod +x "$home/fakebin/herdr"
+
+  FM_TEST_PHASE=missing run_teardown "$home" "$stale" > "$home/slot.out" 2> "$home/slot.err" \
+    || fail "stale scout could not retire: $(cat "$home/slot.err")"
+  assert_absent "$home/state/$stale.meta" "retirement left the stale scout record"
+  assert_present "$home/state/$live.meta" "retirement removed the live scout record"
+  assert_present "$slot/sentinel" "retirement changed the reissued slot"
+  assert_grep 'herdr pane get w1:p2 --session lab' "$FM_TEST_RUNTIME_LOG" \
+    "retirement did not read the recorded Herdr pane"
+  assert_no_regex '^tmux (kill-|send-|respawn-)|^herdr (pane close|server)|^treehouse ' "$FM_TEST_RUNTIME_LOG" \
+    "retirement performed a runtime mutation: $(cat "$FM_TEST_RUNTIME_LOG")"
+  show=$(tasks_in "$home" show "$stale" --full) || fail "the held row disappeared"
+  assert_contains "$show" "state: queued" "retirement did not retain the row"
+  assert_contains "$show" "hold_kind: captain" "retirement dropped the captain hold"
+  assert_contains "$show" "Deliverable of the finished work: report data/$stale/report.md" \
+    "retirement did not attach the report to the retained row"
+
+  FM_TEST_PHASE=missing run_teardown "$home" "$live" > "$home/slot.out" 2> "$home/slot.err" \
+    || fail "live scout could not tear down after retirement: $(cat "$home/slot.err")"
+  assert_absent "$home/state/$live.meta" "live teardown left its record"
+  assert_grep 'treehouse return' "$FM_TEST_RUNTIME_LOG" "live teardown did not return its slot"
+  pass "a stale scout retires with its hold intact before the live scout returns the reissued slot"
+}
+
 # Done retention moves an answered captain call into the Done archive, where
 # tasks-axi no longer shows it; the completion gate must still count the
 # archived answer as durable, and must still refuse an archived close that
@@ -2119,6 +2232,18 @@ test_archived_answered_hold_still_satisfies_the_gate() {
   if tasks_in "$home" show sample-archived-call >/dev/null 2>&1; then
     fail "the archived call is still shown from the live backlog, so the fixture reproduces nothing"
   fi
+
+  if run_captain "$home" complete "$id" sample-archived-trigger > "$home/archived-ordinary.out" 2> "$home/archived-ordinary.err"; then
+    fail "complete accepted an ordinary archived task with no captain resolution"
+  fi
+  assert_grep 'neither held for the captain nor closed with a recorded captain answer' "$home/archived-ordinary.err" \
+    "ordinary archived task refused for the wrong reason"
+  write_origin_meta "$home" other-scout
+  if run_captain "$home" complete other-scout sample-archived-call > "$home/archived-origin.out" 2> "$home/archived-origin.err"; then
+    fail "complete accepted an archived answer for the wrong origin"
+  fi
+  assert_grep "was held for origin $id, not other-scout" "$home/archived-origin.err" \
+    "wrong-origin archive entry refused for the wrong reason"
 
   run_captain "$home" verify "$id" >/dev/null 2> "$home/archived-verify.err" \
     || fail "verify refused an answered call Done retention archived: $(cat "$home/archived-verify.err")"
@@ -2178,9 +2303,9 @@ done_keep = 10
 EOF
   cat > "$axi_home/.tasks-axi/config.toml" <<'EOF'
 [markdown]
-archive = "data/relocated-done-archive.md"
+archive = "data/relocated#done-archive.md" # keep the hash inside the path
 EOF
-  archive="$home/data/relocated-done-archive.md"
+  archive="$home/data/relocated#done-archive.md"
   id=sample-userconfig-review
   mkdir -p "$home/data/$id"
   HOME="$axi_home" tasks_in "$home" add "$id" "Investigate the user-config sample" --kind scout --repo sample --start >/dev/null \
@@ -2245,5 +2370,6 @@ test_merge_entrypoints_refuse_a_reused_task_incarnation
 test_merge_entrypoints_serialize_forced_teardown_before_task_reads
 test_released_merge_passes_the_entrypoint_and_lands
 test_teardown_refuses_a_ship_when_the_captain_hold_cannot_be_read
+test_stale_scout_retires_without_touching_reissued_slot
 test_archived_answered_hold_still_satisfies_the_gate
 test_archived_answer_in_a_user_configured_archive_satisfies_the_gate

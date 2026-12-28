@@ -176,7 +176,8 @@
 # and no keyed status decision may be open.
 # `complete` and `verify` also read an entry that markdown Done retention moved
 # into the configured Done archive, where it counts only through a recorded
-# resolution; no other subcommand reads the archive.
+# resolution; no other subcommand reads the archive. Its path is resolved
+# against the addressed backlog root and preserves hashes in quoted paths.
 # Metadata compatibility: the attestation keeps the historical
 # `decisions_reviewed=1` and `decision_keys=` keys, and an inventory entry that
 # names no existing task resolves through the legacy `<origin>-decision-<entry>`
@@ -681,15 +682,23 @@ captain_toml_section_entries() {  # <toml-file> <section> <key-alternation>
     BEGIN { insection = 0 }
     {
       line = $0
-      sub(/[[:space:]]*#.*/, "", line)
       line = trim(line)
-      if (line ~ /^\[[^]]+\]$/) { insection = (line == section); next }
+      if (line ~ /^\[[^]]+\][[:space:]]*(#.*)?$/) {
+        sub(/[[:space:]]*#.*/, "", line)
+        insection = (line == section)
+        next
+      }
       if (!insection) next
       if (line ~ keys) {
         key = line
         sub(/[[:space:]]*=.*/, "", key)
         sub(/^[^=]*=[[:space:]]*/, "", line)
-        gsub(/^"|"$/, "", line); gsub(/^'\''|'\''$/, "", line)
+        if (match(line, /^"([^"\\]|\\.)*"|^'\''[^'\'']*'\''/)) {
+          line = substr(line, 2, RLENGTH - 2)
+        } else {
+          sub(/[[:space:]]*#.*/, "", line)
+          line = trim(line)
+        }
         printf "%s %s\n", key, line
       }
     }
@@ -1017,16 +1026,14 @@ captain_markdown_archive_setting() {  # <backlog-root>
 # backlog root, else done-archive.md beside the addressed backlog file. Returns
 # 1 when the configured backend keeps no markdown archive.
 captain_markdown_archive_path() {
-  local data root backend archive file
-  data=$(fm_backlog_data_absolute "$DATA") || return 1
-  root=$(fm_backlog_root "$data") || return 1
-  backend=$(fm_tasks_axi_backend "$root" 2>/dev/null) || return 1
-  [ "$backend" = markdown ] || return 1
+  local root archive
+  fm_backlog_tasks_axi_addressing "$DATA" || return 1
+  [ -n "$FM_BACKLOG_AXI_FILE" ] || return 1
+  root=$FM_BACKLOG_AXI_ROOT
   archive=$(captain_markdown_archive_setting "$root")
   case "$archive" in
     '')
-      file=$(fm_backlog_file "$data") || return 1
-      archive="${file%/*}/done-archive.md"
+      archive="${FM_BACKLOG_AXI_FILE%/*}/done-archive.md"
       ;;
     /*) ;;
     *) archive="$root/$archive" ;;

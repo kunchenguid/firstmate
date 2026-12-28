@@ -6,6 +6,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=tests/t3-fake-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/t3-fake-lib.sh"
+# shellcheck source=tests/rex-fake-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/rex-fake-fixture.sh"
 
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
 TMP_ROOT=$(fm_test_tmproot fm-teardown-endpoint-safety)
@@ -636,8 +638,8 @@ test_reused_pool_slot_refuses_before_touching_the_other_task() {
   assert_present "$dir/worktree/sentinel" "teardown reset a pool slot a second task record still holds"
   assert_present "$dir/home/state/$other.meta" "teardown removed the live task's record"
   assert_present "$dir/home/state/$id.meta" "teardown removed the stale task's record before refusing"
-  [ ! -s "$dir/runtime.log" ] \
-    || fail "teardown reached the runtime on a contested pool slot: $(cat "$dir/runtime.log")"
+  assert_no_regex '^tmux <kill-window>|^treehouse' "$dir/runtime.log" \
+    "teardown attempted runtime mutation on a contested pool slot"
   assert_contains "$(cat "$dir/stderr")" "$other" \
     "refusal should name the other task holding the slot"
   kill "$worker" 2>/dev/null || true
@@ -1203,6 +1205,65 @@ test_stale_record_on_claimed_slot_retires_then_claimant_tears_down() {
   pass "fm-teardown: a stale record on a claimed slot retires, then the claimant tears down"
 }
 
+# A Rex not-found result proves nothing when it comes from a server other than
+# the one the record names. The completed scout may still be running on its
+# recorded server while the current Rex CLI points at the later claimant's
+# server, which legitimately has never heard of the scout's block id.
+test_rex_stale_scout_refuses_foreign_server_absence() {
+  local dir id=stale-rex other=live-rex ids sid wid bid rc
+  local stale_sid=00000010-0000-7000-8000-000000000010
+  local stale_wid=00000011-0000-7000-8000-000000000011
+  local stale_bid=00000012-0000-7000-8000-000000000012
+  local server_a=unix:///fake/rex-a.sock server_b=unix:///fake/rex-b.sock
+
+  command -v jq >/dev/null 2>&1 || { echo "skip - rex teardown regression needs jq"; return 0; }
+  dir=$(make_case rex-foreign-server-absence)
+  mark_case_as_treehouse_pool "$dir"
+  make_rex_fake "$dir/rex"
+  printf '%s\n' "$server_b" > "$dir/rex/fake/endpoint"
+  ids=$(fake_rex "$dir/rex" new live-session)
+  sid=$(printf '%s' "$ids" | jq -r '.session_id')
+  wid=$(printf '%s' "$ids" | jq -r '.initial_windows[0].window_id')
+  bid=$(printf '%s' "$ids" | jq -r '.initial_windows[0].block_ids[0]')
+  printf '{"foreground":{"pid":%s,"name":"claude","path":"/usr/bin/claude","argv0":"claude"},"ancestors":[],"last_exit":null}\n' "$$" \
+    > "$dir/rex/fake/process/${bid#block:}.json"
+  : > "$dir/rex/fake/log"
+
+  mkdir -p "$dir/home/data/$id"
+  printf '# Finished scout\n' > "$dir/home/data/$id/report.md"
+  fm_write_meta "$dir/home/state/$id.meta" \
+    "window=$stale_sid:$stale_bid" "endpoint_task_id=$id" \
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" \
+    "backend=rex" "rex_server=$server_a" "rex_session_id=session:$stale_sid" \
+    "rex_window_id=window:$stale_wid" "rex_block_id=block:$stale_bid" \
+    "spawn_gen=stale-rex-generation" "decisions_reviewed=1"
+  fm_write_meta "$dir/home/state/$other.meta" \
+    "window=${sid#session:}:${bid#block:}" "endpoint_task_id=$other" \
+    "worktree=$dir/worktree" "project=$dir/project" "kind=scout" \
+    "backend=rex" "rex_server=$server_b" "rex_session_id=$sid" \
+    "rex_window_id=$wid" "rex_block_id=$bid" "spawn_gen=live-rex-generation"
+
+  set +e
+  FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_RUNTIME_LOG="$dir/runtime.log" \
+    FM_REX_FAKE_DIR="$dir/rex/fake" PATH="$dir/rex/bin:$dir/fakebin:$PATH" \
+    "$TEARDOWN" "$id" --force > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+
+  [ "$rc" -ne 0 ] || fail "teardown accepted a missing result from a foreign Rex server"
+  assert_present "$dir/home/state/$id.meta" "foreign-server absence retired the still-live scout record"
+  assert_present "$dir/home/state/$other.meta" "foreign-server absence removed the claimant record"
+  assert_present "$dir/worktree/sentinel" "foreign-server absence returned the shared pool slot"
+  [ ! -s "$dir/runtime.log" ] \
+    || fail "foreign-server absence reached a destructive runtime command: $(cat "$dir/runtime.log")"
+  assert_grep 'rex --autostart=false whoami --json' "$dir/rex/fake/log" \
+    "Rex server identity was not read passively"
+  assert_no_grep 'block call' "$dir/rex/fake/log" \
+    "teardown read a block after the Rex server identity did not match"
+
+  pass "fm-teardown: a Rex absence on a different server never retires a shared-slot scout"
+}
+
 # The two states that must never become a false refusal: the task's own claim,
 # and no claim at all (a slot taken before claims existed, or already returned).
 test_own_and_absent_slot_claims_still_tear_down() {
@@ -1668,6 +1729,7 @@ test_sole_slot_record_still_tears_down
 test_reassigned_pool_slot_finishes_own_cleanup_without_touching_the_slot
 test_reassigned_pool_slot_keeps_claimant_codex_overlay_on_t3
 test_stale_record_on_claimed_slot_retires_then_claimant_tears_down
+test_rex_stale_scout_refuses_foreign_server_absence
 test_own_and_absent_slot_claims_still_tear_down
 test_recorded_endpoint_that_changed_directory_still_tears_down
 test_project_lock_anchors_at_the_local_root_across_home_layouts
