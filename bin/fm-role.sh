@@ -16,7 +16,7 @@
 #            "authorized: <authority>" when this home may run a publication
 #            contract there, exits 1 and prints "refused: <reason>" when it may
 #            not, and exits 2 with "not a self-repository task" when the task
-#            project is not firstmate's own repository (the boundary does not
+#            project is known not to be firstmate's own (the boundary does not
 #            apply). The optional `upstream-consent <scope>` argument is the
 #            recorded per-task consent a dispatcher captured.
 #

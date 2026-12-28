@@ -494,11 +494,12 @@ fm_role_inherit_payload() (
 
 # fm_role_gate_self_publish <home> <config-dir> <project-dir> <code-root> [consent]
 # Evaluate whether this home may run a publication contract for a task on
-# firstmate's own repository. rc 0 authorized (FM_ROLE_PUB_AUTHORITY names the
-# source: maintainer scope or task consent); rc 1 refused (FM_ROLE_PUB_DENIAL
-# names the narrow reason); rc 2 the task is not on this firstmate repository
-# and the boundary does not apply. FM_ROLE_PUB_TARGET is the normalized
-# publication target when determinable.
+# firstmate's own repository, or on one whose lineage is unknown. rc 0
+# authorized (FM_ROLE_PUB_AUTHORITY names the source: maintainer scope or task
+# consent); rc 1 refused (FM_ROLE_PUB_DENIAL names the narrow reason); rc 2 the
+# task is known not to be on firstmate's repository and the boundary does not
+# apply. FM_ROLE_PUB_TARGET is the normalized publication target when
+# determinable.
 fm_role_gate_self_publish() {
   local home=$1 config=$2 proj=$3 root=$4 consent=${5:-} lineage=0 subject
   FM_ROLE_PUB_TARGET=

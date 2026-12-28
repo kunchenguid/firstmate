@@ -849,7 +849,7 @@ The file holds exactly one directive line, with blank lines and `#` comment line
 | Directive | Effect |
 | --- | --- |
 | `user` | The default; identical to an absent file. |
-| `maintainer <host>/<owner>/<repo>` | This home may dispatch publishing work that targets the one named firstmate upstream. |
+| `maintainer <host>/<owner>/<repo>` | This home may dispatch publishing work that targets the one named repository when the gate below applies. |
 
 A scope names the publication target repository (where a pull request lands), normalized to lowercase for comparison, not a push destination.
 A fork maintainer contributing to the parent repository uses per-task consent rather than a second standing scope.
