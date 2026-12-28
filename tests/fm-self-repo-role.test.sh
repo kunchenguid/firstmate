@@ -745,6 +745,15 @@ test_spawn_shallow_unrelated_project() {
     --upstream-consent github.com/acme/mono)
   assert_not_contains "$out" "spawn refused" "the named consent must carry the shallow project through the gate"
 
+  git -C "$proj" remote set-url origin "$src"
+  write_ship_brief "$home" spawn-shallow-c4
+  rc=0
+  out=$(run_spawn "$home" spawn-shallow-c4 "$proj" claude --mode no-mistakes --yolo off) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a shallow project with a local-path target must not launch"
+  assert_contains "$out" "spawn refused for spawn-shallow-c4: cannot determine whether" \
+    "the local-path refusal must name undeterminable lineage"
+  assert_not_contains "$out" "--upstream-consent" "a local-path target no grant can name must not advertise one"
+
   git -C "$proj" remote remove origin
   write_ship_brief "$home" spawn-shallow-c3
   rc=0
