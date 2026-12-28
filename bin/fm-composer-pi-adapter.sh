@@ -90,11 +90,9 @@ fm_composer_pi_adapter_installed_pinned() {
 # pi's fixed bug-report hint row directly beneath it. Rows are read plain.
 # Returns 1 when the adapter version is unpinned or outside the pin set, so an
 # unpinned Pi rendering cannot prove emptiness through this path.
-fm_composer_pi_adapter_terminal_banner_above() {  # <screen>
+fm_composer_pi_adapter_terminal_banner_above() {  # <screen> <opening-row>
   local screen=$1 row raw trimmed hint_seen=0
-  # Requires the shared scan context from fm-composer-lib.sh.
-  [ -n "${FM_COMPOSER_SCAN_PI_OPEN:-}" ] || return 1
-  row=$((FM_COMPOSER_SCAN_PI_OPEN - 1))
+  row=$(($2 - 1))
   while [ "$row" -ge 0 ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
     _fm_composer_unbordered_row_content_var "$raw" 0 trimmed

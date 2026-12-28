@@ -1073,7 +1073,6 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_LEFTBAR_END=-1
   FM_COMPOSER_SCAN_PI_PAIR_FOUND=0
   FM_COMPOSER_SCAN_PI_PAIR_VALID=0
-  FM_COMPOSER_SCAN_PI_PAIR_UNIQUE=0
   FM_COMPOSER_SCAN_PI_OPEN=-1
   FM_COMPOSER_SCAN_PI_CLOSE=-1
   FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=-1
@@ -1088,9 +1087,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_PI_GLYPH=
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH_ROW=-1
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH=
-  local leftbar_start=-1 pi_max pi_geometry pi_index pi_open pi_matches
-  local pi_rule_count=0
-  local -a pi_rule_rows=() pi_rule_geometry=()
+  local leftbar_start=-1 pi_open=-1 pi_lines=0 pi_max
   local probe row_glyph row_glyph_row
   local box_glyph_row=-1 box_glyph='' pi_glyph_row=-1 pi_glyph=''
   pi_max=$FM_COMPOSER_PI_MAX_LINES
@@ -1133,40 +1130,35 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
         row_glyph_row=$row
       fi
     fi
-    # Pi separator rows: solid `─` rules at least 8 columns wide.
+    # Pi separator rows: a solid `─` rule at least 8 columns wide. A separator
+    # closes the preceding candidate and immediately opens the next, so an
+    # earlier transcript rule can never outrank the live bottom composer pair.
     if _fm_composer_pi_separator_row "$trimmed"; then
-      pi_geometry=$indent$trimmed
-      pi_open=-1
-      pi_matches=0
-      for ((pi_index = pi_rule_count - 1; pi_index >= 0; pi_index--)); do
-        [ "${pi_rule_geometry[pi_index]}" = "$pi_geometry" ] || continue
-        pi_matches=$((pi_matches + 1))
-        [ "$((row - pi_rule_rows[pi_index] - 1))" -le "$pi_max" ] || break
-        pi_open=${pi_rule_rows[pi_index]}
-      done
-      if [ "$pi_rule_count" -gt 0 ]; then
+      FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=$row
+      if [ "$pi_open" -ge 0 ]; then
         FM_COMPOSER_SCAN_PI_PAIR_FOUND=1
-        FM_COMPOSER_SCAN_PI_PAIR_VALID=0
-        FM_COMPOSER_SCAN_PI_PAIR_UNIQUE=0
-        FM_COMPOSER_SCAN_PI_OPEN=${pi_rule_rows[pi_rule_count-1]}
+        FM_COMPOSER_SCAN_PI_OPEN=$pi_open
         FM_COMPOSER_SCAN_PI_CLOSE=$row
-        if [ "$pi_open" -ge 0 ]; then
+        if [ "$pi_lines" -le "$pi_max" ]; then
           FM_COMPOSER_SCAN_PI_PAIR_VALID=1
-          FM_COMPOSER_SCAN_PI_OPEN=$pi_open
-          [ "$pi_matches" -ne 1 ] || FM_COMPOSER_SCAN_PI_PAIR_UNIQUE=1
+        else
+          FM_COMPOSER_SCAN_PI_PAIR_VALID=0
         fi
         FM_COMPOSER_SCAN_PI_GLYPH_ROW=$pi_glyph_row
         FM_COMPOSER_SCAN_PI_GLYPH=$pi_glyph
       fi
-      FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=$row
-      pi_rule_rows[pi_rule_count]=$row
-      pi_rule_geometry[pi_rule_count]=$pi_geometry
-      pi_rule_count=$((pi_rule_count + 1))
+      pi_open=$row
+      pi_lines=0
       pi_glyph_row=-1
       pi_glyph=''
-    elif [ "$pi_rule_count" -gt 0 ] && [ "$pi_glyph_row" -lt 0 ] && [ "$row_glyph_row" -ge 0 ]; then
-      pi_glyph_row=$row_glyph_row
-      pi_glyph=$row_glyph
+    else
+      if [ "$pi_open" -ge 0 ]; then
+        pi_lines=$((pi_lines + 1))
+        if [ "$pi_glyph_row" -lt 0 ] && [ "$row_glyph_row" -ge 0 ]; then
+          pi_glyph_row=$row_glyph_row
+          pi_glyph=$row_glyph
+        fi
+      fi
     fi
     # Left-bar rows (opencode): a heavy left bar `┃` opening the row with no
     # closing side border. A `┃…┃` row is a bordered box row, not a left bar.
@@ -1985,7 +1977,7 @@ _fm_composer_locate_footer_zone() {  # <plain>
       proof=$FM_COMPOSER_SCAN_LEFTBAR_GLYPH
     fi
   fi
-  if [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] \
+  if [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
      && [ "$FM_COMPOSER_SCAN_PI_CLOSE" -gt "$FM_COMPOSER_FOOTER_AFTER" ] \
      && [ "$FM_COMPOSER_SCAN_PI_GLYPH_ROW" -ge 0 ]; then
     FM_COMPOSER_FOOTER_AFTER=$FM_COMPOSER_SCAN_PI_CLOSE
@@ -2216,6 +2208,7 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
 fm_composer_extract_selected_content() {  # <caps> <screen> [out-var]
   local caps=$1 screen=$2 styled=0 kv plain row raw content glyph joined='' footer_re prompt_row=-1
   local leading_blank=1 placeholder_position=0 prompt_is_shell=0 cwd_start
+  local pi_open unbordered_pi=0
   # The dollar expressions are awk fields.
   # shellcheck disable=SC2016
   local collapse_spaces='{$1=$1; printf "%s", $0}'
@@ -2228,10 +2221,17 @@ EOF
   plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$screen" "$styled" || return 1
-  if [ "$FM_COMPOSER_SELECTED_KIND" = pi ] && [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" != 1 ]; then
-    return 1
-  fi
   row=$FM_COMPOSER_SELECTED_FIRST
+  if [ "$FM_COMPOSER_SELECTED_KIND" = pi ]; then
+    case "${FM_COMPOSER_HARNESS:-}" in
+      pi|pi-signed)
+        read -r pi_open _ <<< "$(_fm_composer_pi_pair_geometry "$plain" "$FM_COMPOSER_SCAN_PI_CLOSE")"
+        [ "$pi_open" -ge 0 ] || return 1
+        row=$((pi_open + 1))
+        unbordered_pi=1
+        ;;
+    esac
+  fi
   cwd_start=-1
   if [ "$FM_COMPOSER_SELECTED_KIND" = leftbar ]; then
     cwd_start=$(_fm_composer_leftbar_cwd_start "$screen" \
@@ -2239,7 +2239,7 @@ EOF
   fi
   while [ "$row" -le "$FM_COMPOSER_SELECTED_LAST" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    if [ "$FM_COMPOSER_SELECTED_KIND" = pi ]; then
+    if [ "$unbordered_pi" = 1 ]; then
       _fm_composer_unbordered_row_content_var "$raw" "$styled" content
     else
       content=$(_fm_composer_row_content "$raw" "$styled")
@@ -2644,12 +2644,43 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
   fi
 }
 
-_fm_composer_classify_pi_rows() {  # <screen> <styled>
+_fm_composer_pi_pair_geometry() {  # <plain-screen> <closing-row>
+  local plain=$1 close=$2 row=0 open=-1 matches=0 max=$FM_COMPOSER_PI_MAX_LINES
+  local line rule indent trimmed
+  line=$(_fm_composer_screen_row "$close" "$plain")
+  rule=$line
+  fm_composer_normalize_trim_var rule
+  indent=${line%%[![:space:]]*}
+  case "$max" in ''|*[!0-9]*|0) max=8 ;; esac
+  while IFS= read -r line && [ "$row" -lt "$close" ]; do
+    if [[ "$line" == *"$rule"* ]] && [ "${line%%[![:space:]]*}" = "$indent" ]; then
+      trimmed=$line
+      fm_composer_normalize_trim_var trimmed
+      if [ "$trimmed" = "$rule" ]; then
+        matches=$((matches + 1))
+        if [ "$open" -lt 0 ] && [ "$((close - row - 1))" -le "$max" ]; then
+          open=$row
+        fi
+      fi
+    fi
+    row=$((row + 1))
+  done <<EOF
+$plain
+EOF
+  printf '%s %s\n' "$open" "$matches"
+}
+
+_fm_composer_classify_pi_rows() {  # <screen> <styled> <opening-row> <agent>
   local screen=$1 styled=$2 row raw content
-  row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
+  row=$(($3 + 1))
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    _fm_composer_unbordered_row_content_var "$raw" "$styled" content
+    if [ "$4" = pi ]; then
+      _fm_composer_unbordered_row_content_var "$raw" "$styled" content
+    else
+      content=$(_fm_composer_row_content "$raw" "$styled")
+      fm_composer_normalize_trim_var content
+    fi
     if [ -n "$content" ]; then
       printf 'pending'
       return 0
@@ -2700,6 +2731,7 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
 # retitled rule, and a fresh prompt all displace the banner from that row.
 _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   local screen=$1 styled=$2 has_identity=$3 identity=$4 agent agent_status state
+  local opening=$FM_COMPOSER_SCAN_PI_OPEN matches=0 plain
   if [ "$has_identity" != 1 ]; then
     printf 'unknown'
     return 0
@@ -2721,12 +2753,21 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   # polytoken keeps the strict unknown - its composer really is empty
   # mid-turn (Enter queues, verified live), but the unknown keeps the
   # busy-queue conversion honest through the submit cores.
-  if { [ "$agent" != pi ] && [ "$agent" != polytoken ]; } \
-    || [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" != 1 ]; then
+  case "$agent" in
+    pi)
+      plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+      read -r opening matches <<< "$(_fm_composer_pi_pair_geometry "$plain" "$FM_COMPOSER_SCAN_PI_CLOSE")"
+      ;;
+    polytoken)
+      [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || opening=-1
+      ;;
+    *) opening=-1 ;;
+  esac
+  if [ "$opening" -lt 0 ]; then
     printf 'unknown'
     return 0
   fi
-  state=$(_fm_composer_classify_pi_rows "$screen" "$styled")
+  state=$(_fm_composer_classify_pi_rows "$screen" "$styled" "$opening" "$agent")
   if [ "$state" = pending ]; then
     printf 'pending'
     return 0
@@ -2734,8 +2775,7 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   case "$agent_status" in
     idle|done) printf 'empty' ;;
     working|blocked|unknown)
-      if [ "$agent" = pi ] && [ "$FM_COMPOSER_SCAN_PI_PAIR_UNIQUE" = 1 ] \
-         && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
+      if [ "$matches" = 1 ] && fm_composer_pi_adapter_terminal_banner_above "$screen" "$opening"; then
         printf 'empty'
       else
         printf 'unknown'

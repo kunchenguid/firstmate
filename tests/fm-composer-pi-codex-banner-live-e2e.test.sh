@@ -137,7 +137,7 @@ tmux -L "$SOCKET" new-window -d -t "$SESSION:" -n "$WIN" -c "$WORK" -- \
 
 # Wait for the idle composer before submitting, so the prompt lands in Pi
 # rather than in a startup dialog.
-budget=${FM_COMPOSER_PI_BANNER_LIVE_POLLS:-45}
+budget=45
 i=0
 while [ "$i" -lt "$budget" ]; do
   [ "$(fm_tmux_composer_state "$SESSION:$WIN")" = empty ] && break

@@ -987,7 +987,7 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
   draft=${screen/$'─\n\n─'/$'─\n||\n─'}
   assert_screen "a pair of literal pipes is a draft on herdr" pending "$CAPS_STYLED" "$draft" '' "$id"
   assert_screen "a pair of literal pipes is a draft on tmux" pending "$CAPS_TMUX" "$draft" 5 "$id"
-  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$draft")
+  out=$(FM_COMPOSER_HARNESS=pi fm_composer_extract_selected_content "$CAPS_STYLED" "$draft")
   [ "$out" = '||' ] || fail "selected Pi draft must retain both pipes, got '$out'"
   assert_screen "a transcript row under the banner stays unknown" unknown "$CAPS_STYLED" \
     "${screen/$banner/$banner$'\n'  retrying with a fresh prompt}" '' "$id"
@@ -1011,7 +1011,7 @@ test_matrix_pi_banner_preserves_multiline_draft() {
     draft="$rule"$'\n'"$banner"$'\n'"$pasted"$'\n\n'"$rule"$'\n/path'
     assert_screen "pasted banner and inner rule stay pending on Herdr" pending "$CAPS_STYLED" "$draft" '' "$id"
     assert_screen "pasted banner and inner rule stay pending on tmux" pending "$CAPS_TMUX" "$draft" 3 "$id"
-    out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$draft")
+    out=$(FM_COMPOSER_HARNESS=pi fm_composer_extract_selected_content "$CAPS_STYLED" "$draft")
     [ "$out" = "$banner ${pasted#  }" ] || fail "extraction lost the multiline Pi draft, got '$out'"
   done
 
@@ -1019,7 +1019,7 @@ test_matrix_pi_banner_preserves_multiline_draft() {
     screen="$banner"$'\n'"$pasted"$'\n\n'"$rule"$'\n/path'
     assert_screen "banner with mismatched rules stays unknown on Herdr" unknown "$CAPS_STYLED" "$screen" '' "$id"
     assert_screen "banner with mismatched rules stays unknown on tmux" unknown "$CAPS_TMUX" "$screen" 2 "$id"
-    if fm_composer_extract_selected_content "$CAPS_STYLED" "$screen" >/dev/null; then
+    if FM_COMPOSER_HARNESS=pi fm_composer_extract_selected_content "$CAPS_STYLED" "$screen" >/dev/null; then
       fail "mismatched Pi rules must not prove an extractable composer"
     fi
   done
