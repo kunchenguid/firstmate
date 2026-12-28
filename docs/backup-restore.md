@@ -12,24 +12,28 @@ This page explains how to save them and bring them back.
 | `config/` | Local settings, which can include tokens | Yes |
 | `.env` | Optional credentials | Yes, if it exists |
 | `projects/` | Project clones | Not if every commit is pushed; see [Local-only projects](#local-only-projects) |
-| `state/` | Records of running workers and sessions | No, it describes processes that will not exist after a restore |
+| `state/` | Records of running workers and sessions | No, it describes processes that will not exist after a restore; to keep an optional [activity ledger](fleet-ledger.md), add `state/fleet-ledger.jsonl` to the `tar` command |
 
 If your backlog uses a storage backend other than the default `data/backlog.md`, back up that storage too.
 [Backlog backend](configuration.md#backlog-backend-taskstoml--configbacklog-backend) explains how to tell.
+Also add a customized `.tasks.toml` to the `tar` command, or note your `TASKS_AXI_BACKEND` value, because it selects that backend.
 
 ## Back up
 
 1. Let active work finish, then close firstmate, because its files can change while it runs.
 2. Run the remaining commands from your firstmate folder.
-   List project work that exists only on this computer, and push anything it prints:
+   List project work that exists only on this computer, and commit and push anything it prints, including stashes:
 
    ```sh
    for d in projects/*/; do
      echo "== $d"
      git -C "$d" status --short
-     git -C "$d" log --branches --not --remotes --oneline
+     git -C "$d" log HEAD --branches --not --exclude='no-mistakes/*' --remotes --oneline
+     git -C "$d" stash list
    done
    ```
+
+   The `no-mistakes` remote is ignored because it is only a folder on this computer.
 
 3. Save each project's Git address, because `data/projects.md` does not record it:
 
@@ -39,10 +43,12 @@ If your backlog uses a storage backend other than the default `data/backlog.md`,
    done > data/project-remotes.txt
    ```
 
-4. Create the backup so that only your user can read it:
+4. Create the backup so that only your user can read it.
+   The name ends with the date and time, so it does not replace an earlier backup:
 
    ```sh
-   (umask 077 && tar -czf ~/firstmate-backup.tar.gz data config $(ls -d .env 2>/dev/null))
+   backup=~/firstmate-backup-main-$(date +%Y%m%d-%H%M%S).tar.gz
+   (umask 077 && tar -czf "$backup" data config $(ls -d .env .fm-secondmate-home .fm-secondmate-parent 2>/dev/null))
    ```
 
 5. Copy the file to another device.
@@ -58,16 +64,17 @@ If your backlog uses a storage backend other than the default `data/backlog.md`,
    git clone https://github.com/kunchenguid/firstmate.git <your-firstmate-folder>
    ```
 
-3. Extract the backup before you start firstmate for the first time.
+3. Extract the backup before you start firstmate for the first time, using your backup's date and time in the name.
    If that folder already has its own records, follow [Restore over existing data](#restore-over-existing-data) first.
 
    ```sh
-   tar -xzf ~/firstmate-backup.tar.gz -C <your-firstmate-folder>
+   tar -xzf ~/firstmate-backup-main-<date-time>.tar.gz -C <your-firstmate-folder>
    ```
 
 4. Clone each project from `data/project-remotes.txt` into `projects/`, using the same folder name.
    For projects that ship through no-mistakes, run `no-mistakes init` inside the clone.
-5. Start firstmate and ask "what's in the works?".
+5. If you have second mates, [restore their homes](#second-mates) now.
+6. Start firstmate and ask "what's in the works?".
    Your tasks and preferences should be back.
 
 ## Restore over existing data
@@ -78,13 +85,14 @@ Keep one side whole instead:
 
 1. Finish or stop active work, push it, and close firstmate.
 2. From your firstmate folder, move the existing records out of the way.
-   Keep them outside the folder so that Git does not see them as new files:
+   Keep them outside the folder so that Git does not see them as new files.
+   Run `tar -tzf` on the backup to list its contents, and add any other path it holds, such as `projects/my-notes` or `.tasks.toml`, to the `for` line:
 
    ```sh
    old=~/firstmate-before-restore-$(date +%Y%m%d-%H%M%S)
    (umask 077 && mkdir "$old")
-   for p in data config state .env; do
-     if [ -e "$p" ]; then mv "$p" "$old/"; fi
+   for p in data config state .env .fm-secondmate-home .fm-secondmate-parent; do
+     if [ -e "$p" ]; then mkdir -p "$old/$(dirname "$p")" && mv "$p" "$old/$p"; fi
    done
    ```
 
@@ -94,7 +102,7 @@ Keep one side whole instead:
 5. Delete the old folder only when you are sure you no longer need it.
 
 When both sides changed the same record, the newer one is usually right, but check preferences and permissions yourself.
-To undo the restore, close firstmate and move the old folder's contents back in place of the restored ones.
+To undo the restore, close firstmate, repeat step 2 with the same paths to move the restored files into a new folder, then move everything in the first old folder back to where it was.
 
 ## Local-only projects
 
@@ -104,10 +112,18 @@ Add its folder to the `tar` command, for example `projects/my-notes`, or it will
 ## Second mates
 
 Each second mate has its own home with its own `data/` and `config/`.
-Its home also holds two hidden identity files, `.fm-secondmate-home` and `.fm-secondmate-parent`.
-Add the ones that exist to that home's `tar` command, because firstmate does not recognize the home without them.
-`data/secondmates.md` lists where each home is.
-Back up every home separately, and see [remote second mates](remote-secondmates.md) for homes on other computers.
+Its home also holds two hidden identity files, `.fm-secondmate-home` and `.fm-secondmate-parent`, which the `tar` command includes because firstmate does not recognize the home without them.
+`data/secondmates.md` in the main home lists where each home is.
+See [remote second mates](remote-secondmates.md) for homes on other computers.
+
+To back up, repeat the [Back up](#back-up) steps in every home, replacing `main` in the backup name with the second mate's name.
+
+To restore on a new computer, do this for each second mate before you start the main firstmate:
+
+1. Clone firstmate to the exact `home:` path from `data/secondmates.md`.
+   The main firstmate must also be at its old path, because the two homes record each other's location.
+2. Extract that second mate's own backup there.
+3. Clone its projects from its own `data/project-remotes.txt`, as in step 4 of [Restore](#restore).
 
 ## What is not covered
 
