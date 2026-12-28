@@ -1038,7 +1038,7 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
     case "$src" in /*) ln -s "$src" "$fakebin/$tool" ;; esac
   done
   # Fields: installed pi version, installed pi-signed version, the executable a
-  # caller that knows the task names in FM_COMPOSER_HARNESS ('-' = unset,
+  # caller that knows the task names in FM_COMPOSER_HARNESS ('-' = no override,
   # the all-installed-pinned fallback), and the expected verdict.
   for case_ in "0.87.1 absent - empty" "1.0.0 absent - empty" "9.9.9 absent - unknown" \
     "absent 0.99.2 - empty" "absent 9.9.9 - unknown" "0.99.2 9.9.9 - unknown" \
@@ -1057,12 +1057,8 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
       printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$signed_v" > "$fakebin/pi-signed"
       chmod +x "$fakebin/pi-signed"
     fi
-    out=$(
-      unset FM_COMPOSER_HARNESS
-      [ "$exe" = - ] || export FM_COMPOSER_HARNESS="$exe"
-      PATH="$fakebin"
-      fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id"
-    )
+    out=$(PATH="$fakebin" FM_COMPOSER_HARNESS="${exe#-}" \
+      fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
     [ "$out" = "$want" ] \
       || fail "pi=$pi_v pi-signed=$signed_v executable=$exe must read '$want', got '$out'"
   done
@@ -1077,11 +1073,12 @@ test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
   out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
   [ "$out" = empty ] || fail "a pinned first line with outer whitespace must settle the banner, got '$out'"
   (
-    export PATH="$fakebin" FM_COMPOSER_HARNESS=pi
-    fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" > "$fakebin/verdict"
+    PATH="$fakebin" FM_COMPOSER_HARNESS=pi \
+      fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" > "$fakebin/verdict"
     [ "$(< "$fakebin/verdict")" = empty ] || fail "the pinned executable must settle the banner"
     printf '9.9.9\n' > "$fakebin/version"
-    fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" > "$fakebin/verdict"
+    PATH="$fakebin" FM_COMPOSER_HARNESS=pi \
+      fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" > "$fakebin/verdict"
     [ "$(< "$fakebin/verdict")" = unknown ] || fail "a second read must refuse the updated unpinned executable"
   ) || fail "a version change on PATH must change the verdict"
 

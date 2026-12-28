@@ -478,7 +478,7 @@ test_composer_pi_banner_needs_a_server_on_this_host() {
   : >"$dir/fake/log"
   assert_equals unknown "$(banner_state FM_COMPOSER_PI_REMOTE_TARGET=1)" \
     "a caller's remote declaration survives a local server"
-  for status in idle done; do
+  for status in idle 'done'; do
     printf '{"records":[{"state":"%s","owner":{"pid":%s}}]}\n' "$status" "$DEAD_PID" >"$dir/fake/status/$u.json"
     assert_equals empty "$(banner_state)" "Pi $status does not need banner recovery"
   done

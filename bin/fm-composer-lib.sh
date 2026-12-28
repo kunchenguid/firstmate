@@ -2739,7 +2739,7 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
     printf 'pending'
     return 0
   fi
-  if [ "$agent_status" = idle ] || [ "$agent_status" = done ]; then
+  if [ "$agent_status" = idle ] || [ "$agent_status" = 'done' ]; then
     printf 'empty'
   elif fm_composer_pi_adapter_has_stale_status "$identity" \
     && _fm_composer_pi_pair_rules_match "$screen" \

@@ -642,7 +642,6 @@ test_composer_pi_banner_requires_live_process_and_known_status() (
   mkdir -p "$TMP_ROOT/composer-pi-banner-bin"
   printf '#!/bin/sh\nprintf "0.85.1\\n"\n' > "$TMP_ROOT/composer-pi-banner-bin/pi"
   chmod +x "$TMP_ROOT/composer-pi-banner-bin/pi"
-  export PATH="$TMP_ROOT/composer-pi-banner-bin:$PATH" FM_COMPOSER_HARNESS=pi
   screen=$' Error: Codex error: The usage limit has been reached\n\n────────────────────────\n\n────────────────────────\n/path\n0.0%'
   blank_screen=$screen
   process_reply=$(pi_process_info)
@@ -701,7 +700,7 @@ test_composer_pi_banner_requires_live_process_and_known_status() (
   trap 'kill "$shell_pid" 2>/dev/null || true' EXIT
   process_reply=$(shell_only_process_info "$shell_pid")
   screen+=$'\nuser@host:~$ '
-  for status in working blocked unknown idle done; do
+  for status in working blocked unknown idle 'done'; do
     status_field=$(printf ',"agent_status":"%s"' "$status")
     out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
     [ "$out" = unknown ] || fail "a retained Pi $status registration over a shell must read unknown, got '$out'"
@@ -715,12 +714,11 @@ case "$1" in
 esac
 SH
   chmod +x "$ps_fixture"
-  export FM_HERDR_PS_BIN="$ps_fixture"
   process_reply=$(shell_only_process_info 4242)
   status_field=',"agent_status":"working"'
-  out=$(fm_backend_herdr_pane_agent_state fmtest w1:p2)
+  out=$(FM_HERDR_PS_BIN="$ps_fixture" fm_backend_herdr_pane_agent_state fmtest w1:p2)
   [ "$out" = live ] || fail "the background Pi must count as live for recovery, got '$out'"
-  out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+  out=$(FM_HERDR_PS_BIN="$ps_fixture" fm_backend_herdr_composer_state fmtest:w1:p2)
   [ "$out" = unknown ] || fail "a background Pi cannot prove the foreground composer empty, got '$out'"
   pass "Herdr preserves drafts and requires foreground Pi for emptiness"
 )
@@ -6830,7 +6828,8 @@ test_cli_helper_sets_env_and_appends_trailing_session_flag
 test_agent_state_bypasses_a_stale_client_shadowing_a_compatible_one
 test_recovery_grade_read_widens_only_at_its_own_boundary
 test_unknown_pi_status_requires_positive_process_evidence_for_recovery || exit 1
-test_composer_pi_banner_requires_live_process_and_known_status || exit 1
+PATH="$TMP_ROOT/composer-pi-banner-bin:$PATH" FM_COMPOSER_HARNESS=pi \
+  test_composer_pi_banner_requires_live_process_and_known_status || exit 1
 test_stale_registration_over_a_shell_only_pane_is_agent_free
 test_stale_registration_ignores_status_and_reads_the_process
 test_pane_agent_session_ref_reports_a_resumable_reference_with_its_agent
