@@ -859,6 +859,33 @@ test_turn_failure_stop_existing_count_values_stay_finished() {
   pass "auto-arm: existing count-file values are still read as finished stops"
 }
 
+# The first hook of a session that inherits a dead owner's .lock recovers it
+# after the gates: a good turn must resolve a saved stop there, and an account
+# error must still stop.
+test_turn_failure_stop_runs_after_stale_lock_recovery() {
+  local dir rc
+  dir=$(make_primary_dir "$TMP_ROOT/turn-failure-stale-lock")
+  : > "$dir/config/claude-turn-failure-stop"
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+  printf '3\n' > "$dir/state/.claude-turn-failure-count"
+  printf '9999999\n' > "$dir/state/.lock"
+  printf '%s\n' '{"session_id":"stale","hook_event_name":"Stop"}' \
+    | FM_HOME="$dir" "$FAKE_CLAUDE" -c '"$FM_HOME/bin/fm-claude-stop-autoarm.sh"; exit $?' >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "a good turn that recovers a stale lock must keep its ordinary rewake"
+  assert_grep 'resolved [key=claude-turn-failure]' "$dir/state/supervisor-health.status" "a good turn that recovers a stale lock must resolve the stop"
+  [ ! -e "$dir/state/.claude-turn-failure-count" ] || fail "a good turn that recovers a stale lock must clear the count"
+
+  rm -f "$dir/state/arm-ran"
+  printf '9999999\n' > "$dir/state/.lock"
+  printf '%s\n' '{"session_id":"stale","hook_event_name":"StopFailure","error":"authentication_failed"}' \
+    | FM_HOME="$dir" "$FAKE_CLAUDE" -c '"$FM_HOME/bin/fm-claude-stop-autoarm.sh"; exit $?' >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "an account error that recovers a stale lock must not schedule another turn"
+  assert_grep 'Claude cannot complete turns (authentication_failed)' "$dir/state/supervisor-health.status" "an account error that recovers a stale lock must be recorded"
+  [ ! -e "$dir/state/arm-ran" ] || fail "a stopped session must not arm after recovering a stale lock"
+  pass "auto-arm: the turn-failure stop also runs after stale-lock recovery"
+}
+
 # A real directory at the lock path that holds a foreign file cannot be
 # reclaimed. The hook must give up on it and keep the continuation, not wait
 # until Claude kills it.
@@ -2798,6 +2825,7 @@ test_turn_failure_stop_removed_flag_releases_a_tripped_count
 test_turn_failure_stop_tripped_stop_is_not_republished
 test_turn_failure_stop_interrupted_report_is_retried
 test_turn_failure_stop_existing_count_values_stay_finished
+test_turn_failure_stop_runs_after_stale_lock_recovery
 test_turn_failure_stop_unreclaimable_lock_keeps_continuation
 test_stopfailure_failure_continuations_are_paced
 test_stopfailure_paced_rewake_honors_afk_and_need_after_wait

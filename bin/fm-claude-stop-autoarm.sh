@@ -130,7 +130,9 @@
 #     deliver leaves "resolving" (alone or after a restarted count), which the
 #     next Stop retries while StopFailures count from 0 again. It runs before the
 #     AFK and need gates, because an idle or away mate still owes its parent the
-#     report. With the flag absent nothing here runs on StopFailure.
+#     report; a firing that must first recover a stale session lock runs it after
+#     that recovery, which those gates precede. With the flag absent nothing here
+#     runs on StopFailure.
 #   - StopFailure storm bound: an error-ended turn can precede another error
 #     end when the API is still down, and no Stop phase runs to charge the
 #     guard's block budget, so every StopFailure-triggered exit-2
@@ -418,6 +420,7 @@ need_main() {
 if [ "$RECOVER_SESSION_LOCK" -eq 1 ]; then
   "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || exit 0
   fm_session_lock_owned_by_self "$STATE" || exit 0
+  turn_failure_stop || exit 0
 fi
 
 # --- single-flight generation claim --------------------------------------------
