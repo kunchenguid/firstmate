@@ -6,8 +6,24 @@
 # The command does not acquire the session lock, drain wakes, arm watchers,
 # mutate backlog state, or write reports. Its default ledger collector may
 # atomically refresh parent-side cached copies of remote home summaries under
-# state/secondmate-summary-cache; those observational cache writes are its only
-# fleet-state mutation.
+# state/secondmate-summary-cache. Local current-state reads may also pin a
+# local-only ship's first accepted done head via bin/fm-dod-lib.sh.
+#
+# Home-summary inventory (`--secondmate-home-summary`):
+# A failed child or a done child still listed In flight is a
+# `terminal_in_flight` contradiction, except for a done ship awaiting landing.
+# For PR delivery, use the PR in the current state result, falling back to the
+# recorded PR when the result provides no PR identity. A historical status
+# event alone cannot identify the pending PR. A parseable PR qualifies until
+# the result reports a merge or closure, a valid retirement receipt matches its
+# URL, or a merge notification matches its parsed identity. Landing evidence
+# for an earlier PR leaves the current PR eligible.
+# For local-only delivery, the project branch must still point to the pinned
+# done head, and Git must confirm that head is outside the base branch's history.
+# Use the recorded base or the project's default branch when none was recorded.
+# The first summary that pins the head can use it in the same observation.
+# Pending landings do not count as active children.
+# Regression: test_home_summary_pending_landing in tests/fm-fleet-snapshot-view.test.sh.
 #
 # Top-level fields:
 #   schema: stable schema id.
@@ -254,6 +270,7 @@ aggregation, includes generated_epoch for freshness arithmetic, and marks
 inventory contradictions or unavailable child state invalid.
 kind=secondmate meta records are not child inventory for unowned_current or
 terminal_in_flight; they never have backlog rows.
+A done ship awaiting PR or local branch landing may remain in flight.
 Its invalidity object names the normalized failure kind and affected ids.
 Actionable tasks-axi captain holds appear as decisions_open and stay visible in
 queued with hold_reason, hold_kind, hold_until,
@@ -330,8 +347,8 @@ last_nonempty_line() {  # <file>
 # A local crew-state read is bounded so one slow child cannot extend this
 # snapshot without limit. Remote secondmate endpoint liveness is never read here.
 # A local read that hits the bound folds to state unknown.
-crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
-  local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
+crew_state_json() {  # <id> <captured-meta> <captured-status> <pinned-meta-copy>
+  local id=$1 captured_meta=$2 captured_status=$3 pinned_meta_copy=$4 raw rest state source detail sep
   raw=$(
     fm_run_timed "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" \
       env FM_ROOT_OVERRIDE="$FM_ROOT" \
@@ -339,6 +356,7 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_STATE_OVERRIDE="$STATE" \
       FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
       FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
+      FM_CREW_STATE_PINNED_META_COPY="$pinned_meta_copy" \
       FM_DATA_OVERRIDE="$DATA" \
       FM_PROJECTS_OVERRIDE="$PROJECTS" \
       FM_CONFIG_OVERRIDE="$CONFIG" \
@@ -641,7 +659,7 @@ snapshot_task_generation_is_current() {  # <captured-meta> <id>
 
 prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
-  local status_log status_capture report_path report_capture open_file
+  local status_log status_capture report_path report_capture open_file pinned_meta_copy='' observed_meta=$1
   local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
   remote_host=$(meta_value "$meta" remote_host)
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
@@ -665,7 +683,10 @@ prefetch_task_observations() {  # <meta> <id>
       > "$current_file" || current_rc=1
     agent_alive=unknown
   elif [ "$generation_current" = 1 ]; then
-    crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
+    if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
+      pinned_meta_copy="$SNAPSHOT_TASK_DIR/$id.pinned-meta"
+    fi
+    crew_state_json "$id" "$meta" "$status_capture" "$pinned_meta_copy" > "$current_file" &
     current_pid=$!
     backend=$(fm_backend_of_meta "$meta")
     target=$(fm_backend_target_of_meta "$meta")
@@ -690,9 +711,16 @@ prefetch_task_observations() {  # <meta> <id>
   # still outstanding rather than after every read has finished.
   status_open_decisions "$status_capture" "$kind" > "$open_file" || current_rc=1
   [ -z "$current_pid" ] || wait "$current_pid" || current_rc=1
+  # The crew-state read can pin the first local done head. Its private copy
+  # includes that write and still identifies the same task generation.
+  if [ -f "$pinned_meta_copy" ] && jq -e '.state == "done"' "$current_file" >/dev/null; then
+    observed_meta=$pinned_meta_copy
+  fi
   # All mutable observations must belong to the metadata generation captured in
   # the manifest. If teardown/relaunch raced any read, discard the whole sample.
-  if ! snapshot_task_generation_is_current "$meta" "$id"; then
+  if snapshot_task_generation_is_current "$observed_meta" "$id"; then
+    meta=$observed_meta
+  else
     rm -f -- "$status_capture" "$report_capture"
     : > "$open_file" || current_rc=1
     jq -n '{state:"unknown",source:"none",detail:"task generation changed during snapshot",raw:""}' \
@@ -764,13 +792,53 @@ prefetch_task_current_states() {
   fi
 }
 
+# A worker can finish before its in-flight row closes at landing. Use the
+# accepted delivery identity, never a URL from an arbitrary historical event.
+ship_awaiting_landing() (  # <meta> <id> <current-json>
+  local meta=$1 id=$2 current=$3 head base project url detail branch rc=0
+  # Lint this library as a separate root. Its lazy backend import can make
+  # ShellCheck attribute subshell assignments to the caller's FM_HOME and FM_ROOT.
+  # shellcheck source=/dev/null
+  . "$SCRIPT_DIR/fm-dod-lib.sh"
+  if [ "$(meta_value "$meta" mode)" = local-only ]; then
+    # shellcheck source=bin/fm-tangle-lib.sh
+    . "$SCRIPT_DIR/fm-tangle-lib.sh"
+    head=$(fm_dod_local_done_head "$meta") || return 1
+    project=$(meta_value "$meta" project)
+    branch=$(meta_value "$meta" branch)
+    [ -n "$project" ] && [ -n "$branch" ] || return 1
+    [ "$(git -C "$project" show-ref --hash --verify "refs/heads/$branch" 2>/dev/null)" = "$head" ] || return 1
+    base=$(meta_value "$meta" base_branch)
+    [ -n "$base" ] || base=$(fm_default_branch "$project") || return 1
+    # Only exit 1 proves non-ancestry. Missing refs or objects are errors.
+    git -C "$project" merge-base --is-ancestor "$head" "refs/heads/$base" 2>/dev/null || rc=$?
+    [ "$rc" -eq 1 ]
+    return
+  fi
+
+  detail=$(printf '%s' "$current" | jq -r '.detail // ""')
+  url=$(meta_value "$meta" pr)
+  case "$detail" in
+    "run passed: PR merged"*|"run passed: PR closed"*|"checks green: PR merged"*) return 1 ;;
+    *" · pr="*) url=${detail##* · pr=} ;;
+    "PR "*) url=$(fm_dod_ready_note_url "${detail%% · *}") || return 1 ;;
+  esac
+  fm_pr_url_parse "$url" || return 1
+  # Receipt parsing sets FM_PR_* too. Keep the current identity for the marker check.
+  if ( fm_pr_poll_retirement_receipt_valid "$STATE" "$id" && [ "$FM_PR_RETIRE_URL" = "$url" ] ); then
+    return 1
+  fi
+  ! fm_pr_poll_merge_already_notified "$STATE" "$id" \
+    "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
+)
+
 # Compose one task row from the observations its own worker captured.
 task_json_row() {  # <captured-meta> <id>
   local meta=$1 id=$2 original_meta kind harness mode yolo project worktree home projects spawn_gen branch backend target status_log report_path
   local remote_host remote_root current_file endpoint_file observation_line
   local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
   local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
-  local open_decisions_tsv open_decisions_json
+  local open_decisions_tsv open_decisions_json awaiting_landing=false
 
   original_meta="$STATE/$id.meta"
   kind=$(meta_value "$meta" kind)
@@ -814,6 +882,11 @@ task_json_row() {  # <captured-meta> <id>
   read -r current_state current_source < <(
     printf '%s' "$current_json" | jq -r '[.state // "", .source // ""] | @tsv'
   )
+
+  if [ "$OUTPUT_MODE" = secondmate-home-summary ] && [ "$kind" = ship ] && [ "$current_state" = "done" ] \
+    && ship_awaiting_landing "$meta" "$id" "$current_json"; then
+    awaiting_landing=true
+  fi
 
   # Durable keyed open-decision set: the worker folded the WHOLE status stream
   # (fm-classify-lib.sh's status_open_decisions) so a later unrelated event can
@@ -890,6 +963,7 @@ task_json_row() {  # <captured-meta> <id>
     --arg agent_alive "$agent_alive" \
     --arg observed_at "$SNAPSHOT_NOW" \
     --arg last_event_raw "$last_event_raw" \
+    --argjson awaiting_landing "$awaiting_landing" \
     --argjson current_state "$current_json" \
     --argjson meta_path "$meta_json" \
     --argjson status_log "$status_json" \
@@ -944,7 +1018,7 @@ task_json_row() {  # <captured-meta> <id>
            steer:"bin/fm-send.sh fm-\($id) \u0027<instruction>\u0027",
            return_channel_note:null}
         end)
-    }'
+    } + (if $awaiting_landing then {awaiting_landing:true} else {} end)'
 }
 
 task_json_lines() {
@@ -1055,6 +1129,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
          | $tasks[]
          | select(.kind != "secondmate")
          | select(.id == $work.id and (.current_state.state == "done" or .current_state.state == "failed"))
+         | select(.awaiting_landing != true)
          | {id,state:.current_state.state} ]) as $terminal_in_flight
     | ([if $backlog.present != true then
           {kind:"missing_backlog",ids:[],reason:"missing structured backlog"}

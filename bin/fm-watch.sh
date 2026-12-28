@@ -35,7 +35,11 @@
 #                          both surfaced at once, except that, in a home with
 #                          config/finished-parked-stale-bound (off by default), a
 #                          finished-and-parked lane (finished_parked_stale_bound)
-#                          alarms once per record and logs later redraws as parked. A provably-working stale past the
+#                          alarms once per record and logs later redraws as parked, and
+#                          in a home with config/control-park-stale-bound (off by
+#                          default), a worker stopped by fm-control exit
+#                          (control_parked_stale_bound) is absorbed with a long
+#                          recheck. A provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
 #                          count in the reason; at FM_WEDGE_DEMAND_INSPECT_COUNT
 #                          consecutive escalations on the SAME pane, the reason
@@ -236,6 +240,12 @@
 # deleted stops itself instead of running on as an orphan. That check is scoped
 # to this process alone and never signals another watcher.
 set -u
+# Ignore SIGUSR1 outside explicit doorbell wait windows (doorbell_sleep and
+# event_wait_or_sleep's watcher_waited). Installing SIG_IGN before claiming
+# state/.watch.lock ensures an opt-in fm-watch-doorbell.sh ring can never hit
+# the default fatal SIGUSR1 disposition or fire a trap inside a Bash 5.2
+# command-substitution parse.
+trap '' USR1
 
 SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -316,6 +326,9 @@ WATCH_HOME_EXISTED=0
 # below).
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# Opt-in sub-second watcher doorbell (config/watch-fast-wake).
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
 # Persistent-secondmate endpoint liveness: the shared probe/relaunch library is
 # the same one bin/fm-bootstrap.sh's session-start sweep drives, so ordinary
 # supervision recovers a positively dead or missing mate through the identical
@@ -398,6 +411,13 @@ esac
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
+SIGNAL_SETTLE_SECS=0.15               # fast-wake micro-settle window
+                                      # covering hook ordering between .turn-ended
+                                      # and .busy-state=idle
+FAST_WAKE_ENABLED=0
+! fm_watcher_fast_wake_enabled "$CONFIG" || FAST_WAKE_ENABLED=1
+WATCH_DOORBELL_SEEN=
+FM_DOORBELL_RUNG=0
 CLEANUP_LOCK_BOUND=${FM_WATCHER_CLEANUP_LOCK_BOUND:-2}  # seconds EXIT cleanup may
                                       # wait on the downtime-marker lock; a live
                                       # foreign holder must not strand a TERM'd
@@ -491,11 +511,9 @@ SECONDMATE_LIVENESS_WINDOW_SECS=${FM_SECONDMATE_LIVENESS_WINDOW_SECS:-}
 case "$SECONDMATE_LIVENESS_WINDOW_SECS" in ''|*[!0-9]*|0) SECONDMATE_LIVENESS_WINDOW_SECS=3600 ;; esac
 # A crew that declared a pause is idling on a known external wait, so its stale
 # pane is absorbed rather than wedge-escalated.
-# A captain-held or paused crew whose agent has confidently exited uses the same
-# bounded cadence, while a live or ambiguously read agent surfaces on first sight
-# and is then held to that same cadence; a secondmate earns the cadence on its
-# declaration alone, because its endpoint liveness is deliberately never read
-# (pause_state_class owns that split).
+# By default an ordinary crew must pass the liveness gate in pause_state_class.
+# config/pause-cadence opts into honoring declarations regardless of liveness,
+# with one first-sight wake before an ordinary crew takes the bounded cadence.
 # These cases re-surface once for a recheck every PAUSE_RESURFACE_SECS - far
 # longer than the wedge threshold, but finite so a forgotten wait cannot rot
 # invisibly - except an item held for the captain while the away-posture record
@@ -2062,6 +2080,21 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   # Re-arm the idle timer on BOTH paths below, so the backend probe above stays on
   # its once-per-STALE_ESCALATE_SECS budget instead of running on every poll.
   date +%s > "$since_file"
+  # A stop firstmate made itself is a park, not a death to report: absorbed, and
+  # rechecked on the park's own long cadence instead of this once-per-incarnation
+  # report.
+  STALE_WAIT_DECLARATION=
+  if control_parked_stale_bound "$win" "$task" "$agent_state"; then
+    triage_log "absorbed $label (agent $agent_state, parked by fm-control exit, idle ${age}s): $win"
+    return 0
+  fi
+  if [ -n "$STALE_WAIT_DECLARATION" ]; then
+    fm_wake_append stale "$win" "$STALE_PARK_REASON" || exit 1
+    stale_wait_record "$key"
+    clear_write_tracking "$key"
+    wake "$STALE_PARK_REASON"
+    return 0
+  fi
   id=$hash
   if gen=$(fm_busy_current_gen "$STATE" "$task"); then
     id=$gen
@@ -2645,7 +2678,7 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 }
 
 # Absorb a stale pane under a declared external-wait pause (paused:) or a
-# dead-agent captain-held transfer. Non-overdue waits re-surface every
+# captain-held transfer. Non-overdue waits re-surface every
 # PAUSE_RESURFACE_SECS; an overdue pause opens a keyed blocked decision and stays
 # quiet until the worker writes another status event. Called on any
 # stale poll once pause_state_class permits the bounded cadence, so it must be
@@ -2944,9 +2977,9 @@ reconcile_overdue_pauses() {
 }
 
 # Reconcile a declared pause or captain-held status with authoritative crew state.
-# After fm-crew-state has fallen back to stopped or unknown, paused classification is
-# recovered only for a confidently dead ordinary crew, or for a secondmate, whose
-# endpoint liveness this function deliberately never reads.
+# Without config/pause-cadence an ordinary crew must be confidently dead before
+# its declaration can recover paused classification. Secondmates never consult
+# endpoint liveness here; their dedicated liveness tick owns dead-agent recovery.
 pause_state_class() {  # <window> <task>
   local win=$1 task=$2 key last recheck_file class agent_alive kind statusf rc
   key=$(window_key "$win")
@@ -2967,12 +3000,9 @@ pause_state_class() {  # <window> <task>
     crew_absorb_class "$task"
     return
   fi
-  # Read once past the declared-wait gate and reused by both liveness gates below,
-  # so a mate's stale poll costs one metadata scan rather than one per gate, and the
-  # far more common no-declaration path above still costs none.
   kind=$(window_kind "$win")
   if [ -e "$STATE/.paused-$key" ] && [ "$(age_of "$recheck_file")" -lt "$STALE_ESCALATE_SECS" ]; then
-    if [ "$kind" != secondmate ]; then
+    if [ ! -e "$CONFIG/pause-cadence" ] && [ "$kind" != secondmate ]; then
       agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
       if [ "$agent_alive" != dead ]; then
         rm -f "$recheck_file"
@@ -2989,7 +3019,7 @@ pause_state_class() {  # <window> <task>
     printf 'working'
     return
   fi
-  if [ "$kind" != secondmate ]; then
+  if [ ! -e "$CONFIG/pause-cadence" ] && [ "$kind" != secondmate ]; then
     agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
     if [ "$agent_alive" != dead ]; then
       rm -f "$recheck_file"
@@ -2997,14 +3027,8 @@ pause_state_class() {  # <window> <task>
       return
     fi
   fi
-  # Recover paused classification for a declared wait that authoritative crew state
-  # could not name. Reaching here already proves the only two admissible cases: an
-  # ordinary crew whose agent the gate above confirmed dead, so no live decision gate
-  # is being silenced, or a secondmate, whose endpoint liveness is deliberately never
-  # read and so cannot supply that confirmation. Without the mate case a mate's
-  # status-declared `captain-held` transfer - which has no current-state mapping
-  # and so arrives as `none` - would be silenced by every caller rather than taking
-  # the bounded re-surface cadence, and a forgotten declaration would rot invisibly.
+  # Recover the declaration only after the default liveness gate admits it,
+  # or when the home explicitly opts out of that gate.
   [ "$class" = none ] && class=paused
   case "$class" in
     paused) date +%s > "$recheck_file" ;;
@@ -3371,10 +3395,8 @@ finished_parked_rearm() {  # <window-key>
 
 # Surface a stale pane no classifier could resolve, so firstmate inspects it: it
 # may have finished through an interactive menu that wrote no status, be waiting on
-# a decision, or be wedged. pause_state_class deliberately answers `none` for a
-# still-LIVE agent even under a declared wait, so a worker genuinely waiting on a
-# decision is never silenced - which routes every parked-but-live worker here, on
-# first sight of each distinct stale hash.
+# a decision, or be wedged. The default liveness gate sends live or unknown
+# declared waits here; config/pause-cadence also sends dead agents' first sights.
 #
 # So a legitimate wait bounds this path to the same once-per-PAUSE_RESURFACE_SECS
 # cadence resurface_absorbed owns for the absorbed paths, throttled by this
@@ -3395,6 +3417,7 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
   last=$(status_declared_wait_line "$STATE/$task.status")
   if paused_wait_superseded "$win" "$task"; then return 0; fi
   STALE_WAIT_DECLARATION=
+  STALE_PARK_REASON=
   if status_is_paused "$last"; then
     declared=0
     bounded=0
@@ -3427,11 +3450,14 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
   elif [ -z "$STALE_WAIT_DECLARATION" ] && unknown_alive_stale_bound "$win" "$task"; then
     bounded=0
     throttled=0
+  elif [ -z "$STALE_WAIT_DECLARATION" ] && control_parked_stale_bound "$win" "$task"; then
+    bounded=0
+    throttled=0
   elif [ -n "$STALE_WAIT_DECLARATION" ]; then
     bounded=0
   fi
   if [ "$throttled" -ne 0 ]; then
-    reason=$(stale_reason_naming_dialog "stale: $win" "$dialog")
+    reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $win}" "$dialog")
     fm_wake_append stale "$win" "$reason" || exit 1
     stale_wait_record "$key"
   fi
@@ -3447,8 +3473,8 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
     # A backlog hold is NOT a declared pause, and must not be dressed up as one:
     # the loop-top reconciliation and pause_state_class both read the status LINE,
     # so a .paused-* flag this line does not support would be cleared on the next
-    # poll - taking the throttle with it - and would hand the mate and dead-agent
-    # cadences a declaration they were never given. Only the shared re-surface
+    # poll - taking the throttle with it - and would hand the declared-wait
+    # cadence a declaration it was never given. Only the shared re-surface
     # marker is kept, which is the whole of what this bound needs.
     rm -f "$STATE/.paused-$key" "$STATE/.paused-rechecked-$key"
   else
@@ -3503,6 +3529,38 @@ unknown_alive_progressing() {  # <task>
     && crew_worktree_written_since "$task" "$STATE" "$anchor" && rc=0
   rm -f "$anchor"
   return "$rc"
+}
+
+# Opt-in: only a home with config/control-park-stale-bound (docs/configuration.md)
+# applies this bound; without it a park record changes nothing here.
+# A worker firstmate stopped on purpose (bin/fm-control.sh exit records
+# state/<task>.control-parked) is parked, not stale: its idle display can still
+# churn (a shell prompt clock), and every new hash used to re-alarm a stop the
+# supervisor itself made. While the record stands and the endpoint reads dead or
+# missing, the alarm is absorbed for PAUSE_RESURFACE_SECS after the park and then
+# re-surfaces once per that cadence, so a forgotten park still cannot rot. A live
+# agent at the endpoint ignores the record. Sets STALE_WAIT_DECLARATION to the
+# park's scope and STALE_PARK_REASON to its recheck wording whenever the record
+# applies; returns 0 to absorb, 1 otherwise (the caller alarms when the
+# declaration is set, and records the throttle through stale_wait_record).
+STALE_PARK_REASON=
+control_parked_stale_bound() {  # <window> <task> [agent-state]
+  local win=$1 task=$2 agent_state=${3-} record park age
+  STALE_PARK_REASON=
+  [ -e "$CONFIG/control-park-stale-bound" ] || return 1
+  [ -n "$task" ] || return 1
+  park="$STATE/$task.control-parked"
+  [ -f "$park" ] || return 1
+  [ -n "$agent_state" ] \
+    || agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) \
+    || agent_state=unreadable
+  case "$agent_state" in dead|missing) ;; *) return 1 ;; esac
+  record=$(cat "$park" 2>/dev/null) || return 1
+  age=$(age_of "$park")
+  STALE_WAIT_DECLARATION="control-parked:$record|$(fm_wake_signal_sig "$STATE/$task.status" || true)"
+  STALE_PARK_REASON="stale: $win (parked ${age}s ago by fm-control exit, agent $agent_state - rechecked on a long cadence not a wedge; relaunch it, or clean it up once its work has landed)"
+  [ "$age" -lt "$PAUSE_RESURFACE_SECS" ] && return 0
+  stale_wait_throttled "$(window_key "$win")" "$STALE_WAIT_DECLARATION"
 }
 
 # Check and heartbeat cadence must survive actionable exits and restarts: the
@@ -3735,6 +3793,58 @@ fm_capture_output_cleanup() {
   FM_CAPTURE_OUTPUT=
 }
 
+FM_SLEEP_PID=
+_FM_DOORBELL_TRAP_FIRED=0
+
+# Sleep up to <seconds>, returning early with FM_DOORBELL_RUNG=1 when
+# config/watch-fast-wake is enabled and state/.watch-doorbell advances or
+# SIGUSR1 interrupts `wait`. Sleep is forked before the USR1 trap and second
+# token check, and the trap terminates FM_SLEEP_PID directly so a signal between
+# the second check and `wait` cannot strand `wait` for the full interval. Zero
+# command substitutions run while the USR1 trap is armed so Bash 5.2 cannot
+# parse a substitution with a pending trap.
+doorbell_sleep() {  # <seconds>
+  local secs=$1 cur
+  if [ "${FAST_WAKE_ENABLED:-0}" != 1 ]; then
+    sleep "$secs"
+    return 0
+  fi
+  cur=
+  { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
+  if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ]; then
+    WATCH_DOORBELL_SEEN=$cur
+    FM_DOORBELL_RUNG=1
+    return 0
+  fi
+  { sleep "$secs" >/dev/null 2>&1 & } 2>/dev/null
+  FM_SLEEP_PID=$!
+  _FM_DOORBELL_TRAP_FIRED=0
+  trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_SLEEP_PID:-}" ] || kill "$FM_SLEEP_PID" 2>/dev/null || true' USR1
+  cur=
+  { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
+  if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ] || [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ]; then
+    trap '' USR1
+    [ "$cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$cur
+    FM_DOORBELL_RUNG=1
+    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+    FM_SLEEP_PID=
+    return 0
+  fi
+  wait "$FM_SLEEP_PID" 2>/dev/null || true
+  trap '' USR1
+  kill "$FM_SLEEP_PID" 2>/dev/null || true
+  wait "$FM_SLEEP_PID" 2>/dev/null || true
+  FM_SLEEP_PID=
+  cur=
+  { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
+  if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ]; then
+    WATCH_DOORBELL_SEEN=$cur
+    FM_DOORBELL_RUNG=1
+  fi
+  return 0
+}
+
 # watcher_waited: <command...> into WATCHER_CAPTURE with its exit status. The
 # command runs as a waited background process group rather than inside $(...),
 # so a stop is not held for a blocked read (watcher_stop_signals): pane reads
@@ -3743,7 +3853,7 @@ fm_capture_output_cleanup() {
 # watcher_cleanup stops one still in flight. Its own setup failures return 2,
 # which the event wait reads as an unusable event path (sleep the budget).
 watcher_waited() {  # <command...>
-  local rc pgid
+  local rc pgid doorbell_interrupted=0 doorbell_cur=
   fm_capture_output_cleanup
   WATCHER_CAPTURE=
   FM_CAPTURE_OUTPUT=$(mktemp "$STATE/.fm-capture-output.XXXXXX") || return 2
@@ -3768,8 +3878,32 @@ watcher_waited() {  # <command...>
     fm_capture_output_cleanup
     return 2
   fi
-  wait "$FM_ACTIVE_CHECK_PID"
-  rc=$?
+  if [ "${FM_WAIT_ALLOW_DOORBELL:-0}" = 1 ] && [ "${FAST_WAKE_ENABLED:-0}" = 1 ]; then
+    _FM_DOORBELL_TRAP_FIRED=0
+    trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_ACTIVE_CHECK_PGID:-}" ] || kill -TERM -- "-$FM_ACTIVE_CHECK_PGID" 2>/dev/null || true; [ -z "${FM_ACTIVE_CHECK_PID:-}" ] || kill -TERM "$FM_ACTIVE_CHECK_PID" 2>/dev/null || true' USR1
+    { IFS= read -r doorbell_cur < "$STATE/.watch-doorbell"; } 2>/dev/null || doorbell_cur=
+    if [ "$doorbell_cur" != "${WATCH_DOORBELL_SEEN:-}" ] || [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ]; then
+      [ "$doorbell_cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$doorbell_cur
+      FM_DOORBELL_RUNG=1
+      doorbell_interrupted=1
+      rc=1
+    else
+      wait "$FM_ACTIVE_CHECK_PID" 2>/dev/null
+      rc=$?
+      [ "$_FM_DOORBELL_TRAP_FIRED" -ne 1 ] || doorbell_interrupted=1
+    fi
+    trap '' USR1
+    if [ "$doorbell_interrupted" -eq 1 ]; then
+      { IFS= read -r doorbell_cur < "$STATE/.watch-doorbell"; } 2>/dev/null || doorbell_cur=
+      [ "$doorbell_cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$doorbell_cur
+      fm_active_check_stop 2>/dev/null || { fm_capture_output_cleanup; return 2; }
+      fm_capture_output_cleanup
+      return 1
+    fi
+  else
+    wait "$FM_ACTIVE_CHECK_PID"
+    rc=$?
+  fi
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
   { WATCHER_CAPTURE=$(< "$FM_CAPTURE_OUTPUT"); } 2>/dev/null || WATCHER_CAPTURE=
@@ -3996,7 +4130,7 @@ event_wait_or_sleep() {
   fi
 
   if [ "${#windows[@]}" -eq 0 ]; then
-    sleep "$POLL"
+    doorbell_sleep "$POLL"
     return
   fi
 
@@ -4012,7 +4146,7 @@ event_wait_or_sleep() {
     _event_cap_fails=0
   fi
   if [ "$_event_cap_ok" != 1 ]; then
-    sleep "$POLL"
+    doorbell_sleep "$POLL"
     return
   fi
 
@@ -4020,7 +4154,8 @@ event_wait_or_sleep() {
   # signal for all of it (watcher_waited).
   fm_wait_tmp_cleanup
   WATCHER_WAIT_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-watch-wait.XXXXXX") || WATCHER_WAIT_TMP=
-  TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
+  TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_WAIT_ALLOW_DOORBELL=${FAST_WAKE_ENABLED:-0} \
+    FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
     fm_backend_wait_transition "$first_backend" "$first_session" "$POLL" "$STATE" "${windows[@]}"
   rc=$?
   rec=$WATCHER_CAPTURE
@@ -4036,7 +4171,7 @@ event_wait_or_sleep() {
       # pure polling for the rest of this watcher process.
       _event_cap_fails=$((_event_cap_fails + 1))
       [ "$_event_cap_fails" -ge "$EVENT_CAP_FAIL_MAX" ] && _event_cap_ok=0
-      sleep "$POLL"
+      doorbell_sleep "$POLL"
       ;;
     *)
       # 1: a clean full-budget wait with no actionable edge - the reader already
@@ -4044,6 +4179,201 @@ event_wait_or_sleep() {
       _event_cap_fails=0
       ;;
   esac
+}
+
+# Merge two scan_signals snapshots, keeping each file's first-seen order and
+# its newest <seen-file>\t<sig>\t<file> row so multi-step grace re-scans
+# commit the latest signature without queueing duplicate wake rows per file.
+merge_pending_signals() {  # <older> <newer>
+  local combined="$1"$'\n'"$2"
+  local tab=$'\t' sf sig f i count=0 found
+  local -a m_files=() m_rows=()
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    found=-1
+    i=0
+    while [ "$i" -lt "$count" ]; do
+      if [ "${m_files[i]}" = "$f" ]; then
+        found=$i
+        break
+      fi
+      i=$((i + 1))
+    done
+    if [ "$found" -ge 0 ]; then
+      m_rows[found]="${sf}${tab}${sig}${tab}${f}"
+    else
+      m_files[count]=$f
+      m_rows[count]="${sf}${tab}${sig}${tab}${f}"
+      count=$((count + 1))
+    fi
+  done <<EOF
+$combined
+EOF
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    printf '%s\n' "${m_rows[i]}"
+    i=$((i + 1))
+  done
+}
+
+pending_task_is_busy() {  # <task-id>
+  local task=$1 rec meta verdict
+  rec=$(fm_busy_record_read "$STATE" "$task" 2>/dev/null) || rec=
+  case "$rec" in
+    'busy '*) return 0 ;;
+    ?*) return 1 ;;
+  esac
+  meta="$STATE/$task.meta"
+  [ -f "$meta" ] || return 1
+  [ "$(fm_meta_get "$meta" kind)" != secondmate ] || return 1
+  verdict=$(fm_busy_classify_meta "$meta" "$task" "$STATE" 2>/dev/null) || verdict=
+  case "$verdict" in
+    'busy '*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+pending_any_task_busy() {  # <pending-rows>
+  local tab=$'\t' sf sig f base task seen=""
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    base=${f##*/}
+    case "$base" in
+      *.status) task=${base%.status} ;;
+      *.turn-ended) task=${base%.turn-ended} ;;
+      *) continue ;;
+    esac
+    case " $seen " in *" $task "*) continue ;; esac
+    seen="$seen $task"
+    pending_task_is_busy "$task" && return 0
+  done <<EOF
+$1
+EOF
+  return 1
+}
+
+pending_awaits_turnend_pair() {  # <pending-rows>
+  local tab=$'\t' sf sig f base task meta harness status_tasks="" turnend_tasks=""
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    base=${f##*/}
+    case "$base" in
+      *.status) status_tasks="$status_tasks ${base%.status}" ;;
+      *.turn-ended) turnend_tasks="$turnend_tasks ${base%.turn-ended}" ;;
+    esac
+  done <<EOF
+$1
+EOF
+  for task in $status_tasks; do
+    case " $turnend_tasks " in *" $task "*) continue ;; esac
+    meta="$STATE/$task.meta"
+    [ -f "$meta" ] || continue
+    [ "$(fm_meta_get "$meta" kind)" != secondmate ] || continue
+    if [ -f "$STATE/$task.busy-gen" ]; then
+      return 0
+    fi
+    harness=$(fm_meta_get "$meta" harness)
+    case "$harness" in
+      codex*|grok*|kimi*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+pending_signals_settled() {  # <pending-rows>
+  local tab=$'\t' sf sig f base task meta harness status_files="" status_tasks="" turnend_tasks=""
+  local blocked="" ready="" actionable=0
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    base=${f##*/}
+    case "$base" in
+      *.status)
+        status_files="$status_files $f"
+        status_tasks="$status_tasks ${base%.status}"
+        ;;
+      *.turn-ended)
+        turnend_tasks="$turnend_tasks ${base%.turn-ended}"
+        ;;
+    esac
+  done <<EOF
+$1
+EOF
+  for task in $status_tasks; do
+    case " $turnend_tasks " in *" $task "*) continue ;; esac
+    meta="$STATE/$task.meta"
+    [ -f "$meta" ] || continue
+    [ "$(fm_meta_get "$meta" kind)" != secondmate ] || continue
+    harness=$(fm_meta_get "$meta" harness)
+    case "$harness" in
+      codex*|grok*|kimi*) blocked="$blocked $task" ;;
+    esac
+  done
+  for task in $turnend_tasks; do
+    if pending_task_is_busy "$task"; then
+      blocked="$blocked $task"
+    fi
+  done
+  for f in $status_files; do
+    task=${f##*/}
+    task=${task%.status}
+    case " $turnend_tasks " in *" $task "*) continue ;; esac
+    case " $blocked " in *" $task "*) continue ;; esac
+    if signal_files_actionable "$f" && pending_task_is_busy "$task"; then
+      blocked="$blocked $task"
+    fi
+  done
+  if [ -z "$blocked" ]; then
+    printf '%s' "$1"
+    return 0
+  fi
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    base=${f##*/}
+    case "$base" in
+      *.turn-ended) task=${base%.turn-ended} ;;
+      *.status) task=${base%.status} ;;
+      *) continue ;;
+    esac
+    case " $blocked " in *" $task "*) continue ;; esac
+    ready="$ready$sf$tab$sig$tab$f"$'\n'
+    if [ "$actionable" -eq 0 ]; then
+      case "$base" in
+        *.turn-ended) actionable=1 ;;
+        *.status) if signal_files_actionable "$f"; then actionable=1; fi ;;
+      esac
+    fi
+  done <<EOF
+$1
+EOF
+  [ "$actionable" -eq 1 ] || return 1
+  printf '%s' "$ready"
+}
+
+settled_signal_rows() {  # <pending-rows>
+  local tab=$'\t' sf sig f task status
+  while IFS="$tab" read -r sf sig f; do
+    [ -n "$sf" ] && [ -n "$f" ] || continue
+    case "$f" in
+      *.turn-ended)
+        task=${f##*/}
+        task=${task%.turn-ended}
+        case "$(fm_meta_get "$STATE/$task.meta" harness)" in
+          pi|pi-signed|omp)
+            if pending_task_is_busy "$task"; then
+              status="$STATE/$task.status"
+              case $'\n'$1$'\n' in
+                *"$tab$status"$'\n'*) signal_files_actionable "$status" || continue ;;
+                *) continue ;;
+              esac
+            fi
+            ;;
+        esac
+        ;;
+    esac
+    printf '%s\t%s\t%s\n' "$sf" "$sig" "$f"
+  done <<EOF
+$1
+EOF
 }
 
 # --- Main entry: the runtime below runs only when this file is executed as a
@@ -4215,6 +4545,11 @@ watcher_cleanup() {
   fi
   # Quietly: a stop usually lands inside the waited event wait, and bash would
   # report the group it kills here as a "Terminated" job line on stderr.
+  if [ -n "${FM_SLEEP_PID:-}" ]; then
+    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+    FM_SLEEP_PID=
+  fi
   fm_active_check_stop 2>/dev/null || cleanup_status=1
   fm_check_output_cleanup
   fm_capture_output_cleanup
@@ -4259,7 +4594,6 @@ if [ -z "$FM_WATCH_DELIVERY_IDENTITY" ] \
   echo "watcher: FAILED - could not publish watcher identity in $WATCH_LOCK"
   exit 1
 fi
-
 # A bounded startup recovery-lock failure reports the typed line the arm relays; a
 # transient or dead holder keeps the legacy stderr diagnostic.
 startup_lock_failed() {
@@ -4405,9 +4739,29 @@ resurface_after_downtime() {
   wake "check: rearm-resurface"
 }
 
+signal_settle_wait() {  # <seconds>
+  doorbell_sleep "$1"
+  if [ -s "$FM_WAKE_QUEUE" ]; then
+    procevent_surface_queued
+    resurface_after_downtime
+  fi
+  reconcile_overdue_pauses
+  pending=$(merge_pending_signals "$pending" "$(scan_signals)")
+  ready_pending=$(pending_signals_settled "$pending") || ready_pending=
+}
+
+LAST_INACTIVE_RECONCILE_AT=
+
 while :; do
   PR_DEGRADED_WATCH_ENABLED=0
   [ ! -e "$CONFIG/pr-degraded-watch" ] || PR_DEGRADED_WATCH_ENABLED=1
+  FAST_WAKE_ENABLED=0
+  ! fm_watcher_fast_wake_enabled "$CONFIG" || FAST_WAKE_ENABLED=1
+  cycle_from_doorbell=$FM_DOORBELL_RUNG
+  FM_DOORBELL_RUNG=0
+  if [ "$FAST_WAKE_ENABLED" -eq 1 ]; then
+    { IFS= read -r WATCH_DOORBELL_SEEN < "$STATE/.watch-doorbell"; } 2>/dev/null || WATCH_DOORBELL_SEEN=
+  fi
   # Native Codex may tear down the async hook and its watchdog together.
   # fm-codex-stop-park.sh owns this optional identity binding. Self-expiry
   # closes the normal recovery generation and lets the arm/host exit too.
@@ -4454,6 +4808,9 @@ while :; do
   # and doubling every wake.
   if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" != "$WATCHER_PID" ]; then
     exit 0
+  fi
+  if [ "$FAST_WAKE_ENABLED" -eq 1 ] && [ ! -s "$WATCH_LOCK/doorbell-identity" ]; then
+    { printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/doorbell-identity"; } 2>/dev/null || true
   fi
 
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
@@ -4557,16 +4914,34 @@ while :; do
   # The existing poll loop also owns the bounded inactive-outcome cadence.
   # This is mechanical and silent unless a durable terminal-outcome obligation
   # was created, so quiet cycles never wake firstmate or consume model tokens.
-  inactive_out=
-  if inactive_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-    "$SCRIPT_DIR/fm-inactive-reconcile.sh" scan 2>/dev/null); then
-    if [ -n "$inactive_out" ]; then
-      wake "check: inactive-outcome"
+  # When fast-wake is enabled, a doorbell-interrupted mid-poll cycle in a main
+  # home skips this scan only while fewer than POLL seconds have elapsed since
+  # the last scan, avoiding startup overhead on isolated wakes without letting
+  # frequent progress doorbells starve inactive reconciliation. The default path
+  # (FAST_WAKE_ENABLED=0) never skips.
+  skip_inactive_reconcile=0
+  if [ "$FAST_WAKE_ENABLED" -eq 1 ] && [ "$cycle_from_doorbell" -eq 1 ] \
+    && [ -n "$LAST_INACTIVE_RECONCILE_AT" ] \
+    && [ ! -e "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ]; then
+    elapsed_ticks=$((SECONDS - LAST_INACTIVE_RECONCILE_AT))
+    if LC_ALL=C awk -v elapsed="$elapsed_ticks" -v poll="$POLL" \
+      'BEGIN { exit !(elapsed >= 0 && elapsed + 1 <= poll + 0) }'; then
+      skip_inactive_reconcile=1
     fi
-  else
-    triage_log "inactive-outcome reconciliation unavailable"
   fi
-  watcher_checkpoint
+  if [ "$skip_inactive_reconcile" -ne 1 ]; then
+    inactive_out=
+    if inactive_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-inactive-reconcile.sh" scan 2>/dev/null); then
+      LAST_INACTIVE_RECONCILE_AT=$SECONDS
+      if [ -n "$inactive_out" ]; then
+        wake "check: inactive-outcome"
+      fi
+    else
+      triage_log "inactive-outcome reconciliation unavailable"
+    fi
+    watcher_checkpoint
+  fi
 
   # Slow per-task checks (firstmate writes these, e.g. a merged-PR poll).
   # Time-based via .last-check mtime so the cadence survives watcher restarts.
@@ -4815,9 +5190,39 @@ EOF
   reconcile_overdue_pauses
   pending=$(scan_signals)
   if [ -n "$pending" ]; then
-    sleep "$SIGNAL_GRACE"
-    reconcile_overdue_pauses
-    pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
+    if [ "$FAST_WAKE_ENABLED" -eq 1 ]; then
+      ready_pending=$(pending_signals_settled "$pending") || ready_pending=
+      if [ -z "$ready_pending" ] && pending_any_task_busy "$pending"; then
+        signal_settle_wait "$SIGNAL_SETTLE_SECS"
+      fi
+      grace_int=${SIGNAL_GRACE%%.*}
+      case "$grace_int" in ''|*[!0-9]*) grace_int=0 ;; esac
+      if [ "$grace_int" -eq 0 ] && [ "$SIGNAL_GRACE" != 0 ]; then
+        if [ -z "$ready_pending" ]; then
+          signal_settle_wait "$SIGNAL_GRACE"
+        fi
+      else
+        grace_started=$SECONDS
+        while [ -z "$ready_pending" ] && [ $((SECONDS - grace_started)) -lt "$grace_int" ]; do
+          FM_DOORBELL_RUNG=0
+          signal_settle_wait 1
+          if [ "$FM_DOORBELL_RUNG" -eq 1 ] && [ -z "$ready_pending" ]; then
+            signal_settle_wait 0.05
+          fi
+        done
+      fi
+      if pending_awaits_turnend_pair "$ready_pending" && ! pending_any_task_busy "$ready_pending"; then
+        signal_settle_wait "$SIGNAL_SETTLE_SECS"
+      fi
+      reconcile_overdue_pauses
+      pending=$(settled_signal_rows "${ready_pending:-$pending}")
+    else
+      sleep "$SIGNAL_GRACE"
+      reconcile_overdue_pauses
+      pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
+    fi
+  fi
+  if [ -n "$pending" ]; then
     # The final coalesced signal set is the watcher-carried status-change
     # trigger for this home's published summary. Start it before either
     # surfacing or absorbing the signal, but never wait on it: see
@@ -5000,11 +5405,35 @@ EOF
             printf '%s' "$h" > "$sf"
             triage_log "absorbed stale (captain-held, never rechecked while the away-posture record exists): $w"
           elif [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
-            stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
-            fm_wake_append stale "$w" "$stale_reason" || exit 1
-            printf '%s' "$h" > "$sf"
-            _wedge_cap_markers_clear "$key"
-            wake "$stale_reason"
+            # A control park is bounded here too, before the handoff, so a
+            # stopped worker's churning prompt does not queue a wake per hash.
+            STALE_WAIT_DECLARATION=
+            if control_parked_stale_bound "$w" "$task"; then
+              printf '%s' "$h" > "$sf"
+              # Arm the idle timer, as the terminal-branch park absorb does, so an
+              # unchanged pane still reaches wedge_dead_record's park recheck.
+              date +%s > "$ssf"
+              triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
+            else
+              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w}" "$dialog")
+              fm_wake_append stale "$w" "$stale_reason" || exit 1
+              stale_wait_record "$key"
+              printf '%s' "$h" > "$sf"
+              [ -z "$STALE_PARK_REASON" ] || date +%s > "$ssf"
+              _wedge_cap_markers_clear "$key"
+              wake "$stale_reason"
+            fi
+          elif [ -e "$ssf" ] && [ -e "$STATE/$task.control-parked" ] \
+            && [ -e "$CONFIG/control-park-stale-bound" ]; then
+            # An unchanged parked pane: only the dead-record probe rechecks it
+            # here; the wedge ladder stays with the daemon while away.
+            park_since=$(cat "$ssf" 2>/dev/null || true)
+            case "$park_since" in ''|*[!0-9]*) park_since=0 ;; esac
+            park_age=$(( $(date +%s) - park_since ))
+            if [ "$park_age" -ge "$STALE_ESCALATE_SECS" ]; then
+              wedge_dead_record "$w" "$ssf" "stale (parked by fm-control exit)" "$park_age" "$h" "$task" \
+                || date +%s > "$ssf"
+            fi
           fi
         elif fm_pause_ceiling_enabled && [ -e "$STATE/.paused-overdue-$task" ]; then
           printf '%s' "$h" > "$sf"
@@ -5056,13 +5485,25 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (finished and parked: $FINISHED_PARKED_VERDICT, first sight of this record already surfaced): $w"
+            elif STALE_PARK_REASON= && [ -z "$STALE_WAIT_DECLARATION" ] \
+              && control_parked_stale_bound "$w" "$task"; then
+              printf '%s' "$h" > "$sf"
+              # Pre-cap shape kept the count here (keep-count contract).
+              wedge_episode_end "$key" 0 1
+              # Arm the idle timer so a pane that never redraws still reaches
+              # wedge_dead_record, which owns the park's long-cadence recheck.
+              date +%s > "$ssf"
+              clear_write_tracking "$key"
+              triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
             else
-              stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
+              stale_reason=$(stale_reason_naming_dialog "${STALE_PARK_REASON:-stale: $w}" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
               stale_wait_record "$key"
               printf '%s' "$h" > "$sf"
               # Pre-cap shape kept the count here (keep-count contract).
               wedge_episode_end "$key" 0 1
+              # A park recheck keeps its idle timer, as the absorb above does.
+              [ -z "$STALE_PARK_REASON" ] || date +%s > "$ssf"
               clear_write_tracking "$key"
               stale_status="$STATE/$(window_to_task "$w" "$STATE").status"
               stale_record=$(status_span_first_actionable_record "$stale_status" 0)
@@ -5075,7 +5516,8 @@ EOF
             fi
           elif [ -e "$ssf" ] \
             || { [ "$FM_WEDGE_MAX_ESCALATIONS" -gt 0 ] && [ -e "$STATE/.wedge-permanent-$key" ]; }; then
-            # This exact hash was already overridden as provably-working - keep
+            # This exact hash was already overridden as provably-working, or absorbed
+            # as a control park whose recheck the dead-record probe owns - keep
             # treating it that way without re-reading the crew state every poll,
             # and without letting the still-captain-relevant log line re-surface
             # it. A fired cap is the other way this hash belongs on the ladder:
@@ -5102,9 +5544,9 @@ EOF
           #   - working: an actively-running pipeline legitimately sits on a static
           #     pane (e.g. waiting on CI), so absorb and start the wedge timer so a
           #     genuinely frozen run still escalates past STALE_ESCALATE_SECS;
-          #   - paused: a declared wait pause_state_class admits (its header owns which
-          #     liveness evidence each kind of crew must supply), so absorb on the long
-          #     PAUSE_RESURFACE_SECS cadence instead of wedge-escalating;
+          #   - paused: a declared wait admitted by pause_state_class. With
+          #     config/pause-cadence, an ordinary crew's new hash surfaces once
+          #     before the long cadence, instead of wedge-escalating;
           #   - none: no running pipeline, no exact busy verdict, no admitted declared wait.
           #     Surface immediately so firstmate inspects the inconclusive state
           #     (it may be done via an interactive menu that wrote no done: status,
@@ -5123,7 +5565,20 @@ EOF
                 triage_log "absorbed non-terminal stale (provably working): $w"
                 ;;
               paused)
-                handle_paused_stale "$w" "$task" "$h"
+                if [ ! -e "$CONFIG/pause-cadence" ] || [ -f "$STATE/$task.review-park" ]; then
+                  handle_paused_stale "$w" "$task" "$h"
+                else
+                  last=$(status_declared_wait_line "$STATE/$task.status")
+                  now=$(date +%s)
+                  pause_age=$(status_pause_age "$last" "$(age_of "$STATE/$task.status")" "$now")
+                  if status_is_paused "$last" && status_pause_is_overdue "$last" "$pause_age" "$now"; then
+                    handle_paused_stale "$w" "$task" "$h"
+                  else
+                    # First stable sight of an ordinary idle declaration. Later
+                    # sights of this same hash use the cadence arm below.
+                    surface_nonterminal_stale "$w" "$h" "$dialog"
+                  fi
+                fi
                 ;;
               *)
                 surface_nonterminal_stale "$w" "$h" "$dialog"
@@ -5171,6 +5626,9 @@ EOF
         fi
       fi
     else
+      # 0 iff the previous poll also saw a new hash: the pane is churning rather
+      # than changing once on its way to a stable first sight.
+      if [ "$(cat "$cf" 2>/dev/null || true)" = 0 ]; then churning=0; else churning=1; fi
       printf '%s' "$h" > "$hf"
       echo 0 > "$cf"
       paused_bound=1
@@ -5186,7 +5644,38 @@ EOF
       task=$(window_to_task "$w" "$STATE")
       if ! afk_present && status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")" && [ "$busy_now" -ne 0 ]; then
         case "$(pause_state_class "$w" "$task")" in
-          paused) handle_paused_stale "$w" "$task" "$h" ;;
+          paused)
+            # A secondmate is admitted here only for its declared-wait cadence.
+            # An ordinary crew's first stable sight owns the one stale wake, so a
+            # hash that has not settled keeps no stale suppressor: one left here
+            # would hide the new hash from the stable-hash surface. A pane that
+            # never settles (a displayed clock) never reaches that surface, so a
+            # declaration that has stood a whole cadence takes its recheck here.
+            # Inside the cadence the recheck stays out, because a replacement
+            # declaration would otherwise wake here ahead of its plain first sight.
+            # An opted-in overdue pause must open its decision even during churn.
+            # A declared `until` time that has passed is also owed its
+            # recheck now, not a cadence later, and handle_paused_stale
+            # fires it once per declaration. It still waits for a second churned
+            # poll, because a pane that changed once and settles takes its plain
+            # first sight at the stable-hash surface two polls later.
+            if [ ! -e "$CONFIG/pause-cadence" ] || [ "$kind" = secondmate ] || [ -f "$STATE/$task.review-park" ]; then
+              handle_paused_stale "$w" "$task" "$h"
+            else
+              last=$(status_declared_wait_line "$STATE/$task.status")
+              now=$(date +%s)
+              status_age=$(age_of "$STATE/$task.status")
+              pause_age=$(status_pause_age "$last" "$status_age" "$now")
+              if { status_is_paused "$last" && status_pause_is_overdue "$last" "$pause_age" "$now"; } \
+                || [ "$status_age" -ge "$PAUSE_RESURFACE_SECS" ] \
+                || { [ "$churning" -eq 0 ] \
+                  && until=$(status_paused_until "$last") \
+                  && [ "$now" -ge "$until" ]; }; then
+                handle_paused_stale "$w" "$task" "$h"
+              fi
+              clear_stale_hash_tracking "$key"
+            fi
+            ;;
           # Inconclusive, but the declared wait itself still stands, so only the
           # per-hash bookkeeping resets. The re-surface throttle bounds the
           # DECLARATION, not the pane hash: an idle parked pane whose display

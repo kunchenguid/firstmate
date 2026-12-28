@@ -57,10 +57,18 @@ muse is the one verified adapter that restores the cancelled prompt back into it
 The clear is refused before anything is sent when the recorded backend cannot deliver it.
 
 For a typed exit, `exit` reads the composer's state before typing the exit command and requires the exact `empty` verdict; a `pending` verdict refuses by naming the pending text, and any other verdict (`unknown`, `pending-unproven`, or an unreadable read) refuses as not proven empty, matching the fail-safe contract every other consumer that can overwrite composer input follows.
+`--discard-composer` on `exit` or `relaunch` is the explicit operator choice past a `pending` refusal, for composer text that is not work, such as a session that died mid-typing.
+It names the discarded text on stderr before any key is sent, and refuses untouched when that text cannot be captured.
+It deletes the text with the adapter's verified clear key (Claude and muse; other adapters refuse), waiting up to `FM_CONTROL_SETTLE_WAIT` after each press for the composer to redraw, and refuses without another press as soon as a read is anything but `pending` or `empty`.
+It still requires the composer to read `empty` before the exit command is typed.
 `exit` also refuses, naming the dialog as `blocked on a prompt`, when the screen shows a recognised dialog that a further Enter would answer, whether the dialog was open before the exit command was typed or the submitting Enter opened it; it sends no Escape and chooses no option, so closing the dialog is left to the operator.
 A stopped agent whose pane still shows the dialog text is not refused.
 [`fm_composer_blocking_dialog`](../bin/fm-composer-lib.sh) owns the recognised set; see the evidence for [Claude's exit picker](verification/runtime-backends.md#claude-background-task-exit-picker) and [Codex's hook review and browser](verification/runtime-backends.md#hook-review-and-browser-composer-classification).
 T3 Code has no composer and its `/mcp` tools offer no session stop, so `exit` refuses there before sending anything ([`t3code-backend.md`](t3code-backend.md#current-lifecycle-and-safety)).
+
+A successful `exit` leaves a park record at `state/<id>.control-parked`.
+In a home that opted in with [`config/control-park-stale-bound`](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound), while the record stands and the endpoint holds no agent, the watcher treats that stop as deliberate rather than stale: it raises no alarm for the parked endpoint and rechecks it once per long pause cadence.
+Any relaunch, whether `relaunch` here or a direct `bin/fm-spawn.sh <id> --relaunch`, drops the record before the replacement agent starts, and teardown drops it too.
 
 **Teardown and discard are not verbs and will not become verbs.**
 `exit` stops an agent and preserves everything else.
@@ -75,7 +83,7 @@ With `config/rex-claude-resume` set to `on`, a Claude worker relaunched on Rex r
 
 ## Transactional relaunch
 
-`relaunch` is the only verb that changes durable records, so it runs as a transaction with a journal at `state/<id>.control-relaunch`, the prior record preserved beside it, and a ship or scout's prior instructions preserved when a progress note is appended.
+`relaunch` is the only verb that changes a task's metadata, so it runs as a transaction with a journal at `state/<id>.control-relaunch`, the prior record preserved beside it, and a ship or scout's prior instructions preserved when a progress note is appended.
 
 1. **Resolve the profile.**
    An explicit `--harness`, `--model`, or `--effort` wins.

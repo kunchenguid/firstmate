@@ -271,6 +271,19 @@ fm_control_interrupt_clear_key() {  # <harness>
   esac
 }
 
+# The key that deletes a composer's pending text when the operator explicitly
+# discards it (fm-control.sh --discard-composer), or nonzero when no clear is
+# verified for the adapter. Claude deletes one wrapped row per Ctrl+U, so the
+# caller repeats it until the composer reads empty
+# (docs/verification/runtime-backends.md records Claude's pending -> empty);
+# muse already relies on Ctrl+U to clear its restored prompt.
+fm_control_composer_discard_key() {  # <harness>
+  case "${1-}" in
+    claude|muse) printf 'C-u' ;;
+    *) return 1 ;;
+  esac
+}
+
 fm_control_interrupt_ack_source() {  # <harness>
   case "${1-}" in
     muse) printf 'muse-session-terminal' ;;
