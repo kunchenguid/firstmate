@@ -237,7 +237,7 @@ for lease_entry in reconcile ensure-listening; do
     sleep 0.1
   done
   assert_not_contains "$(lease_pe "$LEASE_HOME" list)" "failed" \
-    "an intentional lease shutdown must not look like an abandoned poll"
+    "an intentional lease shutdown must not report a runner failure"
   lease_pe "$LEASE_HOME" retire "$lease_id" >/dev/null
   pass "$lease_entry refreshes at detached launch and still stops after owner lease expiry"
 done
@@ -689,12 +689,9 @@ cat > "$CAP_BIN/rm" <<'SH'
 #!/usr/bin/env bash
 for path in "$@"; do
   case "$path" in
-    */.cleanup-src.runner-attempt)
+    */.cleanup-src.runner-failure)
       if [ -f "$FM_HOME/state/procevent-inbox/cleanup-src.1.result" ]; then
         printf 'blocked\n' > "$FM_HOME/cleanup-blocked"
-        exit 1
-      elif [ -f "$FM_HOME/empty-polled" ]; then
-        printf 'blocked\n' > "$FM_HOME/empty-cleanup-blocked"
         exit 1
       fi
       ;;
@@ -719,12 +716,10 @@ chmod +x "$CAP_SOURCE"
 pe_adapter "$HCAP" register applying cleanup-src -- "$CAP_SOURCE" >/dev/null
 PATH="$CAP_BIN:$PATH" REAL_RM="$CAP_RM" FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 \
   pe_adapter "$HCAP" start cleanup-src >/dev/null || fail "runner abandoned the relisten or the committed result"
-assert_present "$HCAP/empty-cleanup-blocked" "fixture did not fail cleanup after the empty poll"
 assert_present "$HCAP/cleanup-blocked" "fixture did not fail cleanup after capture"
 assert_present "$HCAP/state/procevent-inbox/cleanup-src.1.handled" "failed cleanup prevented handling the committed result"
-assert_present "$HCAP/state/procevent/.cleanup-src.runner-attempt" "failed cleanup discarded the attempt"
 pe_adapter "$HCAP" retire cleanup-src >/dev/null
-pass "failed attempt cleanup neither blocks relistening nor discards the capture"
+pass "failed failure-record cleanup neither blocks relistening nor discards the capture"
 
 HPUBLISH="$TMP_ROOT/hpublish"; new_home "$HPUBLISH"
 fm_test_track_procevent_home "$HPUBLISH"
@@ -2389,18 +2384,7 @@ kill -0 -"$sr_leader" 2>/dev/null && fail "fixture invalid: the owned group outl
 # Drift the live state root away from what the claim recorded.
 chmod 750 "$HSR/state" || fail "could not drift the state-root identity"
 
-sr_attempt="$HSR/state/procevent/.state-root-src.runner-attempt"
-sr_owner=$(pe "$HSR" list | awk '$1 == "state-root-src" { print $3 }')
-[ "$sr_owner" = failed ] || fail "list missed the abandoned attempt: $sr_owner"
-assert_present "$sr_attempt" "list consumed the persisted poll attempt"
-assert_absent "$HSR/state/procevent/.state-root-src.runner-failure" "list wrote a failure record"
-
-sr_rc=0
-sr_out=$(pe "$HSR" reconcile) || sr_rc=$?
-[ "$sr_rc" -ne 0 ] || fail "reconcile succeeded after the runner was killed before capture: $sr_out"
-assert_contains "$sr_out" "failed=1" "reconcile missed the abandoned attempt after the state root drifted"
-sr_wake=$(launch_failed_wake_payloads "$HSR" state-root-src)
-assert_contains "$sr_wake" "lost its runner before completing a poll" "wake explains the abandoned attempt"
+pe "$HSR" reconcile >/dev/null || fail "reconcile failed to restart the dead generation"
 wait_for_lines "$SR_LOG" 2 \
   || fail "reconcile reported a start but no replacement source ever ran: $(cat "$SR_LOG")"
 sr_new=$(sed -n '2p' "$FM_PROCEVENT_CLAIM_ROOT/state-root-src.claim")
@@ -2825,7 +2809,6 @@ FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HRF" reconcile >/dev/null \
 [ "$(launch_failed_wake_count "$HRF" aa-failed-src)" -eq 1 ] \
   || fail "an unconfirmed launch did not announce its failure"
 cat "$HRF/valid-registration" > "$rf_registration"
-: > "$HRF/state/procevent/.aa-failed-src.runner-attempt"
 for rf_attempt in 1 2; do
   pe_register "$HRF" lavish zz-hold-src -- "$BLOCKER" "$HRF/release" "held" >/dev/null
   RF_READY="$HRF/ready-$rf_attempt"; RF_RELEASE="$HRF/unlock-$rf_attempt"

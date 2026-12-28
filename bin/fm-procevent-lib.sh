@@ -362,7 +362,7 @@ fm_procevent_source_lock_release() {
 
 fm_procevent_failure_reset_locked() {
   local prefix=$1/.$2
-  rm -f -- "$prefix.runner-failure" "$prefix.launch-failed" "$prefix.runner-attempt"
+  rm -f -- "$prefix.runner-failure" "$prefix.launch-failed" "$prefix.runner-attempt" "$prefix.runner-stop"
 }
 
 fm_procevent_registration_publish_locked() {  # <state> <adapter> <source-id> <argv...>
@@ -1136,9 +1136,6 @@ fm_procevent_capture() {
   fi
   seq=1
   while [ -e "$inbox/$id.$seq.result" ]; do seq=$((seq + 1)); done
-  if declare -F record_runner_capture_sequence >/dev/null; then
-    record_runner_capture_sequence "$seq" || true
-  fi
   dest="$inbox/$id.$seq.result"
   adapter_dest="$inbox/$id.$seq.adapter"
   if [ "$#" -eq 5 ]; then

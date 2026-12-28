@@ -3905,7 +3905,7 @@ Raising the confirm window lengthens every supervision cycle and delays wake del
 
 An unconfirmed launch or a runner failure still present when `reconcile` classifies a launch or checks a live retry counts in `failed=`.
 Any counted failure makes `reconcile` exit non-zero.
-An ownerless source eligible for retry appears as `failed` in `list` when its current registration has a recorded runner failure or an abandoned poll attempt without evidence of capture.
+An ownerless source eligible for retry appears as `failed` in `list` when its current registration has a recorded runner failure.
 A task-owned source in that state appears as `task:<id>/failed` when there is no open round.
 An unconfirmed launch without runner failure evidence can still appear as `none`.
 
@@ -3917,12 +3917,12 @@ A fresh episode gets a fresh key because the watcher surfaces each key once.
 
 - An unconfirmed-launch wake says the runner did not prove it took the claim within the window.
   The episode ends when the source confirms a launch.
-- A runner-failure wake reports the runner's recorded exit status before capture or an interruption inferred from an abandoned poll attempt.
+- A runner-failure wake reports the runner's recorded exit status before capture.
   Reconcile attempts to announce an existing ownerless runner failure before starting the retry.
   A retry taking the claim or advancing the stamp does not clear that failure.
   Durable capture, a verified extension duplicate or empty poll, or a completed empty remote-reply window clears the episode when cleanup succeeds.
   Remote poll preemption preserves the failure.
-  A failure to clear the attempt is reported on stderr, and the runner continues processing the poll outcome.
+  A failure to clear the recorded failure is reported on stderr, and the runner continues processing the poll outcome.
   Replacing or retiring the registration also ends the episode.
 - Reconcile continues to retry eligible sources, including when a wake cannot be queued.
   If the failure persists, inspect the command and adapter in the registration.
