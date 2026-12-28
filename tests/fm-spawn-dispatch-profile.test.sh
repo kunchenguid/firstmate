@@ -2449,6 +2449,19 @@ test_lean_tools_claude_single_connector_opt_in_refusals() {
   pass "a single-connector opt-in refuses where loading would restore every connector or a hard exclusion hides them"
 }
 
+# commit_project_claude_settings <json> - lands <json> as the fixture project's
+# shared .claude/settings.json on its base branch, which is how project settings
+# reach a worker. The commit uses a fixed fixture identity so the test does not
+# depend on the runner's git config.
+commit_project_claude_settings() {
+  mkdir -p "$PROJ_DIR/.claude"
+  printf '%s\n' "$1" > "$PROJ_DIR/.claude/settings.json"
+  git -C "$PROJ_DIR" add .claude/settings.json
+  git -C "$PROJ_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    commit -qm 'project claude settings' || fail "could not commit the project's claude settings"
+  git -C "$PROJ_DIR" push -q origin HEAD || fail "could not push the project's claude settings"
+}
+
 test_lean_tools_claude_connector_opt_in_notes_an_operator_disable() {
   local rec id out status launch argv variant cfg
   for variant in unset user-true user-true-project-false; do
@@ -2462,11 +2475,7 @@ test_lean_tools_claude_connector_opt_in_notes_an_operator_disable() {
     [ "$variant" = unset ] || printf '%s\n' '{"disableClaudeAiConnectors":true}' > "$cfg/settings.json"
     if [ "$variant" = user-true-project-false ]; then
       # The project's shared settings outrank the worker's user settings.
-      mkdir -p "$PROJ_DIR/.claude"
-      printf '%s\n' '{"disableClaudeAiConnectors":false}' > "$PROJ_DIR/.claude/settings.json"
-      git -C "$PROJ_DIR" add .claude/settings.json
-      git -C "$PROJ_DIR" commit -qm 'project claude settings'
-      git -C "$PROJ_DIR" push -q origin HEAD
+      commit_project_claude_settings '{"disableClaudeAiConnectors":false}'
     fi
     out=$(FM_TEST_CLAUDE_CONFIG_DIR="$cfg" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
       --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
@@ -2508,11 +2517,7 @@ test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
     if [ -n "$want" ]; then
       # The project's shared settings reach the worker through its base branch,
       # and they outrank the worker's user settings.
-      mkdir -p "$PROJ_DIR/.claude"
-      printf '{"env":{"ENABLE_TOOL_SEARCH":"%s"}}\n' "$want" > "$PROJ_DIR/.claude/settings.json"
-      git -C "$PROJ_DIR" add .claude/settings.json
-      git -C "$PROJ_DIR" commit -qm 'project claude settings'
-      git -C "$PROJ_DIR" push -q origin HEAD
+      commit_project_claude_settings "{\"env\":{\"ENABLE_TOOL_SEARCH\":\"$want\"}}"
     fi
     case "$variant" in
     env-auto) export FM_TEST_ENABLE_TOOL_SEARCH=auto ;;
