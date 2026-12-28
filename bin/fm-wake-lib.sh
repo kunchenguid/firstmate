@@ -2891,7 +2891,7 @@ fm_wake_append_guarded() {
 # their own write, then release.
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
-  local recovery_marker recovery_lock published_recovery_token= guard=${4:-}
+  local recovery_marker recovery_lock published_recovery_token='' guard=${4:-}
   shift 3
   [ -z "$guard" ] || shift
   case "$kind" in
