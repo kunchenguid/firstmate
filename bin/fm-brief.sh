@@ -113,9 +113,10 @@
 # flag the brief is unchanged. Ship-only; bin/fm-dod-lib.sh's fm_closes_valid
 # owns where it is accepted: no-mistakes with no forge only.
 # --project <dir> is the task's project directory, used to detect when a ship
-# brief would publish to firstmate's own repository: for such a task this
-# scaffold refuses a publishing mode that the home's role or recorded consent
-# does not authorize, before the contract exists. Pass it on every ship
+# brief would publish to firstmate's own repository or one whose lineage
+# cannot be determined: for such a task this scaffold refuses a publishing
+# mode that the home's role or recorded consent does not authorize, before the
+# contract exists. Pass it on every ship
 # scaffold so detection does not depend on the caller recognizing the repo;
 # bin/fm-spawn.sh repeats the check at launch regardless.
 # The generated ship brief records the chosen mode as a fixed machine-readable
