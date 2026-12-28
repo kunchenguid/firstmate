@@ -59,8 +59,6 @@
 #   kiro-hook        Kiro V2 agent-config hooks (userPromptSubmit opens; stop
 #                    closes) - kiro's ONLY state source; its per-turn stop hook
 #                    also keeps the turn-ended notification touch
-#   codex-hook, codex-appserver  reserved: Codex, gated by
-#                    fm_busy_codex_semantic_source
 #   kimi-wire, kimi-hook  reserved: standalone Kimi, gated by fm_busy_kimi_verified
 # Firstmate-owned sources accepted for every converted adapter:
 #   fm-spawn         the launch-brief turn seeded at spawn
@@ -68,9 +66,9 @@
 #                    unknown invalidation fm-control writes after a Devin interrupt
 #   fm-recovery      a documented recovery reset after relaunch
 # Classifier-only sources (never written into a record):
-#   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
-#   cursor-transcript, missing, malformed, gen-mismatch, source-mismatch,
-#   kimi-unverified, codex-unverified, capture-failed, no-target,
+#   endpoint-gone, agent-exited, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
+#   cursor-transcript, codex-rollout, missing, malformed, gen-mismatch, source-mismatch,
+#   kimi-unverified, capture-failed, no-target,
 #   launch-prompt, launch-auth
 #
 # Classification (fm_busy_classify): busy | idle | unknown | dead, always
@@ -79,7 +77,9 @@
 #   2. a t3code task: the T3 server's busy, idle, or unknown verdict
 #      (the provider reports it for claude and codex alike, and no
 #      shell sits in front of the agent)
-#   3. standalone Kimi before verification       -> unknown kimi-unverified
+#   3. standalone Kimi before verification       -> unknown kimi-unverified;
+#      codex -> dead agent-exited when its pane holds no agent, otherwise its
+#      rollout pull source; cursor -> its transcript pull source
 #   4. a valid, gen-matching, source-trusted record -> its state and source,
 #      UNLESS the record is still the untouched seed fm-spawn wrote at arm
 #      time (state=busy source=fm-spawn - no adapter hook has posted since
@@ -94,7 +94,7 @@
 #      is never reclassified this way, however its rendered tail looks.
 #   5. no record at all: a native busy verdict from herdr, rex, or tern is trusted as busy
 #      (generation state is sufficient for busy, not for idle), then the
-#      muse session-log and cursor transcript pull sources, then the
+#      muse session-log pull source, then the
 #      Grok/Rovo/AGY temporary regex fallbacks classify a grok, rovo, or agy
 #      task from its rendered tail, then unknown missing
 #   6. malformed, stale, or untrusted records -> unknown, never a fallback
@@ -150,13 +150,13 @@
 # cleared. See fm_busy_cursor_turn_state for the fold. Cursor's rendered
 # `ctrl+c to stop` footer is deliberately not a state source here.
 #
-# Codex negotiation (fm_busy_codex_appserver_observable,
-# fm_busy_codex_hooks_verified): the approved contract prefers Codex's
-# app-server turn lifecycle with capability negotiation, and sanctions its
-# stable lifecycle hooks as the intermediate. Neither is usable on the
-# installed binary, so Codex classifies unknown codex-unverified rather than
-# falling back to idle, and fm-spawn installs no Codex busy wiring.
-# docs/verification/supervision.md owns the evidence for both probes.
+# The codex pull source works the same way: it folds the rollout file Codex
+# writes for every session, which brackets each turn and records why a turn
+# failed. A process killed mid-turn never writes its close, so the codex arm
+# also asks the backend whether the agent is still there. See
+# fm_busy_codex_turn_fold for the fold. Codex's app-server lifecycle and its
+# hooks stay unused: neither was observable for a firstmate-launched pane
+# worker (docs/verification/supervision.md owns the evidence).
 #
 # Sourcing: set -u and set -e safe; no subshell-unfriendly globals.
 
@@ -184,40 +184,6 @@ FM_BUSY_KIMI_VERIFIED_VERSIONS=""
 
 fm_busy_kimi_verified() {
   [ -n "$FM_BUSY_KIMI_VERIFIED_VERSIONS" ]
-}
-
-# fm_busy_codex_appserver_observable: capability/version negotiation for the
-# Codex app-server turn lifecycle. Returns 0 only when a pane worker's turns
-# are observable through the app-server protocol on the installed binary.
-# codex-cli 0.145.0 verdict (live, 2026-07-28): NOT observable. The v2
-# protocol does define the needed turn lifecycle (turn/started plus a
-# turn/completed status of completed, interrupted, failed, or inProgress),
-# but an interactive TUI worker neither starts nor attaches to the
-# app-server daemon, and `codex app-server daemon start` refuses outside the
-# managed standalone install, so no client can observe a pane worker's turns.
-fm_busy_codex_appserver_observable() {
-  return 1
-}
-
-# fm_busy_codex_hooks_verified: the sanctioned intermediate - Codex's stable
-# hooks engine (UserPromptSubmit to open a turn, Stop and SessionEnd to close
-# it). Returns 0 only once those hooks are live-verified to fire for a
-# firstmate-launched worker. codex-cli 0.145.0 verdict (live, 2026-07-28):
-# NOT verified. Firstmate-written project hooks under <worktree>/.codex/
-# never fired in an interactive pane whose directory trust was granted, nor
-# under `codex exec`, in either case with --dangerously-bypass-hook-trust,
-# while global hooks fired in the same runs. Codex additionally exposes no
-# StopFailure hook, so an API-error turn end would need separate coverage
-# even after the discovery problem is solved.
-fm_busy_codex_hooks_verified() {
-  return 1
-}
-
-# fm_busy_codex_semantic_source: 0 when ANY verified Codex semantic source
-# exists. fm-spawn arms and wires Codex only behind this gate, and the
-# classifier reports unknown codex-unverified until it opens.
-fm_busy_codex_semantic_source() {
-  fm_busy_codex_appserver_observable || fm_busy_codex_hooks_verified
 }
 
 fm_busy_record_path() {  # <state-dir> <id>
@@ -330,19 +296,15 @@ fm_busy_current_gen() {  # <state-dir> <id>
 # fm_busy_sources_for_harness: the semantic sources trusted to classify a
 # task recorded with <harness>. One line, space-separated, possibly empty.
 # The firstmate-owned sources are appended for every converted adapter.
-# Grok and muse deliberately trust nothing: neither has a semantic WRITER, so
-# neither is armed, and both read their live source on demand in the classifier
-# (grok's rendered tail, muse's session log) rather than through a stored
-# record. Listing a source here without a writer that can clear it would seed a
+# Grok, muse, cursor, and codex deliberately trust nothing: none has a semantic
+# WRITER, so none is armed, and each reads its live source on demand in the
+# classifier (grok's rendered tail, the others' own session files) rather than
+# through a stored record. Listing a source here without a writer that can clear it would seed a
 # busy record nothing could ever settle.
 fm_busy_sources_for_harness() {  # <harness>
   local adapter=
   case "${1:-}" in
     claude*) adapter=claude-hook ;;
-    codex*)
-      fm_busy_codex_semantic_source || { printf ''; return 0; }
-      adapter='codex-hook codex-appserver'
-      ;;
     opencode*) adapter=opencode-plugin ;;
     gemini*) adapter=gemini-hook ;;
     devin) adapter=devin-hook ;;
@@ -984,6 +946,129 @@ fm_busy_cursor_turn_state() {  # <transcript>
   '
 }
 
+# codex rollout busy source
+#
+# codex persists an append-only JSONL rollout per session at
+# <sessions-root>/YYYY/MM/DD/rollout-<local time>-<session id>.jsonl. Its first
+# record is session_meta (cwd, source, creation time) and every turn is
+# bracketed by event_msg records. Verified live on codex-cli 0.166.0:
+#   task_started   turn_id                         <- turn opens
+#   task_complete  turn_id, error on a failed turn <- turn closes
+#   turn_aborted   turn_id, reason                 <- an interrupt closes too
+# (turn_started and turn_complete are the protocol's other names for the first
+# two.) docs/verification/supervision.md owns the evidence.
+#
+# fm_busy_codex_binding_path: the per-task sidecar fm-spawn writes just before
+# launch. It records sessions_root=<abs>, workspace_root=<physical abs>, and
+# started_after=<UTC ISO time>, so a relaunch in the same directory cannot fold
+# its predecessor's session.
+fm_busy_codex_binding_path() {  # <state-dir> <id>
+  printf '%s/%s.codex-session' "$1" "$2"
+}
+
+# fm_busy_codex_write_binding: bind a task to the session about to start.
+fm_busy_codex_write_binding() {  # <state-dir> <id> <sessions-root> <workspace-root>
+  local workspace
+  workspace=$(cd "$4" 2>/dev/null && pwd -P) || return 1
+  printf 'sessions_root=%s\nworkspace_root=%s\nstarted_after=%s\n' \
+    "$3" "$workspace" "$(date -u +%Y-%m-%dT%H:%M:%S)" \
+    >"$(fm_busy_codex_binding_path "$1" "$2")"
+}
+
+fm_busy_codex_binding_field() {  # <state-dir> <id> <key>
+  local value
+  value=$(LC_ALL=C awk -v k="$3" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' \
+    "$(fm_busy_codex_binding_path "$1" "$2")" 2>/dev/null)
+  [ -n "$value" ] || return 1
+  printf '%s' "$value"
+}
+
+# fm_busy_codex_rollout: the ONE rollout file this pane owns, or failure. A
+# candidate was written after the binding, and its session_meta names exactly
+# this workspace, the terminal UI as its originator with a plain source (so a
+# `codex exec` child or a subagent thread in the same directory never matches),
+# and a creation time no earlier than the binding. The source value itself is
+# not compared: the same terminal UI records "cli" when it runs embedded and
+# "vscode" when it attaches to Codex's shared background server. Several candidates, for example after /new, cannot
+# be told apart, so only a unique one answers.
+fm_busy_codex_rollout() {  # <state-dir> <id>
+  local root workspace after binding found
+  command -v jq >/dev/null 2>&1 || return 1
+  binding=$(fm_busy_codex_binding_path "$1" "$2")
+  root=$(fm_busy_codex_binding_field "$1" "$2" sessions_root) || return 1
+  workspace=$(fm_busy_codex_binding_field "$1" "$2" workspace_root) || return 1
+  after=$(fm_busy_codex_binding_field "$1" "$2" started_after) || return 1
+  [ -d "$root" ] || return 1
+  # Only each file's first record is read, however long the session grew.
+  found=$(find "$root/" -type f -name 'rollout-*.jsonl' -newer "$binding" \
+    -exec awk 'FNR == 1 { printf "%s\t%s\n", FILENAME, $0; nextfile }' {} + 2>/dev/null \
+    | LC_ALL=C grep -aF '"session_meta"' \
+    | jq -Rr --arg workspace "$workspace" --arg after "$after" '
+        index("\t") as $tab
+        | .[:$tab] as $file
+        | (try (.[$tab + 1:] | fromjson) catch null)
+        | select(type == "object" and .type == "session_meta")
+        | .payload
+        | select(type == "object" and .cwd == $workspace
+            and .originator == "codex-tui" and (.source | type) == "string"
+            and (.timestamp | type) == "string" and .timestamp[:19] >= $after)
+        | $file' 2>/dev/null) || return 1
+  case "$found" in '' | *$'\n'*) return 1 ;; esac
+  printf '%s' "$found"
+}
+
+# fm_busy_codex_turn_fold: fold one rollout into busy | settled | none. A turn
+# that ended in an error prints settled<TAB><error code>: <first message line>.
+# Only structurally valid top-level records count, so message text cannot open
+# or close a turn. A close that names another turn, and a turn_context or a
+# half-written record after the last close, mean the lifecycle was not
+# understood: that is none, never settled.
+fm_busy_codex_turn_fold() {  # <rollout-file>
+  [ -f "$1" ] || return 1
+  local size
+  size=$(wc -c < "$1") || return 1
+  size=$((size))
+  # The records are read from one snapshot of the first $size bytes. A tail
+  # that does not end in a newline is a record still being written, and it may
+  # be cut before its type name ends, so the prefilter cannot see it: it is
+  # passed on as a half-written record instead.
+  { head -c "$size" "$1" \
+      | LC_ALL=C grep -aE '"type":[[:space:]]*"(task_started|turn_started|task_complete|turn_complete|turn_aborted|turn_context)"'
+    if [ "$size" -gt 0 ] && [ -n "$(tail -c +"$size" "$1" | head -c 1 | tr -d '\n')" ]; then
+      printf '{\n'
+    fi
+  } | jq -Rrn '
+      reduce (inputs | (try fromjson catch {type: "malformed"}) | select(type == "object")) as $record
+        ({state: "none"};
+          ($record.payload | if type == "object" then . else {} end) as $event
+          | if $record.type == "malformed" or $record.type == "turn_context" then
+              if .state == "busy" then . else {state: "none"} end
+            elif $record.type != "event_msg" then .
+            elif ($event.type | IN("task_started", "turn_started")) then
+              {state: "busy", turn: $event.turn_id}
+            elif ($event.type | IN("task_complete", "turn_complete", "turn_aborted")) then
+              if .state == "busy" and .turn == $event.turn_id
+              then {state: "settled", error: $event.error}
+              else {state: "none"} end
+            else . end)
+      | if .state == "settled" and .error != null then
+          (.error | if type == "object" then . else {message: tostring} end)
+          | (.codex_error_info | if type == "object" then (keys[0] // "error")
+              elif type == "string" then . else "error" end) as $code
+          | (.message // "" | tostring | split("\n")[0] // "" | gsub("[[:cntrl:]]"; " ") | .[:160]) as $message
+          | "settled\t\($code): \($message)"
+        else .state end'
+}
+
+# fm_busy_codex_turn_error: why this task's last turn failed, as
+# "<error code>: <message>", or failure when it did not end in an error.
+fm_busy_codex_turn_error() {  # <state-dir> <id>
+  local log fold
+  log=$(fm_busy_codex_rollout "$1" "$2") || return 1
+  fold=$(fm_busy_codex_turn_fold "$log" 2>/dev/null) || return 1
+  case "$fold" in settled$'\t'?*) printf '%s' "${fold#*$'\t'}" ;; *) return 1 ;; esac
+}
+
 # fm_busy_grok_tail_busy: the Grok-only temporary rendered-tail fallback.
 # Consumes the tail on stdin; 0 when Grok's verified busy signature matches.
 # FM_BUSY_REGEX still globally overrides the signature, mirroring the
@@ -1126,8 +1211,8 @@ fm_busy_gemini_launch_prompt_tail() {
 # or fail when this harness has none. Consumes the tail on stdin. Scoped to
 # exactly the harnesses fm-spawn.sh arms with the fm-spawn busy source
 # (claude*, opencode*, pi, pi-signed, omp, gemini) since only those can ever
-# read a pinned "busy fm-spawn" record; codex and standalone Kimi already
-# classify unknown before a record is ever consulted, and opencode ships no
+# read a pinned "busy fm-spawn" record; codex and standalone Kimi are
+# classified before a record is ever consulted, and opencode ships no
 # trust dialog at all.
 fm_busy_launch_prompt_parked() {  # <harness>
   case "${1:-}" in
@@ -1141,7 +1226,7 @@ fm_busy_launch_prompt_parked() {  # <harness>
 # fm_busy_classify: semantic classification for a task whose endpoint the
 # caller has already established as present. Prints "<verdict> <source>":
 # busy|idle|unknown plus the producing source (see header). Never probes
-# process state. <tail40> is optional pre-captured plain output: the grok,
+# process state, except that a codex pane whose agent has exited reads dead. <tail40> is optional pre-captured plain output: the grok,
 # rovo, and agy arms capture it themselves when it is absent (or report
 # unknown capture-failed if capture is unavailable). On Orca, agy reads the
 # screen even if a tail is supplied, unless the caller marks it as rendered.
@@ -1171,10 +1256,26 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
       fi
       ;;
     codex*)
-      if ! fm_busy_codex_semantic_source; then
-        printf 'unknown codex-unverified'
+      # Semantic, on demand: fold this task's bound rollout file. Liveness comes
+      # first because an open turn proves nothing once its process is gone. Every
+      # unresolvable or unreadable outcome is unknown, never idle, and the
+      # rendered `esc to interrupt` footer is deliberately NOT consulted.
+      if command -v fm_backend_agent_state >/dev/null 2>&1 \
+        && [ "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null)" = dead ]; then
+        printf 'dead agent-exited'
         return 0
       fi
+      if ! log=$(fm_busy_codex_rollout "$state" "$id"); then
+        printf 'unknown codex-rollout'
+        return 0
+      fi
+      out=$(fm_busy_codex_turn_fold "$log" 2>/dev/null) || out=
+      case "${out%%$'\t'*}" in
+        busy) printf 'busy codex-rollout' ;;
+        settled) printf 'idle codex-rollout' ;;
+        *) printf 'unknown codex-rollout' ;;
+      esac
+      return 0
       ;;
     cursor*)
       # Semantic, on demand: fold this task's bound conversation transcript. A

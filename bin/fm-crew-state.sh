@@ -211,10 +211,13 @@
 #      proven historical head, or kind=scout): fall back to the recorded
 #      backend's pane busy state, then the resolved status declaration
 #      when its verb maps to a recognized run-state. Decision-only events such as
-#      `resolved` never become current state or detail. With config/done-head-latch
-#      set, a Codex pane, which is unverified by design, stays unknown except
-#      that a ship `done:` the named-head gate accepts reads done from the
-#      status log and latches a local-only head.
+#      `resolved` never become current state or detail. A Codex pane whose last
+#      turn ended in an error reads blocked and names the error, and one whose
+#      agent exited reads unknown and says so; a status declaration other than
+#      `working:` keeps its own state and carries that note. With
+#      config/done-head-latch set, a Codex pane whose session records cannot be
+#      read stays unknown except that a ship `done:` the named-head gate accepts
+#      reads done from the status log and latches a local-only head.
 #   5. Missing meta or torn-down worktree: report unknown · none. If no run is
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
 #      than trusting a stale status log. On tmux, herdr, and rex, which own a
@@ -1632,24 +1635,40 @@ fi
 # Only an exact busy verdict reports working here, and only an exact idle
 # verdict permits the status-log fallback below. Missing, malformed, stale, or
 # unverified semantic state remains unknown.
+PANE_NOTE=
+PANE_STATE=
 if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
-    idle) ;;
+    idle)
+      # A turn that ended in an error settles like any other, so name the error.
+      case "$HARNESS" in
+        codex*)
+          if TURN_ERROR=$(fm_busy_codex_turn_error "$STATE" "$ID"); then
+            PANE_NOTE="last turn ended in an error ($TURN_ERROR)"
+            PANE_STATE=blocked
+          fi
+          ;;
+      esac
+      ;;
+    dead)
+      PANE_NOTE="agent exited, pane shell remains"
+      PANE_STATE=unknown
+      ;;
     *)
       # Opt-in (config/done-head-latch, docs/configuration.md): without it the
       # unknown pane verdict stops here, exactly as before.
       if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then
-        # Codex is unclassified by design (bin/fm-busy-lib.sh's Codex
-        # negotiation), so its pane can never read idle. A ship done: needs no
-        # pane verdict: the named-head gate proves it on its own and latches a
+        # A Codex pane whose session records cannot be bound or read (the
+        # rollout source in bin/fm-busy-lib.sh) never reads idle. A ship done:
+        # needs no pane verdict: the named-head gate proves it on its own and latches a
         # local-only head. Only a claim that gate proves reads done, naming the
         # unverified pane; any other line keeps the unknown pane reading.
         # The pane cannot show a worker that resumed after done:, so the claim
         # is judged only while the worktree is clean and the done: line is
         # still the log's last line; otherwise nothing is gated or latched.
-        if [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
+        if [ "$BUSY_VERDICT" = "unknown codex-rollout" ] \
           && fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
           if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
             || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
@@ -1677,14 +1696,18 @@ fi
 # `unknown` with the resolution note as `doing`. map_log_state is the single owner of
 # the verb->state mapping (including the configurable paused verb), so reusing its
 # `unknown` verdict as the "not a state" test needs no second verb list here.
+# A pane whose last turn failed or whose agent exited (PANE_NOTE) is not doing
+# what a trailing working: line says, so there the pane answers; every other
+# declaration stands and carries the note.
 if [ -n "$LOG_VERB" ]; then
   if [ "$LOG_VERB" = "done" ]; then
-    emit_ship_status_done
+    emit_ship_status_done "$PANE_NOTE"
   fi
   LOG_STATE=$(map_log_state "$LOG_LINE")
-  if [ "$LOG_STATE" != unknown ]; then
-    emit "$LOG_STATE" status-log "$(status_line_note "$LOG_LINE")"
+  if [ "$LOG_STATE" != unknown ] && { [ -z "$PANE_NOTE" ] || [ "$LOG_STATE" != working ]; }; then
+    emit "$LOG_STATE" status-log "$(status_line_note "$LOG_LINE")${PANE_NOTE:+${SEP}$PANE_NOTE}"
   fi
 fi
+[ -z "$PANE_NOTE" ] || emit "$PANE_STATE" pane "$PANE_NOTE"
 
 emit unknown none "no current-state source available"

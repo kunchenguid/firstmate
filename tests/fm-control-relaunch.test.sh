@@ -2151,6 +2151,19 @@ test_cursor_session_binding_is_retired_on_a_harness_switch() {
   pass "fm-spawn --relaunch: switching away from cursor retires its session binding"
 }
 
+test_codex_session_binding_is_retired_on_a_harness_switch() {
+  local dir
+  dir=$(new_case codexwiring rl35cx)
+  add_ship_task "$dir" rl35cx codex
+  printf 'workspace_root=%s\nstarted_after=2026-01-01T00:00:00\n' "$dir/wt" \
+    > "$dir/home/state/rl35cx.codex-session"
+  printf 'zsh' > "$dir/fake/command"
+  run_spawn "$dir" rl35cx --relaunch --harness claude >/dev/null
+  [ ! -e "$dir/home/state/rl35cx.codex-session" ] \
+    || fail "the retired codex incarnation's session binding must not outlive it"
+  pass "fm-spawn --relaunch: switching away from codex retires its session binding"
+}
+
 # --- 3 and 4. refusals before the agent is touched ---------------------------
 
 test_missing_worktree_refuses_before_stopping_anything() {
@@ -3697,6 +3710,7 @@ test_promoted_scout_relaunch_receives_the_current_delivery_contract
 test_prefixed_prior_harness_wiring_is_still_retired
 test_muse_session_binding_is_retired_on_a_harness_switch
 test_cursor_session_binding_is_retired_on_a_harness_switch
+test_codex_session_binding_is_retired_on_a_harness_switch
 test_missing_worktree_refuses_before_stopping_anything
 test_relaunch_refuses_a_recorded_worktree_that_is_the_primary_home
 test_relaunch_refuses_a_recorded_worktree_that_is_the_project_primary_checkout
