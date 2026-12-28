@@ -584,10 +584,12 @@ test_brief_self_repo_pre_gate() {
 
 # A thin spawn fixture: home, a project arg resolved to the code root itself,
 # and a brief whose delivery contract the spawn must agree with. The fake tmux
-# exits 1 so an authorized spawn stops at launch rather than a worktree.
+# exits 1 so an authorized spawn stops at launch rather than a worktree, and
+# logs its calls so a test can tell that stop from one before the gate.
 SPAWN_FAKEBIN="$TMP_ROOT/spawn-fakebin"
+SPAWN_TMUX_LOG="$TMP_ROOT/spawn-tmux.log"
 mkdir -p "$SPAWN_FAKEBIN"
-printf '#!/bin/sh\nexit 1\n' > "$SPAWN_FAKEBIN/tmux"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexit 1\n' "$SPAWN_TMUX_LOG" > "$SPAWN_FAKEBIN/tmux"
 chmod +x "$SPAWN_FAKEBIN/tmux"
 
 write_ship_brief() {  # <home> <id> [<contract-extras>]
@@ -732,6 +734,7 @@ test_spawn_shallow_unrelated_project() {
   git -C "$proj" remote set-url origin https://github.com/acme/mono.git
   home=$(make_role_home spawn-shallow)
 
+  : > "$SPAWN_TMUX_LOG"
   write_ship_brief "$home" spawn-shallow-c1
   rc=0
   out=$(run_spawn "$home" spawn-shallow-c1 "$proj" claude --mode no-mistakes --yolo off) || rc=$?
@@ -739,11 +742,13 @@ test_spawn_shallow_unrelated_project() {
   assert_contains "$out" "spawn refused for spawn-shallow-c1: cannot determine whether" \
     "the refusal must name undeterminable lineage"
   assert_contains "$out" "--upstream-consent github.com/acme/mono" "the refusal must name the working remedy"
+  [ ! -s "$SPAWN_TMUX_LOG" ] || fail "a refused spawn must not reach launch (tmux: $(cat "$SPAWN_TMUX_LOG"))"
 
   write_ship_brief "$home" spawn-shallow-c2 " upstream-consent=github.com/acme/mono"
   out=$(run_spawn "$home" spawn-shallow-c2 "$proj" claude --mode no-mistakes --yolo off \
     --upstream-consent github.com/acme/mono)
   assert_not_contains "$out" "spawn refused" "the named consent must carry the shallow project through the gate"
+  [ -s "$SPAWN_TMUX_LOG" ] || fail "the consented spawn must reach launch (got: $out)"
 
   git -C "$proj" remote set-url origin "$src"
   write_ship_brief "$home" spawn-shallow-c4
