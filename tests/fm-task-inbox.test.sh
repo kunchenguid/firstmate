@@ -1641,19 +1641,17 @@ test_report_read_refuses_a_swapped_symlink_fifo_and_directory() {
   [ -f "$dir/report.md" ] && [ ! -L "$dir/report.md" ] || fail "setup: report.md is not a regular file"
   ln -s "$dir/secret" "$dir/swap"
   mv -f "$dir/swap" "$dir/report.md"
-  set +e
   out=$(timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" 2>/dev/null)
   rc=$?
-  set -e
   [ "$rc" -eq 1 ] || fail "a symlink swapped in after the regular-file check was not refused (rc=$rc)"
   case "$out" in *'host secret'*) fail "fm-report-read.sh followed a symlink to a host file" ;; esac
   rm -f "$dir/report.md"
   mkfifo "$dir/report.md"
-  set +e; timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" >/dev/null 2>&1; rc=$?; set -e
+  timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" >/dev/null 2>&1; rc=$?
   [ "$rc" -eq 1 ] || fail "a FIFO report was not refused promptly (rc=$rc)"
   rm -f "$dir/report.md"
   mkdir "$dir/report.md"
-  set +e; timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" >/dev/null 2>&1; rc=$?; set -e
+  timeout 10 "$ROOT/bin/fm-report-read.sh" "$dir/report.md" >/dev/null 2>&1; rc=$?
   [ "$rc" -eq 1 ] || fail "a directory report was not refused (rc=$rc)"
   pass "fm-report-read.sh prints a regular report byte-exact and refuses a swapped-in symlink, a FIFO and a directory"
 }
