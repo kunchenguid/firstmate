@@ -2208,7 +2208,7 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
 fm_composer_extract_selected_content() {  # <caps> <screen> [out-var]
   local caps=$1 screen=$2 styled=0 kv plain row raw content glyph joined='' footer_re prompt_row=-1
   local leading_blank=1 placeholder_position=0 prompt_is_shell=0 cwd_start
-  local pi_open unbordered_pi=0
+  local unbordered_pi=0
   # The dollar expressions are awk fields.
   # shellcheck disable=SC2016
   local collapse_spaces='{$1=$1; printf "%s", $0}'
@@ -2222,16 +2222,9 @@ EOF
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$screen" "$styled" || return 1
   row=$FM_COMPOSER_SELECTED_FIRST
-  if [ "$FM_COMPOSER_SELECTED_KIND" = pi ]; then
-    case "${FM_COMPOSER_HARNESS:-}" in
-      pi|pi-signed)
-        read -r pi_open _ <<< "$(_fm_composer_pi_pair_geometry "$plain" "$FM_COMPOSER_SCAN_PI_CLOSE")"
-        [ "$pi_open" -ge 0 ] || return 1
-        row=$((pi_open + 1))
-        unbordered_pi=1
-        ;;
-    esac
-  fi
+  case "$FM_COMPOSER_SELECTED_KIND:${FM_COMPOSER_HARNESS:-}" in
+    pi:pi|pi:pi-signed) unbordered_pi=1 ;;
+  esac
   cwd_start=-1
   if [ "$FM_COMPOSER_SELECTED_KIND" = leftbar ]; then
     cwd_start=$(_fm_composer_leftbar_cwd_start "$screen" \
@@ -2644,38 +2637,12 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
   fi
 }
 
-_fm_composer_pi_pair_geometry() {  # <plain-screen> <closing-row>
-  local plain=$1 close=$2 row=0 open=-1 matches=0 max=$FM_COMPOSER_PI_MAX_LINES
-  local line rule indent trimmed
-  line=$(_fm_composer_screen_row "$close" "$plain")
-  rule=$line
-  fm_composer_normalize_trim_var rule
-  indent=${line%%[![:space:]]*}
-  case "$max" in ''|*[!0-9]*|0) max=8 ;; esac
-  while IFS= read -r line && [ "$row" -lt "$close" ]; do
-    if [[ "$line" == *"$rule"* ]] && [ "${line%%[![:space:]]*}" = "$indent" ]; then
-      trimmed=$line
-      fm_composer_normalize_trim_var trimmed
-      if [ "$trimmed" = "$rule" ]; then
-        matches=$((matches + 1))
-        if [ "$open" -lt 0 ] && [ "$((close - row - 1))" -le "$max" ]; then
-          open=$row
-        fi
-      fi
-    fi
-    row=$((row + 1))
-  done <<EOF
-$plain
-EOF
-  printf '%s %s\n' "$open" "$matches"
-}
-
-_fm_composer_classify_pi_rows() {  # <screen> <styled> <opening-row> <agent>
+_fm_composer_classify_pi_rows() {  # <screen> <styled> <agent>
   local screen=$1 styled=$2 row raw content
-  row=$(($3 + 1))
+  row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    if [ "$4" = pi ]; then
+    if [ "$3" = pi ]; then
       _fm_composer_unbordered_row_content_var "$raw" "$styled" content
     else
       content=$(_fm_composer_row_content "$raw" "$styled")
@@ -2731,7 +2698,6 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
 # retitled rule, and a fresh prompt all displace the banner from that row.
 _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   local screen=$1 styled=$2 has_identity=$3 identity=$4 agent agent_status state
-  local opening=$FM_COMPOSER_SCAN_PI_OPEN matches=0 plain
   if [ "$has_identity" != 1 ]; then
     printf 'unknown'
     return 0
@@ -2753,21 +2719,12 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   # polytoken keeps the strict unknown - its composer really is empty
   # mid-turn (Enter queues, verified live), but the unknown keeps the
   # busy-queue conversion honest through the submit cores.
-  case "$agent" in
-    pi)
-      plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
-      read -r opening matches <<< "$(_fm_composer_pi_pair_geometry "$plain" "$FM_COMPOSER_SCAN_PI_CLOSE")"
-      ;;
-    polytoken)
-      [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || opening=-1
-      ;;
-    *) opening=-1 ;;
-  esac
-  if [ "$opening" -lt 0 ]; then
+  if { [ "$agent" != pi ] && [ "$agent" != polytoken ]; } \
+    || [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" != 1 ]; then
     printf 'unknown'
     return 0
   fi
-  state=$(_fm_composer_classify_pi_rows "$screen" "$styled" "$opening" "$agent")
+  state=$(_fm_composer_classify_pi_rows "$screen" "$styled" "$agent")
   if [ "$state" = pending ]; then
     printf 'pending'
     return 0
@@ -2775,7 +2732,7 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   case "$agent_status" in
     idle|done) printf 'empty' ;;
     working|blocked|unknown)
-      if [ "$matches" = 1 ] && fm_composer_pi_adapter_terminal_banner_above "$screen" "$opening"; then
+      if [ "$agent" = pi ] && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
         printf 'empty'
       else
         printf 'unknown'

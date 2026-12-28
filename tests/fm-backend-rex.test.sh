@@ -448,7 +448,7 @@ write_process() {  # <dir> <block-id> <json>
 # record: only the version-pinned banner proof can read its composer empty, and
 # this host's `pi --version` may vouch for it only when the Rex server is here.
 test_composer_pi_banner_needs_a_server_on_this_host() {
-  local dir out sid bid t u
+  local dir out sid bid t u status
   dir=$(new_case composer-pi-banner)
   out=$(rex_env "$dir" 'fm_backend_rex_create_task fm-alpha /tmp')
   read -r sid _ bid <<<"$out"
@@ -475,8 +475,19 @@ test_composer_pi_banner_needs_a_server_on_this_host() {
   assert_equals unknown "$(banner_state)" "an unreadable endpoint does not prove the server is on this host"
   rm -f "$dir/fake/whoami-fail"
 
+  : >"$dir/fake/log"
   assert_equals unknown "$(banner_state FM_COMPOSER_PI_REMOTE_TARGET=1)" \
     "a caller's remote declaration survives a local server"
+  for status in idle done; do
+    printf '{"records":[{"state":"%s","owner":{"pid":%s}}]}\n' "$status" "$DEAD_PID" >"$dir/fake/status/$u.json"
+    assert_equals empty "$(banner_state)" "Pi $status does not need banner recovery"
+  done
+  printf '{"records":[{"state":"working","owner":{"pid":%s}}]}\n' "$DEAD_PID" >"$dir/fake/status/$u.json"
+  write_process "$dir" "$bid" "{\"foreground\":{\"pid\":$DEAD_PID,\"name\":\"polytoken\"},\"ancestors\":[],\"last_exit\":null}"
+  assert_equals unknown "$(banner_state)" "polytoken cannot use the Pi banner"
+  write_process "$dir" "$bid" "{\"foreground\":{\"pid\":$DEAD_PID,\"name\":\"sh\"},\"ancestors\":[],\"last_exit\":null}"
+  assert_equals unknown "$(banner_state)" "an absent identity cannot use the Pi banner"
+  assert_no_grep 'whoami' "$dir/fake/log" "only a Pi stale-status candidate not marked remote should query locality"
   pass "fm_backend_composer_state rex: the Pi banner proof binds to this host's Pi only for a unix:// server"
 }
 
