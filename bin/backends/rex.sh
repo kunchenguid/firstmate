@@ -1071,10 +1071,7 @@ fm_backend_rex_composer_classify() {  # <target> <screen> <cursor-row>
     if ! identity=$(fm_backend_rex_composer_identity "$target" 2>/dev/null) || [ -z "$identity" ]; then
       identity='probe-absent'
     fi
-    case "$(FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_server_endpoint)" in
-      unix://*) ;;
-      *) remote=1 ;;
-    esac
+    FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_local_server_ensure 2>/dev/null || remote=1
     verdict=$(FM_COMPOSER_PI_REMOTE_TARGET=$remote \
       fm_composer_classify_screen "$caps" "$screen" "$cy" "$identity")
     [ "$verdict" != need-identity ] || verdict=unknown

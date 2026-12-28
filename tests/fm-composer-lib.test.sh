@@ -1002,6 +1002,33 @@ test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
   pass "matrix: pi's Codex usage-limit banner over an empty pair settles a stale status; probe-absent, foreign, near-miss, displaced, running, and typed shapes keep refusing"
 }
 
+test_matrix_pi_banner_preserves_multiline_draft() {
+  local banner rule pasted draft id out screen
+  banner='Error: Codex error: The usage limit has been reached'
+  rule='────────────────────────'
+  id=$'pi\tworking'
+  for pasted in '────────────' "$rule" "${rule}────────" "  $rule"; do
+    draft="$rule"$'\n'"$banner"$'\n'"$pasted"$'\n\n'"$rule"$'\n/path'
+    assert_screen "pasted banner and inner rule stay pending on Herdr" pending "$CAPS_STYLED" "$draft" '' "$id"
+    assert_screen "pasted banner and inner rule stay pending on tmux" pending "$CAPS_TMUX" "$draft" 3 "$id"
+    out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$draft")
+    [ "$out" = "$banner ${pasted#  }" ] || fail "extraction lost the multiline Pi draft, got '$out'"
+  done
+
+  for pasted in '────────────' "${rule}────────" "  $rule"; do
+    screen="$banner"$'\n'"$pasted"$'\n\n'"$rule"$'\n/path'
+    assert_screen "banner with mismatched rules stays unknown on Herdr" unknown "$CAPS_STYLED" "$screen" '' "$id"
+    assert_screen "banner with mismatched rules stays unknown on tmux" unknown "$CAPS_TMUX" "$screen" 2 "$id"
+    if fm_composer_extract_selected_content "$CAPS_STYLED" "$screen" >/dev/null; then
+      fail "mismatched Pi rules must not prove an extractable composer"
+    fi
+  done
+
+  screen="$rule"$'\n1\n2\n3\n4\n5\n6\n7\n8\n'"$banner"$'\n'"$rule"$'\n\n'"$rule"$'\n/path'
+  assert_screen "an outer rule beyond the scan bound cannot authorize the banner" unknown "$CAPS_STYLED" "$screen" '' "$id"
+  pass "Pi banner recovery preserves multiline drafts and requires matching separator geometry"
+}
+
 test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
   # Outside the pin set the named adapter must refuse the banner-as-empty
   # verdict so an unpinned Pi rendering cannot prove emptiness.
@@ -1959,6 +1986,7 @@ test_matrix_codex_idle_starfield_furniture
 test_matrix_pi_separated_needs_identity
 test_matrix_pi_dollar_status_footer_is_empty
 test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status
+test_matrix_pi_banner_preserves_multiline_draft
 test_matrix_pi_codex_banner_requires_pinned_adapter_version
 test_matrix_opencode_leftbar_signals
 test_matrix_opencode_leftbar_cwd_furniture
