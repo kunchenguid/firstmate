@@ -1221,6 +1221,22 @@ cmd_start() {
     fi
     fm_procevent_source_lock_release "$CLAIM_ID" 2>/dev/null || true
   }
+  fail_poll_locked() {
+    update_runner_failure_locked 1 || true
+    poll_active=0
+    fm_procevent_source_lock_release "$CLAIM_ID"
+    die "$1"
+  }
+  fail_poll() {
+    if fm_procevent_source_lock_acquire "$CLAIM_ID"; then
+      if fm_procevent_claim_load_locked "$CLAIM_ID" 2>/dev/null \
+        && [ "$FM_PROCEVENT_CLAIM_TOKEN" = "$CLAIM_TOKEN" ]; then
+        fail_poll_locked "$1"
+      fi
+      fm_procevent_source_lock_release "$CLAIM_ID"
+    fi
+    die "$1"
+  }
   trap release_start_claim EXIT
   fm_procevent_source_lock_release "$id"
   # 0 when this runner should poll again. The adapter's relisten command is the
@@ -1355,8 +1371,7 @@ cmd_start() {
     # deliberately reclaimed generation, so refuse rather than remove it.
     local stale_runner_record='' stale_runner_pid=''
     stale_runner_record=$(extension_runner_record_read "$runner") || {
-      fm_procevent_source_lock_release "$id"
-      die "the runner record is not one small regular file: $id"
+      fail_poll_locked "the runner record is not one small regular file: $id"
     }
     if [ -n "$stale_runner_record" ]; then
       stale_runner_pid=${stale_runner_record#record:}
@@ -1364,8 +1379,7 @@ cmd_start() {
         ''|*[!0-9]*) ;;
         *)
           if [ "$stale_runner_pid" != "$$" ] && kill -0 "$stale_runner_pid" 2>/dev/null; then
-            fm_procevent_source_lock_release "$id"
-            die "a live process holds the runner record: $id (pid $stale_runner_pid)"
+            fail_poll_locked "a live process holds the runner record: $id (pid $stale_runner_pid)"
           fi
           ;;
       esac
@@ -1374,8 +1388,7 @@ cmd_start() {
       # invocations, as reconcile does before a launch, so a second poll never
       # runs beside the first.
       if [ "$stale_runner_pid" != "$$" ] && ! cleanup_extension_source_invocations "$id"; then
-        fm_procevent_source_lock_release "$id"
-        die "cannot prove external adapter cleanup for the dead runner: $id"
+        fail_poll_locked "cannot prove external adapter cleanup for the dead runner: $id"
       fi
       rm -f -- "$REG/$runner"
     fi
@@ -1383,8 +1396,7 @@ cmd_start() {
     launch_reply="$REG/.$id.$CLAIM_TOKEN.launch-reply"
     (umask 077; : > "$REG/$launch_ready" && : > "$launch_reply") || {
       rm -f -- "$REG/$launch_ready" "$launch_reply"
-      fm_procevent_source_lock_release "$id"
-      die "cannot prepare the source launch boundary: $id"
+      fail_poll_locked "cannot prepare the source launch boundary: $id"
     }
     perl "$SCRIPT_DIR/fm-procevent-extension-capture.pl" \
       9 8 6 "$id" "$adapter" "$FM_PROCEVENT_EXTENSION_ID" \
@@ -1398,11 +1410,11 @@ cmd_start() {
       || die "cannot release the source launch boundary: $id"
     wait "$launch_pid" || {
       rm -f -- "$REG/$launch_ready" "$launch_reply"
-      die "cannot safely stage the extension result"
+      fail_poll "cannot safely stage the extension result"
     }
     [ -s "$REG/$launch_ready" ] || {
       rm -f -- "$REG/$launch_ready" "$launch_reply"
-      die "cannot establish the source launch boundary: $id"
+      fail_poll "cannot establish the source launch boundary: $id"
     }
     IFS= read -r capture_state < "$launch_reply" || capture_state=
     rm -f -- "$REG/$launch_ready" "$launch_reply"
@@ -1412,8 +1424,8 @@ EOF
     exec 9<&-
     case "$capture_state" in
       captured|duplicate|no-result) ;;
-      failure) die "external source invocation failed: $id" ;;
-      *) die "cannot safely stage the extension result" ;;
+      failure) fail_poll "external source invocation failed: $id" ;;
+      *) fail_poll "cannot safely stage the extension result" ;;
     esac
     if [ "$capture_state" = captured ]; then
       FM_PROCEVENT_CAPTURE_RESERVATION_TERMINAL=$reservation_terminal
@@ -1421,29 +1433,24 @@ EOF
     fi
   else
     [ ! -e "$out" ] && [ ! -L "$out" ] || {
-      fm_procevent_source_lock_release "$id"
-      die "cannot safely stage output"
+      fail_poll_locked "cannot safely stage output"
     }
     (umask 077; : > "$out") || {
-      fm_procevent_source_lock_release "$id"
-      die "cannot stage output"
+      fail_poll_locked "cannot stage output"
     }
     STAGED_OUTPUT=$out
     launch_ready="$REG/.$id.$CLAIM_TOKEN.launch-pipe"
     mkfifo -m 600 "$launch_ready" || {
-      fm_procevent_source_lock_release "$id"
-      die "cannot prepare the source launch boundary: $id"
+      fail_poll_locked "cannot prepare the source launch boundary: $id"
     }
     exec 5<> "$launch_ready" || {
       rm -f -- "$launch_ready"
-      fm_procevent_source_lock_release "$id"
-      die "cannot retain the source launch boundary: $id"
+      fail_poll_locked "cannot retain the source launch boundary: $id"
     }
     exec 4< "$launch_ready" || {
       exec 5>&-
       rm -f -- "$launch_ready"
-      fm_procevent_source_lock_release "$id"
-      die "cannot retain the source output boundary: $id"
+      fail_poll_locked "cannot retain the source output boundary: $id"
     }
     "${ARGV[@]}" >&5 5>&- 4<&- 7<&- 2>/dev/null &
     launch_pid=$!
@@ -1482,7 +1489,7 @@ EOF
     case "$bound_rc" in
       0) ;;
       3) truncated=1 ;;
-      *) die "cannot bound source output" ;;
+      *) fail_poll "cannot bound source output" ;;
     esac
   fi
 
@@ -1522,10 +1529,10 @@ EOF
   else
     if [ -n "$task_owner" ]; then
       durable=$(fm_procevent_capture "$STATE" "$id" "$adapter" "$out" "$task_owner") \
-        || { rm -f -- "$out"; die "cannot durably capture the result"; }
+        || { rm -f -- "$out"; fail_poll "cannot durably capture the result"; }
     else
       durable=$(fm_procevent_capture "$STATE" "$id" "$adapter" "$out") \
-        || { rm -f -- "$out"; die "cannot durably capture the result"; }
+        || { rm -f -- "$out"; fail_poll "cannot durably capture the result"; }
     fi
   fi
   poll_active=0

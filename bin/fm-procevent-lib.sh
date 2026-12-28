@@ -362,7 +362,7 @@ fm_procevent_source_lock_release() {
 
 fm_procevent_failure_reset_locked() {
   local prefix=$1/.$2
-  rm -f -- "$prefix.runner-failure" "$prefix.launch-failed" "$prefix.runner-attempt" "$prefix.runner-stop"
+  rm -f -- "$prefix.runner-failure" "$prefix.launch-failed"
 }
 
 fm_procevent_registration_publish_locked() {  # <state> <adapter> <source-id> <argv...>

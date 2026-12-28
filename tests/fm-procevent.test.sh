@@ -2894,6 +2894,45 @@ rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
 pe "$HRF" retire aa-failed-src >/dev/null
 pass "a runner failure after its launch stamp is visible once per registration episode"
 
+HFL="$TMP_ROOT/failure-lock"; new_home "$HFL"
+cat > "$RF_BIN/rm" <<'SH'
+#!/usr/bin/env bash
+case "${*: -1}" in
+  */.aa-failed-src.*.output)
+    if [ -n "${FAILURE_LOCK_TEST:-}" ]; then
+      printf 'ready\n' > "$FM_HOME/exiting"
+      for _ in $(seq 1 250); do
+        [ ! -e "$FM_HOME/exit-now" ] || break
+        sleep 0.02
+      done
+    fi
+    ;;
+esac
+exec "$REAL_RM" "$@"
+SH
+chmod +x "$RF_BIN/rm"
+pe_register "$HFL" lavish aa-failed-src -- /bin/echo recovered >/dev/null
+RF_RM=$(command -v rm)
+PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" REAL_RM="$RF_RM" \
+  FAILURE_LOCK_TEST=1 pe "$HFL" start aa-failed-src > "$HFL/start.out" 2>&1 &
+FL_RUNNER=$!
+wait_for "$HFL/exiting" || fail "runner did not reach staged-output cleanup: $(cat "$HFL/start.out")"
+hold_source_lock aa-failed-src "$HFL/locked" "$HFL/release"
+wait_for "$HFL/locked" || fail "could not hold the source lock during exit cleanup"
+: > "$HFL/exit-now"
+fl_rc=0
+wait "$FL_RUNNER" || fl_rc=$?
+: > "$HFL/release"
+wait "$HOLDER_PID"
+[ "$fl_rc" -eq 1 ] || fail "runner did not exit with the expected setup failure"
+fl_owner=$(pe "$HFL" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$fl_owner" = failed ] || fail "exit lock contention hid the recorded setup failure: $fl_owner"
+pe "$HFL" start aa-failed-src >/dev/null || fail "could not retry the failed runner"
+fl_owner=$(pe "$HFL" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$fl_owner" = none ] || fail "successful capture did not clear the recorded setup failure: $fl_owner"
+pe "$HFL" retire aa-failed-src >/dev/null
+pass "source lock contention during exit preserves a known setup failure"
+
 HRP="$TMP_ROOT/remote-preemption"; new_home "$HRP"
 RP_SOURCE="$TMP_ROOT/preempted-poll"
 cat > "$RP_SOURCE" <<'SH'
