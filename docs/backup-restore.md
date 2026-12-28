@@ -11,6 +11,7 @@ This page explains how to save them and bring them back.
 | `data/` | Tasks, preferences, learned notes, project list, reports | Yes, this is the most important folder |
 | `config/` | Local settings, which can include tokens | Yes |
 | `.env` | Optional credentials | Yes, if it exists |
+| `.claude/settings.local.json` | Optional private Claude Code settings | Yes, if it exists |
 | `projects/` | Project clones | Not if every commit is pushed; see [Local-only projects](#local-only-projects) |
 | `state/` | Records of running workers and sessions | No, it describes processes that will not exist after a restore; to keep an optional [activity ledger](fleet-ledger.md), add `state/fleet-ledger.jsonl` to the `tar` command |
 
@@ -20,7 +21,8 @@ Also add a customized `.tasks.toml` to the `tar` command, or note your `TASKS_AX
 
 ## Back up
 
-1. Let active work finish, then close firstmate, because its files can change while it runs.
+1. Let active work finish, and settle open questions and unanswered second mate requests, because those records live in `state/`, which the backup leaves out.
+   Then close firstmate, because its files can change while it runs.
 2. Run the remaining commands from your firstmate folder.
    List project work that exists only on this computer, and commit and push anything it prints, including stashes:
 
@@ -48,7 +50,7 @@ Also add a customized `.tasks.toml` to the `tar` command, or note your `TASKS_AX
 
    ```sh
    backup=~/firstmate-backup-main-$(date +%Y%m%d-%H%M%S).tar.gz
-   (umask 077 && tar -czf "$backup" data config $(ls -d .env .fm-secondmate-home .fm-secondmate-parent 2>/dev/null))
+   (umask 077 && tar -czf "$backup" data config $(ls -d .env .claude/settings.local.json .fm-secondmate-home .fm-secondmate-parent 2>/dev/null))
    ```
 
 5. Copy the file to another device.
@@ -91,7 +93,7 @@ Keep one side whole instead:
    ```sh
    old=~/firstmate-before-restore-$(date +%Y%m%d-%H%M%S)
    (umask 077 && mkdir "$old")
-   for p in data config state .env .fm-secondmate-home .fm-secondmate-parent; do
+   for p in data config state .env .claude/settings.local.json .fm-secondmate-home .fm-secondmate-parent; do
      if [ -e "$p" ]; then mkdir -p "$old/$(dirname "$p")" && mv "$p" "$old/$p"; fi
    done
    ```
@@ -102,7 +104,7 @@ Keep one side whole instead:
 5. Delete the old folder only when you are sure you no longer need it.
 
 When both sides changed the same record, the newer one is usually right, but check preferences and permissions yourself.
-To undo the restore, close firstmate, repeat step 2 with the same paths to move the restored files into a new folder, then move everything in the first old folder back to where it was.
+To undo the restore, close firstmate, repeat step 2 with the same paths to move the restored files into a new folder, then move everything in the first old folder back to where it was, with nested files such as `.claude/settings.local.json` going back into their own folder.
 
 ## Local-only projects
 
