@@ -129,4 +129,5 @@ To restore on a new computer, do this for each second mate before you start the 
 
 - Work that was still running when you made the backup.
 - Data that your projects store outside the firstmate folder.
+- Files that a project's own `.gitignore` hides, such as its `.env`: the check in [Back up](#back-up) does not list them, so save them separately.
 - [Record export](configuration.md#record-export-configrecord-export-root), which copies selected records for other tools and is not a full backup.
