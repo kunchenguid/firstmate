@@ -384,9 +384,11 @@
 #   naming the last path seen and why it was rejected. The wait polls once a
 #   second for 60 polls, or for the positive integer of seconds in this home's
 #   optional config/worktree-wait (docs/configuration.md "Worktree wait"), and
-#   never fewer than the 2 polls one accepted read needs to be confirmed; a
-#   value that is not a positive integer of at most 9 digits refuses the fresh
-#   spawn before any endpoint, worktree, or record exists.
+#   never fewer than the 2 polls one accepted read needs to be confirmed. The
+#   bound counts the seconds slept between polls, so the time each pane probe
+#   takes adds to it. A value that is not a positive integer of at most 9 digits,
+#   or a path that is not a readable regular file, refuses the fresh spawn before
+#   any endpoint, worktree, or record exists.
 #   The root home acquires every task slot from Treehouse's default pool; a
 #   local secondmate home passes `--root` so its slot comes from a pool outside
 #   the Firstmate home and is a worktree of that home's own clone, never
@@ -3637,11 +3639,18 @@ fi
 # Orca, T3 Code, Herdr, and an hc spawn that keeps its tasks get their worktree
 # without that wait.
 WORKTREE_WAIT=60
+WORKTREE_WAIT_PRESENT=0
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] \
   && [ "$BACKEND" != t3code ] && [ "$BACKEND" != herdr ] \
-  && ! { [ "$BACKEND" = hc ] && [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; } \
-  && [ -e "$CONFIG/worktree-wait" ]; then
-  worktree_wait_raw=$(cat "$CONFIG/worktree-wait")
+  && ! { [ "$BACKEND" = hc ] && [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; }; then
+  WORKTREE_WAIT_PRESENT=$(fm_config_source_present "$CONFIG/worktree-wait") || exit 1
+fi
+if [ "$WORKTREE_WAIT_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/worktree-wait" ] || [ ! -r "$CONFIG/worktree-wait" ]; then
+    echo "error: config/worktree-wait must be a readable regular file holding a positive integer of seconds" >&2
+    exit 1
+  fi
+  worktree_wait_raw=$(cat "$CONFIG/worktree-wait") || exit 1
   case "$worktree_wait_raw" in
   '' | *[!0-9]*) WORKTREE_WAIT=0 ;;
   ??????????*) WORKTREE_WAIT=0 ;;
@@ -6468,7 +6477,8 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     last_seen=""
     last_reason="the pane reported no path"
     # Acceptance needs two matching reads, so a 1-second bound still gets its
-    # one confirming read.
+    # one confirming read, but no sleep after it: the sleeps never add up to
+    # more than the bound the refusal reports.
     polls=0
     max_polls=$WORKTREE_WAIT
     [ "$max_polls" -ge 2 ] || max_polls=2
@@ -6488,7 +6498,7 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
         candidate=""
         [ -z "$p" ] || last_reason=$SPAWN_WT_REASON
       fi
-      sleep 1
+      [ "$polls" -gt "$WORKTREE_WAIT" ] || sleep 1
     done
     if [ -z "$WT" ]; then
       echo "error: treehouse get did not enter an isolated worktree within ${WORKTREE_WAIT}s (last seen '${last_seen:-none}': $last_reason; spawning project '$PROJ_ABS'); $(spawn_endpoint_hint)" >&2
