@@ -22,10 +22,10 @@
 # history, use a new task. See AGENTS.md prime directives,
 # project management, and task lifecycle.
 # The task's existing per-task control lock serializes the captain-hold check
-# through that fast-forward. A still-held or unreadable row refuses before the
-# merge, so a captain approval must be recorded as an `answer --release` before
-# this entrypoint is invoked. The lock ends when the fast-forward returns;
-# docs/captain-hold-lifecycle.md owns the accepted merge-to-cleanup residual.
+# through that fast-forward. The merge refuses if the hold row is still held
+# or unreadable. Release an approved hold with `answer --release` before merging.
+# The lock ends when the fast-forward returns. The hold lifecycle and the
+# remaining merge-to-cleanup race are covered in docs/captain-hold-lifecycle.md.
 # A per-checkout lock in the project's Git directory serializes different
 # tasks across the checks, checkout update, ref transaction, and rollback.
 #
@@ -33,10 +33,10 @@
 # commit ID and a regular text file containing the approval words with that
 # exact ID. The commit must strictly descend from the current approved head
 # and match both the recorded ship branch and the clean worker checkout.
-# An already-landed task or a contended lock refuses. The first done head
-# stays immutable. A later revision needs its own approval. Use the ordinary
-# invocation to land the resulting approved head, after releasing any hold.
-# tests/fm-merge-local.test.sh covers pinned-head landing and race refusals.
+# Approval refuses if the landing branch already contains the first done head
+# or a required lock is busy. Use the ordinary invocation to land the approved
+# head. Recording a revision approval leaves any hold in place.
+# tests/fm-merge-local.test.sh covers exact-head landing and approval races.
 # Usage: fm-merge-local.sh <task-id>
 #        fm-merge-local.sh --approve-revision <task-id> <full-commit-id> <approval-file>
 set -eu
