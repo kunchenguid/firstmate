@@ -108,9 +108,15 @@
 #              it continues the same agent rather than a fresh one
 #              (fm_control_backend_relaunch_supported).
 #              --note is required for a ship or scout, whose replacement
-#              inherits the local copy but none of the conversation; a
+#              inherits the local copy but none of the conversation;
+#              bin/fm-brief-notes-lib.sh places the new note first in
+#              data/<id>/brief.md and archives older notes under
+#              data/<id>/brief-notes/ with one newest-first INDEX.md link. A
 #              secondmate reconciles its own home's records at startup, so its
 #              standing charter is never rewritten.
+#              When the replacement harness declares a launch text byte limit
+#              (bin/fm-launch-text-lib.sh), over-limit launch text refuses here
+#              before stopping the old agent and restores the prior brief.
 #              Records a durable checkpoint and that note, exits the old agent,
 #              then delegates the launch to its single owner,
 #              bin/fm-spawn.sh --relaunch. A failure before publication keeps
@@ -222,6 +228,10 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
 # shellcheck source=bin/fm-abacusai-lib.sh
 . "$SCRIPT_DIR/fm-abacusai-lib.sh"
+# shellcheck source=bin/fm-brief-notes-lib.sh
+. "$SCRIPT_DIR/fm-brief-notes-lib.sh"
+# shellcheck source=bin/fm-launch-text-lib.sh
+. "$SCRIPT_DIR/fm-launch-text-lib.sh"
 
 POLL=${FM_CONTROL_POLL:-0.5}
 SETTLE_WAIT=${FM_CONTROL_SETTLE_WAIT:-5}
@@ -1342,12 +1352,13 @@ safe_checkpoint() {
 
 # record_note: put the required progress note somewhere durable, and - for a
 # ship or scout, whose only record of the interrupted reasoning is the
-# conversation about to be discarded - into the instructions the replacement
-# actually reads. A secondmate's charter is a durable standing document and is
-# never rewritten: a secondmate reconciles its own home's records at startup,
-# so the note stays parent-side audit evidence.
+# conversation about to be discarded - first in the instructions the replacement
+# actually reads, with earlier notes archived under data/<id>/brief-notes/
+# (bin/fm-brief-notes-lib.sh). A secondmate's charter is a durable standing
+# document and is never rewritten: a secondmate reconciles its own home's
+# records at startup, so the note stays parent-side audit evidence.
 record_note() {
-  local stamp inbox_q
+  local stamp
   [ -n "$NOTE" ] || return 0
   stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   printf '%s\n' "$NOTE" > "$NOTE_FILE"
@@ -1355,22 +1366,25 @@ record_note() {
     ship|scout)
       cp -p "$RELAUNCH_BRIEF" "$BRIEF_PRIOR" \
         || die "could not preserve task $ID's instructions before recording the progress note"
-      {
-        echo
-        echo "## Progress note ($stamp)"
-        echo
-        echo "This task was relaunched. Continue from here; the local copy and every"
-        echo "uncommitted change are exactly as the previous worker left them."
-        echo
-        inbox_q=$(printf '%s' "$STATE/$ID.inbox" | sed "s/'/'\\\\''/g")
-        echo "First, check your instruction inbox: list it with"
-        echo "\`find '$inbox_q' -maxdepth 1 -name '*.msg' 2>/dev/null | sort -V\`, act on"
-        echo "each message in numeric order, then mv each handled file into"
-        echo "'$inbox_q/handled/'. A steer sent before the relaunch survives there."
-        echo
-        printf '%s\n' "$NOTE"
-      } >> "$RELAUNCH_BRIEF" \
-        || die "could not append the progress note to task $ID's instructions"
+      fm_brief_notes_record "$RELAUNCH_BRIEF" "$stamp" "$STATE/$ID.inbox" "$NOTE" \
+        || die "could not record the progress note in task $ID's instructions"
+      ;;
+  esac
+}
+
+relaunch_check_launch_text_limit() {
+  local mode sm_brief
+  fm_launch_text_limit "$TARGET_HARNESS" >/dev/null || return 0
+  case "$KIND" in
+    ship|scout)
+      mode=$(fm_meta_get "$META" mode)
+      fm_launch_text_preflight_worker "$TARGET_HARNESS" "$ID" "$STATE" "$FM_ROOT" \
+        "$KIND" "$mode" "$RELAUNCH_BRIEF" || exit 1
+      ;;
+    secondmate)
+      sm_brief="$WT/data/charter.md"
+      [ -f "$sm_brief" ] || sm_brief="$DATA/$ID/brief.md"
+      [ ! -f "$sm_brief" ] || fm_launch_text_check "$TARGET_HARNESS" "$ID" "$sm_brief" || exit 1
       ;;
   esac
 }
@@ -1414,6 +1428,7 @@ do_relaunch() {
 
   record_note
   journal_write noted "${CHECKPOINT_LINES[@]}" "$note_line"
+  relaunch_check_launch_text_limit
 
   journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
   exit_result=$(do_exit)

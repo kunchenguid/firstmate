@@ -1,12 +1,14 @@
 # shellcheck shell=bash
-# Brief heading reader.
+# Brief heading and delivery contract field reader.
 # Usage: . bin/fm-brief-heading-lib.sh
 #
 # This file is the single owner of how a brief's sections are read: the
 # `# Task` subsections bin/fm-brief.sh scaffolds feed the no-mistakes
 # `--intent` contract in bin/fm-dod-lib.sh, spawn and promotion validation,
 # and the task text bin/fm-dispatch-resolve.sh sends to the router, so every
-# consumer sees the same section bodies.
+# consumer sees the same section bodies. It also owns reading the delivery
+# contract fields that bin/fm-spawn.sh validates and bin/fm-brief-notes-lib.sh
+# proves unchanged when it places a relaunch note.
 
 # Parse an exact ATX heading outside fenced blocks. Body mode prints through
 # the next unfenced heading at the same or a higher level; present mode reports
@@ -18,7 +20,7 @@ fm_brief_heading_parse() {  # <file|-> <heading> <body|present>
   else
     [ -f "$file" ] || { [ "$mode" = body ]; return; }
   fi
-  awk -v heading="$heading" -v mode="$mode" '
+  LC_ALL=C awk -v heading="$heading" -v mode="$mode" '
     BEGIN {
       target_level = 0
       while (substr(heading, target_level + 1, 1) == "#") target_level++
@@ -93,3 +95,12 @@ fm_brief_task_heading_present() {  # <file> <heading>
   fm_brief_heading_parse - "$2" present >/dev/null <<<"$task"
 }
 
+# Print the first value a brief records for one delivery contract field. Every
+# field but branch is a token on a "Delivery contract: mode=<mode>" line.
+fm_brief_contract_value() {  # <file> <mode|forge|upstream-consent|closes|pr|branch>
+  case "$2" in
+    mode) LC_ALL=C sed -n 's/^Delivery contract: mode=\([^ ]*\).*$/\1/p' "$1" ;;
+    branch) LC_ALL=C sed -n 's/^Ship branch: //p' "$1" ;;
+    *) LC_ALL=C sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]'"$2"'=\([^ ]*\).*$/\1/p' "$1" ;;
+  esac | head -n 1
+}

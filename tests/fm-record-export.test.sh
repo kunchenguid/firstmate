@@ -869,8 +869,105 @@ test_export_root_stays_cold_to_firstmate_readers() {
   pass "presentation, wake, classification, and snapshot readers leave the export root cold"
 }
 
+test_sync_exports_task_brief_notes_after_three_relaunches_and_refuses_outside() {
+  local home export_root brief outside gen_dir rc=0 f rel count=0
+  home=$(make_home sync-brief-notes)
+  export_root="$TMP_ROOT/export-brief-notes"
+  outside="$TMP_ROOT/outside-brief-notes"
+  mkdir -p "$home/data/task-a/other" "$outside"
+  printf 'outside sentinel\n' > "$outside/sentinel"
+  printf '%s\n' "$export_root" > "$home/config/record-export-root"
+  brief="$home/data/task-a/brief.md"
+  cat > "$brief" <<'EOF'
+# Task
+## Captain's intent
+Export archived relaunch notes with the task brief.
+
+## Firstmate spec
+Spec.
+
+# Definition of done
+Delivery contract: mode=no-mistakes
+Ship branch: fm/task-a
+EOF
+  bash -c '
+    set -eu
+    . "$1/bin/fm-brief-notes-lib.sh"
+    fm_brief_notes_record "$2" "2026-12-25T01:00:01Z" "$3/state/task-a.inbox" "RELAUNCH_NOTE_ONE"
+    fm_brief_notes_record "$2" "2026-12-25T01:00:02Z" "$3/state/task-a.inbox" "RELAUNCH_NOTE_TWO"
+    fm_brief_notes_record "$2" "2026-12-25T01:00:03Z" "$3/state/task-a.inbox" "RELAUNCH_NOTE_THREE"
+  ' _ "$ROOT" "$brief" "$home" \
+    || fail "could not populate three relaunches for record export fixture"
+
+  # Non-allowlisted files beside and outside brief-notes must stay excluded.
+  printf 'exclude me\n' > "$home/data/task-a/notes.txt"
+  printf 'outside folder md\n' > "$home/data/task-a/other/secret.md"
+  printf 'non-markdown in brief-notes\n' > "$home/data/task-a/brief-notes/extra.txt"
+  printf 'hidden staging file\n' > "$home/data/task-a/brief-notes/.hidden.md"
+
+  run_export "$home" sync > "$home/stdout" 2> "$home/stderr" || rc=$?
+  expect_code 0 "$rc" "record export sync with three relaunches: $(cat "$home/stderr")"
+
+  cmp -s "$brief" "$export_root/live/data/task-a/brief.md" \
+    || fail "exported brief.md did not match source"
+  assert_grep "RELAUNCH_NOTE_THREE" "$export_root/live/data/task-a/brief.md" \
+    "exported brief.md missing newest relaunch note"
+  cmp -s "$home/data/task-a/brief-notes/INDEX.md" "$export_root/live/data/task-a/brief-notes/INDEX.md" \
+    || fail "exported brief-notes/INDEX.md did not match source"
+  [ "$(mode_of "$export_root/live/data/task-a/brief-notes")" = 750 ] \
+    || fail "exported brief-notes directory does not have mode 0750"
+  [ "$(mode_of "$export_root/live/data/task-a/brief-notes/INDEX.md")" = 640 ] \
+    || fail "exported brief-notes/INDEX.md does not have mode 0640"
+
+  for f in "$home/data/task-a/brief-notes"/2*.md; do
+    [ -f "$f" ] || continue
+    rel="data/task-a/brief-notes/${f##*/}"
+    cmp -s "$f" "$export_root/live/$rel" || fail "archived note $rel not exported byte-exact"
+    [ "$(mode_of "$export_root/live/$rel")" = 640 ] || fail "archived note $rel does not have mode 0640"
+    count=$((count + 1))
+  done
+  [ "$count" -eq 2 ] || fail "expected 2 archived note files exported after 3 relaunches, got $count"
+  grep -Fq "RELAUNCH_NOTE_ONE" "$export_root/live/data/task-a/brief-notes"/2*.md \
+    || fail "exported brief-notes missing first relaunch note"
+  grep -Fq "RELAUNCH_NOTE_TWO" "$export_root/live/data/task-a/brief-notes"/2*.md \
+    || fail "exported brief-notes missing second relaunch note"
+
+  for rel in \
+    data/task-a/notes.txt \
+    data/task-a/other/secret.md \
+    data/task-a/brief-notes/extra.txt \
+    data/task-a/brief-notes/.hidden.md; do
+    assert_absent "$export_root/live/$rel" "sync exported non-allowlisted $rel"
+  done
+
+  # Existing generation validation refuses a file outside brief-notes (and non-.md inside it).
+  gen_dir="$export_root/$(readlink "$export_root/live")"
+  mkdir -p "$gen_dir/data/task-a/other"
+  printf 'intruder\n' > "$gen_dir/data/task-a/other/intruder.md"
+  rc=0
+  run_export "$home" sync > "$home/out2" 2> "$home/err2" || rc=$?
+  [ "$rc" -ne 0 ] || fail "sync accepted an unknown directory outside brief-notes in a live generation"
+  rm -rf "$gen_dir/data/task-a/other"
+
+  printf 'intruder\n' > "$gen_dir/data/task-a/brief-notes/intruder.txt"
+  rc=0
+  run_export "$home" sync > "$home/out3" 2> "$home/err3" || rc=$?
+  [ "$rc" -ne 0 ] || fail "sync accepted a non-markdown file inside brief-notes in a live generation"
+  rm -f "$gen_dir/data/task-a/brief-notes/intruder.txt"
+
+  # A symlinked brief-notes directory in source data is refused loudly.
+  mkdir -p "$home/data/task-link"
+  ln -s "$outside" "$home/data/task-link/brief-notes"
+  rc=0
+  run_export "$home" sync > "$home/out4" 2> "$home/err4" || rc=$?
+  [ "$rc" -ne 0 ] || fail "sync accepted a symlinked brief-notes directory"
+  assert_grep 'outside sentinel' "$outside/sentinel" "symlinked brief-notes refusal changed outside target"
+  pass "record export sync exports brief-notes markdown files after three relaunches and refuses outside paths"
+}
+
 test_sync_is_off_when_config_is_absent
 test_sync_copies_only_the_v1_allowlist
+test_sync_exports_task_brief_notes_after_three_relaunches_and_refuses_outside
 test_sync_treats_empty_path_overrides_as_unset
 test_sync_skips_hidden_state_records
 test_sync_replaces_files_atomically
