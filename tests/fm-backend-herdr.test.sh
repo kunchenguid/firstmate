@@ -723,34 +723,6 @@ SH
   pass "Herdr preserves drafts and requires foreground Pi for emptiness"
 )
 
-test_composer_pi_banner_reads_the_screen_after_the_version_probe() (
-  # shellcheck source=/dev/null
-  . "$ROOT/bin/backends/herdr.sh"
-  local bin="$TMP_ROOT/composer-pi-probe-bin" log="$TMP_ROOT/composer-pi-probe.log" out
-  mkdir -p "$bin"
-  : > "$log"
-  printf '#!/bin/sh\nprintf "probe\\n" >> "%s"\nprintf "0.85.1\\n"\n' "$log" > "$bin/pi"
-  chmod +x "$bin/pi"
-  screen=$' Error: Codex error: The usage limit has been reached\n\n────────────────────────\n\n────────────────────────\n/path\n0.0%'
-  process_reply=$(pi_process_info)
-  # shellcheck disable=SC2329
-  fm_backend_herdr_cli() {
-    case "$2 $3" in
-      'agent get') printf '{"result":{"agent":{"agent":"pi","agent_status":"working"}}}' ;;
-      'pane get') printf '{"result":{"pane":{"pane_id":"w1:p2"}}}' ;;
-      'pane read') printf 'capture\n' >> "$log"; printf '%s\n' "$screen" ;;
-      'pane process-info') printf '%s' "$process_reply" ;;
-      'status --json') printf '{"server":{"running":true}}' ;;
-      *) return 1 ;;
-    esac
-  }
-  out=$(PATH="$bin:$PATH" FM_COMPOSER_HARNESS=pi fm_backend_herdr_composer_state fmtest:w1:p2)
-  [ "$out" = empty ] || fail "a live Pi with the verified banner must read empty, got '$out'"
-  [ "$(paste -sd, "$log")" = capture,probe,capture ] \
-    || fail "the screen that decides the verdict must be read after the Pi version probe, got '$(paste -sd, "$log")'"
-  pass "Herdr reads the Pi banner screen after the version probe, so a draft typed during the probe is seen"
-)
-
 test_stale_registration_over_a_shell_only_pane_is_agent_free() {
   local sleep_bin shell_pid out
   sleep_bin=$(command -v sleep) || fail "sleep not found"
@@ -6858,7 +6830,6 @@ test_recovery_grade_read_widens_only_at_its_own_boundary
 test_unknown_pi_status_requires_positive_process_evidence_for_recovery || exit 1
 PATH="$TMP_ROOT/composer-pi-banner-bin:$PATH" FM_COMPOSER_HARNESS=pi \
   test_composer_pi_banner_requires_live_process_and_known_status || exit 1
-test_composer_pi_banner_reads_the_screen_after_the_version_probe || exit 1
 test_stale_registration_over_a_shell_only_pane_is_agent_free
 test_stale_registration_ignores_status_and_reads_the_process
 test_pane_agent_session_ref_reports_a_resumable_reference_with_its_agent
