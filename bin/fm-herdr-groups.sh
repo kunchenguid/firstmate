@@ -32,7 +32,11 @@
 # repaired by the next sync. Workspace tokens are reported only for a task's
 # own projected workspace: an exact version 2 presentation journal binding the
 # task's recorded session, workspace, and pane, whose live workspace holds that
-# one pane. A pane missing from the live list is skipped.
+# one pane. That workspace's fm_lead token is the journal's parent_workspace_id,
+# the workspace the task was launched from, clipped like the other tokens. It is
+# also left off when empty, a guard only: the journal validator already rejects
+# an empty id, so that workspace is no projection. A pane missing from the live
+# list is skipped.
 # clear removes this home's tokens from live panes and projected workspaces and
 # clears the agents view for every recorded session.
 # order-key prints the "<rank>.<group>" key bin/fm-spawn.sh passes to
@@ -69,7 +73,7 @@ FM_HERDR_GROUPS_UNSUPPORTED_PREFIX=".herdr-groups-unsupported-"
 FM_HERDR_GROUPS_UNMATCHED_RANK=999
 FM_HERDR_GROUPS_TOKEN_MAX=80
 FM_HERDR_GROUPS_PANE_TOKENS="fm_group fm_state fm_task fm_sort"
-FM_HERDR_GROUPS_WORKSPACE_TOKENS="fm_group fm_state fm_group_order"
+FM_HERDR_GROUPS_WORKSPACE_TOKENS="fm_group fm_state fm_group_order fm_lead"
 
 usage() {
   echo "usage: fm-herdr-groups.sh plan [<task>] | sync [<task>] | clear | order-key <task> <project-path> | sidebar-config [--apply <herdr-config.toml>]" >&2
@@ -361,7 +365,7 @@ agent_view() { # <session> set|clear
 }
 
 cmd_sync() {
-  local only=${1:-} record session workspaces panes live_pane live_ws pane_count changed pair diff rc=0
+  local only=${1:-} record session workspaces panes live_pane live_ws pane_count changed pair diff lead rc=0
   local -a args=()
   collect_tasks "$only"
   [ "${#TASKS[@]}" -gt 0 ] || return 0
@@ -403,8 +407,12 @@ EOF
       [ "$pane_count" = 1 ] || continue
       live_ws=$(printf '%s' "$workspaces" | jq -c --arg w "$P_WORKSPACE" '
         [.result.workspaces[]? | select(.workspace_id == $w)][0].tokens // {}' 2>/dev/null) || live_ws='{}'
+      # projected_workspace above filled FM_BACKEND_HERDR_JOURNAL_PARENT_WORKSPACE_ID
+      # from this task's journal; nothing between the two calls may re-read a journal.
+      lead=$(clip "$FM_BACKEND_HERDR_JOURNAL_PARENT_WORKSPACE_ID")
       diff=$(changed_tokens "$live_ws" \
-        "fm_group=$P_GROUP" "fm_state=$P_STATE" "fm_group_order=$P_ORDER")
+        "fm_group=$P_GROUP" "fm_state=$P_STATE" "fm_group_order=$P_ORDER" \
+        ${lead:+"fm_lead=$lead"})
       [ -n "$diff" ] || continue
       args=()
       while IFS= read -r pair; do args+=(--token "$pair"); done <<EOF

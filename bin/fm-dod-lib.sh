@@ -12,14 +12,21 @@
 # contract.
 # For local-only tasks, the first accepted done head is latched as exactly one
 # local_done_head= full commit id in the live task metadata. Observing done again
-# never changes that identity. Revised work needs a new task/approval record.
+# never changes that identity. Each explicit approval recorded by
+# fm-merge-local.sh --approve-revision appends one local_revision_approval=
+# JSON row with the previous and new heads, Unix time, and approval words.
+# The rows and original pin are published together. All landing consumers use
+# fm_dod_local_landing_head, which refuses a broken chain instead of falling
+# back to any earlier approval.
 # The optional third argument is the task's full ship-branch name (a project's
 # registered prefix may replace the legacy `fm/` one); it defaults to `fm/<task-id>`
 # and is the immutable task branch rendered in every delivery contract.
 # The optional fifth argument is the task's base branch from bin/fm-brief.sh
 # --base-branch; empty means the repository default. A named base is the branch
-# the worker starts from, never pushes to, and targets with its pull request, and
-# fm_base_branch_valid refuses it where no pull request carries the work.
+# the worker starts from and never pushes to: a pull-request mode targets it
+# with the pull request, and local-only lands by fast-forwarding that branch in
+# the project's local copy (bin/fm-merge-local.sh), never the branch the clone's
+# origin/HEAD record names. fm_base_branch_valid refuses it only on a forge.
 # The optional seventh argument is the task's PR-text posture, auto|manual,
 # defaulting to auto: `manual` is bin/fm-brief.sh --pr manual, the registry's
 # `pr=manual` token (bin/fm-project-mode.sh owns what the binding means). It
@@ -272,22 +279,20 @@ fm_ship_branch_prefix() {  # <branch> <task-id>
 }
 
 # A task's optional base branch replaces the repository default as the branch
-# its copy starts from and its pull request targets. bin/fm-brief.sh records it
-# as a "Base branch: <name>" line under the brief's `# Setup` heading,
-# bin/fm-spawn.sh takes it as --base-branch, refuses a brief whose Base branch
-# lines (fm_brief_base_branches) disagree, and records base_branch= in the task
-# metadata, and every later consumer reads that metadata field. It is
-# refused on local-only, whose landing fast-forwards local main, and on a Gerrit
-# forge, whose publish path targets the change's own branch.
+# its copy starts from and its delivery lands on: the pull request's base for
+# no-mistakes and direct-PR, the locally fast-forwarded branch for local-only.
+# bin/fm-brief.sh records it as a "Base branch: <name>" line under the brief's
+# `# Setup` heading, bin/fm-spawn.sh takes it as --base-branch, refuses a brief
+# whose Base branch lines (fm_brief_base_branches) disagree, and records
+# base_branch= in the task metadata, and every later consumer reads that
+# metadata field rather than the clone's origin/HEAD record. It is refused on
+# every forge other than none; a Gerrit publish path, for one, targets the
+# change's own branch.
 fm_base_branch_valid() {  # <base> <mode> <forge> <caller>
   local base=$1 mode=$2 forge=$3 caller=$4
   [ -n "$base" ] || return 0
   if [ "${base#-}" != "$base" ] || ! git check-ref-format --branch "$base" >/dev/null 2>&1; then
     echo "error: $caller: base branch '$base' is not a valid git branch name" >&2
-    return 1
-  fi
-  if [ "$mode" = local-only ]; then
-    echo "error: $caller: a base branch cannot ship mode=local-only, whose landing fast-forwards local main; ship no-mistakes or direct-PR, which open a pull request against the base" >&2
     return 1
   fi
   if [ "$forge" != none ]; then
@@ -310,10 +315,14 @@ fm_brief_base_branches() {  # <brief>
 
 fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>] [<base>]
   local mode=$1 id=$2 forge=${4:-none} base=${5:-}
-  local branch=${3:-fm/$id} target='the default branch'
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  local branch=${3:-fm/$id} target='the default branch' landing='the merge into local `main`'
   fm_forge_valid_for_mode "$forge" "$mode" fm_ship_rule_one || return 1
   fm_base_branch_valid "$base" "$mode" "$forge" fm_ship_rule_one || return 1
-  [ -z "$base" ] || target="the base branch \`$base\` or the default branch"
+  if [ -n "$base" ]; then
+    target="the base branch \`$base\` or the default branch"
+    landing="the fast-forward of the local base branch \`$base\`"
+  fi
   if [ "$forge" = gerrit ]; then
     printf '%s\n' "1. Never push with git and never create a change except through the one \`gerrit-axi publish --squash\` your Definition of done names. Never run \`gerrit-axi submit\`, never vote or review a change by any path, including \`gerrit review\` or a label option on a push, and never abandon one: a human reviewer approves and submits it on the server."
     return 0
@@ -335,7 +344,7 @@ fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<
       printf '%s\n' "1. Never push to $target (push only your \`$branch\` branch). Never merge a PR."
       ;;
     local-only)
-      printf '%s\n' "1. Never push to any remote and never open a PR. Work only on your \`$branch\` branch; firstmate handles the merge into local \`main\`."
+      printf '%s\n' "1. Never push to any remote and never open a PR. Work only on your \`$branch\` branch; firstmate handles $landing."
       ;;
     no-mistakes)
       printf '%s\n' "1. Never push to $target. Never merge a PR."
@@ -573,6 +582,10 @@ EOF
 fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
   local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
   local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  local lo_track='Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.'
+  # shellcheck disable=SC2016
+  local lo_land='The configured merge authority approves the ready branch, then firstmate merges it into local `main` through the guarded fast-forward path.'
   fm_forge_valid_for_mode "$forge" "$mode" fm_dod_block || return 1
   fm_base_branch_valid "$base" "$mode" "$forge" fm_dod_block || return 1
   fm_pr_text_valid "$pr" "$mode" "$forge" fm_dod_block || return 1
@@ -599,6 +612,8 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
   fi
   if [ -n "$base" ]; then
     printf -v base_q '%q' "$base"
+    lo_track="This task's base branch is \`$base\`, not the repository default: keep your branch a clean fast-forward onto it - if \`$base\` has advanced, rebase onto it so the eventual landing stays a fast-forward - and never rebase onto the default branch."
+    lo_land="The configured merge authority approves the ready branch, then firstmate fast-forwards the local base branch \`$base\` to it through the guarded landing path; the clone's default-branch record plays no part."
     pr_base=", against the base branch \`$base\` (\`--base $base_q\`), not the repository default"
     nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto, opens its PR against, and watches CI for that branch.
 "
@@ -705,9 +720,9 @@ Ship branch: $branch
 This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch \`$branch\`. Do NOT push, do NOT open a PR, do NOT merge.
 A \`done:\` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.
-Keep your branch a clean fast-forward onto the current default branch - if \`main\` has advanced, rebase onto it so the eventual merge stays a fast-forward.
+$lo_track
 When it is implemented and committed, append \`done [at=<epoch>]: ready in branch $branch\` to the status file and stop.
-The configured merge authority approves the ready branch, then firstmate merges it into local \`main\` through the guarded fast-forward path.
+$lo_land
 EOF
       ;;
     no-mistakes:*)
@@ -897,15 +912,66 @@ fm_dod_meta_value() {  # <meta> <key>
   grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-
 }
 
-# Read the single owned local landing identity. Never accept rev expressions,
-# abbreviated hashes, duplicate fields, or a record with no head.
+# Read the original pin, which remains history after a revised approval.
 fm_dod_local_done_head() {  # <meta>
   local value count
   count=$(awk -F= '$1 == "local_done_head" { n++ } END { print n+0 }' "$1") || return 1
   [ "$count" = 1 ] || return 1
   value=$(fm_dod_meta_value "$1" local_done_head) || return 1
-  case "$value" in ''|*[!0-9a-f]*) return 1 ;; esac
-  case ${#value} in 40|64) printf '%s\n' "$value" ;; *) return 1 ;; esac
+  fm_dod_full_commit_id "$value" || return 1
+  printf '%s\n' "$value"
+}
+
+fm_dod_full_commit_id() {
+  case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac
+  case ${#1} in 40|64) return 0 ;; *) return 1 ;; esac
+}
+
+# Use the same validator before publication and when consuming stored rows.
+fm_dod_revision_head() {  # <JSON-row> <previous-head>
+  jq -erR --arg previous "$2" '
+    fromjson as $record
+    | select(. == ($record | tojson))
+    | $record
+    | select(type == "object" and keys == ["approval", "at", "head", "previous"])
+    | select(.previous == $previous and (.at | type == "string" and test("^[1-9][0-9]*\\z")))
+    | select(.head | type == "string" and test("^([a-f0-9]{40}|[a-f0-9]{64})\\z"))
+    | .head as $head
+    | select(.approval | type == "string" and test("(^|[^a-zA-Z0-9])" + $head + "([^a-zA-Z0-9]|$)"))
+    | .head
+  ' <<< "$1"
+}
+
+fm_dod_strict_descendant() {  # <project> <previous-head> <head>
+  [ "$2" != "$3" ] && git --no-replace-objects -C "$1" merge-base --is-ancestor "$2" "$3"
+}
+
+fm_dod_local_landing_head() {  # <meta>
+  local records head project row revised
+  # Read all fields from one open file so a concurrent atomic replacement
+  # cannot mix the original pin with another revision or task generation.
+  records=$(awk '
+    /^local_done_head(=|$)/ { head = substr($0, 17); count++ }
+    /^project=/ { project = substr($0, 9) }
+    /^local_revision_approval(=|$)/ { revisions[++n] = $0 }
+    END {
+      if (count != 1) exit 1
+      print head
+      print project
+      for (i = 1; i <= n; i++) print revisions[i]
+    }
+  ' "$1") || return 1
+  {
+    IFS= read -r head
+    IFS= read -r project || project=
+    fm_dod_full_commit_id "$head" || return 1
+    while IFS= read -r row; do
+      revised=$(fm_dod_revision_head "${row#local_revision_approval=}" "$head") || return 1
+      [ -n "$project" ] && fm_dod_strict_descendant "$project" "$head" "$revised" || return 1
+      head=$revised
+    done
+  } <<< "$records"
+  printf '%s\n' "$head"
 }
 
 # Latch the head before reporting readiness, not at landing time. Snapshot
@@ -913,9 +979,10 @@ fm_dod_local_done_head() {  # <meta>
 # existing control/meta locks before publishing to the live owner only. A caller
 # already holding the live control lock passes control-locked and only the live
 # meta lock is taken; one already holding the live meta lock passes meta-locked
-# and retains its locks.
-fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [control-locked|meta-locked]
-  local state=$1 id=$2 meta=$3 sha=$4 captured=$5 script_dir live control='' lock='' tmp='' pinned
+# and retains its locks. A snapshot may request a private copy of newly pinned
+# metadata so it can compose its observation without reopening the live record.
+fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [control-locked|meta-locked] [<pinned-meta-copy>]
+  local state=$1 id=$2 meta=$3 sha=$4 captured=$5 script_dir live control='' lock='' tmp='' pinned branch project
   script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   # These lazy imports are canonical lint roots. Keep their subshell-local
   # initializers out of ShellCheck's analysis of the sourcing caller's globals.
@@ -942,13 +1009,19 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [con
   fm_backlog_record_present "$live" 'local readiness metadata' "$state" || return 1
   cmp -s "$meta" "$live" || return 1
   [ "$(cat "$live")" = "$captured" ] || return 1
-  if grep -q '^local_done_head=' "$live"; then
-    pinned=$(fm_dod_local_done_head "$live") || return 1
-    [ "$pinned" = "$sha" ]
-    return
+  if grep -Eq '^(local_done_head=|local_revision_approval(=|$))' "$live"; then
+    pinned=$(fm_dod_local_landing_head "$live") || return 1
+    [ "$pinned" = "$sha" ] || return 1
+    if grep -q '^local_revision_approval=' "$live"; then
+      branch=$(fm_dod_meta_value "$live" branch) || return 1
+      project=$(fm_dod_meta_value "$live" project) || return 1
+      [ "$(git -C "$project" show-ref --hash --verify "refs/heads/$branch")" = "$pinned" ] || return 1
+    fi
+    return 0
   fi
   tmp=$(mktemp "$state/.local-done-$id.XXXXXX") || return 1
   { cat "$live" && printf '\nlocal_done_head=%s\n' "$sha"; } > "$tmp" || return 1
+  [ -z "${7:-}" ] || cp -- "$tmp" "$7" || return 1
   fm_backlog_record_publish "$tmp" "$live" 'local readiness metadata' "$state"
 )
 
@@ -1165,7 +1238,7 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # output. <state> <id> <meta> supply pr=,
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
-fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked]]
+fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked] [<pinned-meta-copy>]]
   local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
@@ -1216,8 +1289,8 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
   if fm_dod_named_head_reachable_outside_worktree "$wt" "$project" "$mode" "$sha"; then
     if [ "$mode" = local-only ] && [ -n "$meta" ]; then
       if [ -z "$state" ] || [ -z "$id" ] \
-        || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}"; then
-        printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; revised work requires a new task/approval record"
+        || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}" "${10:-}"; then
+        printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; for an explicitly approved descendant use bin/fm-merge-local.sh --approve-revision"
         return 1
       fi
     fi
