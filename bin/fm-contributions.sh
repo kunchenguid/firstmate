@@ -118,7 +118,8 @@
 # In a secondmate home, the flag also closes each open keyed needs-decision or
 # blocked line on the parent channel whose latest note's first pull request URL
 # is exactly the URL of an error-free merged or closed PR this home owns; a
-# later pull request URL on the same line never closes it. Poll appends
+# later pull request URL on the same line never closes it. Keys starting with
+# `captain-hold-` are excluded: fm-captain-hold.sh closes those. Poll appends
 # `resolved [key=<key>]: PR <url> merged` (or `closed without merging`) once,
 # and prints nothing unless the append fails.
 # With the flag absent, neither settlement nor these extra writes run.
@@ -733,6 +734,7 @@ close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
     # The first poll after enabling may owe many closures; later polls finish them
     # so this check stays inside the watcher's bound.
     [ "$SECONDS" -lt "$stop" ] || break
+    case "$key" in captain-hold-*) continue ;; esac
     found=$(first_pull_url "$note")
     [ -n "$found" ] || continue
     while IFS=$'\t' read -r url state; do

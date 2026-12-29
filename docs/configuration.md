@@ -1065,6 +1065,7 @@ When the observer records an error-free merge or closure of a PR owned by one of
 A later pull request URL on the line never closes the key, and a non-PR link before or after it does not change this.
 It appends `resolved [key=<key>]: PR <url> merged`, or `closed without merging`, once for each such key.
 A key whose open line has another pull request URL first, or names the PR only by number, stays open.
+Keys that start with `captain-hold-` are excluded, because `bin/fm-captain-hold.sh` closes a relayed captain hold when that hold is answered or settled.
 A successful closure prints nothing, and a closure that fails prints one diagnostic line.
 A main home has no parent channel, so this step does nothing there.
 With the flag absent, no settlement, new closure notification, or decision closure occurs.
