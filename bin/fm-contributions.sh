@@ -116,7 +116,7 @@
 # Unmerged closure of a PR owned by a task that is still an open captain hold
 # becomes one durable `closed` pending event per owner, acknowledged like a review.
 # In a secondmate home, the flag also closes each open keyed needs-decision or
-# blocked line on the parent channel whose latest note's first pull request URL
+# blocked line on the parent channel whose open note's first pull request URL
 # is exactly the URL of an error-free merged or closed PR this home owns; a
 # later pull request URL on the same line never closes it. Keys starting with
 # `captain-hold-` are excluded: fm-captain-hold.sh closes those. Poll appends
@@ -705,17 +705,28 @@ first_pull_url() { # note
   local word
   read -r -a words <<< "$1" || true
   for word in ${words[@]+"${words[@]}"}; do
-    word=${word#[(<]}; word=${word%[.,;:)>]}
+    word=${word#[(<]}
+    while [[ "$word" == *[.,\;:\)\>] ]]; do word=${word%?}; done
     case "$word" in *://*/pull/*) printf '%s' "$word"; return 0 ;; esac
   done
+}
+
+# The parent channel's open "key<TAB>verb<TAB>note" rows, folded from the lines holding a string.
+open_parent_keys() { # channel fixed-string
+  local line folded open=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    _fm_decision_fold_line "$open" "$line" "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}" \
+      "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" secondmate '' folded
+    open=$folded
+  done < <(grep -F -- "$2" "$1" || true)
+  printf '%s\n' "$open"
 }
 
 # The parent folds a mate's channel as one log, so a merge seen here is the only
 # durable event that can retire a decision the mate relayed about that PR.
 close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
-  local rows=$1 channel line key verb note url state found folded open='' resolve held latest
+  local rows=$1 channel key note url state found resolve live_key live_note
   local stop=$((SECONDS + 5))
-  local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE
   [ -s "$rows" ] || return 0
   # Loaded here because it runs uname, which a snapshot caller's PATH may lack.
   # shellcheck source=bin/fm-parent-channel-lib.sh
@@ -723,14 +734,8 @@ close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
   channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || return 0
   [ -f "$channel" ] && [ ! -L "$channel" ] || return 0
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
-  held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
-  grep -F -- '[key=' "$channel" > "$TMP/keyed-lines" || true
-  while IFS= read -r line || [ -n "$line" ]; do
-    _fm_decision_fold_line "$open" "$line" "$resolve" "$held" secondmate '' folded
-    open=$folded
-  done < "$TMP/keyed-lines"
-  printf '%s\n' "$open" > "$TMP/open-keys"
-  while IFS=$'\t' read -r key verb note; do
+  open_parent_keys "$channel" '[key=' > "$TMP/open-keys"
+  while IFS=$'\t' read -r key _ note; do
     # The first poll after enabling may owe many closures; later polls finish them
     # so this check stays inside the watcher's bound.
     [ "$SECONDS" -lt "$stop" ] || break
@@ -741,13 +746,12 @@ close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
       [ "$url" = "$found" ] || continue
       [ "$state" = merged ] || state='closed without merging'
       # The poll's snapshot can predate a newer line the mate wrote for this key.
-      _fm_parent_channel_latest_for_key "$channel" "$key" latest
-      _fm_decision_fold_action "$latest" "$resolve" "$held" secondmate
-      if [ "$_FM_FOLD_ACTION" = open ] && [ "$_FM_FOLD_KEY" = "$key" ] \
-        && [ "$(first_pull_url "$_FM_FOLD_NOTE")" = "$url" ]; then
+      open_parent_keys "$channel" "[key=$key]" > "$TMP/live-keys"
+      while IFS=$'\t' read -r live_key _ live_note; do
+        [ "$live_key" = "$key" ] && [ "$(first_pull_url "$live_note")" = "$url" ] || continue
         fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
           || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
-      fi
+      done < "$TMP/live-keys"
       break
     done < "$rows"
   done < "$TMP/open-keys"
