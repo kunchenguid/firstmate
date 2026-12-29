@@ -3810,6 +3810,38 @@ if [ "$KIND" = secondmate ] && [ "$FORCE" = "--force" ]; then
   cleanup_firstmate_home_children "$HOME_PATH" || exit $?
 fi
 
+# Explain a failed scout completion gate: each open keyed decision with its
+# question (the first five, then a count), a missing inventory, and the
+# existing commands that clear them. Read-only: the verify call stays the only
+# verdict, and this resolves, transfers, and records nothing.
+scout_completion_refusal() {
+  local open key note count=0 shown=0
+  echo "REFUSED: scout task $ID has not passed the captain-call completion gate." >&2
+  open=$(status_open_decisions "$STATE/$ID.status")
+  if [ -n "$open" ]; then
+    count=$(printf '%s\n' "$open" | grep -c .)
+    echo "Open captain decisions block it ($count):" >&2
+    while IFS=$'\t' read -r key _ note; do
+      [ "$shown" -lt 5 ] || break
+      printf '  %s: %s\n' "$key" "$note" >&2
+      shown=$((shown + 1))
+    done <<EOF
+$open
+EOF
+    [ "$count" -le 5 ] || echo "  ... and $((count - 5)) more in state/$ID.status" >&2
+    echo "Answer one with the captain's words: bin/fm-send.sh $ID --resolve-key <key> \"<captain's answer>\"" >&2
+    echo "Or hold each for the captain and record the inventory:" >&2
+    echo "  bin/fm-captain-hold.sh hold <call-id> --title \"<title>\" --reason \"<question>\" --origin $ID" >&2
+    echo "  bin/fm-captain-hold.sh complete $ID <call-id>..." >&2
+  fi
+  if [ "$(fm_meta_get "$META" decisions_reviewed)" != 1 ]; then
+    echo "No captain-call inventory is recorded for $ID yet." >&2
+    [ -n "$open" ] || echo "After reviewing the report, record it: bin/fm-captain-hold.sh complete $ID --none, or complete $ID <call-id>... for the captain-held tasks." >&2
+  elif [ -z "$open" ]; then
+    echo "Its recorded inventory no longer verifies; the fm-captain-hold line above names the entry." >&2
+  fi
+}
+
 if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
   REPORT="$DATA/$ID/report.md"
   if [ ! -f "$REPORT" ]; then
@@ -3819,8 +3851,7 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
   fi
   if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-captain-hold.sh" verify "$ID" >/dev/null; then
-    echo "REFUSED: scout task $ID has not passed the captain-call completion gate." >&2
-    echo "Inventory its report and any visual review through bin/fm-captain-hold.sh before teardown." >&2
+    scout_completion_refusal
     exit 1
   fi
 fi

@@ -1591,6 +1591,78 @@ test_retained_body_keeps_its_utf8_bytes() {
   pass "cleanup preserves every byte of a retained body's non-ASCII characters"
 }
 
+# A finished scout that fails the completion gate must say what blocks it and
+# which existing command clears it, without resolving anything itself: the
+# refusal names each open keyed decision with its question (the first five,
+# then a count), the keyed answer command, the hold-and-complete commands, and
+# a missing inventory with its `complete` command, all with the real task id.
+test_scout_refusal_names_blocking_decisions_and_commands() {
+  local home id err status_before meta_before i
+  home=$(make_home scout-refusal-keys)
+  id=sample-keyed-scout
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Investigate sample keyed scout" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the investigation fixture"
+  write_origin_meta "$home" "$id"
+  printf '# Sample keyed scout\n\nFindings.\n' > "$home/data/$id/report.md"
+  printf 'done: report complete\n' > "$home/state/$id.status"
+
+  # No inventory and nothing open: the refusal names the missing inventory.
+  if run_teardown "$home" "$id" > "$home/none.out" 2> "$home/none.err"; then
+    fail "teardown passed a scout with no captain-call inventory"
+  fi
+  err=$(cat "$home/none.err")
+  assert_contains "$err" "REFUSED: scout task $id has not passed the captain-call completion gate." \
+    "the refusal lost its verdict line"
+  assert_contains "$err" "No captain-call inventory is recorded for $id yet." \
+    "the refusal does not say the inventory is missing"
+  assert_contains "$err" "bin/fm-captain-hold.sh complete $id --none" \
+    "the refusal does not print the command that records an empty inventory"
+  assert_not_contains "$err" "Open captain decisions" "the refusal invented an open decision"
+
+  # Seven decisions opened after the report: the first five by key and
+  # question, then a count, then the existing commands that clear them.
+  for i in 1 2 3 4 5 6 7; do
+    printf 'needs-decision [at=179800000%s] [key=sample-q%s]: should sample option %s ship?\n' \
+      "$i" "$i" "$i" >> "$home/state/$id.status"
+  done
+  status_before=$(cat "$home/state/$id.status")
+  meta_before=$(cat "$home/state/$id.meta")
+  if run_teardown "$home" "$id" > "$home/keys.out" 2> "$home/keys.err"; then
+    fail "teardown passed a scout with open keyed decisions"
+  fi
+  err=$(cat "$home/keys.err")
+  assert_contains "$err" "Open captain decisions block it (7):" "the refusal does not count the open decisions"
+  for i in 1 2 3 4 5; do
+    assert_contains "$err" "  sample-q$i: should sample option $i ship?" \
+      "the refusal does not name blocking key sample-q$i with its question"
+  done
+  assert_not_contains "$err" "sample-q6:" "the refusal listed more than five keys"
+  assert_contains "$err" "  ... and 2 more in state/$id.status" "the refusal does not count the keys it left out"
+  assert_contains "$err" "bin/fm-send.sh $id --resolve-key <key> \"<captain's answer>\"" \
+    "the refusal does not print the keyed answer command"
+  assert_contains "$err" "bin/fm-captain-hold.sh hold <call-id> --title \"<title>\" --reason \"<question>\" --origin $id" \
+    "the refusal does not print the hold command"
+  assert_contains "$err" "bin/fm-captain-hold.sh complete $id <call-id>..." \
+    "the refusal does not print the complete command"
+  assert_contains "$err" "No captain-call inventory is recorded for $id yet." \
+    "the refusal dropped the missing inventory beside the open decisions"
+  assert_equals "$status_before" "$(cat "$home/state/$id.status")" "the refusal changed the status log"
+  assert_equals "$meta_before" "$(cat "$home/state/$id.meta")" "the refusal changed the task metadata"
+  [ -d "$home/data/$id" ] || fail "the refusal removed the report"
+
+  # The printed hold-and-complete path clears the gate without answering.
+  run_captain "$home" hold "$id-call" --title "Sample keyed call" \
+    --reason "captain must decide the sample options" --repo sample --origin "$id" >/dev/null \
+    || fail "the printed hold command failed"
+  run_captain "$home" complete "$id" "$id-call" >/dev/null || fail "the printed complete command failed"
+  run_teardown "$home" "$id" > "$home/clear.out" 2> "$home/clear.err" \
+    || fail "teardown still refused after the printed commands: $(cat "$home/clear.err")"
+  assert_not_contains "$(tasks_in "$home" show "$id-call" --full)" "state: done" \
+    "clearing the gate answered the captain call"
+  pass "scout refusal names blocking decisions and the existing commands that clear them"
+}
+
 # A refused hold must never read as a recorded one. The gate used to accept the
 # origin as its own inventory whenever the origin row looked durable, so a hold
 # that failed just before `complete <origin> <origin>` left a satisfied gate
@@ -2223,6 +2295,7 @@ test_interrupted_origin_move_does_not_inherit_the_previous_answer
 test_historical_self_inventory_has_workable_repair
 test_inventory_compares_backend_identities
 test_origin_is_never_its_own_inventory_entry
+test_scout_refusal_names_blocking_decisions_and_commands
 test_complete_refuses_an_entry_held_for_another_origin
 test_hold_decodes_a_bare_scalar_body_without_the_nonref_default
 test_retained_body_keeps_its_utf8_bytes
