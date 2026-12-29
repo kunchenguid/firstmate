@@ -1042,6 +1042,7 @@ install_autoarm_scripts() {
   cp "$ROOT/bin/fm-path-lib.sh" "$dir/bin/fm-path-lib.sh"
   cp "$ROOT/bin/fm-session-lock-lib.sh" "$dir/bin/fm-session-lock-lib.sh"
   cp "$ROOT/bin/fm-omp-process-lib.sh" "$dir/bin/fm-omp-process-lib.sh"
+  cp "$ROOT/bin/fm-hermes-process-lib.sh" "$dir/bin/fm-hermes-process-lib.sh"
   cp "$ROOT/bin/fm-agy-process-lib.sh" "$dir/bin/fm-agy-process-lib.sh"
   cp "$ROOT/bin/fm-cursor-lib.sh" "$dir/bin/fm-cursor-lib.sh"
   # Launch probe sibling of fm-cursor-lib.sh; keep it next to the copy so a
@@ -1825,6 +1826,90 @@ test_reanchor_keeps_autoarm_midturn_healthy() {
 # one project directory, so it outlives sessions and its parent is whichever
 # omp started it. Recording it as the lock owner pinned a home's lock for days
 # (omp 18.8.0-18.8.4). The table is: tool shell 900 -> broker 800 -> session 700.
+
+test_e2e_hermes_bootstrap_session_claims_the_home() {
+  local home out rc own recorded waited
+  home="$TMP_ROOT/home-hermes-bootstrap"
+  mkdir -p "$home/state"
+  out="$home/result.txt"
+  # A real process tree whose ancestor carries the 0.23 launcher's argv shape:
+  # `python -I -c <program>` where the program opens with `import os, re, sys`
+  # and carries `from hermes_bootstrap import launch`, exactly as `ps`
+  # flattens the real launcher.
+  # Without the structural rule this session cannot locate itself and the fleet
+  # lock is refused as read-only.
+  #
+  # The double fork detaches the worker from this test's own process tree, so a
+  # rig that is itself a Hermes session cannot hand the anchor to an outer
+  # launcher and let this test pass on the wrong process. The worker's only
+  # ancestor is init, so the pid the lock records must be the worker itself.
+  (cd "$ROOT" && python3 -I -c "import os, re, sys
+import subprocess
+_hermes_token = 'from hermes_bootstrap import launch'
+if os.fork() > 0:
+    os._exit(0)
+os.setsid()
+if os.fork() > 0:
+    os._exit(0)
+own = os.getpid()
+rc = subprocess.run(['bash', 'bin/fm-lock.sh'], env=dict(os.environ, FM_HOME='$home'), cwd='.').returncode
+recorded = ''
+try:
+    with open(os.path.join('$home', 'state', '.lock')) as fh:
+        recorded = fh.readline().strip()
+except OSError:
+    pass
+with open('$out', 'w') as fh:
+    fh.write('OWN_PID=%d\nRC=%d\nRECORDED_PID=%s\n' % (own, rc, recorded))
+" >/dev/null 2>&1)
+  waited=0
+  while [ ! -s "$out" ] && [ "$waited" -lt 40 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  [ -s "$out" ] || fail "the Hermes bootstrap fixture never reported a result"
+  rc=$(sed -n 's/^RC=//p' "$out")
+  own=$(sed -n 's/^OWN_PID=//p' "$out")
+  recorded=$(sed -n 's/^RECORDED_PID=//p' "$out")
+  [ "$rc" = 0 ] || fail "a Hermes 0.23 bootstrap session was refused the fleet lock (rc=$rc)"
+  [ -n "$own" ] && [ -n "$recorded" ] || fail "the fixture did not report both pids"
+  [ "$own" = "$recorded" ] ||
+    fail "the lock recorded pid $recorded but the owning fixture was pid $own"
+}
+
+test_hermes_install_path_in_an_unrelated_argv_is_not_a_harness() {
+  local out
+  out=$(cd "$ROOT" && bash -c '. bin/fm-session-lock-lib.sh
+    for a in "python3 /Users/x/.hermes/cache/scratch/probe.py" "node /Users/x/.hermes/hermes-agent/tools/probe.js"; do
+      fm_harness_process_matches "${a%% *}" "$a" && printf "%s\n" "claimed:$a"
+    done; :')
+  [ -z "$out" ] || fail "a ~/.hermes path in an unrelated argv claimed the harness anchor: $out"
+}
+
+test_hermes_import_clause_in_a_later_argument_is_not_a_harness() {
+  # The flattened ps line cannot see argument boundaries, so the ancestry walk
+  # must hand the matcher the pid it already read. With that pid, an argv whose
+  # `-c` program lacks the Hermes import clause is rejected even though a later
+  # argument carries it, and the real bootstrap program still matches. A
+  # matcher that ignored the pid would claim both.
+  local proc flat fakebin
+  proc="$TMP_ROOT/later-arg-proc"
+  fakebin=$(fm_fakebin "$TMP_ROOT/later-arg-bin")
+  mkdir -p "$proc/700" "$proc/701"
+  printf 'python3\0-c\0import os, re, sys; import time; time.sleep(30)\0from hermes_bootstrap import launch\0' > "$proc/700/cmdline"
+  printf 'python3\0-I\0-c\0import os, re, sys; from hermes_bootstrap import launch\0' > "$proc/701/cmdline"
+  flat=$(tr '\0' ' ' < "$proc/700/cmdline")
+  if FM_PROC_ROOT_OVERRIDE="$proc" lib_eval "$fakebin" \
+    "fm_harness_process_matches python3 '$flat' '' 700"; then
+    fail "a Hermes import clause carried only by a later argument claimed the harness anchor"
+  fi
+  flat=$(tr '\0' ' ' < "$proc/701/cmdline")
+  FM_PROC_ROOT_OVERRIDE="$proc" lib_eval "$fakebin" \
+    "fm_harness_process_matches python3 '$flat' '' 701" \
+    || fail "the real bootstrap program lost harness identity through the pid"
+  pass "session-lock: a Hermes import clause in a later argument is rejected once the pid supplies exact argv"
+}
+
 test_omp_daemon_worker_is_never_the_session() {
   local dir fakebin got
   dir="$TMP_ROOT/omp-daemon-worker"
@@ -1961,5 +2046,8 @@ test_failed_lock_write_removes_new_sidecar_when_none_existed
 test_verified_reclaim_keeps_new_sidecar
 test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
+test_e2e_hermes_bootstrap_session_claims_the_home
+test_hermes_install_path_in_an_unrelated_argv_is_not_a_harness
+test_hermes_import_clause_in_a_later_argument_is_not_a_harness
 test_omp_daemon_worker_is_never_the_session
 test_e2e_fm_lock_under_omp_daemon_worker

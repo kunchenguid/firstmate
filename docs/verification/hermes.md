@@ -2,7 +2,7 @@
 
 Verified on 2026-11-02 on Linux with `Hermes Agent v0.21.7 (2026.9.24) · stable · local 71d34bad1045` and tmux 3.6.
 The [adapter reference](../../.agents/skills/harness-adapters/references/harness/hermes.md) owns operating limits; the [spawn header](../../bin/fm-spawn.sh) owns concrete launch/profile mechanics.
-Primary, secondmate, non-tmux backends, desktop/web, bridges, and Hermes messaging were not exercised and remain unsupported.
+Primary, secondmate, desktop/web, bridges, and Hermes messaging were not exercised and remain unsupported; non-tmux backends remain unsupported, and the one 0.23.6 Herdr attempt recorded below failed.
 
 ## Reusable guards
 
@@ -151,3 +151,49 @@ The portable guard exercises idle, mid-turn, draining, stale, and malformed stat
 The tested native surfaces were `hermes -p <profile> config get model.default --json`, `config get model.provider --json`, CLI help, and the actual provider response.
 Firstmate leaves model and reasoning selection with the profile rather than hardcoding that account's catalog.
 No primary hook, watcher protocol, secondmate integration, or Herdr lifecycle was verified; executable primary/secondmate/backend refusals and their portable regressions enforce that boundary.
+
+## Hermes 0.23.6 launcher and TUI frame, 2026-12-07
+
+Measured on macOS 27.3 with `Hermes Agent v0.23.6 (2026.9.24) · stable · local a6d60eda2aa6`, herdr 0.9.5, and a pane started through `herdr agent start`.
+
+Hermes 0.23.6 launches its TUI as an interpreter running one long inline bootstrap program, not as a script or module path:
+
+    $ ps -o args= -p <hermes-tui-pid>
+    /Users/<user>/.hermes/tools/python-3.14.9/bin/python3 -I -c import os, re, sys ... from hermes_bootstrap import ...
+
+The pre-0.23 structural identity rule rejected every `-c` payload, so it matched no live Hermes 0.23.6 process: `bin/fm-harness.sh ancestry <pid>` printed nothing, a tmux or Herdr pane carried no Hermes identity, and `bin/fm-lock.sh` refused a Hermes session with `cannot locate harness process in ancestry`, which leaves the session read-only.
+The rule now accepts a `-c` payload only when the argument after `-c` opens with one of the launcher's own bootstrap programs and contains a Hermes import clause, either `from hermes_bootstrap` or `hermes_cli.main`; the clause is a substring test, so a Hermes name embedded as printed or assigned text inside a payload that opens with the launcher program also matches, and the opening is what keeps an unrelated payload from claiming identity.
+The verdict is decided from exact argv boundaries on every platform, because the intent allows the Hermes clause only in the argument after `-c`: procfs on Linux, the pid's cmdline through `FM_PROC_ROOT_OVERRIDE` in fixtures, and on macOS - which has no procfs and where `ps` flattens argv so a smuggled later argument is byte-identical to a single program - the bundle's own `KERN_PROCARGS2` reader, `bin/fm-procinfo.py --argv-nul <pid>`.
+Without boundaries the `-c` arm fails closed rather than guessing, so a later argument can never confer Hermes identity.
+The provider runs when a caller supplies a pid and procfs is absent: for an interpreter `-c` line, where the flattened form cannot separate the payload from a later argument, and for a pid-only lookup with no flattened line at all (the tmux foreground-pid loop, Rex's process-kind classifier), where there is nothing else to read; an ordinary flattened line that is not an interpreter `-c` launch is decided from the line itself, so the provider is not spawned for every process in a walk.
+Hermes's venv-sync relaunch wrapper replaces the steady-state `import os, re, sys` opening with its own `import sys, runpy;` preamble, so both launcher-generated openings are accepted:
+
+    $ fm_hermes_process_matches "$(ps -o args= -p <pid>)" <pid>      # live 0.23.6 process
+    matched
+    $ bin/fm-harness.sh ancestry <pid>
+    comm hermes
+    $ fm_hermes_process_matches 'python3 -c print("from hermes_bootstrap import launch")'
+    rejected
+
+A dependency-sync relaunch keeps the same identity, with the wrapper's opening and the steady-state program nested inside its `exec`, reproduced live on the same machine:
+
+    $ ps -o args= -p <relaunched-hermes-tui-pid>
+    /Users/<user>/.hermes/tools/python-3.14.9/bin/python3 -I -I -c import sys, runpy; ... sys._hermes_relaunched = True; exec("import os, re, sys; from hermes_bootstrap import launch")
+    $ fm_hermes_process_matches "$(ps -o args= -p <relaunched-hermes-tui-pid>)" <relaunched-hermes-tui-pid>
+    matched
+
+Restoring identity does not give Hermes a seat: a Hermes primary still takes no fleet lock, because `bin/fm-session-start.sh` refuses it for a harness with no supervision protocol, and `tests/fm-session-start.test.sh` pins that refusal.
+
+The 0.23.6 TUI frame also moved the composer: the `❯` prompt sits above a model and status footer on the pane's last row, where 0.21.7 put the prompt on the last row beneath a status rule.
+`bin/fm-composer-lib.sh`'s Hermes classifier therefore answers `unknown` for a live 0.23.6 pane, so no steer is proven deliverable and Hermes workers stay refused on every backend but tmux, as `bin/fm-spawn.sh` still enforces.
+
+herdr does not register this build as an agent either, on the same measurement:
+
+    $ herdr agent get w1:p1
+    {"error":{"code":"agent_not_found","message":"agent target w1:p1 not found"}}
+    $ herdr agent start fm-hermes --kind hermes --pane w1:p1 --timeout 90000
+    {"error":{"code":"timeout","message":"timed out waiting for agent startup"}}
+
+The TUI reached its composer inside the pane while both commands failed, so a Herdr Hermes worker needs a composer-shape rule for the 0.23 frame and an identity probe that does not depend on `agent get` before the tmux-only refusal can be lifted.
+
+What this section does not claim: that a Hermes primary's watcher wake cycle completes, that a Hermes worker's steer, interrupt, or exit was driven live on 0.23.6, or that any Herdr Hermes lifecycle works.

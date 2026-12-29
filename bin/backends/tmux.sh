@@ -357,9 +357,11 @@ fm_backend_tmux_foreground_comms() {  # <target>
       done
 }
 
-# The foreground group's full command lines. Needed because a node-bundle
-# harness carries its identity in argv[1] rather than in its command name or
-# argv[0]; bin/fm-gemini-lib.sh owns what counts as evidence inside one.
+# The foreground group's full command lines, each paired with its pid. Needed
+# because a node-bundle harness carries its identity in argv[1] rather than in
+# its command name or argv[0]; bin/fm-gemini-lib.sh owns what counts as evidence
+# inside one. The pid travels with the line so the Hermes matcher can read exact
+# argv boundaries for a 0.23 `-c` launch on platforms without procfs.
 fm_backend_tmux_foreground_args() {  # <target>
   local target=$1 tty pid pgid tpgid comm args
   tty=$(tmux display-message -p -t "$target" '#{pane_tty}' 2>/dev/null) || return 0
@@ -369,7 +371,7 @@ fm_backend_tmux_foreground_args() {  # <target>
         [ -n "$comm" ] || continue
         [ "$pgid" = "$tpgid" ] || continue
         args=$(LC_ALL=C ps -p "$pid" -o args= 2>/dev/null) || continue
-        [ -n "$args" ] && printf '%s\n' "$args"
+        [ -n "$args" ] && printf '%s\t%s\n' "$pid" "$args"
       done
 }
 
@@ -433,7 +435,7 @@ fm_backend_tmux_pid_is_agy() {  # <pid>
 # distinguish a truly idle pane from a rewritten process title.
 fm_backend_tmux_agent_state() {  # <target>
   local target=$1 comm session window windows inventory_status
-  local foreground argv0s name pid fg_seen=0 fg_shell=0 fg_other=0
+  local foreground argv0s name pid line fg_seen=0 fg_shell=0 fg_other=0
   case "$target" in
     *:*:*|'':*|*:'') printf 'unreadable'; return 0 ;;
     *:*) ;;
@@ -495,10 +497,15 @@ $(fm_backend_tmux_foreground_pids "$target")
 EOF
 
   # Fall back to flattened arguments on platforms without /proc. Positive
-  # evidence only - a bare interpreter still reaches the negative verdicts.
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    if fm_gemini_args_are_gemini "$name" || fm_hermes_process_matches "$name"; then
+  # evidence only - a bare interpreter still reaches the negative verdicts. The
+  # pid travels with each line so the Hermes matcher can read exact argv
+  # boundaries for a 0.23 `-c` launch on a platform without procfs.
+  while IFS= read -r line; do
+    case "$line" in *$'\t'*) ;; *) continue ;; esac
+    pid=${line%%$'\t'*}
+    name=${line#*$'\t'}
+    [ -n "$pid" ] && [ -n "$name" ] || continue
+    if fm_gemini_args_are_gemini "$name" || fm_hermes_process_matches "$name" "$pid"; then
       printf 'alive'
       return 0
     fi
