@@ -1182,7 +1182,7 @@ ok - live pi banner guard verified 5 live surface(s)
 
 Verified on 2026-09-25 on macOS arm64 (Darwin 25.5.0) against pi 0.85.1 with Herdr's Pi integration file at version 9, driving the installed Pi TUI in an isolated tmux server against a local stub Codex endpoint whose only answer is the `{"type":"error","message":"The usage limit has been reached"}` stream event, so no provider request leaves the machine and no model tokens are spent.
 Pi renders that turn end as one red truecolor row, `Error: Codex error: The usage limit has been reached`, then a blank row, its solid opening rule, the empty composer row, its solid closing rule, and the path and model footer; while the turn is running the opening rule is retitled `── ⠏ Working ──`, which is no longer a solid separator.
-The unmodified integration reported `working` at the prompt and `idle` once the error rendered, so on this pi and integration the status recovers; the fix covers the status that does not follow the failed turn, which is what issue #5000's two incidents left behind on the pi and integration installed before 2026-09-22.
+The unmodified integration reported `working` at the prompt and `idle` once the error rendered.
 
 Use the [live guard command above](#2026-10-21-pi-codex-usage-limit-banner-on-pi-130) to refresh this entry.
 
@@ -1199,7 +1199,8 @@ ok - live pi banner guard verified 5 live surface(s)
 ```
 
 On the same capture before the fix, the Herdr profile (`styled=1`, `cursor=0`, `identity=1`, `rows=20`) read `unknown` with a `pi<TAB>working` or `pi<TAB>unknown` identity and `empty` only with `pi<TAB>idle`.
-`test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status` in `tests/fm-composer-lib.test.sh` pins the shape and every bound the banner does not cross, and `test_pi_parked_on_codex_usage_limit_banner_still_exits` in `tests/fm-control.test.sh` pins that `exit` types `/quit` over it while any other error text keeps the refusal.
+`test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status` in `tests/fm-composer-lib.test.sh` covers the separator and banner checks.
+`test_pi_parked_on_codex_usage_limit_banner_still_exits` in `tests/fm-control.test.sh` checks `/quit` submission and refusal with a different error banner.
 
 ### 2026-09-15 codex-cli 0.154.0 idle starfield and status footer through Herdr
 
@@ -2330,7 +2331,8 @@ The registration is still present after the wait, and Herdr's own `pane report-a
 Two vendor facts the fix rests on, both read from the outputs above and from `fm_backend_herdr_pane_process_state`'s `pane process-info` parse:
 
 - Pi's process presents with kernel name `node` and argv0 `pi` (its foreground group also carries Pi's child `node` helpers with argv0 such as `npm view ... version`), so a running Pi is attributed by argv[0] exactly as the tmux probe attributes it; a symlink named `claude` to `sleep` presents as name `sleep`, argv0 `claude`.
-- Herdr creates the record with its own placeholder `agent_status` of `unknown` the moment it notices Pi, before Pi's extension reports `idle`; that transient reads `unknown` in the pane classifier as it always did, and only a lifecycle status is subject to the process-level proof.
+- Herdr creates the record with `agent_status` set to `unknown` before Pi's extension reports `idle`.
+  See [stale agent registrations](../herdr-backend.md#stale-agent-registrations) for the recovery verdict.
 
 Subcommand presence below the 0.9.0 measurement, checked 2026-09-10 on macOS aarch64 against the pinned upstream release clients fetched from `https://github.com/ogulcancelik/herdr/releases/download/v<version>/herdr-macos-aarch64` (now redirected to `herdrdev/herdr`):
 

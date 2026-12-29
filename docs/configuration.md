@@ -681,8 +681,10 @@ The compatibility helper `fm_backend_agent_alive` continues to collapse those de
 
 ### Pi composer banner recovery
 
-Firstmate can recognize an empty Pi composer after a turn ends on the Codex usage limit, even when the backend still reports `working`, `blocked`, or `unknown`.
-The selected separator pair must enclose an empty composer within `FM_COMPOSER_PI_MAX_LINES` (eight rows by default).
+Firstmate can recognize an empty Pi composer after the Codex usage limit ends a turn.
+The usual status check accepts `idle` and `done`.
+The banner exception also accepts `working`, `blocked`, and `unknown`.
+The selected separator pair must enclose an empty composer within the `FM_COMPOSER_PI_MAX_LINES` bound.
 Its opening and closing rules must match after ANSI removal and trimming.
 The exact Codex usage-limit banner must be the last nonblank row above the pair, apart from one optional Pi bug-report hint.
 This exception requires a Pi identity and a release pinned in the [Pi banner adapter](../bin/fm-composer-pi-adapter.sh).
@@ -692,6 +694,8 @@ Firstmate checks the executable on the local PATH.
 When the caller supplies `pi` or `pi-signed` as the recorded harness in `FM_COMPOSER_HARNESS`, only that executable must be present and pinned.
 Otherwise, at least one of those executables must be present and every one found must be pinned.
 After an upgrade or PATH change, the executable on PATH can differ from the release running in an existing pane.
+Firstmate checks the version after it captures the pane.
+If a draft appears during the version check, the capture can still show an empty composer.
 
 The matching-rule check applies only to the stale-status exception.
 The normal `idle` and `done` paths can still read a draft as empty if it contains the banner, a shorter rule, and a blank final line.

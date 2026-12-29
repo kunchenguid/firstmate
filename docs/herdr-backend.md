@@ -782,9 +782,9 @@ It hands the visible pane's ANSI viewport plus Herdr's capability facts to the f
 ### Pi composer states
 
 Herdr reads the Pi registration only when the classifier needs it.
-An empty Pi separator pair needs an `idle` or `done` status or the [Pi banner exception](configuration.md#pi-composer-banner-recovery).
+See the [shared Pi composer status checks](configuration.md#pi-composer-banner-recovery).
 A Pi blocked on an interactive prompt can show a blank composer while keyboard input still goes to the prompt.
-For every Pi `empty` verdict, Herdr also checks that `pane process-info` identifies a Pi process in the foreground.
+Before accepting an `empty` verdict from Pi's separator pair, Herdr checks that `pane process-info` identifies a foreground Pi process.
 A foreground without Pi or an unreadable process view leaves the verdict `unknown` even if the registration remains.
 Text in a recognized Pi composer stays `pending` even when status or foreground process evidence is unavailable.
 
@@ -872,7 +872,8 @@ Herdr keeps a Pi registration after the Pi process has exited to a plain shell, 
 In that case `agent get` still reports `agent=pi` with its last status.
 That nested shell is the shape the interactive `treehouse get` leaves behind; fresh Herdr spawns lease durably instead (see [Restart recovery](#restart-recovery)), but older or hand-driven panes can still have it (measured on Herdr 0.9.0 - [verification](verification/runtime-backends.md) "Stale agent registration"; upstream issue #4115).
 
-So before a registered agent counts as live, the pane classifier reads `pane process-info` and the real process table.
+For lifecycle recovery, a registration with status `unknown` leaves the pane state `unknown` and cannot authorize input.
+For `working`, `idle`, `done`, and `blocked`, the pane classifier reads `pane process-info` and the real process table before the agent counts as live.
 It uses the shared harness-process classifier in `bin/fm-agent-process-lib.sh`, the same rule the tmux adapter proves liveness with:
 
 | What the process view shows | Verdict |
