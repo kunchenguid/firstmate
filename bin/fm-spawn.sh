@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -381,7 +381,14 @@
 #   out as a transient rather than adopted and then refused, so a home that is
 #   itself a linked worktree of the project repository still launches. A pane
 #   that never reaches an isolated worktree refuses at the end of that wait,
-#   naming the last path seen and why it was rejected.
+#   naming the last path seen and why it was rejected. The wait polls once a
+#   second for 60 polls, or for the positive integer of seconds in this home's
+#   optional config/worktree-wait (docs/configuration.md "Worktree wait"), and
+#   never fewer than the 2 polls one accepted read needs to be confirmed. The
+#   bound counts the total time spent sleeping in the polling loop, so the time
+#   each pane probe takes adds to it. A value that is not a positive integer of
+#   at most 9 digits, or a path that is not a readable regular file, refuses the
+#   fresh spawn before any endpoint, worktree, or record exists.
 #   The root home acquires every task slot from Treehouse's default pool; a
 #   local secondmate home passes `--root` so its slot comes from a pool outside
 #   the Firstmate home and is a worktree of that home's own clone, never
@@ -530,11 +537,22 @@
 #   firstmate observes a bypass approval prompt or policy refusal; no polling.
 #   T3 Code always uses full-access, so it refuses Claude `auto` and Codex
 #   `approve-for-me` or `restricted` before mutation.
-# Worker tool exclusions:
-#   docs/configuration.md "Worker tool exclusions" owns config/crew-exclude-tools
-#   and its operator contract. Resolve it with bin/fm-exclude-tools-lib.sh
-#   before provisioning; __PIEXCLUDE__ and __CLAUDEEXCLUDE__ below own the Pi and
-#   Claude launch substitutions.
+# Worker tool exclusions and lean worker tools (--opt-in-tools <list>):
+#   docs/configuration.md "Worker tool exclusions" owns config/crew-exclude-tools,
+#   and "Lean worker tools" owns config/crew-opt-in-tools and its per-task
+#   opt-in, including precedence. A ship or scout spawn passes the comma-joined
+#   entries of config/crew-opt-in-tools this task needs as --opt-in-tools; the
+#   spawn refuses an entry that file does not list or that
+#   config/crew-exclude-tools hides, and a single claude.ai connector entry
+#   whose opt-in cannot turn connector loading on for this task alone,
+#   records the list as opt_in_tools= in
+#   state/<id>.meta, and a relaunch reuses it (the flag is refused on
+#   --relaunch, --secondmate, and batch spawns, because it names one task's
+#   tools). Both files resolve through bin/fm-exclude-tools-lib.sh before
+#   provisioning; __PIEXCLUDE__, __CLAUDEEXCLUDE__, and __CLAUDESETTINGS__ below
+#   own the Pi and Claude launch substitutions, and the launch brief gains a
+#   short "# Worker tools" section naming the task's opted-in and unloaded lean
+#   tools whenever the lean list applies.
 # Worker account pin (config/claude-account, config/pi-account):
 #   Opt-in. docs/configuration.md's "Worker account pin" section owns unpinned
 #   account selection. A present file pins every supported launch of
@@ -580,17 +598,28 @@
 #                  supplies its own trailing space, empty never used)
 #     __CLAUDESETTINGS__ the single claude --settings value: a quoted inline
 #                  JSON object for a crewmate or scout, or a quoted path to
-#                  state/<task-id>.claude-settings.json for a secondmate
+#                  state/<task-id>.claude-settings.json for a secondmate. The
+#                  inline object carries "disableClaudeAiConnectors":true when
+#                  the launch hides the reserved claude.ai-connectors entry, and
+#                  "env":{"ENABLE_TOOL_SEARCH":"<value>"} whenever the lean
+#                  list applies (claude_lean_tool_search): nothing when the
+#                  highest-precedence Claude settings file of the worker that
+#                  sets the key holds a value other than auto or auto:N, else
+#                  the launch environment's explicit value carried literally,
+#                  else true, so both ride the launch itself rather than an
+#                  inherited environment a terminal daemon's pane would not
+#                  receive, and an explicit operator value stays in force.
 #     __PIBIN__    quoted concrete Pi-family executable path resolved from PATH
 #     __PITUIMODE__ optional --tui-mode regular when that executable advertises it
 #     __PIAPPROVE__ optional --approve on a seeded Pi/pi-signed secondmate when
 #                  that executable advertises the flag (empty otherwise; session
 #                  trust for the launch cwd only, never a trust.json rewrite)
 #     __PIEXCLUDE__ optional ` --exclude-tools '<comma-joined names>'` from
-#                  config/crew-exclude-tools on Pi/pi-signed ship and scout
-#                  launches (supplies its own leading space, empty otherwise)
+#                  config/crew-exclude-tools plus the lean entries this task
+#                  did not opt in to, on Pi/pi-signed ship and scout launches
+#                  (supplies its own leading space, empty otherwise)
 #     __CLAUDEEXCLUDE__ optional `--disallowedTools '<comma-joined names>' ` from
-#                  config/crew-exclude-tools on Claude ship and scout launches
+#                  the same two lists on Claude ship and scout launches
 #                  (supplies its own trailing space, empty otherwise). Claude
 #                  Code drops a disallowed tool's schema from every request, and
 #                  a later flag always follows so the variadic option cannot
@@ -827,6 +856,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
 
 resolve_directory_input() {
   local name=$1 path=$2 resolved raw_bytes
@@ -1071,6 +1102,8 @@ CLOSES_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
+OPT_IN_TOOLS=
+OPT_IN_TOOLS_SET=0
 RELAUNCH=0
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
@@ -1138,6 +1171,10 @@ for a in "$@"; do
     account)
       ACCOUNT_ARG=$a
       ACCOUNT_SET=1
+      ;;
+    opt-in-tools)
+      OPT_IN_TOOLS=$a
+      OPT_IN_TOOLS_SET=1
       ;;
     *)
       echo "error: internal parser state for --$want_value" >&2
@@ -1222,6 +1259,11 @@ for a in "$@"; do
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
     ;;
+  --opt-in-tools) want_value=opt-in-tools ;;
+  --opt-in-tools=*)
+    OPT_IN_TOOLS=${a#--opt-in-tools=}
+    OPT_IN_TOOLS_SET=1
+    ;;
   *) POS+=("$a") ;;
   esac
 done
@@ -1275,6 +1317,21 @@ fi
 }
 [ "$ACCOUNT_SET" -eq 0 ] || [ -n "$ACCOUNT_ARG" ] || {
   echo "error: --account requires a non-empty value" >&2
+  exit 1
+}
+[ "$OPT_IN_TOOLS_SET" -eq 0 ] || [ -n "$OPT_IN_TOOLS" ] || {
+  echo "error: --opt-in-tools requires a non-empty comma-separated list" >&2
+  exit 1
+}
+# The lean worker tool list covers ship and scout workers only, and an opt-in
+# names one task's tools, so a secondmate or a relaunch (which reuses the
+# recorded opt-in) refuses it rather than ignoring it.
+[ "$OPT_IN_TOOLS_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
+  echo "error: --opt-in-tools applies to ship and scout spawns; a secondmate's own agent is not covered by config/crew-opt-in-tools" >&2
+  exit 1
+}
+[ "$OPT_IN_TOOLS_SET" -eq 0 ] || [ "$RELAUNCH" -eq 0 ] || {
+  echo "error: --relaunch reuses the task's recorded opt-in tools; --opt-in-tools cannot override it" >&2
   exit 1
 }
 # A secondmate, local or remote, never launches on a declared account list, so
@@ -2250,6 +2307,10 @@ if [ "$RELAUNCH" -eq 1 ] && [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart"
   exit 1
 fi
 if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in */*) false ;; *) true ;; esac then
+  if [ "$OPT_IN_TOOLS_SET" -eq 1 ]; then
+    echo "error: --opt-in-tools names one task's extra tools, so a batch refuses it; spawn that task on its own" >&2
+    exit 1
+  fi
   if [ "$KIND" != secondmate ] && [ -z "$HARNESS_ARG" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
     echo "error: config/crew-dispatch.json is active - pass an explicit harness resolved from the dispatch rules (the consultation backstop, so the rules are never silently skipped)." >&2
     exit 1
@@ -3053,7 +3114,7 @@ launch_template() {
     if [ "$kind" = secondmate ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
   opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":{"*":"allow"}__EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
@@ -3468,11 +3529,24 @@ if [ "$HARNESS" = hermes ]; then
   fm_hermes_gateway_check "$HERMES_PROFILE_HOME" "${HERMES_PROFILE:-${HERMES_PROFILE_HOME##*/}}" || exit 1
 fi
 
-# config/crew-exclude-tools (header above): refuse before worker provisioning
-# if this launch cannot honor the list. Secondmate agents are not covered.
+# config/crew-exclude-tools and config/crew-opt-in-tools (header above):
+# resolve before worker provisioning, refusing an invalid file, an opt-in
+# naming a tool the lean list does not hide, or a hard exclusion list this
+# launch cannot honor. A relaunch reuses the task's recorded opt-in. Secondmate
+# agents are not covered.
 EXCLUDE_TOOLS=
+HIDDEN_TOOLS=
+FM_TOOLS_CONNECTORS_OFF=0
+FM_TOOLS_LEAN=none
 if [ "$KIND" != secondmate ]; then
-  EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG") || exit 1
+  if [ "$RELAUNCH" -eq 1 ]; then
+    OPT_IN_TOOLS=$(fm_meta_get "$RELAUNCH_META" opt_in_tools)
+  elif [ "$OPT_IN_TOOLS_SET" -eq 1 ]; then
+    OPT_IN_TOOLS=$(fm_opt_in_tools_request "$CONFIG" "$OPT_IN_TOOLS") || exit 1
+  fi
+  fm_worker_tools_resolve "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$CONFIG" "$OPT_IN_TOOLS" || exit 1
+  EXCLUDE_TOOLS=$FM_TOOLS_HARD
+  HIDDEN_TOOLS=$FM_TOOLS_HIDDEN
 fi
 
 case "$HARNESS" in
@@ -3528,7 +3602,7 @@ pi | pi-signed)
   fi
   LAUNCH=${LAUNCH//__PIAPPROVE__/$PI_APPROVE}
   PI_EXCLUDE=
-  [ -z "$EXCLUDE_TOOLS" ] || PI_EXCLUDE=" --exclude-tools $(shell_quote "$EXCLUDE_TOOLS")"
+  [ -z "$HIDDEN_TOOLS" ] || PI_EXCLUDE=" --exclude-tools $(shell_quote "$HIDDEN_TOOLS")"
   LAUNCH=${LAUNCH//__PIEXCLUDE__/$PI_EXCLUDE}
   LAUNCH="FM_PI_HARNESS=$HARNESS $LAUNCH"
   ;;
@@ -3623,6 +3697,34 @@ if [ "$HARNESS" = omp ]; then
 fi
 if [ "$HARNESS" = agy ]; then
   agy_model_validate "$AGY_BIN" "$MODEL" || exit 1
+fi
+# Worktree wait bound (header above): read before any endpoint, worktree, or
+# record exists, and only on the fresh ship or scout path that runs the
+# treehouse-get wait, so an invalid value refuses before anything is leased.
+# Orca, T3 Code, Herdr, and an hc spawn that keeps its tasks get their worktree
+# without that wait.
+WORKTREE_WAIT=60
+WORKTREE_WAIT_PRESENT=0
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] \
+  && [ "$BACKEND" != t3code ] && [ "$BACKEND" != herdr ] \
+  && ! { [ "$BACKEND" = hc ] && [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; }; then
+  WORKTREE_WAIT_PRESENT=$(fm_config_source_present "$CONFIG/worktree-wait") || exit 1
+fi
+if [ "$WORKTREE_WAIT_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/worktree-wait" ] || [ ! -r "$CONFIG/worktree-wait" ]; then
+    echo "error: config/worktree-wait must be a readable regular file holding a positive integer of seconds" >&2
+    exit 1
+  fi
+  worktree_wait_raw=$(cat "$CONFIG/worktree-wait") || exit 1
+  case "$worktree_wait_raw" in
+  '' | *[!0-9]*) WORKTREE_WAIT=0 ;;
+  ??????????*) WORKTREE_WAIT=0 ;;
+  *) WORKTREE_WAIT=$((10#$worktree_wait_raw)) ;;
+  esac
+  if [ "$WORKTREE_WAIT" -eq 0 ]; then
+    echo "error: config/worktree-wait must be a positive integer of seconds (at most 9 digits), got '$worktree_wait_raw'" >&2
+    exit 1
+  fi
 fi
 # polytoken's model validation composes firstmate's model and effort axes into
 # the launch model reference (bin/fm-polytoken-lib.sh owns the reasoning): the
@@ -3873,6 +3975,46 @@ claude_config_root() {
   else
     printf '%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   fi
+}
+
+# claude_worker_setting <jq-path>: the value, as a string, that the
+# highest-precedence Claude settings file the worker reads itself sets at
+# <jq-path>, or nothing when none sets it. The files are checked in Claude
+# Code's precedence order: the worktree's .claude/settings.json, then the config
+# root's settings.json (the worktree's .claude/settings.local.json is this
+# spawn's own hooks file).
+claude_worker_setting() {
+  local file value
+  for file in "$WT/.claude/settings.json" "$(claude_config_root)/settings.json"; do
+    [ -f "$file" ] || continue
+    value=$(jq -r "$1"'? | select(. != null) | tostring' "$file" 2>/dev/null) || value=
+    [ -z "$value" ] || { printf '%s' "$value"; return 0; }
+  done
+}
+
+# claude_lean_tool_search: the ENABLE_TOOL_SEARCH value a lean Claude launch's
+# inline --settings carries, or nothing. A value other than auto or auto:N in
+# the worker's own Claude settings (claude_worker_setting) carries nothing, so
+# that file stays in force.
+# Otherwise an explicit launch-environment value is carried literally, because a
+# terminal daemon's pane does not inherit the launcher's environment; it rides
+# inside a single-quoted shell word and a JSON string, so only a value of
+# letters, digits, colon, dot, underscore, and hyphen is carried, and any other
+# carries nothing with a notice. Otherwise (unset, auto, or auto:N everywhere)
+# it is true, the pin the lean launch needs.
+claude_lean_tool_search() {
+  local value
+  value=$(claude_worker_setting .env.ENABLE_TOOL_SEARCH)
+  case "$value" in
+  '' | auto | auto:[0-9]*) ;;
+  *) return 0 ;;
+  esac
+  value=${ENABLE_TOOL_SEARCH:-}
+  case "$value" in
+  '' | auto | auto:[0-9]*) printf '%s' true ;;
+  *[!A-Za-z0-9:._-]*) echo "notice: the launch environment's ENABLE_TOOL_SEARCH holds characters a launch cannot carry, so this worker does not receive it; set it in the worker's Claude settings instead" >&2 ;;
+  *) printf '%s' "$value" ;;
+  esac
 }
 
 # relaunch_claude_resume_args: `--resume <session-id> ` for a Claude worker
@@ -4580,10 +4722,13 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   SOURCE_BRIEF=$BRIEF
   BRIEF="$DATA/$ID/launch-brief.md"
   BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
+  # The worker-tools section precedes the intent overlay, which must stay last
+  # because it claims everything from its heading to the end of the brief.
   {
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
       cat "$SOURCE_BRIEF" &&
+      fm_worker_tools_brief_section &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
       fi
@@ -5603,7 +5748,7 @@ EOF
       validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID)"
       HC_CWD=$WT
     fi
-    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD") || exit 1
+    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD" "$PROJ_ABS") || exit 1
     T="$HC_SES:$HC_TERMINAL"
     ;;
   orca)
@@ -6439,7 +6584,14 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     candidate=""
     last_seen=""
     last_reason="the pane reported no path"
-    for _ in $(seq 1 60); do
+    # Acceptance needs two matching reads, so a 1-second bound still gets its
+    # one confirming read, but no sleep after it: the sleeps never add up to
+    # more than the bound the refusal reports.
+    polls=0
+    max_polls=$WORKTREE_WAIT
+    [ "$max_polls" -ge 2 ] || max_polls=2
+    while [ "$polls" -lt "$max_polls" ]; do
+      polls=$((polls + 1))
       p=$(spawn_current_path "$WT_TARGET" || true)
       [ -z "$p" ] || last_seen="$p"
       if [ -n "$p" ] && spawn_worktree_isolated "$p"; then
@@ -6454,10 +6606,10 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
         candidate=""
         [ -z "$p" ] || last_reason=$SPAWN_WT_REASON
       fi
-      sleep 1
+      [ "$polls" -gt "$WORKTREE_WAIT" ] || sleep 1
     done
     if [ -z "$WT" ]; then
-      echo "error: treehouse get did not enter an isolated worktree within 60s (last seen '${last_seen:-none}': $last_reason; spawning project '$PROJ_ABS'); $(spawn_endpoint_hint)" >&2
+      echo "error: treehouse get did not enter an isolated worktree within ${WORKTREE_WAIT}s (last seen '${last_seen:-none}': $last_reason; spawning project '$PROJ_ABS'); $(spawn_endpoint_hint)" >&2
       exit 1
     fi
 
@@ -6692,6 +6844,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: could not retire $RELAUNCH_PRIOR_HARNESS wiring for task $ID; refusing to arm the replacement" >&2
     exit 1
   }
+  # A replacement agent ends any fm-control exit park, so its own later death
+  # is reported rather than absorbed as that earlier deliberate stop.
+  rm -f "$STATE/$ID.control-parked"
 fi
 if [ "$HARNESS" = polytoken ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   fm_polytoken_require_hooks_free "$WT" || exit 1
@@ -6781,6 +6936,12 @@ if [ "$KIND" = secondmate ]; then
     esac
   fi
 fi
+case "$WIRING_HARNESS" in
+  pi|pi-signed|omp|opencode)
+    turnend_hook_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG" "$TURNEND")
+    turnend_hook_js="\"$(json_escape "$turnend_hook_cmd")\""
+    ;;
+esac
 BUSY_GEN=
   case "$WIRING_HARNESS" in
   codex*)
@@ -7046,7 +7207,7 @@ const busyEvent = (state, event) =>
   });
 const touchTurnEnded = () =>
   new Promise((resolve) => {
-    execFile("touch", ["$TURNEND"], () => resolve());
+    execFile("/bin/sh", ["-c", $turnend_hook_js], () => resolve());
   });
 const eventType = (event) => event && (event.type || event.name) || "";
 const eventProperties = (event) => event && (event.properties || event.data) || {};
@@ -7176,7 +7337,7 @@ export const FmBusyState = async () => {
       }
       if (notifyTurnEnd) {
         await new Promise((resolve) => {
-          execFile("touch", ["$TURNEND"], () => resolve());
+          execFile("/bin/sh", ["-c", $turnend_hook_js], () => resolve());
         });
       }
     }
@@ -7229,7 +7390,7 @@ const busyEvent = (state: string, event: string) =>
     execFile("$FM_ROOT/bin/fm-busy-event.sh", [
       "apply", "$STATE_REAL", "$ID", state,
       "--gen", "$BUSY_GEN", "--source", "pi-ext", "--event", event,
-    ], () => resolve());
+    ], { env: { ...process.env, FM_CONFIG_OVERRIDE: "$(json_escape "$CONFIG")" } }, () => resolve());
   });
 export default function (pi: any) {
   let checkedExclusions = false;
@@ -7310,7 +7471,7 @@ export default function (pi: any) {
     await closeStream();
     return busyEvent("idle", "agent-settled");
   });
-  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("touch", ["$TURNEND"]); });
+  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("/bin/sh", ["-c", $turnend_hook_js]); });
   // A native harness can make progress inside one Pi turn. This separate
   // marker prevents false wedge alarms without fabricating a completed turn.
   let lastProgress = 0;
@@ -7351,7 +7512,7 @@ const busyEvent = (state: string, event: string) =>
     execFile("$FM_ROOT/bin/fm-busy-event.sh", [
       "apply", "$STATE_REAL", "$ID", state,
       "--gen", "$BUSY_GEN", "--source", "omp-ext", "--event", event,
-    ], () => resolve());
+    ], { env: { ...process.env, FM_CONFIG_OVERRIDE: "$(json_escape "$CONFIG")" } }, () => resolve());
   });
 export default function (pi: any) {
   pi.on("agent_start", () => busyEvent("busy", "agent-start"));
@@ -7359,7 +7520,7 @@ export default function (pi: any) {
     if (event && event.willContinue === true) return;
     return busyEvent("idle", "agent-end");
   });
-  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("touch", ["$TURNEND"]); });
+  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("/bin/sh", ["-c", $turnend_hook_js]); });
 }
 EOF
     ;;
@@ -7398,7 +7559,7 @@ EOF
     umask 077
     auth_file=$(mktemp "$GROK_AUTH_DIR/fm.XXXXXXXXXXXX")
     umask "$old_umask"
-    printf '%s\n' "$TURNEND" >"$auth_file"
+    printf '%s\n%s\n%s\n' "$TURNEND" "$FM_ROOT/bin/fm-watch-doorbell.sh" "$CONFIG" >"$auth_file"
     printf '%s\n' "${auth_file##*/}" >"$STATE/$ID.grok-turnend-token"
     sq_grok_auth_dir=$(shell_quote "$GROK_AUTH_DIR")
     cat >"$GROK_HOOKS_DIR/fm-turn-end.sh" <<EOF
@@ -7414,9 +7575,25 @@ IFS= read -r -n 256 first < "\$p" 2>/dev/null || [ -n "\$first" ] || exit 0
 case "\$first" in token=*) token=\${first#token=} ;; *) exit 0 ;; esac
 case "\$token" in fm.????????????) : ;; *) exit 0 ;; esac
 case "\$token" in *[!A-Za-z0-9._-]*) exit 0 ;; esac
-t=\$(cat "\$auth_dir/\$token" 2>/dev/null) || exit 0
+t=
+doorbell=
+cfg_dir=
+{
+  IFS= read -r t || [ -n "\$t" ] || exit 0
+  IFS= read -r doorbell || true
+  IFS= read -r cfg_dir || true
+} < "\$auth_dir/\$token" 2>/dev/null || exit 0
 case "\$t" in /*.turn-ended) : ;; *) exit 0 ;; esac
-touch "\$t" 2>/dev/null || true
+touch "\$t" 2>/dev/null || exit 0
+state_dir=\${t%/*}
+[ -n "\$cfg_dir" ] || exit 0
+case "\$doorbell" in
+  /*/fm-watch-doorbell.sh)
+    if [ -r "\$doorbell" ]; then
+      . "\$doorbell" >/dev/null 2>&1 && fm_watcher_ring_doorbell "\$state_dir" "\$cfg_dir" >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
 exit 0
 EOF
     chmod +x "$GROK_HOOKS_DIR/fm-turn-end.sh"
@@ -7490,7 +7667,7 @@ EOF
     umask 077
     auth_file=$(mktemp "$KIMI_AUTH_DIR/fm.XXXXXXXXXXXX")
     umask "$old_umask"
-    printf '%s\n' "$TURNEND" >"$auth_file"
+    printf '%s\n%s\n%s\n' "$TURNEND" "$FM_ROOT/bin/fm-watch-doorbell.sh" "$CONFIG" >"$auth_file"
     printf '%s\n' "${auth_file##*/}" >"$STATE/$ID.kimi-turnend-token"
     printf 'token=%s\n' "${auth_file##*/}" >"$WT/.fm-kimi-turnend"
     exclude_path '.fm-kimi-turnend'
@@ -7627,7 +7804,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes opt_in_tools forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7653,6 +7830,9 @@ preserve_relaunch_meta() {
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"
+  # The task's lean-tool opt-in (bin/fm-exclude-tools-lib.sh), written only when
+  # one was named, so every other task record stays byte-identical.
+  [ -z "$OPT_IN_TOOLS" ] || echo "opt_in_tools=$OPT_IN_TOOLS"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"
@@ -7868,14 +8048,37 @@ fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
-[ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
+[ -z "$HIDDEN_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$HIDDEN_TOOLS") "
 LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
 case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
   else
-    claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}'"
+    claude_lean_settings=
+    if [ "$FM_TOOLS_CONNECTORS_OFF" = 1 ]; then
+      claude_lean_settings=',"disableClaudeAiConnectors":true'
+    else
+      # An explicit operator disableClaudeAiConnectors=true wins over a
+      # connector opt-in; say so rather than silently starting without it.
+      case ",$FM_TOOLS_OPTED_IN," in
+      *",$FM_TOOLS_CONNECTORS_ENTRY,"* | *",$FM_TOOLS_CONNECTOR_PREFIX"*)
+        [ "$(claude_worker_setting .disableClaudeAiConnectors)" != true ] \
+          || echo "notice: this task opts in to claude.ai connectors, but the worker's Claude settings set disableClaudeAiConnectors to true, which wins over the opt-in, so the worker starts without claude.ai connectors" >&2
+        ;;
+      esac
+    fi
+    # A lean launch keeps tool search on: under ENABLE_TOOL_SEARCH=auto,
+    # Claude Code turns it off once the hidden servers drop the deferrable
+    # schemas below its threshold, and then sends every deferrable built-in
+    # tool's schema eagerly (docs/verification/runtime-backends.md). An
+    # explicit operator value stays in force (claude_lean_tool_search).
+    if [ "$FM_TOOLS_LEAN" = applied ]; then
+      claude_tool_search=$(claude_lean_tool_search)
+      [ -z "$claude_tool_search" ] \
+        || claude_lean_settings="$claude_lean_settings"',"env":{"ENABLE_TOOL_SEARCH":"'"$claude_tool_search"'"}'
+    fi
+    claude_settings="'{\"feedbackDrafts\":\"off\"${claude_lean_settings}__CLAUDEATTRIBUTION__}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
   fi
   ;;
@@ -7893,6 +8096,14 @@ if [ "$HARNESS" = rovo ]; then
   }
   LAUNCH=${LAUNCH//__ROVOCONFIGOVERRIDE__/$ROVOCONFIGOVERRIDE}
 fi
+case "$LAUNCH" in
+*__CODEXNOTIFY__*)
+  codex_doorbell_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG" "$TURNEND")
+  codex_notify_toml="notify=[\"bash\",\"-c\",\"$(json_escape "$codex_doorbell_cmd")\"]"
+  sq_codexnotify=$(shell_quote "$codex_notify_toml")
+  LAUNCH=${LAUNCH//__CODEXNOTIFY__/$sq_codexnotify}
+  ;;
+esac
 LAUNCH=${LAUNCH//__BRIEF__/$sq_brief}
 LAUNCH=${LAUNCH//__TURNEND__/$sq_turnend}
 LAUNCH=${LAUNCH//__PIEXT__/$sq_piext}
@@ -8655,6 +8866,7 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
+[ -z "$OPT_IN_TOOLS" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT opt_in_tools=$OPT_IN_TOOLS"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the

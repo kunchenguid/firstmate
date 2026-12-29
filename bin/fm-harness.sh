@@ -135,8 +135,9 @@ harness_marker() {
   # default profile sets neither PI_CODING_AGENT_DIR nor OMP_PROFILE in the
   # process environment. FM_OMP_HARNESS=omp is therefore a Firstmate-OWNED
   # launch marker, established by bin/fm-spawn.sh at the omp launch boundary
-  # (which also clears every foreign marker) and by the README's primary launch
-  # command. It is a PRECEDENCE override, never evidence on its own: it wins
+  # (which also clears every foreign marker) and by the omp primary command in
+  # docs/configuration.md under Install and launch. It is a PRECEDENCE override,
+  # never evidence on its own: it wins
   # over an inherited CLAUDECODE only when an omp process is genuinely in the
   # ancestry, so `FM_OMP_HARNESS=omp omp` started from a Claude pane identifies
   # as omp, while the same variable leaking from an omp secondmate into that

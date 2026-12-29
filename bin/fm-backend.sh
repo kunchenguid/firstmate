@@ -1171,16 +1171,6 @@ fm_backend_meta_index_clear() {
   FM_BACKEND_META_INDEX_STATE=''
 }
 
-# True when the last build globbed <meta>. Empty-array safe under bash 3.2 set -u.
-_fm_backend_meta_index_scanned() {  # <meta>
-  local scanned
-  [ "${#FM_BACKEND_META_INDEX_SCANNED[@]}" -gt 0 ] || return 1
-  for scanned in "${FM_BACKEND_META_INDEX_SCANNED[@]}"; do
-    [ "$scanned" = "$1" ] && return 0
-  done
-  return 1
-}
-
 # fm_backend_meta_index_lookup: sets FM_BACKEND_META_INDEX_HIT to the indexed,
 # still-valid meta for <target> and returns 0, or returns 1 when the caller must
 # scan. Sets a variable rather than printing so a caller pays no subshell.
@@ -1213,9 +1203,15 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
   # makes it look older than the stamp. A globbed path is trusted unless it
   # is strictly newer (a rewrite). An in-glob FIFO is not opened.
   [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+  # SCANNED and this glob share one sort order, so one forward walk decides
+  # membership; a search from the start per path is quadratic in records.
+  # shift, not an array subscript: bash 3.2 seeks a subscript from the head.
+  set -- "${FM_BACKEND_META_INDEX_SCANNED[@]}"
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
-    _fm_backend_meta_index_scanned "$entry" || return 1
+    # Paths removed since the build are passed over.
+    while [ -n "${1-}" ] && [ "$1" != "$entry" ]; do shift; done
+    [ -n "${1-}" ] || return 1
     [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
   done
   fm_meta_last_target_fields "$meta" || return 1
