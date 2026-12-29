@@ -13,9 +13,20 @@
 # The fix is structural: every script that RECORDS a captain-facing outcome in a
 # mate home publishes it on the parent channel itself, so delivery never
 # depends on the model. This library owns where that channel lives and how a
-# line is appended to it. docs/secondmate-parent-channel.md
-# lists each published outcome and its publisher, with the design behind them.
+# line is appended to it. The publishers are:
+#   - bin/fm-inactive-reconcile.sh   a direct child's terminal done or failed
+#                                    ledger line, on every watcher poll, plus
+#                                    the silent-ledger inactive-outcome fallback
+#   - bin/fm-pr-check.sh             a registered PR-ready line carrying the
+#                                    canonical URL
+#   - bin/fm-captain-hold.sh         a task held for the captain and its answer
+#   - bin/fm-merge-outcome-lib.sh    a merged PR
+#   - bin/fm-teardown.sh             the child's final ledger line, refusing to
+#                                    remove the child while it is undelivered
+#   - bin/fm-secondmate-report.sh     a marked request's correlated answer,
+#                                    with this resolver choosing its destination
 # The mate's own appends are reserved for judgement (bin/fm-brief.sh charter).
+# docs/secondmate-parent-channel.md records the design and its coverage.
 #
 # THE CHANNEL. It is resolved from the home's own durable identity and parent
 # binding, never from a caller's choice:
@@ -42,7 +53,7 @@
 # A caller that has already recorded the outcome locally must surface a
 # non-zero return rather than treat it as delivered.
 #
-# Sourced by the publishers and by tests. No side effects on source.
+# Sourced by the publishers above and by tests. No side effects on source.
 
 _FM_PARENT_CHANNEL_LIB_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)"
 # shellcheck source=bin/fm-secondmate-parent-lib.sh
