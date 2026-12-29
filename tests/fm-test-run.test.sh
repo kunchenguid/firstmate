@@ -105,6 +105,7 @@ init_changed_fixture_repo() {
     fm-daemon.test.sh \
     fm-harness-adapter-instructions-live-e2e.test.sh \
     fm-harness-adapter-references.test.sh \
+    fm-composer-pi-codex-banner-live-e2e.test.sh \
     fm-backend-herdr-smoke.test.sh \
     fm-secondmate-safety.test.sh \
     fm-session-start.test.sh \
@@ -128,6 +129,8 @@ init_changed_fixture_repo() {
   : >"$repo/tests/fm-backend-herdr-eventwait.test.py"
   : >"$repo/bin/fm-supervisor-target-lib.sh"
   : >"$repo/bin/fm-control-lib.sh"
+  : >"$repo/bin/fm-composer-lib.sh"
+  : >"$repo/bin/fm-composer-pi-adapter.sh"
   : >"$repo/bin/fm-timeout-lib.sh"
   : >"$repo/bin/fm-procevent-quota.sh"
   : >"$repo/bin/fm-quota-axi-lib.sh"
@@ -333,10 +336,20 @@ test_changed_remote_inheritance_selects_generation_contract() {
 }
 
 test_changed_dependency_selection_and_unmapped_failure() {
-  local tmp repo listed rc
+  local tmp repo listed rc source guard
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed.XXXXXX")
   repo="$tmp/repo"
   init_changed_fixture_repo "$repo"
+
+  guard=tests/fm-composer-pi-codex-banner-live-e2e.test.sh
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --family live-harness-optin)
+  [ "$(grep -Fxc "$guard" <<< "$listed")" = 1 ] || fail "the live family must select the Pi banner guard once"
+  for source in fm-composer-pi-adapter.sh fm-composer-lib.sh; do
+    printf '\n' >>"$repo/bin/$source"
+    listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+    [ "$(grep -Fxc "$guard" <<< "$listed")" = 1 ] || fail "$source alone must select the Pi banner guard once"
+    git -C "$repo" checkout -q -- "bin/$source"
+  done
 
   printf '\n' >>"$repo/tests/lib.sh"
   listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)

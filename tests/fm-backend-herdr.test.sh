@@ -574,6 +574,97 @@ shell_only_process_info() {  # <shell-pid>
   printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":%s,"foreground_process_group_id":%s,"foreground_processes":[{"pid":%s,"name":"zsh","argv0":"zsh","argv":["-zsh"],"cmdline":"-zsh"}]}}}' "$1" "$1" "$1"
 }
 
+pi_process_info() {
+  printf '%s\n' '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":4242,"foreground_processes":[{"pid":4243,"name":"node","argv0":"pi","argv":["pi"]}]}}}'
+}
+
+test_composer_pi_banner_requires_live_process_and_known_status() (
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/backends/herdr.sh"
+  mkdir -p "$TMP_ROOT/composer-pi-banner-bin"
+  printf '#!/bin/sh\nprintf "0.85.1\\n"\n' > "$TMP_ROOT/composer-pi-banner-bin/pi"
+  chmod +x "$TMP_ROOT/composer-pi-banner-bin/pi"
+  screen=$' Error: Codex error: The usage limit has been reached\n\n────────────────────────\n\n────────────────────────\n/path\n0.0%'
+  blank_screen=$screen
+  process_reply=$(pi_process_info)
+  agent=pi
+  process_rc=0
+  styled_rc=0
+  # shellcheck disable=SC2329
+  fm_backend_herdr_cli() {
+    case "$2 $3" in
+      'agent get') printf '{"result":{"agent":{"agent":"%s"%s}}}' "$agent" "$status_field" ;;
+      'pane get') printf '{"result":{"pane":{"pane_id":"w1:p2"}}}' ;;
+      'pane read')
+        if [[ " $* " = *' --format ansi '* ]] && [ "$styled_rc" != 0 ]; then
+          return "$styled_rc"
+        fi
+        printf '%s\n' "$screen"
+        ;;
+      'pane process-info') printf '%s' "$process_reply"; return "$process_rc" ;;
+      'status --json') printf '{"server":{"running":true}}' ;;
+      *) return 1 ;;
+    esac
+  }
+  for status in working blocked unknown; do
+    status_field=$(printf ',"agent_status":"%s"' "$status")
+    out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+    [ "$out" = empty ] || fail "a live Pi with the verified banner and $status status must read empty, got '$out'"
+  done
+  for status_field in '' ',"agent_status":"unrecognized"'; do
+    out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+    [ "$out" = unknown ] || fail "a live Pi with missing or invalid status must read unknown, got '$out'"
+  done
+  screen=${blank_screen/$'─\n\n─'/$'─\nkeep this draft\n─'}
+  process_rc=1
+  process_reply=
+  for styled_rc in 0 1; do
+    for status_field in '' ',"agent_status":"idle"'; do
+      for agent in pi polytoken; do
+        out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+        [ "$out" = pending ] || fail "$agent draft with unreadable process info must stay pending, got '$out'"
+      done
+    done
+  done
+  styled_rc=0
+  agent=pi
+  status_field=',"agent_status":"working"'
+  screen=$blank_screen
+  out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+  [ "$out" = unknown ] || fail "the Pi banner without readable foreground evidence must read unknown, got '$out'"
+  process_rc=0
+  process_reply='{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":4242,"foreground_processes":[{"pid":4243,"name":"codex","argv0":"codex"}]}}}'
+  out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+  [ "$out" = unknown ] || fail "the Pi banner with a different foreground harness must read unknown, got '$out'"
+
+  sleep 30 &
+  shell_pid=$!
+  trap 'kill "$shell_pid" 2>/dev/null || true' EXIT
+  process_reply=$(shell_only_process_info "$shell_pid")
+  screen+=$'\nuser@host:~$ '
+  for status in working blocked unknown idle 'done'; do
+    status_field=$(printf ',"agent_status":"%s"' "$status")
+    out=$(fm_backend_herdr_composer_state fmtest:w1:p2)
+    [ "$out" = unknown ] || fail "a retained Pi $status registration over a shell must read unknown, got '$out'"
+  done
+  ps_fixture="$TMP_ROOT/composer-pi-banner-bin/ps"
+  cat > "$ps_fixture" <<'SH'
+#!/bin/sh
+case "$1" in
+  -axo) printf '4242 1 zsh\n4243 4242 pi\n' ;;
+  -p) [ "$2" = 4243 ] && printf 'pi\n' ;;
+esac
+SH
+  chmod +x "$ps_fixture"
+  process_reply=$(shell_only_process_info 4242)
+  status_field=',"agent_status":"working"'
+  out=$(FM_HERDR_PS_BIN="$ps_fixture" fm_backend_herdr_pane_agent_state fmtest w1:p2)
+  [ "$out" = live ] || fail "the background Pi must count as live for recovery, got '$out'"
+  out=$(FM_HERDR_PS_BIN="$ps_fixture" fm_backend_herdr_composer_state fmtest:w1:p2)
+  [ "$out" = unknown ] || fail "a background Pi cannot prove the foreground composer empty, got '$out'"
+  pass "Herdr preserves drafts and requires foreground Pi for emptiness"
+)
+
 test_stale_registration_over_a_shell_only_pane_is_agent_free() {
   local sleep_bin shell_pid out
   sleep_bin=$(command -v sleep) || fail "sleep not found"
@@ -4594,6 +4685,7 @@ test_composer_state_pi_separator_idle_is_empty() {
   dir="$TMP_ROOT/composer-pi-separated-idle"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   printf '│ stale bordered transcript row │\n\x1b[0m\x1b[38;2;129;162;190m─────────────────────────────────────────────────────\x1b[0m\n\x1b[0m\x1b[7m \x1b[0m                                                    \n\x1b[0m\x1b[38;2;129;162;190m─────────────────────────────────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;102;102;102m~/synthetic-primary (main)\x1b[0m\n' > "$resp/1.out"
   printf '{"result":{"agent":{"agent":"pi","agent_status":"idle"}}}\n' > "$resp/2.out"
+  pi_process_info > "$resp/3.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_state lab:w1:p2' "$ROOT" )
@@ -4610,6 +4702,7 @@ test_composer_state_pi_dollar_status_footer_is_empty() {
   dir="$TMP_ROOT/composer-pi-dollar-status"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   printf '%s\n' $'transcript\n─────────────────────────────────────────────────────\n\n─────────────────────────────────────────────────────\n$0.000 (sub) 5.4%/272k (auto)' > "$resp/1.out"
   printf '{"result":{"agent":{"agent":"pi","agent_status":"idle"}}}\n' > "$resp/2.out"
+  pi_process_info > "$resp/3.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_state lab:w1:p2' "$ROOT" )
@@ -4631,6 +4724,7 @@ test_composer_state_pi_parked_prompt_is_not_empty() {
   dir="$TMP_ROOT/composer-pi-parked-prompt"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   printf 'Should I keep going?\n  1. Yes, continue\n\x1b[7m  2. Stop, do not act\x1b[0m\n\x1b[0m\x1b[38;2;129;162;190m─────────────────────────────────────────────────────\x1b[0m\n\x1b[0m\x1b[7m \x1b[0m                                                    \n\x1b[0m\x1b[38;2;129;162;190m─────────────────────────────────────────────────────\x1b[0m\n' > "$resp/1.out"
   printf '{"result":{"agent":{"agent":"pi","agent_status":"blocked"}}}\n' > "$resp/2.out"
+  pi_process_info > "$resp/3.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_state lab:w1:p2' "$ROOT" )
@@ -4644,6 +4738,7 @@ test_composer_state_pi_separator_real_text_is_pending() {
   dir="$TMP_ROOT/composer-pi-separated-pending"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   printf '\x1b[38;2;129;162;190m─────────────────────────────────────────────────────\x1b[0m\nprivacy safe human draft\x1b[7m \x1b[0m\n\x1b[38;2;129;162;190m─────────────────────────────────────────────────────\x1b[0m\n' > "$resp/1.out"
   printf '{"result":{"agent":{"agent":"pi","agent_status":"done"}}}\n' > "$resp/2.out"
+  pi_process_info > "$resp/3.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_state lab:w1:p2' "$ROOT" )
@@ -4677,7 +4772,10 @@ test_composer_state_pi_separator_requires_safe_native_identity() {
       printf '─────────────────────────────────────────────────────\n\n─────────────────────────────────────────────────────\n' > "$resp/1.out"
     fi
     case "$case_id" in
-      working) printf '{"result":{"agent":{"agent":"pi","agent_status":"working"}}}\n' > "$resp/2.out" ;;
+      working)
+        printf '{"result":{"agent":{"agent":"pi","agent_status":"working"}}}\n' > "$resp/2.out"
+        pi_process_info > "$resp/3.out"
+        ;;
       non-pi) printf '{"result":{"agent":{"agent":"shell","agent_status":"idle"}}}\n' > "$resp/2.out" ;;
       unreadable) printf '1\n' > "$resp/2.exit" ;;
       over-tall) printf '{"result":{"agent":{"agent":"pi","agent_status":"idle"}}}\n' > "$resp/2.out" ;;
@@ -6671,6 +6769,8 @@ test_workspace_label_different_secondmates_get_different_labels
 test_cli_helper_sets_env_and_appends_trailing_session_flag
 test_agent_state_bypasses_a_stale_client_shadowing_a_compatible_one
 test_recovery_grade_read_widens_only_at_its_own_boundary
+PATH="$TMP_ROOT/composer-pi-banner-bin:$PATH" FM_COMPOSER_HARNESS=pi \
+  test_composer_pi_banner_requires_live_process_and_known_status || exit 1
 test_stale_registration_over_a_shell_only_pane_is_agent_free
 test_stale_registration_ignores_status_and_reads_the_process
 test_pane_agent_session_ref_reports_a_resumable_reference_with_its_agent

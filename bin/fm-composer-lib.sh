@@ -90,6 +90,8 @@
 #                different, self-proving thing: real claude 2.x draws exactly
 #                that (`─` rule, `❯`+NBSP, `─` rule), so the glyph inside the
 #                pair carries the shape and no identity is needed.
+#                See docs/configuration.md "Pi composer banner recovery" for
+#                the stale-status exception to the idle/done requirement.
 #
 # THE COMPOSER FOOTER ZONE (task firstmate-doorbell-vals-pending-p1): a
 # harness draws its own furniture BELOW the composer - a user statusLine, a
@@ -180,6 +182,18 @@
 #
 # Re-sourcing is a cheap idempotent redefinition, so this file needs no
 # include guard (matching bin/fm-tmux-lib.sh).
+
+# The named, version-pinned Pi rendered-screen adapter (VISION.md) owns the
+# Pi banner recognition used by the separated-shape classifier below. Every
+# consumer that ships or links this library must ship the adapter beside it.
+FM_COMPOSER_LIB_DIR=${BASH_SOURCE[0]%/*}
+[ "$FM_COMPOSER_LIB_DIR" != "${BASH_SOURCE[0]}" ] || FM_COMPOSER_LIB_DIR=.
+case "$FM_COMPOSER_LIB_DIR" in
+  /*) ;;
+  *) FM_COMPOSER_LIB_DIR=${PWD%/}/$FM_COMPOSER_LIB_DIR ;;
+esac
+# shellcheck source=bin/fm-composer-pi-adapter.sh
+. "$FM_COMPOSER_LIB_DIR/fm-composer-pi-adapter.sh" || return 1
 
 # fm_composer_strip_ansi: drop every CSI escape sequence, leaving plain text.
 # Used for STRUCTURAL row/shape detection, where ghost text must be KEPT so the
@@ -1476,17 +1490,22 @@ _fm_composer_screen_row() {  # <n> <screen>
   printf '%s\n' "$2" | sed -n "$(($1 + 1))p"
 }
 
-# _fm_composer_row_content: extract the classification content of one raw row:
-# ghost-strip when styled, plain otherwise, normalize-trim, and strip one
-# matching pair of side border glyphs.
-_fm_composer_row_content() {  # <raw-row> <styled> -> content on stdout
-  local raw=$1 styled=$2 stripped
-  if [ "$styled" = 1 ]; then
-    stripped=$(printf '%s\n' "$raw" | fm_composer_strip_ghost)
+_fm_composer_unbordered_row_content_var() {  # <raw-row> <styled> <out-var>
+  local _fm_row_content
+  if [ "$2" = 1 ]; then
+    _fm_row_content=$(printf '%s\n' "$1" | fm_composer_strip_ghost)
   else
-    stripped=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
+    _fm_row_content=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
   fi
-  fm_composer_normalize_trim_var stripped
+  fm_composer_normalize_trim_var _fm_row_content
+  printf -v "$3" '%s' "$_fm_row_content"
+}
+
+# _fm_composer_row_content: extract row content and strip one matching pair
+# of side border glyphs.
+_fm_composer_row_content() {  # <raw-row> <styled> -> content on stdout
+  local stripped
+  _fm_composer_unbordered_row_content_var "$1" "$2" stripped
   case "$stripped" in
     '│'*'│') stripped=${stripped#│}; stripped=${stripped%│} ;;
     '┃'*'┃') stripped=${stripped#┃}; stripped=${stripped%┃} ;;
@@ -2187,6 +2206,7 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
 fm_composer_extract_selected_content() {  # <caps> <screen> [out-var]
   local caps=$1 screen=$2 styled=0 kv plain row raw content glyph joined='' footer_re prompt_row=-1
   local leading_blank=1 placeholder_position=0 prompt_is_shell=0 cwd_start
+  local unbordered_pi=0
   # The dollar expressions are awk fields.
   # shellcheck disable=SC2016
   local collapse_spaces='{$1=$1; printf "%s", $0}'
@@ -2200,6 +2220,9 @@ EOF
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$screen" "$styled" || return 1
   row=$FM_COMPOSER_SELECTED_FIRST
+  case "$FM_COMPOSER_SELECTED_KIND:${FM_COMPOSER_HARNESS:-}" in
+    pi:pi|pi:pi-signed) unbordered_pi=1 ;;
+  esac
   cwd_start=-1
   if [ "$FM_COMPOSER_SELECTED_KIND" = leftbar ]; then
     cwd_start=$(_fm_composer_leftbar_cwd_start "$screen" \
@@ -2207,7 +2230,11 @@ EOF
   fi
   while [ "$row" -le "$FM_COMPOSER_SELECTED_LAST" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    content=$(_fm_composer_row_content "$raw" "$styled")
+    if [ "$unbordered_pi" = 1 ]; then
+      _fm_composer_unbordered_row_content_var "$raw" "$styled" content
+    else
+      content=$(_fm_composer_row_content "$raw" "$styled")
+    fi
     placeholder_position=0
     case "$FM_COMPOSER_SELECTED_KIND" in
       bare)
@@ -2608,13 +2635,17 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
   fi
 }
 
-_fm_composer_classify_pi_rows() {  # <screen> <styled>
+_fm_composer_classify_pi_rows() {  # <screen> <styled> <agent>
   local screen=$1 styled=$2 row raw content
   row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    content=$(_fm_composer_row_content "$raw" "$styled")
-    fm_composer_normalize_trim_var content
+    if [ "$3" = pi ]; then
+      _fm_composer_unbordered_row_content_var "$raw" "$styled" content
+    else
+      content=$(_fm_composer_row_content "$raw" "$styled")
+      fm_composer_normalize_trim_var content
+    fi
     if [ -n "$content" ]; then
       printf 'pending'
       return 0
@@ -2646,6 +2677,18 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
   fi
 }
 
+# The stale-status banner exception also needs the pair's two rules to match:
+# a rule pasted into a draft would otherwise be read as the opening separator.
+_fm_composer_pi_pair_rules_match() {  # <screen>
+  local plain open close
+  plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi)
+  open=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_PI_OPEN" "$plain")
+  close=$(_fm_composer_screen_row "$FM_COMPOSER_SCAN_PI_CLOSE" "$plain")
+  fm_composer_normalize_trim_var open
+  fm_composer_normalize_trim_var close
+  [ "$open" = "$close" ]
+}
+
 # The pi separated-shape verdict: identity + structure conjunction (herdr's
 # rule, now fleet-wide). A missing identity capability keeps the shape
 # unknown; an unfetched identity on an identity-capable backend asks the
@@ -2655,6 +2698,14 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
 # is drawn above the separator pair, so the composer region looks free while the
 # keys would answer the prompt instead of composing (issue #2797). Structure
 # cannot disprove that, so a blocked pi defers rather than claiming empty.
+# The one status the structure CAN disprove is a stale one: a live pi whose
+# last non-blank row above the pair is its terminal provider-error banner
+# (fm_composer_pi_adapter_terminal_banner_above, version-pinned) has ended its turn on that banner
+# even with a stale working, blocked or unknown status (issue #5000).
+# Only a pi identity reaches that exception:
+# the pin and the banner shape are Pi's, so a polytoken keeps the strict rule.
+# A blocked pi's menu, a running pi's
+# retitled rule, and a fresh prompt all displace the banner from that row.
 _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   local screen=$1 styled=$2 has_identity=$3 identity=$4 agent agent_status state
   if [ "$has_identity" != 1 ]; then
@@ -2683,13 +2734,18 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
     printf 'unknown'
     return 0
   fi
-  state=$(_fm_composer_classify_pi_rows "$screen" "$styled")
+  state=$(_fm_composer_classify_pi_rows "$screen" "$styled" "$agent")
   if [ "$state" = pending ]; then
     printf 'pending'
     return 0
   fi
-  case "$agent_status" in
-    idle|done) printf 'empty' ;;
-    *) printf 'unknown' ;;
-  esac
+  if [ "$agent_status" = idle ] || [ "$agent_status" = 'done' ]; then
+    printf 'empty'
+  elif fm_composer_pi_adapter_has_stale_status "$identity" \
+    && _fm_composer_pi_pair_rules_match "$screen" \
+    && fm_composer_pi_adapter_terminal_banner_above "$screen"; then
+    printf 'empty'
+  else
+    printf 'unknown'
+  fi
 }

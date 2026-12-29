@@ -1057,16 +1057,26 @@ fm_backend_rex_composer_caps() {  # <rows> [cursor]
 
 # fm_backend_rex_composer_classify: one shared-classifier verdict for the
 # screen and cursor row (empty for a cursorless read), fetching identity
-# lazily, only when the verdict depends on it.
+# lazily, only when the verdict depends on it. Unless the server is proven to
+# be on this machine (the unix:// rule spawn applies), the pane is a remote
+# target: this host's `pi --version` says nothing about the Pi that drew it,
+# and Rex offers no read of that host's version, so none is vouched for and
+# the Pi banner adapter refuses.
 fm_backend_rex_composer_classify() {  # <target> <screen> <cursor-row>
   local target=$1 screen=$2 cy=$3 caps verdict identity
+  local remote=${FM_COMPOSER_PI_REMOTE_TARGET:-}
   caps=$(fm_backend_rex_composer_caps "$(printf '%s\n' "$screen" | wc -l | tr -d '[:space:]')" "${cy:+1}")
   verdict=$(fm_composer_classify_screen "$caps" "$screen" "$cy")
   if [ "$verdict" = need-identity ]; then
     if ! identity=$(fm_backend_rex_composer_identity "$target" 2>/dev/null) || [ -z "$identity" ]; then
       identity='probe-absent'
     fi
-    verdict=$(fm_composer_classify_screen "$caps" "$screen" "$cy" "$identity")
+    if [ "$remote" != 1 ] && fm_composer_pi_adapter_has_stale_status "$identity" \
+       && ! FM_BACKEND_REX_NO_AUTOSTART=1 fm_backend_rex_local_server_ensure 2>/dev/null; then
+      remote=1
+    fi
+    verdict=$(FM_COMPOSER_PI_REMOTE_TARGET=$remote \
+      fm_composer_classify_screen "$caps" "$screen" "$cy" "$identity")
     [ "$verdict" != need-identity ] || verdict=unknown
   fi
   printf '%s' "$verdict"

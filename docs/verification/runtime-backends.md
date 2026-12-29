@@ -1128,6 +1128,80 @@ ok - claude-named (2.1.284 (Claude Code)): real idle composer classifies empty
 ok - claude-named (2.1.284 (Claude Code)): the same idle pane read cursorless is not pending (verdict: empty)
 ```
 
+### 2026-10-21 Pi Codex usage-limit banner on pi 1.3.0
+
+Verified on 2026-10-21 on macOS arm64 against installed pi 1.3.0, using the live guard's isolated tmux server and loopback Codex error endpoint.
+The guard passed against the installed version, exercising the adapter's installed-version lookup and the refreshed default pin set.
+Pi 1.3.0 renders the same usage-limit banner and fixed bug-report hint as the earlier pinned releases.
+The stale `working` and `unknown` identities classify `empty`, while an absent Pi identity remains `unknown`.
+
+To verify a candidate release, add its exact version to the adapter pin list and the guard's expected release list in a local checkout.
+Run the guard below with the candidate on PATH and retain the pin only if the live checks pass.
+The guard runs by default when `pi`, `tmux`, and `node` are installed.
+It uses a loopback endpoint and spends no model tokens.
+
+```sh
+FM_COMPOSER_PI_BANNER_LIVE=1 bash bin/fm-test-run.sh tests/fm-composer-pi-codex-banner-live-e2e.test.sh
+```
+
+The cursorless cases use a real Pi capture with supplied status values.
+They exercise the shared classifier with Herdr's profile outside the Herdr backend.
+The portable case `test_composer_pi_banner_requires_live_process_and_known_status` in [the Herdr backend tests](../../tests/fm-backend-herdr.test.sh) covers the foreground process check through the backend interface.
+
+The guard produced:
+
+```text
+# pi (1.3.0): rendered banner row: Error: Codex error: The usage limit has been reached
+ok - pi (1.3.0): banner screen classifies empty on the cursorless styled read with a working status
+ok - pi (1.3.0): banner screen classifies empty on the cursorless styled read with a unknown status
+ok - pi (1.3.0): banner screen classifies empty on the cursorless styled read with a idle status
+ok - pi (1.3.0): the banner over the same screen with the identity probe absent stays unknown
+ok - pi (1.3.0): banner screen classifies empty on the cursor-anchored tmux read
+ok - live pi banner guard verified 5 live surface(s)
+```
+
+### 2026-10-02 Pi Codex usage-limit banner on pi 0.99.2 and 1.0.0
+
+Verified on 2026-10-02 on macOS arm64 with the same live guard and stub Codex endpoint as the 2026-09-25 entry below, against pi 0.87.1 (installed), and pi 0.99.2 and 1.0.0 installed into isolated npm prefixes from `@earendil-works/pi-coding-agent`.
+All three render the banner as `Error: Codex error: The usage limit has been reached` followed by the fixed bug-report hint row, and each classified the banner screen `empty` on all five live surfaces, so 0.99.2 and 1.0.0 joined the adapter's pin set.
+The guard exercises the adapter's own `pi --version` read that production callers use.
+On an unpinned release, the guard classifies the recorded 0.85.1 banner using the installed executable's version.
+It requires `unknown` for `working` and `unknown` statuses and `empty` for `idle`.
+
+```text
+# pi (1.0.0): rendered banner row: Error: Codex error: The usage limit has been reached
+ok - pi (1.0.0): banner screen classifies empty on the cursorless styled read with a working status
+ok - pi (1.0.0): banner screen classifies empty on the cursorless styled read with a unknown status
+ok - pi (1.0.0): banner screen classifies empty on the cursorless styled read with a idle status
+ok - pi (1.0.0): the banner over the same screen with the identity probe absent stays unknown
+ok - pi (1.0.0): banner screen classifies empty on the cursor-anchored tmux read
+ok - live pi banner guard verified 5 live surface(s)
+```
+
+### 2026-09-25 Pi Codex usage-limit banner over an empty separator pair
+
+Verified on 2026-09-25 on macOS arm64 (Darwin 25.5.0) against pi 0.85.1 with Herdr's Pi integration file at version 9, driving the installed Pi TUI in an isolated tmux server against a local stub Codex endpoint whose only answer is the `{"type":"error","message":"The usage limit has been reached"}` stream event, so no provider request leaves the machine and no model tokens are spent.
+Pi renders that turn end as one red truecolor row, `Error: Codex error: The usage limit has been reached`, then a blank row, its solid opening rule, the empty composer row, its solid closing rule, and the path and model footer; while the turn is running the opening rule is retitled `── ⠏ Working ──`, which is no longer a solid separator.
+The unmodified integration reported `working` at the prompt and `idle` once the error rendered.
+
+Use the [live guard command above](#2026-10-21-pi-codex-usage-limit-banner-on-pi-130) to refresh this entry.
+
+Observed output:
+
+```text
+# pi (0.85.1): rendered banner row: Error: Codex error: The usage limit has been reached
+ok - pi (0.85.1): banner screen classifies empty on the cursorless styled read with a working status
+ok - pi (0.85.1): banner screen classifies empty on the cursorless styled read with a unknown status
+ok - pi (0.85.1): banner screen classifies empty on the cursorless styled read with a idle status
+ok - pi (0.85.1): the banner over the same screen with the identity probe absent stays unknown
+ok - pi (0.85.1): banner screen classifies empty on the cursor-anchored tmux read
+ok - live pi banner guard verified 5 live surface(s)
+```
+
+On the same capture before the fix, the Herdr profile (`styled=1`, `cursor=0`, `identity=1`, `rows=20`) read `unknown` with a `pi<TAB>working` or `pi<TAB>unknown` identity and `empty` only with `pi<TAB>idle`.
+`test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status` in `tests/fm-composer-lib.test.sh` covers the separator and banner checks.
+`test_pi_parked_on_codex_usage_limit_banner_still_exits` in `tests/fm-control.test.sh` checks `/quit` submission and refusal with a different error banner.
+
 ### 2026-09-15 codex-cli 0.154.0 idle starfield and status footer through Herdr
 
 Verified on 2026-09-15 on macOS arm64 (Darwin 25.5.0) against codex-cli 0.154.0 (model gpt-6-astra, fast mode) running as a Codex second mate inside a Herdr pane, read through Herdr's ANSI capture with its exact capability descriptor (`styled=1`, `cursor=0`, `identity=1`, `rows=20`).
@@ -2102,7 +2176,7 @@ ok - forced teardown retains a nested secondmate home and its grandchild's Herdr
 Real captures verified these active distinctions:
 
 - Claude and Codex use bare `❯` and `›` agent composers.
-- Pi uses content between complete separator rows and requires exact native Pi identity.
+- See [Pi composer states](../herdr-backend.md#pi-composer-states) for Herdr's Pi composer and foreground process checks.
 - Dim or faint suggestion text is ghost content, while normally styled text is pending input.
 - Grok dark truecolor placeholders are ghost content, while bright truecolor typed input remains pending.
 - On a kiro pane only, a near-achromatic truecolor run up to `FM_COMPOSER_GHOST_GRAY_LUMA_MAX` is ghost content, while a chromatic glyph at similar luminance stays real; every other harness keeps the shared ceiling, so Claude's grey slash-command input stays typed input.
@@ -2257,7 +2331,8 @@ The registration is still present after the wait, and Herdr's own `pane report-a
 Two vendor facts the fix rests on, both read from the outputs above and from `fm_backend_herdr_pane_process_state`'s `pane process-info` parse:
 
 - Pi's process presents with kernel name `node` and argv0 `pi` (its foreground group also carries Pi's child `node` helpers with argv0 such as `npm view ... version`), so a running Pi is attributed by argv[0] exactly as the tmux probe attributes it; a symlink named `claude` to `sleep` presents as name `sleep`, argv0 `claude`.
-- Herdr creates the record with its own placeholder `agent_status` of `unknown` the moment it notices Pi, before Pi's extension reports `idle`; that transient reads `unknown` in the pane classifier as it always did, and only a lifecycle status is subject to the process-level proof.
+- Herdr creates the record with `agent_status` set to `unknown` before Pi's extension reports `idle`.
+  See [stale agent registrations](../herdr-backend.md#stale-agent-registrations) for the recovery verdict.
 
 Subcommand presence below the 0.9.0 measurement, checked 2026-09-10 on macOS aarch64 against the pinned upstream release clients fetched from `https://github.com/ogulcancelik/herdr/releases/download/v<version>/herdr-macos-aarch64` (now redirected to `herdrdev/herdr`):
 

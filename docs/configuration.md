@@ -679,6 +679,29 @@ The comment above that function in `bin/fm-backend.sh` is the single owner of it
 
 The compatibility helper `fm_backend_agent_alive` continues to collapse those detailed results to `alive`, `dead`, or `unknown` for older callers.
 
+### Pi composer banner recovery
+
+Firstmate can recognize an empty Pi composer after the Codex usage limit ends a turn.
+The usual status check accepts `idle` and `done`.
+The banner exception also accepts `working`, `blocked`, and `unknown`.
+The selected separator pair must enclose an empty composer within the `FM_COMPOSER_PI_MAX_LINES` bound.
+Its opening and closing rules must match after ANSI removal and trimming.
+The exact Codex usage-limit banner must be the last nonblank row above the pair, apart from one optional Pi bug-report hint.
+This exception requires a Pi identity and a release pinned in the [Pi banner adapter](../bin/fm-composer-pi-adapter.sh).
+Literal pipes inside a recognized Pi composer count as draft text.
+
+Firstmate checks the executable on the local PATH.
+When the caller supplies `pi` or `pi-signed` as the recorded harness in `FM_COMPOSER_HARNESS`, only that executable must be present and pinned.
+Otherwise, at least one of those executables must be present and every one found must be pinned.
+After an upgrade or PATH change, the executable on PATH can differ from the release running in an existing pane.
+Firstmate checks the version after it captures the pane.
+If a draft appears during the version check, the capture can still show an empty composer.
+
+The matching-rule check applies only to the stale-status exception.
+The normal `idle` and `done` paths can still read a draft as empty if it contains the banner, a shorter rule, and a blank final line.
+This limit also applies to tmux when its status probe reports `idle`.
+See the [Herdr foreground check](herdr-backend.md#pi-composer-states), [Rex locality check](rex-backend.md#current-operation-and-safety), and [live banner evidence](verification/runtime-backends.md#2026-10-21-pi-codex-usage-limit-banner-on-pi-130).
+
 ### Dependency and socket checks
 
 - A herdr spawn additionally version-gates against the installed `herdr` binary's protocol and requires `jq`, refusing loudly on an incompatible or missing installation.

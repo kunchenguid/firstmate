@@ -775,16 +775,18 @@ It hands the visible pane's ANSI viewport plus Herdr's capability facts to the f
 - Bordered boxes.
 - Bare agent-glyph rows, including muse's `⟩`, which the adapter's retired local pattern silently omitted.
 - opencode's left bar.
-- The Pi separator region this adapter pioneered, admitted only when native `agent get` identity is exactly Pi and state is idle or done.
+- The Pi separator region, which uses the identity and state checks in [Pi composer states](#pi-composer-states).
 - Cortex Code's titled rounded top rule, admitted only when native `agent get` identity is exactly `cortex`, which the adapter reads lazily and only when the classifier answers `need-identity` for a titled rounded box holding an agent prompt glyph; the same box on any other pane stays ambiguous, and Cortex is [verified](verification/cortex.md) on Herdr for crewmates and scouts only.
 - The Abacus AI CLI's status line as the composer's top rule, admitted only when the caller names the pane's harness as abacusai; any other pane with that shape stays ambiguous, and abacusai is [verified](verification/abacusai.md) on Herdr for crewmates and scouts only.
 
 ### Pi composer states
 
-A blocked Pi is parked on an interactive prompt, so its blank composer region is a menu's and not a free composer's.
-That state defers instead of proving emptiness.
-A working Pi, pending middle row, missing identity, incomplete separator pair, or over-tall candidate remains unknown or pending.
-Identity stays a lazy second read, consulted only when a separator pair could change the verdict.
+Herdr reads the Pi registration only when the classifier needs it.
+See the [shared Pi composer status checks](configuration.md#pi-composer-banner-recovery).
+A Pi blocked on an interactive prompt can show a blank composer while keyboard input still goes to the prompt.
+Before accepting an `empty` verdict from Pi's separator pair, Herdr checks that `pane process-info` identifies a foreground Pi process.
+A foreground without Pi or an unreadable process view leaves the verdict `unknown` even if the registration remains.
+Text in a recognized Pi composer stays `pending` even when status or foreground process evidence is unavailable.
 
 ### Placeholder and ghost text
 
@@ -870,7 +872,8 @@ Herdr keeps a Pi registration after the Pi process has exited to a plain shell, 
 In that case `agent get` still reports `agent=pi` with its last status.
 That nested shell is the shape the interactive `treehouse get` leaves behind; fresh Herdr spawns lease durably instead (see [Restart recovery](#restart-recovery)), but older or hand-driven panes can still have it (measured on Herdr 0.9.0 - [verification](verification/runtime-backends.md) "Stale agent registration"; upstream issue #4115).
 
-So before a registered agent counts as live, the pane classifier reads `pane process-info` and the real process table.
+For lifecycle recovery, a registration with status `unknown` leaves the pane state `unknown` and cannot authorize input.
+For `working`, `idle`, `done`, and `blocked`, the pane classifier reads `pane process-info` and the real process table before the agent counts as live.
 It uses the shared harness-process classifier in `bin/fm-agent-process-lib.sh`, the same rule the tmux adapter proves liveness with:
 
 | What the process view shows | Verdict |

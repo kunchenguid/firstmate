@@ -21,6 +21,15 @@ set -u
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
 
+# Use fixture Pi executables for modeled screens; the adapter always reads their
+# actual --version output, just as production callers do.
+FM_PI_TEST_BIN=$(fm_test_tmproot fm-composer-pi-test) || fail "could not create the Pi test root"
+printf '#!/bin/sh\nprintf "0.85.1\\n"\n' > "$FM_PI_TEST_BIN/pi"
+printf '#!/bin/sh\nprintf "0.85.1\\n"\n' > "$FM_PI_TEST_BIN/pi-signed"
+chmod +x "$FM_PI_TEST_BIN/pi" "$FM_PI_TEST_BIN/pi-signed"
+PATH="$FM_PI_TEST_BIN:$PATH"
+export PATH
+
 # classify <bordered> <content> [idle_re] -> echoes the verdict.
 classify() { fm_composer_classify_content "$@"; }
 
@@ -893,6 +902,199 @@ test_matrix_pi_dollar_status_footer_is_empty() {
   [ "$out" = unknown ] \
     || fail "a bare dollar prompt below a glyph must still invalidate cursorless selection, got '$out'"
   pass "matrix: a dollar-first pi status footer reads empty; dead shells still refuse"
+}
+
+test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status() {
+  # Issue #5000: pi ended its turn on Codex's usage-limit banner (rendered
+  # live by pi 0.85.1 as `Error: Codex error: The usage limit has been
+  # reached`, red, directly above the separator pair). Herdr learns pi's
+  # status only from pi's own lifecycle integration, so a status that never
+  # followed the failed turn stays `working` (or herdr's `unknown`
+  # placeholder) for as long as the worker sits there, and the pair used to
+  # read `unknown` on exactly the pane fm-control must reclaim. The banner
+  # plus a solid opening rule plus an empty interior is the settled-turn proof
+  # the status failed to deliver, so each recognized status reads empty.
+  local banner screen st id out draft owner
+  banner='Error: Codex error: The usage limit has been reached'
+  screen=$' hello there\n\n '"$banner"$'\n\n────────────────────────\n\n────────────────────────\n/path/to/worktree\n0.0%/272k (auto)   gpt-5.5 • medium'
+  for st in idle 'done' working unknown blocked; do
+    id=$(printf 'pi\t%s' "$st")
+    assert_screen "banner over an empty pair with pi $st on herdr" empty "$CAPS_STYLED" "$screen" '' "$id"
+    assert_screen "banner over an empty pair with pi $st on tmux" empty "$CAPS_TMUX" "$screen" 5 "$id"
+  done
+  for st in '' unrecognized; do
+    id=$(printf 'pi\t%s' "$st")
+    assert_screen "banner with malformed Pi status '$st' on herdr" unknown "$CAPS_STYLED" "$screen" '' "$id"
+    assert_screen "banner with malformed Pi status '$st' on tmux" unknown "$CAPS_TMUX" "$screen" 5 "$id"
+    draft=${screen/$'─\n\n─'/$'─\nkeep this draft\n─'}
+    for owner in pi polytoken; do
+      id=$(printf '%s\t%s' "$owner" "$st")
+      assert_screen "$owner draft with malformed status '$st' on herdr" pending "$CAPS_STYLED" "$draft" '' "$id"
+      assert_screen "$owner draft with malformed status '$st' on tmux" pending "$CAPS_TMUX" "$draft" 5 "$id"
+    done
+  done
+  # The styled row pi actually draws: a red truecolor banner. Styling neither
+  # hides the banner nor is required for it.
+  assert_screen "styled red banner with a stale working status" empty "$CAPS_STYLED" \
+    $' hello there\n\n \e[38;2;204;102;102m'"$banner"$'\e[39m\n\n────────────────────────\n\n────────────────────────\n/path\n0.0%/272k (auto)' \
+    '' "$(printf 'pi\tworking')"
+  # What the banner does NOT relax: the identity must still name a live pi.
+  # A dead shell replaying this screen has no pi identity, and a foreign
+  # identity is not pi's composer.
+  assert_screen "banner with the probe absent" unknown "$CAPS_STYLED" "$screen" '' probe-absent
+  assert_screen "banner with a non-pi identity" unknown "$CAPS_STYLED" "$screen" '' "$(printf 'zsh\t')"
+  # polytoken shares the separated shape but not Pi's pin or banner: a
+  # non-idle polytoken under the same banner keeps the strict unknown.
+  for st in working unknown blocked; do
+    assert_screen "banner with polytoken $st" unknown "$CAPS_STYLED" "$screen" '' "$(printf 'polytoken\t%s' "$st")"
+  done
+  assert_screen "banner without identity capability" unknown "$CAPS_STYLED_NOID" "$screen"
+  assert_screen "banner on a plain backend" unknown "$CAPS_PLAIN" "$screen"
+  # pi 0.87.1 draws a fixed bug-report hint directly below EVERY error banner
+  # ("If this looks like a pi bug, /bug sends a report to the developers."),
+  # so it now sits between the banner and the separator pair on live pi. That
+  # hint is vendor boilerplate attached to the banner itself, not a real
+  # transcript row, so one occurrence of it is tolerated and the banner
+  # beneath it still settles a stale status.
+  hint='If this looks like a pi bug, /bug sends a report to the developers.'
+  screen_hint=$' hello there\n\n '"$banner"$'\n '"$hint"$'\n\n────────────────────────\n\n────────────────────────\n/path/to/worktree\n0.0%/272k (auto)   gpt-5.5 • medium'
+  for st in idle 'done' working unknown blocked; do
+    id=$(printf 'pi\t%s' "$st")
+    assert_screen "banner with the bug-report hint over an empty pair with pi $st" empty \
+      "$CAPS_STYLED" "$screen_hint" '' "$id"
+  done
+  # Two hints in a row are not tolerated: only one boilerplate row is ever
+  # drawn per error, so a second one is real content and keeps refusing.
+  assert_screen "two bug-report hints in a row stay unknown" unknown "$CAPS_STYLED" \
+    "${screen_hint/$hint/$hint$'\n'  $hint}" '' "$(printf 'pi\tworking')"
+  # A stale status is the ONLY thing the banner settles: a different error
+  # text, a near-miss spelling, or the banner in a transcript row that is not
+  # the last one above the pair keep the strict rule. Every divergence case
+  # is asserted so the banner match cannot go quietly vacuous.
+  id=$(printf 'pi\tworking')
+  assert_screen "another provider error stays unknown" unknown "$CAPS_STYLED" \
+    "${screen/$banner/Error: Anthropic error: The usage limit has been reached}" '' "$id"
+  assert_screen "a near-miss banner stays unknown" unknown "$CAPS_STYLED" \
+    "${screen/$banner/Error: Codex error: The usage limit has been reached. Try again later}" '' "$id"
+  assert_screen "a case-changed banner stays unknown" unknown "$CAPS_STYLED" \
+    "${screen/$banner/error: codex error: the usage limit has been reached}" '' "$id"
+  assert_screen "a worker discussing the banner stays unknown" unknown "$CAPS_STYLED" \
+    "${screen/$banner/I saw: Error: Codex error: The usage limit has been reached}" '' "$id"
+  assert_screen "pipes around the banner stay unknown" unknown "$CAPS_STYLED" \
+    "${screen/$banner/|$banner|}" '' "$id"
+  assert_screen "pipes around the bug-report hint stay unknown" unknown "$CAPS_STYLED" \
+    "${screen_hint/$hint/|$hint|}" '' "$id"
+  draft=${screen/$'─\n\n─'/$'─\n||\n─'}
+  assert_screen "a pair of literal pipes is a draft on herdr" pending "$CAPS_STYLED" "$draft" '' "$id"
+  assert_screen "a pair of literal pipes is a draft on tmux" pending "$CAPS_TMUX" "$draft" 5 "$id"
+  out=$(FM_COMPOSER_HARNESS=pi fm_composer_extract_selected_content "$CAPS_STYLED" "$draft")
+  [ "$out" = '||' ] || fail "selected Pi draft must retain both pipes, got '$out'"
+  assert_screen "a transcript row under the banner stays unknown" unknown "$CAPS_STYLED" \
+    "${screen/$banner/$banner$'\n'  retrying with a fresh prompt}" '' "$id"
+  # A RUNNING pi retitles its opening rule (`── ⠏ Working ──`, live pi
+  # 0.85.1), which is no longer a solid separator: the pair dissolves and the
+  # banner above it proves nothing, so an active turn can never read empty.
+  assert_screen "a working title in the opening rule stays unknown" unknown "$CAPS_STYLED" \
+    $' '"$banner"$'\n\n── ⠏ Working ──────────────\n\n────────────────────────\n/path' '' "$id"
+  draft=$'── ⠏ Working ──────────────\n────────────\nkeep this draft\n────────────────────────\n/path'
+  assert_screen "a draft under a working title stays pending on Herdr" pending "$CAPS_STYLED" "$draft" '' "$id"
+  assert_screen "a draft under a working title stays pending on tmux" pending "$CAPS_TMUX" "$draft" 2 "$id"
+  out=$(FM_COMPOSER_HARNESS=pi fm_composer_extract_selected_content "$CAPS_STYLED" "$draft")
+  [ "$out" = 'keep this draft' ] || fail "the Working title draft must remain extractable, got '$out'"
+  # A banner and a SHORTER rule pasted into the real composer must not settle
+  # a stale status: the scan takes the pasted rule as the opening separator, so
+  # the exception also requires the pair's two rules to match. Captured from a
+  # live pi 1.3.0 draft; idle and done read this screen as empty on main too.
+  long_rule=$(printf '─%.0s' {1..40})
+  pasted=$' hello\n '"$banner"$'\n '"$hint"$'\n\n'"$long_rule"$'\n '"$banner"$'\n ────────────────────────\n\n'"$long_rule"$'\n/path\n0.0%/272k (auto)   gpt-5.5 • medium'
+  for st in working unknown blocked; do
+    assert_screen "a pasted banner and shorter rule stay unknown with pi $st" unknown \
+      "$CAPS_STYLED" "$pasted" '' "$(printf 'pi\t%s' "$st")"
+  done
+  # Typed text under the banner is still pending, never empty.
+  assert_screen "typed text under the banner stays pending" pending "$CAPS_STYLED" \
+    $' '"$banner"$'\n\n────────────────────────\nfix the flaky test\n────────────────────────\n/path' '' "$id"
+  pass "matrix: pi's Codex usage-limit banner over an empty pair settles a stale status; probe-absent, foreign, near-miss, displaced, running, and typed shapes keep refusing"
+}
+
+test_matrix_pi_codex_banner_requires_pinned_adapter_version() {
+  # Outside the pin set the named adapter must refuse the banner-as-empty
+  # verdict so an unpinned Pi rendering cannot prove emptiness.
+  local banner screen st id out
+  banner='Error: Codex error: The usage limit has been reached'
+  screen=$' hello there\n\n '"$banner"$'
+\n────────────────────────\n\n────────────────────────\n/path\n0.0%'
+  id=$(printf 'pi\tworking')
+  out=$(FM_COMPOSER_HARNESS=pi FM_COMPOSER_PI_REMOTE_TARGET=1 \
+    fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
+  [ "$out" = unknown ] \
+    || fail "a remote target must not trust the local Pi version, got '$out'"
+  # Hermetic PATH: a private dir holding only the fake Pi executables plus the
+  # host tools the classifier needs, so no host pi or pi-signed is ever found.
+  local fakebin tool src pi_v signed_v exe want case_
+  fakebin=$(fm_test_tmproot fm-composer-pi-version) || fail "could not create the Pi version test root"
+  for tool in tr sed awk grep cat wc cut env dirname basename bash timeout gtimeout perl mktemp rm sleep; do
+    src=$(command -v "$tool" 2>/dev/null) || continue
+    case "$src" in /*) ln -s "$src" "$fakebin/$tool" ;; esac
+  done
+  # Fields: installed pi version, installed pi-signed version, the executable a
+  # caller that knows the task names in FM_COMPOSER_HARNESS ('-' = no override,
+  # the all-installed-pinned fallback), and the expected verdict.
+  for case_ in "0.87.1 absent - empty" "1.0.0 absent - empty" "9.9.9 absent - unknown" \
+    "absent 0.99.2 - empty" "absent 9.9.9 - unknown" "0.99.2 9.9.9 - unknown" \
+    "9.9.9 0.99.2 - unknown" "0.85.1 1.0.0 - empty" "absent absent - unknown" \
+    "9.9.9 0.99.2 codex unknown" "0.99.2 1.0.0 codex empty" \
+    "9.9.9 0.99.2 pi-signed empty" "0.99.2 9.9.9 pi empty" \
+    "0.99.2 9.9.9 pi-signed unknown" "9.9.9 0.99.2 pi unknown" \
+    "0.99.2 absent pi-signed unknown" "absent 1.0.0 pi-signed empty"; do
+    read -r pi_v signed_v exe want <<< "$case_"
+    rm -f "$fakebin/pi" "$fakebin/pi-signed"
+    if [ "$pi_v" != absent ]; then
+      printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$pi_v" > "$fakebin/pi"
+      chmod +x "$fakebin/pi"
+    fi
+    if [ "$signed_v" != absent ]; then
+      printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$signed_v" > "$fakebin/pi-signed"
+      chmod +x "$fakebin/pi-signed"
+    fi
+    out=$(PATH="$fakebin" FM_COMPOSER_HARNESS="${exe#-}" \
+      fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
+    [ "$out" = "$want" ] \
+      || fail "pi=$pi_v pi-signed=$signed_v executable=$exe must read '$want', got '$out'"
+  done
+  printf '#!/bin/sh\necho probe >> "%s/count"\ncat "%s/version"\n' "$fakebin" "$fakebin" > "$fakebin/pi"
+  chmod +x "$fakebin/pi"
+  for pi_v in 'Pi 1.3.0' 'pi 1.3.0' '1.3.0 custom' $'\n1.3.0'; do
+    printf '%s\n' "$pi_v" > "$fakebin/version"
+    out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
+    [ "$out" = unknown ] || fail "only a complete pinned first line may settle the banner, got '$out' for '$pi_v'"
+  done
+  printf ' \t1.3.0 \r\nsecond line\n' > "$fakebin/version"
+  out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
+  [ "$out" = empty ] || fail "a pinned first line with outer whitespace must settle the banner, got '$out'"
+  (
+    PATH="$fakebin" FM_COMPOSER_HARNESS=pi \
+      fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" > "$fakebin/verdict"
+    [ "$(< "$fakebin/verdict")" = empty ] || fail "the pinned executable must settle the banner"
+    printf '9.9.9\n' > "$fakebin/version"
+    PATH="$fakebin" FM_COMPOSER_HARNESS=pi \
+      fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id" > "$fakebin/verdict"
+    [ "$(< "$fakebin/verdict")" = unknown ] || fail "a second read must refuse the updated unpinned executable"
+  ) || fail "a version change on PATH must change the verdict"
+
+  rm -f "$fakebin/count"
+  for st in working blocked; do
+    id=$(printf 'pi\t%s' "$st")
+    out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "${screen/$banner/Waiting for input}" '' "$id")
+    [ "$out" = unknown ] || fail "an empty pair without the banner must read unknown, got '$out'"
+  done
+  [ ! -e "$fakebin/count" ] || fail "composer reads without the banner must not probe Pi"
+  printf '#!/bin/sh\nprintf "1.3.0\\n"\nexec sleep 10\n' > "$fakebin/pi"
+  local started=$SECONDS
+  out=$(PATH="$fakebin" FM_COMPOSER_HARNESS=pi fm_composer_classify_screen "$CAPS_STYLED" "$screen" '' "$id")
+  [ "$out" = unknown ] && [ "$((SECONDS - started))" -lt 8 ] \
+    || fail "a hanging Pi version probe must promptly refuse, got '$out'"
+  pass 'pi codex banner adapter requires a pinned version: only the named Pi executable when the caller knows it, every installed one otherwise'
 }
 
 test_matrix_opencode_leftbar_signals() {
@@ -1768,6 +1970,8 @@ test_matrix_omp_status_row_bounds_bare_composer
 test_matrix_codex_idle_starfield_furniture
 test_matrix_pi_separated_needs_identity
 test_matrix_pi_dollar_status_footer_is_empty
+test_matrix_pi_codex_usage_limit_banner_settles_a_stale_status
+test_matrix_pi_codex_banner_requires_pinned_adapter_version
 test_matrix_opencode_leftbar_signals
 test_matrix_opencode_leftbar_cwd_furniture
 test_matrix_opencode_leftbar_abs_cwd_furniture
