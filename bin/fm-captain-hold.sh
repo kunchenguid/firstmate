@@ -971,7 +971,7 @@ task_identity() {
 }
 
 # Replaces every `Captain hold <name>:` line with one carrying <value>, placed
-# directly under the leading hold-set stamp.
+# directly under the leading hold-set stamp. An empty <value> only removes them.
 write_hold_annotation() {  # <task-id> <shown-body> <name> <value>
   local id=$1 body=$2 name=$3 value=$4 stamp rest new_body tmp
   body=$(decode_shown_value "$body") \
@@ -981,7 +981,8 @@ write_hold_annotation() {  # <task-id> <shown-body> <name> <value>
     || fail "task $id lost its hold-set stamp before its $name was recorded"
   rest=$(printf '%s\n' "$body" | sed 1d | awk -v p="Captain hold $name: " 'index($0, p) != 1' \
     | awk 'NF || started { started = 1; print }')
-  new_body=$(printf '%s\nCaptain hold %s: %s' "$stamp" "$name" "$value")
+  new_body=$stamp
+  [ -z "$value" ] || new_body=$(printf '%s\nCaptain hold %s: %s' "$stamp" "$name" "$value")
   if [ -n "$rest" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
   fi
@@ -1310,6 +1311,12 @@ command_hold() {
     [ -n "$(decode_shown_value "$original_body")" ] || original_body=$(show_field "$show" body)
     # Before the hold, because a held task without its key refuses the retry.
     write_hold_annotation "$id" "$(show_field "$show" body)" key "$key (occurrence $occurrence)" \
+      || { restore_hold_body "$id" "$original_body" || true; exit 1; }
+  elif [ "$existing_hold_kind" != captain ] \
+    && [ -n "$(body_hold_key "$(decode_shown_value "$(show_field "$show" body)")" "$occurrence")" ]; then
+    # A keyed hold interrupted before it took effect left this key behind, and
+    # this hold may ask a different question.
+    write_hold_annotation "$id" "$(show_field "$show" body)" key '' \
       || { restore_hold_body "$id" "$original_body" || true; exit 1; }
   fi
   if [ -n "$until" ]; then

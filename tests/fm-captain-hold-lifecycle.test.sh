@@ -1758,6 +1758,59 @@ EOF
   pass "a keyed hold that failed partway can be retried and leaves no key behind"
 }
 
+# A keyed hold interrupted after its key is saved never took effect, so a later
+# unkeyed hold is a new question and must not close the first parent decision.
+# A date-expired hold did take effect, so an unkeyed re-hold keeps its key.
+test_unkeyed_hold_drops_the_key_of_an_interrupted_hold() {
+  local mate channel show
+  read -r mate channel <<<"$(make_linked_key_mate interrupted-key-mate)"
+  cat > "$mate/fakebin/tasks-axi" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = hold ] && [ "${2:-}" = cut-call ] && [ ! -e "$FM_HOME/hold-interrupted-once" ]; then
+  : > "$FM_HOME/hold-interrupted-once"
+  kill -TERM "$(cat "$FM_HOME/hold-pid")"
+  exit 9
+fi
+exec "$REAL_TASKS_AXI" "$@"
+EOF
+  chmod +x "$mate/fakebin/tasks-axi"
+  printf 'needs-decision [key=api-shape] [at=%s]: REST or gRPC?\n' "$(date +%s)" > "$channel"
+
+  # exec keeps the recorded pid, so the stub can terminate the hold itself.
+  # shellcheck disable=SC2016
+  if PATH="$mate/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_HOME="$mate" \
+    FM_STATE_OVERRIDE="$mate/state" FM_DATA_OVERRIDE="$mate/data" FM_CONFIG_OVERRIDE="$mate/config" \
+    bash -c 'printf "%s\n" "$$" > "$FM_HOME/hold-pid"; exec "$@"' _ \
+    "$ROOT/bin/fm-captain-hold.sh" hold cut-call --title "Choose for the API" \
+    --reason "REST or gRPC?" --repo sample --key api-shape >/dev/null 2>&1; then
+    fail "an interrupted keyed hold reported success"
+  fi
+  show=$(tasks_in "$mate" show cut-call --full)
+  assert_contains "$show" "Captain hold key: api-shape (occurrence 1)" \
+    "the hold was not interrupted after its key was saved"
+  assert_not_contains "$show" "hold_kind: captain" "the interrupted hold still held the task"
+
+  run_captain "$mate" hold cut-call --reason "which region?" >/dev/null \
+    || fail "an unkeyed hold was refused after an interrupted keyed hold"
+  assert_grep '[key=captain-hold-cut-call-1]' "$channel" \
+    "an unkeyed hold did not publish under its derived key"
+  printf 'us-east\n' > "$mate/decision.txt"
+  run_captain "$mate" answer cut-call --decision-file "$mate/decision.txt" >/dev/null \
+    || fail "the unkeyed hold could not be answered"
+  assert_grep 'resolved [key=captain-hold-cut-call-1]' "$channel" \
+    "the answer did not close the unkeyed hold's own decision"
+  assert_no_grep 'resolved [key=api-shape]' "$channel" \
+    "answering a different question closed the earlier parent decision"
+
+  run_captain "$mate" hold expired-call --title "Pick one later" --reason "which one?" \
+    --repo sample --key later --until 2020-01-01 >/dev/null || fail "expired keyed hold failed"
+  run_captain "$mate" hold expired-call --reason "which one now?" >/dev/null \
+    || fail "an unkeyed re-hold of an expired hold was refused"
+  assert_no_grep '[key=captain-hold-expired-call-1]' "$channel" \
+    "an unkeyed re-hold of an expired hold dropped its key"
+  pass "an unkeyed hold drops the key of an interrupted hold and keeps the key of an open one"
+}
+
 # A key named with --key is linked by its saved line, even when it is spelled
 # like a derived key; a hold without --key still records no link.
 test_linked_hold_key_reads_a_derived_looking_key() {
@@ -3168,6 +3221,7 @@ test_linked_hold_key_divergence_reads_both_directions
 test_hold_key_refuses_a_different_key_for_an_active_occurrence
 test_hold_key_refuses_a_different_key_after_its_deferral_expires
 test_hold_key_retries_after_a_failed_key_write
+test_unkeyed_hold_drops_the_key_of_an_interrupted_hold
 test_linked_hold_key_reads_a_derived_looking_key
 test_linked_hold_key_compares_dotted_keys_literally
 test_linked_hold_key_answered_ignores_key_mentions_in_notes
