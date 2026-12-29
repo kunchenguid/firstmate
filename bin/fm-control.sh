@@ -101,8 +101,10 @@
 #              omp profile pin (bin/fm-omp-profile-lib.sh) before the old agent
 #              stops.
 #              The same pre-stop refusal applies to this home's worker tool
-#              exclusions (bin/fm-exclude-tools-lib.sh): a malformed list, or a
-#              replacement runtime that cannot hide the listed tools.
+#              lists (bin/fm-exclude-tools-lib.sh): a malformed hard exclusion
+#              or lean tool list, or a replacement runtime that cannot hide the
+#              hard exclusions. A ship or scout replacement keeps the task's
+#              recorded lean-tool opt-in (opt_in_tools=).
 #              Refused on t3code before anything is stopped: a T3 thread
 #              keeps its conversation, so a new turn or a provider change on
 #              it continues the same agent rather than a fresh one
@@ -1266,11 +1268,18 @@ resolve_relaunch_profile() {
         | grep -qxF "$(fm_polytoken_hooks_file "$WT")" \
       || fm_polytoken_require_hooks_free "$WT" || return 1
   fi
-  # Likewise config/crew-exclude-tools: a malformed file, or a replacement
-  # runtime that cannot hide the listed tools, refuses here, before the old
-  # agent stops. Secondmate agents are not covered.
+  # Likewise config/crew-exclude-tools and config/crew-opt-in-tools: a
+  # malformed file, or a replacement runtime that cannot hide the hard
+  # exclusions, refuses here, before the old agent stops. The launch owner
+  # prints the lean list's skip notice itself, so this check shows only a
+  # refusal. Secondmate agents are not covered.
   if [ "$KIND" != secondmate ]; then
-    fm_exclude_tools_check "$TARGET_HARNESS" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" >/dev/null || return 1
+    local tools_out
+    tools_out=$(fm_worker_tools_resolve "$TARGET_HARNESS" 0 "$BACKEND" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
+      "$(fm_meta_get "$META" opt_in_tools)" 2>&1) || {
+      printf '%s\n' "$tools_out" >&2
+      return 1
+    }
   fi
 }
 

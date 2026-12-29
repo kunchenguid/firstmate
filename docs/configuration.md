@@ -9,10 +9,10 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -906,7 +906,10 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.
 It is off by default: with the file absent, a Codex pane, which is unverified by design, keeps reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
-With it present, when the pane verdict is `unknown codex-unverified` and the worker's current status line is a ship `done:`, the reading runs the same named-head gate an idle pane runs: an accepted claim reads done from the status log, names the unverified pane, and latches a local-only lane's landing head, while a refused claim stays unknown and carries the refusal reason.
+With the flag present, when the pane verdict is `unknown codex-unverified` and the current status is a ship `done:`, the reading uses the same named-head gate as an idle pane.
+An accepted claim reads done from the status log and names the unverified pane.
+A refused claim stays unknown and carries the refusal reason.
+For local-only work, this gate uses the [local readiness pin and revision approval rules](../bin/fm-dod-lib.sh).
 Because the Codex pane cannot show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
 A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
 The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
@@ -1259,6 +1262,26 @@ Each opted-in archival prunes owned logs older than 30 completed days by mtime; 
 Age-based retention works independently of the selected backlog backend and keeps histories available for a predictable audit period.
 [`architecture.md`](architecture.md#task-status-archives) describes archive locations and isolation from live state; [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) owns the mechanics.
 
+## Completed-result replay (config/result-replay)
+
+The optional local, gitignored `config/result-replay` presence flag opts this home into repeating a completed result until its handling is acknowledged.
+Create it with `touch "$FM_HOME/config/result-replay"`; remove it to restore the default.
+It is off by default: without the flag, a drain presents each status line once.
+An interrupted handling turn then keeps its queued wake row, but the completed result's text does not repeat.
+With the flag present, a main drain records each `done:` line it presents, through a signal annotation or the outcome backstop, in the status presentation receipt.
+Every later main drain repeats that line under `UNHANDLED RESULTS` until main runs the `WAKE_ACK_REQUIRED` acknowledgement for the same recovery generation that covers every wake row presented to main.
+A drain that holds such a result with no queued wake still prints that acknowledgement, with `--ack-through 0`.
+An acknowledgement from an earlier generation retires no result.
+An acknowledgement whose sequence stops below a presented wake row consumes its rows and retires no result.
+Supervision-branch drains neither add nor retire these results.
+The receipt keeps each result's text, cut to 219 bytes on a whole UTF-8 character, so a replaced status log neither changes nor loses it.
+It keeps the four newest results per task, and the drain names the count of any older result it drops.
+A drain repeats at most 4000 bytes of results and names the rest as omitted, and an omitted result stays pending through that acknowledgement.
+Notes, decisions, and other status lines keep their one-shot presentation.
+Removing the flag drops any results the receipt still holds at the next drain.
+The flag takes effect on the next drain and is not inherited by secondmate homes.
+`bin/fm-classify-lib.sh` owns the receipt format, and `bin/fm-wake-drain.sh` owns presentation and acknowledgement.
+
 ## Record hygiene report (config/record-hygiene)
 
 The optional local, gitignored `config/record-hygiene` presence flag opts this home into reporting its own inconsistent task records.
@@ -1551,6 +1574,21 @@ A project without an origin remote is unaffected, and a relaunch never changes t
 The flag is per home and is not inherited by secondmate homes, which keep their own project clones and opt in separately.
 Only its presence is read, at each fresh spawn, review, and promotion.
 The [`fm-spawn.sh` header](../bin/fm-spawn.sh) owns the exact base rule, and the [`fm-review-diff.sh` header](../bin/fm-review-diff.sh) owns the review anchor.
+
+## Worktree wait (config/worktree-wait)
+
+The optional local, gitignored `config/worktree-wait` sets how many seconds a fresh ship or scout spawn waits for `treehouse get` to enter an isolated worktree, for a large repository whose new pool slot takes longer than the default.
+Without it, the wait is 60 seconds.
+The file holds one positive integer of seconds, at most 9 digits, for example `180`.
+Any other value, including `0`, a negative number, or text, refuses the spawn before any endpoint, worktree, or record exists, with an error naming `config/worktree-wait`.
+So does a path that is not a readable regular file, such as a directory or a dangling symlink.
+The same value bounds the wait and appears in the refusal when the wait runs out.
+It counts the total time spent sleeping in the polling loop, so the time each check of the task pane takes adds to the elapsed wait.
+That is most noticeable on cmux, Paseo, and Zellij, where each check types a command into the pane and pauses to read it back.
+The wait starts as soon as `treehouse get` is sent and needs two matching reads a second apart, so a value of `1` or `2` normally runs out even on a quick slot.
+It applies only on the backends that discover the worktree from the task pane, so Herdr, Orca, T3 Code, an hc spawn with `FM_HC_KEEP_TASKS=1`, relaunches, and secondmate launches never read it.
+The file is per home and is not inherited by secondmate homes.
+The [`fm-spawn.sh` header](../bin/fm-spawn.sh) owns the wait and its isolation screening.
 
 ## Gate defaults (.no-mistakes.yaml)
 
@@ -2115,12 +2153,15 @@ It does not apply to a secondmate's own agent, which neither reads nor refuses o
 | `pi`, `pi-signed` | Hides listed tool names, MCP tools included, on every ship and scout spawn and relaunch. |
 | Every other runtime, and a raw launch command | The launch refuses with an error naming `config/crew-exclude-tools`, because that runtime has no verified way to hide tools. |
 
+An entry may also be the reserved `claude.ai-connectors`, described under [Lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), which turns off automatic claude.ai connector loading for every Claude worker.
+
 A relaunch validates the list and the replacement runtime's support before stopping the running worker, so an exclusion-list refusal preserves the running agent.
 
 ### Trimming Claude tool schemas
 
 Claude Code sends every enabled tool's schema with each model call, and a long-lived worker resends them on every turn.
 List a tool the workers do not use to remove its schema from that fixed cost, for example `Workflow` or the artifact tools; the measured examples are in `docs/verification/runtime-backends.md`.
+To hide a tool only from the tasks that do not need it, list it in [`config/crew-opt-in-tools`](#lean-worker-tools-configcrew-opt-in-tools) instead.
 Claude Code can supply a built-in `Artifact` tool when the artifacts MCP server is disallowed, so hide both `mcp__<artifacts-server>` and `Artifact` to remove every artifact schema.
 Only a name that matches a tool present in the worker's session has any effect; [Validation](#validation) explains why Claude names go unchecked, so confirm the saving from a worker's first request or `/context`.
 The measured effect on a Claude Code 2.1.319 worker launch is recorded in [`docs/verification/runtime-backends.md`](verification/runtime-backends.md).
@@ -2141,6 +2182,68 @@ Names present in the registry produce no report; unknown or unverified names do 
 Each relaunch installs a fresh worker extension with the home's current list, so the replacement performs the same check.
 
 [`bin/fm-exclude-tools-lib.sh`](../bin/fm-exclude-tools-lib.sh) implements parsing and pre-launch validation for this contract; [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch-flag mechanics.
+
+## Lean worker tools (config/crew-opt-in-tools)
+
+The optional local, gitignored `config/crew-opt-in-tools` keeps extra tools out of this home's ship and scout workers unless a task opts in to them, so a short-lived worker stops sending the schemas of tools its task never uses with every model request.
+Every worker launches without the listed tools, firstmate names the ones a task needs when it dispatches that task, and only that task gets them.
+With no file, or a file with no entries, every launch on every runtime is unchanged.
+The file names what to hide rather than what to keep, so a newly added MCP server or connector loads on workers until it is listed in `config/crew-opt-in-tools`.
+
+### Entries
+
+The file follows the [exclusion list's format and validation](#validation): one entry per line, blank lines and `#` comment lines allowed, and a malformed entry or an unreadable file refuses every ship or scout launch from this home before anything is created.
+An entry is a tool name such as `Artifact` or `mcp__<server>__<tool>`, a whole MCP server such as `mcp__<server>`, or the reserved entry `claude.ai-connectors`, which turns off Claude Code's automatic loading of the account's claude.ai connectors.
+A single claude.ai connector is named `mcp__claude_ai_<Name>`, for example `mcp__claude_ai_Higgsfield`; list each of the account's connectors individually alongside `claude.ai-connectors` so a task can opt in to one of them.
+Hide both `Artifact` and the artifacts MCP server to drop every artifact schema, as [Trimming Claude tool schemas](#trimming-claude-tool-schemas) explains.
+
+```text
+# opt-in tools: a task gets one only when its dispatch names it
+mcp__claude-in-chrome
+mcp__meta-ads
+mcp__google-ads-ro
+Artifact
+claude.ai-connectors
+mcp__claude_ai_Higgsfield
+mcp__claude_ai_Gmail
+mcp__claude_ai_Google_Drive
+```
+
+### Opting a task in
+
+A ship or scout spawn names the entries its task needs as `bin/fm-spawn.sh --opt-in-tools <entry>[,<entry>...]`, for example `--opt-in-tools mcp__meta-ads,mcp__google-ads-ro` for an ad analysis, `--opt-in-tools mcp__claude_ai_Higgsfield` for drink images, or `--opt-in-tools mcp__claude-in-chrome` for UI work.
+An opt-in only restores a tool this file hides and never grants anything new, so an entry the file does not list, including any opt-in in a home without the file, refuses the spawn before anything is created.
+The spawn records the list as `opt_in_tools=` in the task record and on its `spawned` line.
+While the list applies, the worker's launch brief gains a short `# Worker tools` section naming its opted-in tools and the listed tools it does not have.
+A batch spawn and a secondmate spawn refuse the flag, because it names one task's tools; there is no home-wide exception.
+`bin/fm-promote.sh --opt-in-tools <list>` replaces a promoted scout's recorded opt-in under the same validation, and without the flag the scout's opt-in stays.
+The promoted worker keeps the tools it launched with, so promotion prints the relaunch that adopts a changed list.
+
+### Precedence
+
+1. `config/crew-exclude-tools` hides its entries from every worker, and no opt-in restores them; a spawn or promotion naming one refuses.
+2. A task's opt-in restores the entries of `config/crew-opt-in-tools` it names.
+3. An opted-in `mcp__claude_ai_<Name>` entry turns automatic claude.ai connector loading on for that task even though the file lists `claude.ai-connectors`, so a connector the file does not list also loads for that task.
+   The spawn or promotion refuses such an opt-in when `config/crew-exclude-tools` hides `claude.ai-connectors`, or when the file lists no other `mcp__claude_ai_<Name>` entry, because loading would then restore every connector.
+   An explicit `"disableClaudeAiConnectors": true` in the worker's Claude settings (the worktree's `.claude/settings.json` or the worker's user `settings.json`) wins over an opted-in `claude.ai-connectors` or `mcp__claude_ai_<Name>` entry, so the worker starts without claude.ai connectors, and the spawn prints a notice saying so.
+4. Every other entry of `config/crew-opt-in-tools` stays hidden from that task.
+
+### Runtime behavior
+
+| Runtime | With a non-empty lean list |
+| --- | --- |
+| `claude` | Hidden names join `--disallowedTools`. A hidden `claude.ai-connectors` adds `"disableClaudeAiConnectors":true` to the launch's inline `--settings` JSON, and whenever the lean list applies and `ENABLE_TOOL_SEARCH` is otherwise unset, `auto`, or `auto:N` that JSON also pins `"env":{"ENABLE_TOOL_SEARCH":"true"}`, because under `ENABLE_TOOL_SEARCH=auto` Claude Code turns tool search off once the hidden servers drop the deferrable schemas below its threshold and then sends every deferrable built-in tool eagerly, so the lean launch would cost more than the full one ([measured](verification/runtime-backends.md#lean-worker-tools)). Of the settings files the worker reads itself, the highest-precedence one whose `env` sets `ENABLE_TOOL_SEARCH` decides, in Claude Code's order: the worktree's `.claude/settings.json`, then the worker's user settings (`settings.json` under its `CLAUDE_CONFIG_DIR`, or `~/.claude`). The worktree's `.claude/settings.local.json` is Firstmate's own hooks file for the worker, so it never sets the key. A value other than `auto` or `auto:N` there leaves `ENABLE_TOOL_SEARCH` out of the JSON, because the worker reads that file itself. Otherwise an explicit value in the launch environment is carried literally into the JSON in place of the pin, and a value with any character other than letters, digits, colon, dot, underscore, and hyphen is carried nowhere and prints a notice naming `ENABLE_TOOL_SEARCH`. Both travel in the emitted launch command itself, because a terminal daemon's pane does not inherit the launcher's environment. |
+| `pi`, `pi-signed` | Hidden names join `--exclude-tools`. Entries for Claude-only tools and settings, such as `Artifact` and `claude.ai-connectors`, have no effect there, and the worker's [unmatched-entry warning](#validation) covers only `config/crew-exclude-tools`. |
+| Every other runtime, a raw launch command, and `backend=t3code` | The lean list is skipped: the launch proceeds with the worker's usual tools and prints a `notice:` naming the file, because T3 Code starts the agent itself and no Firstmate-built flag reaches it. A non-empty `config/crew-exclude-tools` still refuses every other runtime and a raw launch command. |
+
+### Changes, relaunch, and secondmate homes
+
+The file is read on every spawn and relaunch, so an edit reaches the next launch without a restart.
+A [relaunch](agent-control.md) reuses the task's recorded opt-in, including across a harness switch, checks both files before it stops the running worker, and refuses a new `--opt-in-tools`.
+An entry a recorded opt-in names that the file no longer lists is simply available, while a newly added hard exclusion wins over it.
+A recorded `mcp__claude_ai_<Name>` opt-in that the files no longer allow, as described under [Precedence](#precedence), leaves connector loading off and the brief lists that connector as not loaded, instead of refusing the relaunch.
+The file is not inherited: a secondmate home's workers follow that home's own `config/crew-opt-in-tools`, so create the file in each home that wants it, and a secondmate's own agent is not covered.
+[`bin/fm-exclude-tools-lib.sh`](../bin/fm-exclude-tools-lib.sh) owns the resolution, and [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
 
 ## Worker account pin (config/claude-account, config/pi-account)
 
