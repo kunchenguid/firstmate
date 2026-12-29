@@ -305,7 +305,7 @@ The registrations in detail:
   A guard keyed on `GROK_AGENT` alone therefore stopped firing on grok 1.0.0, and the resulting Claude-only auto-arm ran synchronously under Grok.
   Grok has no `asyncRewake`, so it waited on the foregrounded watcher for the declared 28800-second timeout and the Grok turn never ended.
   Do NOT widen this guard to `GROK_SESSION_ID`: Grok injects that into every child process, so it can survive into a Claude session that Grok launched and would silently disable Claude's own continuity.
-  The same marker guard carries both `Stop` entries, the `StopFailure` auto-arm entry, the `SessionStart` entry, and the two `PreToolUse` Bash entries in tracked `.claude/settings.json`.
+  The same marker guard carries both `Stop` entries, the `StopFailure` auto-arm entry, the `SessionStart` entry, the two `PreToolUse` Bash entries, and the `Notification` entry in tracked `.claude/settings.json`.
   `bin/fm-subagent-pretool-check.sh` is the one deliberate unguarded exception because no Grok registration covers the subagent-spawn event, recorded in [`subagent-guard.md`](subagent-guard.md) "Known residual gap".
   `tests/fm-turnend-guard.test.sh` pins that inventory so neither the guarded set nor the exception can change silently.
 - pi-code, Pi's Claude-hook compatibility extension, also loads `<project>/.claude/settings.json` and has no `asyncRewake`, so it awaits every Stop hook it delivers.
@@ -324,8 +324,11 @@ The registrations in detail:
 Claude and Codex can block a Stop directly with exit status 2 and stderr.
 Both payloads carry `stop_hook_active`.
 In the default foreground-checkpoint Codex mode, a true value lets the second stop finish after one forced continuation.
-The tracked Codex Stop hook runs this guard through `bin/fm-codex-stop-park.sh --guard`, which adds behavior only for a native park session on a home that [opts in](configuration.md#codex-native-stop-park-configcodex-stop-park): while supervision is needed it accepts a live session-bound park or an immediate queued-wake handoff, blocks the Stop and latches the session to foreground fallback when no park owner appears within the startup grace, blocks a latched session's Stop while supervision is still needed, and otherwise runs this guard.
-[The Codex protocol](supervision-protocols/codex.md) owns that mode and its failure behavior.
+The tracked Codex Stop hook runs this guard through `bin/fm-codex-stop-park.sh --guard` and adds checks for the [opt-in native park](configuration.md#codex-native-stop-park-configcodex-stop-park).
+For an eligible attended session that needs supervision, it accepts a live session-bound park or a recently confirmed wake handoff.
+If neither appears within the startup grace, the guard latches foreground fallback and requests one continuation when `stop_hook_active` is false.
+Outside away and quiet modes, the guard can also request one continuation for a session already in foreground fallback while supervision is needed or a wake remains queued, including a final result after supervision ends.
+See the [Codex protocol](supervision-protocols/codex.md) for wake handling instructions.
 
 ### Claude cooperative mode
 
