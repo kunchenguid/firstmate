@@ -70,9 +70,19 @@ fm_composer_pi_adapter_read_version() {  # <executable>
   printf '%s' "${output%%$'\n'*}"
 }
 
+# Read the version before the screen that decides a verdict is captured, so
+# the classifier's later call to the check below adds no wait after that capture.
+fm_composer_pi_adapter_warm_pinned() {
+  local warm=0
+  FM_COMPOSER_PI_PINNED_WARM=
+  ! fm_composer_pi_adapter_installed_pinned || warm=1
+  FM_COMPOSER_PI_PINNED_WARM=$warm
+}
+
 fm_composer_pi_adapter_installed_pinned() {
   local exe found=0 v candidates='pi pi-signed'
   [ "${FM_COMPOSER_PI_REMOTE_TARGET:-}" != 1 ] || return 1
+  [ -z "${FM_COMPOSER_PI_PINNED_WARM:-}" ] || return $((1 - FM_COMPOSER_PI_PINNED_WARM))
   case "${FM_COMPOSER_HARNESS:-}" in
     pi|pi-signed) candidates=$FM_COMPOSER_HARNESS ;;
   esac

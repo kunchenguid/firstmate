@@ -3452,7 +3452,15 @@ fm_backend_herdr_composer_state() {  # <target> -> empty|pending|pending-unprove
     if ! identity=$(fm_backend_herdr_composer_identity "$target" 2>/dev/null) || [ -z "$identity" ]; then
       identity='probe-absent'
     fi
+    if fm_composer_pi_adapter_has_stale_status "$identity"; then
+      fm_composer_pi_adapter_warm_pinned
+      case $caps in
+        styled=1*) cap=$(fm_backend_herdr_visible_capture_ansi "$target" 2>/dev/null) || cap= ;;
+        *) cap=$(fm_backend_herdr_visible_capture "$target") || cap= ;;
+      esac
+    fi
     verdict=$(fm_composer_classify_screen "$caps" "$cap" '' "$identity")
+    unset FM_COMPOSER_PI_PINNED_WARM
     if [ "$verdict" = need-identity ] \
        || { [ "$verdict" = empty ] && [ "${identity%%$'\t'*}" = pi ] \
             && ! fm_backend_herdr_pane_foreground_pi "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE"; }; then
