@@ -346,11 +346,16 @@ SH
 exit 0
 SH
   chmod +x "$CASE_BIN/uname" "$CASE_BIN/launchctl" "$CASE_BIN/dscl" "$CASE_BIN/tasks-axi" "$CASE_BIN/treehouse" "$CASE_BIN/claude"
-  cat > "$CASE_BIN/sleep" <<'SH'
+  # Darwin's fake launchctl starts the server synchronously, so its waits can be
+  # skipped. Linux starts it as a background process, which needs the adapter's
+  # real startup budget.
+  if [ "$platform" = Darwin ]; then
+    cat > "$CASE_BIN/sleep" <<'SH'
 #!/usr/bin/env bash
 exit 0
 SH
-  chmod +x "$CASE_BIN/sleep"
+    chmod +x "$CASE_BIN/sleep"
+  fi
 }
 
 # doctor [args...] -> runs the real doctor against the current fixture,
