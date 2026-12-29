@@ -54,8 +54,10 @@
 #                    .pi/extensions loads; sessions stay under
 #                    <lab-root>/pi-sessions.
 #   task ids         lab<nonce>-mate and lab<nonce>-worker, unique per lab,
-#                    because a spawn keeps a task temp dir at /tmp/fm-<id>
-#                    that a fixed id would share with other labs and tasks.
+#                    because a spawn keeps a task temp dir at <base>/fm-<id>
+#                    that a fixed id would share with other labs and tasks;
+#                    <base> is the host's resolved per-task temp base
+#                    (bin/fm-task-tmp-lib.sh owns it).
 #   mate/            --mate: bin/fm-home-seed.sh <mate-id> <lab-root>/mate
 #                    --no-projects (an explicit path cloned from the git lab
 #                    home), launched by bin/fm-spawn.sh --secondmate.
@@ -104,19 +106,27 @@
 # lab's recorded launch pane PIDs and their descendants, and the lab's private
 # tmux server, which it touches only while that server's socket exists;
 # runs bin/fm-lab-home.sh teardown; removes the task temp and launch dirs the
-# lab's spawns kept under /tmp, including a failed spawn's; removes every
-# project entry at or under <lab-root> from the recorded Claude store, following
-# a symlinked store to its target (compare-and-swap atomic replace, unrelated
-# entries kept); reports a changed Pi trust store or a new
-# ~/.treehouse entry without touching either; and removes <lab-root>.
-# Transcripts under ~/.claude/projects are left as history. The lab never uses
-# Herdr.
+# lab's spawns kept, under the base of each task's recorded tasktmp and the base
+# up recorded (which covers a failed spawn with no task record), whatever
+# TMPDIR down's own shell has; removes every project entry at or under <lab-root> from the
+# recorded Claude store, following a symlinked store to its target
+# (compare-and-swap atomic replace, unrelated entries kept); reports a changed
+# Pi trust store or a new ~/.treehouse entry without touching either; and
+# removes <lab-root>. Transcripts under ~/.claude/projects are left as history.
+# The lab never uses Herdr.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 BUILDER_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 LAB_HOME_HELPER="$SCRIPT_DIR/fm-lab-home.sh"
 CLAUDE_TRUST="$SCRIPT_DIR/fm-claude-trust.sh"
+# The base for per-task temporary paths: the host's system temporary root when
+# it is usable, the host's own temporary directory (TMPDIR) when it is not, and
+# a private per-user directory under $HOME when neither is. The lab removes the
+# per-task temp roots its spawns created, so it resolves the same base spawn
+# used (contract: bin/fm-task-tmp-lib.sh).
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$SCRIPT_DIR/fm-task-tmp-lib.sh"
 RECORD_NAME=.fm-live-lab
 RECORD_TOKEN='fm-live-lab v1'
 PI_TRUST_STORE="$HOME/.pi/agent/trust.json"
@@ -162,6 +172,7 @@ load_lab() {  # <root>: refuse anything up did not build, then load its record
   CLAUDE_STORE=$(rec_get "$ROOT" claude_store)
   PI_TRUST_STORE=$(rec_get "$ROOT" pi_trust_store)
   TREEHOUSE_DIR=$(rec_get "$ROOT" treehouse_dir)
+  TMP_BASE=$(rec_get "$ROOT" tmp_base)
 }
 
 # lab_socket: the explicit path of the lab's tmux socket, the one a lab process
@@ -196,6 +207,10 @@ lab_env_base() {
   printf '%s\n' "HOME=$HOME" "USER=${USER:-$(id -un)}" "LOGNAME=${USER:-$(id -un)}" \
     "PATH=$PATH" "SHELL=${SHELL:-/bin/zsh}" "TERM=xterm-256color" "LANG=${LANG:-en_US.UTF-8}" \
     "TMUX_TMPDIR=$TMUX_DIR" "TREEHOUSE_ROOT=$ROOT/treehouse" "FM_BACKEND=tmux" "DISABLE_AUTOUPDATER=1"
+  # The host's temporary directory travels with the lab, so a lab process
+  # resolves the same base for the per-task temporary paths the operator's
+  # shell resolves (contract: bin/fm-task-tmp-lib.sh).
+  [ -z "${TMPDIR:-}" ] || printf '%s\n' "TMPDIR=$TMPDIR"
   [ -z "${CLAUDE_DIR:-}" ] || printf '%s\n' "CLAUDE_CONFIG_DIR=$CLAUDE_DIR"
 }
 
@@ -546,6 +561,9 @@ cmd_up() {
     echo "claude_store=$CLAUDE_STORE"
     echo "pi_trust_store=$PI_TRUST_STORE"
     echo "treehouse_dir=$TREEHOUSE_DIR"
+    # The lab's processes get this shell's HOME and TMPDIR, so they resolve this
+    # base; down may run from a shell that would resolve another.
+    echo "tmp_base=$(fm_task_tmp_base)"
   } > "$ROOT/$RECORD_NAME"
   echo "lab: $ROOT (tear down with: $0 down $ROOT)"
 
@@ -771,7 +789,7 @@ NODE
 
 cmd_down() {
   load_lab "${1:-}"
-  local rc=0 pids pairs pid start survivors n removed added id meta dir home_hash groups pgid own_group caller_group details
+  local rc=0 pids pairs pid start survivors n removed added id meta dir base recorded home_hash groups pgid own_group caller_group details
   local -a ids=()
   pids=$(lab_pids)
   pairs='' groups=''
@@ -817,21 +835,31 @@ cmd_down() {
     die "refusing to remove the lab: its processes did not exit (pid ppid pgid state command): $details"
   fi
   echo "stopped: lab tmux server and lab processes"
-  # A spawn keeps /tmp/fm-<id> and /tmp/fm-<id>+<sha256 of the spawning home>.
-  # The second is scoped to this lab home for any task it spawned; the first is
-  # removed only for the lab's own unique ids, since another home may share it.
+  # A spawn keeps <base>/fm-<id> and <base>/fm-<id>+<sha256 of the spawning
+  # home>. The second is scoped to this lab home for any task it spawned; the
+  # first is removed only for the lab's own unique ids, since another home may
+  # share it.
   home_hash=$(printf '%s' "$LAB" | shasum -a 256 | awk '{print $1}')
+  # A record written by an earlier build has no tmp_base.
+  [ -n "$TMP_BASE" ] || TMP_BASE=$(fm_task_tmp_base) || TMP_BASE=
   ids=("$MATE_ID" "$WORKER_ID")
   for meta in "$LAB"/state/*.meta; do
     [ -f "$meta" ] && ids+=("$(basename "$meta" .meta)")
   done
   for id in "${ids[@]}"; do
     [ -n "$id" ] || continue
-    for dir in "/tmp/fm-$id+$home_hash" "/tmp/fm-$id"; do
-      [ "$dir" != "/tmp/fm-$id" ] || [ "$id" = "$MATE_ID" ] || [ "$id" = "$WORKER_ID" ] || continue
-      if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then
-        rm -rf "$dir" && echo "removed: task temp $dir"
-      fi
+    recorded=$(sed -n 's/^tasktmp=//p' "$LAB/state/$id.meta" 2>/dev/null | tail -n 1)
+    case "$recorded" in /*"/fm-$id") recorded=${recorded%/*} ;; *) recorded= ;; esac
+    for base in "$recorded" "$TMP_BASE"; do
+      [ -n "$base" ] || continue
+      task_tmp=$(fm_task_tmp_root "$base" "$id")
+      launch_tmp=$(fm_task_launch_root "$base" "$id" "$home_hash")
+      for dir in "$launch_tmp" "$task_tmp"; do
+        [ "$dir" != "$task_tmp" ] || [ "$id" = "$MATE_ID" ] || [ "$id" = "$WORKER_ID" ] || continue
+        if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then
+          rm -rf "$dir" && echo "removed: task temp $dir"
+        fi
+      done
     done
   done
   if [ -f "$LAB/.fm-lab-home" ]; then

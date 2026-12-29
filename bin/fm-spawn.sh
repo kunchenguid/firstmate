@@ -443,14 +443,17 @@
 #   $vars and silently breaks ad-hoc `for ... in $pairs` loops).
 # Launch delivery:
 #   Every pane-backed launch receives its complete command from a never-reused
-#   0600 file in a 0700 home-scoped task namespace under /tmp, while the pane
-#   receives only a short source line. T3 Code sends a thread message over
-#   /mcp instead and carries the encoded brief directly.
+#   0600 file in a 0700 home-scoped task namespace under the per-task temp
+#   base (bin/fm-task-tmp-lib.sh owns it), while the pane receives only a
+#   short source line. T3 Code sends a thread message over /mcp instead and
+#   carries the encoded brief directly.
 #   This keeps commands beyond the terminal's roughly 1,024-byte input boundary
 #   intact, prevents a delayed source line from being rebound by a relaunch, and
 #   prevents equal task ids in different Firstmate homes from sharing a file.
-#   Spawn refuses an unsafe pre-existing task temp root or launch namespace, and
-#   task teardown removes only the current home's launch namespace.
+#   Spawn refuses a task temp root or launch namespace it cannot create or
+#   cannot keep private, and refuses outright when the host offers no usable
+#   temporary directory for them at all. Task teardown removes only the
+#   current home's launch namespace.
 # Launch environment (config/launch-env-allowlist):
 #   Absent means unchanged ambient inheritance. A present readable regular file
 #   opts every supported command-line launch (ship, scout, secondmate, raw
@@ -1067,6 +1070,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$SCRIPT_DIR/fm-task-tmp-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -6700,26 +6705,41 @@ agy)
   ;;
 esac
 
-# Per-task temp root: /tmp/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
-# create GOTMPDIR, so mkdir before it is used; fm-teardown removes the whole root.
-# Nested (not a bare /tmp/fm-<id>/gotmp) so other per-task temp can live alongside
-# later, and teardown cleans one deterministic path. GOTMPDIR (not TMPDIR) is the
-# targeted knob: TMPDIR is too broad (affects every program's temp, not just Go's).
+# Per-task temp root: <base>/fm-<id>/ with Go's build temp nested at gotmp/.
+# Go won't create GOTMPDIR, so mkdir before it is used; fm-teardown removes the
+# whole root. Nested (not a bare <base>/fm-<id>/gotmp) so other per-task temp
+# can live alongside later, and teardown cleans one deterministic path. GOTMPDIR
+# (not TMPDIR) is the targeted knob inside the root: TMPDIR is too broad there
+# (affects every program's temp, not just Go's).
 # The root is private (0700) because its path is predictable under a shared
-# /tmp: a root that already exists is reused only as a real directory owned by
+# base: a root that already exists is reused only as a real directory owned by
 # this user and writable by nobody else, then tightened, so no other local user
 # can plant or swap a file in it. The staged launch command lives in a sibling
 # directory namespaced by home identity, not in this shared per-id root.
-TASK_TMP="/tmp/fm-$ID"
-if (umask 077 && mkdir "$TASK_TMP") 2>/dev/null; then
-  [ "$HARNESS" != polytoken ] || SPAWN_TASK_TMP_CREATED=1
-else
-  if [ -L "$TASK_TMP" ] || [ ! -d "$TASK_TMP" ] || [ ! -O "$TASK_TMP" ] ||
-    [ -n "$(find "$TASK_TMP" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ] ||
-    ! chmod 700 "$TASK_TMP"; then
-    echo "error: task temp root $TASK_TMP already exists and is not a private directory owned by this user; refusing to stage the launch command there; inspect and remove it, then retry" >&2
-    exit 1
-  fi
+#
+# The base is the host's own: the system temporary root when it is a usable
+# directory, the host's temporary directory (TMPDIR) when it is not, and a
+# private per-user directory under $HOME when neither is. A host without a
+# usable /tmp - a Termux phone on Android has none - can still launch a task,
+# and the teardown that later removes these paths resolves the same base
+# (bin/fm-task-tmp-lib.sh owns it).
+#
+# A relaunch keeps the base the first spawn chose: the parent of the recorded
+# task root wins while it is still usable, so the temp root and the staged
+# launch directory stay where this task's teardown will find them. A task with
+# no recorded root resolves the base again.
+RECORDED_TASK_TMP=
+[ "$RELAUNCH" -ne 1 ] || RECORDED_TASK_TMP=$(fm_meta_get "$RELAUNCH_META" tasktmp)
+TASK_TMP_BASE=$(fm_task_tmp_base_pick "${RECORDED_TASK_TMP%/*}") || TASK_TMP_BASE=$(fm_task_tmp_base) || {
+  echo "error: no usable temporary directory for the task temp root (tried $(fm_task_tmp_system_root), \$TMPDIR when set, and a private per-user directory under \$HOME); refusing to stage the launch command there; set TMPDIR to a writable directory, or free space under \$HOME, then retry" >&2
+  exit 1
+}
+TASK_TMP=$(fm_task_tmp_root "$TASK_TMP_BASE" "$ID")
+if ! fm_task_tmp_private_dir "$TASK_TMP" "task temp root"; then
+  exit 1
+fi
+if [ "$HARNESS" = polytoken ] && [ "$FM_TASK_TMP_PRIVATE_DIR_CREATED" = 1 ]; then
+  SPAWN_TASK_TMP_CREATED=1
 fi
 mkdir -p "$TASK_TMP/gotmp"
 
@@ -8308,7 +8328,7 @@ fi
 case "$SPAWN_GEN" in
   *[!A-Za-z0-9.]*|'') echo "error: spawn incarnation token is not a usable launch-file nonce" >&2; exit 1 ;;
 esac
-LAUNCH_DIR="/tmp/fm-$ID+$LAUNCH_HOME_TOKEN"
+LAUNCH_DIR=$(fm_task_launch_root "$TASK_TMP_BASE" "$ID" "$LAUNCH_HOME_TOKEN")
 # Pane-scoped override: git in this worker reads our commit-msg strip without
 # rewriting the project's core.hooksPath. GIT_CONFIG_* takes precedence over
 # config files and is inherited by child git processes. When the home opts in
@@ -8462,7 +8482,11 @@ else
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
 # the env is set when the agent starts; the brief sleep lets the export land.
-spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
+GOTMPDIR_WORD=$TASK_TMP/gotmp
+case "$GOTMPDIR_WORD" in
+  *[!A-Za-z0-9/._+-]*) GOTMPDIR_WORD=$(shell_quote "$GOTMPDIR_WORD") ;;
+esac
+spawn_send_text_line "$T" "export GOTMPDIR=$GOTMPDIR_WORD"
 # Export the compact-adviser kill switch into the pane shell through the same
 # pre-launch channel, so later commands in that shell inherit it too. The launch
 # command independently establishes the value for the agent process itself.
@@ -8570,13 +8594,8 @@ if [ "$BACKEND" = t3code ]; then
   T3CODE_LEASED=0
   T3CODE_HOME_ENV=0
 else
-  if ! (umask 077 && mkdir "$LAUNCH_DIR") 2>/dev/null; then
-    if [ -L "$LAUNCH_DIR" ] || [ ! -d "$LAUNCH_DIR" ] || [ ! -O "$LAUNCH_DIR" ] ||
-      [ -n "$(find "$LAUNCH_DIR" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ] ||
-      ! chmod 700 "$LAUNCH_DIR"; then
-      echo "error: task launch directory $LAUNCH_DIR already exists and is not a private directory owned by this user; refusing to stage the launch command there; inspect and remove it, then retry" >&2
-      exit 1
-    fi
+  if ! fm_task_tmp_private_dir "$LAUNCH_DIR" "task launch directory"; then
+    exit 1
   fi
   LAUNCH_FILE="$LAUNCH_DIR/launch.$SPAWN_GEN.sh"
   LAUNCH_STAGE="$LAUNCH_DIR/.launch.$SPAWN_GEN.tmp"

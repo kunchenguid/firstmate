@@ -410,6 +410,7 @@ for _teardown_source in \
   fm-dod-lib.sh \
   fm-wake-lib.sh \
   fm-path-lib.sh \
+  fm-task-tmp-lib.sh \
   fm-lease-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
@@ -564,6 +565,13 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 }
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# The base for per-task temporary paths: /tmp when it is usable, the host's own
+# temporary directory (TMPDIR) when it is not, and a private per-user directory
+# under $HOME when neither is. Teardown removes the staged launch directory
+# beside the per-task temp root, so it resolves the same base spawn used
+# (contract: bin/fm-task-tmp-lib.sh).
+# shellcheck source=bin/fm-task-tmp-lib.sh
+. "$SCRIPT_DIR/fm-task-tmp-lib.sh"
 # Supervision lease guard: post-landing cleanup is overlap territory between
 # the two Pi supervision actors; refuse while the OTHER actor holds this
 # task's live lease (contract: bin/fm-lease-lib.sh; no-op in homes without
@@ -717,7 +725,7 @@ case "$TEARDOWN_WINDOW_COUNT:$(fm_meta_get "$META" window)" in
             || TEARDOWN_FOREIGN_ENDPOINT_KEYS="$TEARDOWN_FOREIGN_ENDPOINT_KEYS|^${TEARDOWN_FOREIGN_BACKEND}_"
         done
         if ! LC_ALL=C grep -Eq "$TEARDOWN_FOREIGN_ENDPOINT_KEYS" "$META" 2>/dev/null; then
-          TEARDOWN_SHAPE_META=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-teardown-shape.XXXXXX") || exit 1
+          TEARDOWN_SHAPE_META=$(umask 077; mktemp "$(fm_task_tmp_base)/fm-teardown-shape.XXXXXX") || exit 1
           { LC_ALL=C grep -v '^window=' "$META" || true; printf 'window=leftover:fm-%s\n' "$ID"; } \
             > "$TEARDOWN_SHAPE_META"
           if fm_backend_validate_task_endpoint "$TEARDOWN_SHAPE_META" "$ID" 2>/dev/null; then
@@ -1306,7 +1314,8 @@ fi
 HOME_PATH=$(grep '^home=' "$META" | cut -d= -f2- || true)
 PR_URL=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
 # tasktmp is recorded by fm-spawn for tasks that set up a per-task temp root
-# (/tmp/fm-<id>/); absent for tasks spawned before that change, so tolerate empty.
+# (<base>/fm-<id>/); absent for tasks spawned before that change, so tolerate
+# empty.
 TASK_TMP=$(grep '^tasktmp=' "$META" | cut -d= -f2- || true)
 BUSY_GEN=$(fm_meta_get "$META" busy_gen)
 if [ -z "$BUSY_GEN" ]; then
@@ -4286,8 +4295,9 @@ fi
 remove_grok_turnend_auth "$STATE" "$ID" || exit 1
 remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
-# Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/) recorded by spawn.
-# Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
+# Remove the per-task temp root (<base>/fm-<id>/, incl. its gotmp/) recorded by
+# spawn. Read before the state-file rm below; empty (pre-fix tasks without
+# tasktmp=) is a no-op.
 [ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
 # Retire only this Firstmate home's launch namespace. Its never-reused per-spawn
 # files leave the equal task-id namespace of every other home untouched.
@@ -4308,7 +4318,18 @@ teardown_launch_home_token() {
 }
 LAUNCH_HOME_TOKEN=$(teardown_launch_home_token "$FM_HOME") || LAUNCH_HOME_TOKEN=
 if [ -n "$LAUNCH_HOME_TOKEN" ]; then
-  rm -rf "/tmp/fm-$ID+$LAUNCH_HOME_TOKEN"
+  # The staged launch directory sits beside the per-task temp root, under the
+  # same base. The task record carries the root spawn created, so its parent
+  # is the base spawn used; a task spawned before the base followed the host
+  # carries no root, so the shared helper resolves the base again.
+  if [ -n "$TASK_TMP" ]; then
+    LAUNCH_TMP_BASE=$(dirname "$TASK_TMP")
+  else
+    LAUNCH_TMP_BASE=$(fm_task_tmp_base) || LAUNCH_TMP_BASE=
+  fi
+  if [ -n "$LAUNCH_TMP_BASE" ]; then
+    rm -rf "$(fm_task_launch_root "$LAUNCH_TMP_BASE" "$ID" "$LAUNCH_HOME_TOKEN")"
+  fi
 fi
 remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1

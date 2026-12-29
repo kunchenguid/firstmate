@@ -1316,7 +1316,7 @@ fm_backend_source() {  # <name>
       set -- fm-tmux-lib.sh fm-composer-lib.sh fm-cursor-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-agent-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh
       ;;
     herdr)
-      set -- fm-composer-lib.sh fm-transition-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh
+      set -- fm-task-tmp-lib.sh fm-composer-lib.sh fm-transition-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh
       ;;
     zellij)
       set -- fm-backend-hometag-lib.sh fm-composer-lib.sh

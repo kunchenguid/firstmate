@@ -380,6 +380,7 @@ An existing journal suppresses another projected create.
 Before any recovery mutation, Firstmate holds both the task spawn lock and the named-session presentation lock.
 The presentation lock covers the projected layout mutation only and is released before worktree allocation, the remaining spawn setup, and agent launch.
 That presentation lock lives in a namespace private to the OS account, so another account on the same host running its own Firstmate on Herdr cannot block this account's spawn, recovery, or teardown.
+The namespace sits under `/tmp`, or under the private `~/.cache/firstmate/tmp/` on a host without a usable `/tmp`, such as Termux; [`bin/fm-task-tmp-lib.sh`](../bin/fm-task-tmp-lib.sh) owns that choice.
 A namespace at this account's name that another account owns, or that is not mode 700, is still refused and is never adopted, chowned, or removed.
 
 A same-identity version 2 binding may replace one exact agent-free restart husk in place.
