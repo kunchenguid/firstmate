@@ -401,10 +401,10 @@ test_busy_inbox_escalation_reaches_supervision() {
       detail="unread firstmate instruction: stuck-busy after 2 consecutive busy-deferred due doorbells; $state/$task.inbox/001.msg stays unhandled and no doorbell was typed; inspect the worker"
       ;;
     write)
-      detail="steering-inbox busy bookkeeping unwritable: $state/$task.inbox/.busy-state cannot be written while $state/$task.inbox/001.msg stays unhandled; inspect the inbox directory"
+      detail="steering-inbox busy bookkeeping unwritable: $state/.$task.inbox-busy-state cannot be written while $state/$task.inbox/001.msg stays unhandled; inspect the inbox directory"
       ;;
     reset)
-      detail="steering-inbox busy bookkeeping unwritable: $state/$task.inbox/.busy-state cannot be reset after a non-busy check; inspect the inbox directory"
+      detail="steering-inbox busy bookkeeping unwritable: $state/.$task.inbox-busy-state cannot be reset after a non-busy check; inspect the inbox directory"
       ;;
   esac
   reason="stale: $win ($detail)"

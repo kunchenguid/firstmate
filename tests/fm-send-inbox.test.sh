@@ -256,20 +256,20 @@ test_fire_and_forget_unlanded_ring_owes_one_retry() {
   run_send "$dir" "$err" FM_FAKE_TMUX_COMPOSER=pending -- \
     fm-domain --fire-and-forget 0123456789abcdef "reconcile your books"; rc=$?
   expect_code 0 "$rc" "a skipped fire-and-forget ring is still a sent steer"
-  [ "$(cat "$dir/home/state/domain.inbox/.retry-ring" 2>/dev/null)" = 001.msg ] \
+  [ "$(cat "$dir/home/state/.domain.inbox-retry-ring" 2>/dev/null)" = 001.msg ] \
     || fail "a skipped fire-and-forget ring did not owe its one retry"
   assert_contains "$(cat "$err")" "the watcher will ring it once more" \
     "the skip notice should promise exactly one retry"
 
   run_send "$dir" "$err" -- fm-domain --fire-and-forget 1123456789abcdef "reconcile again"; rc=$?
   expect_code 0 "$rc" "a rung fire-and-forget steer should succeed"
-  [ "$(cat "$dir/home/state/domain.inbox/.retry-ring" 2>/dev/null)" = 001.msg ] \
+  [ "$(cat "$dir/home/state/.domain.inbox-retry-ring" 2>/dev/null)" = 001.msg ] \
     || fail "a ring that landed must not owe a retry for its own record"
 
   dir=$(setup_case ordinary-no-retry)
   err="$dir/send.err"
   run_send "$dir" "$err" FM_FAKE_TMUX_COMPOSER=pending -- t1 "ordinary steer"
-  [ ! -e "$dir/home/state/t1.inbox/.retry-ring" ] \
+  [ ! -e "$dir/home/state/.t1.inbox-retry-ring" ] \
     || fail "an ordinary record rides the ladder and must not owe a separate retry"
   pass "fm-send inbox: a fire-and-forget ring that did not land owes one retry ring"
 }
@@ -285,7 +285,7 @@ test_fire_and_forget_retry_stays_off_without_the_flag() {
   run_send "$dir" "$err" FM_FAKE_TMUX_COMPOSER=pending -- \
     fm-domain --fire-and-forget 0123456789abcdef "reconcile your books"; rc=$?
   expect_code 0 "$rc" "a skipped fire-and-forget ring is still a sent steer"
-  [ ! -e "$dir/home/state/domain.inbox/.retry-ring" ] \
+  [ ! -e "$dir/home/state/.domain.inbox-retry-ring" ] \
     || fail "an absent flag still owed a fire-and-forget retry"
   assert_contains "$(cat "$err")" "the watcher will re-ring" \
     "an absent flag should keep the ordinary re-ring notice"

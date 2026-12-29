@@ -714,7 +714,7 @@ inbox_steer_check() {  # <window> <task>
     [ "$verb" != retry ] || return 0
     if ! busy_record=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
-      reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory)"
+      reason="stale: $w (steering-inbox busy bookkeeping unwritable: $(fm_task_inbox_mark_path "$STATE" "$task" busy-state) cannot be written while $rec stays unhandled; inspect the inbox directory)"
     else
       read -r count busy_since <<< "$busy_record"
       [ "$count" -gt 0 ] || return 0
@@ -730,7 +730,7 @@ inbox_steer_check() {  # <window> <task>
     fi
     verb=escalate
   elif [ "$verb" != retry ] && ! fm_task_inbox_clear_busy "$STATE" "$task"; then
-    reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after a non-busy check; inspect the inbox directory)"
+    reason="stale: $w (steering-inbox busy bookkeeping unwritable: $(fm_task_inbox_mark_path "$STATE" "$task" busy-state) cannot be reset after a non-busy check; inspect the inbox directory)"
     verb=escalate
   fi
   case "$verb" in
@@ -748,7 +748,7 @@ inbox_steer_check() {  # <window> <task>
           return 0
         fi
         if [ -d "${rec%/*}" ]; then
-          reason="stale: $w (steering-inbox ladder bookkeeping unwritable: ${rec%/*}/.ring-state cannot be written while $rec stays unhandled; the doorbell cannot advance toward escalation - inspect the inbox directory)"
+          reason="stale: $w (steering-inbox ladder bookkeeping unwritable: $(fm_task_inbox_mark_path "$STATE" "$task" ring-state) cannot be written while $rec stays unhandled; the doorbell cannot advance toward escalation - inspect the inbox directory)"
           fm_wake_append stale "$w" "$reason" || exit 1
           wake "$reason"
         fi
@@ -760,7 +760,7 @@ inbox_steer_check() {  # <window> <task>
       FM_COMPOSER_HARNESS=$(window_harness "$w") \
         fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
       if ! fm_task_inbox_clear_retry "$STATE" "$task" "$rec" && [ -f "$rec" ]; then
-        reason="stale: $w (steering-inbox retry mark unremovable: ${rec%/*}/.retry-ring cannot be removed, so $rec would ring on every poll - inspect the inbox directory)"
+        reason="stale: $w (steering-inbox retry mark unremovable: $(fm_task_inbox_mark_path "$STATE" "$task" retry-ring) cannot be removed, so $rec would ring on every poll - inspect the inbox directory)"
         fm_wake_append stale "$w" "$reason" || exit 1
         wake "$reason"
       fi
