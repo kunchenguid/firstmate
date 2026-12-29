@@ -122,8 +122,31 @@ _fm_proc_starttime_to() {  # <output-variable> <proc-root> <pid>
   printf -v "$1" '%s' "$_fm_pst_value"
 }
 
+# On macOS ps intermittently reports a signal status (139) right after printing
+# a complete answer for a just-started process (issue #9056), so its exit status
+# alone must not discard that answer. fm_pid_start_time shares the rule because
+# the lock records read it on the same watcher-start path.
+# Succeeds only when the reported status is above 128 and the output is exactly
+# one well-formed line: an lstart, followed by a command when the caller asked
+# for one. The helper cannot prove how ps ended, only what status it reported.
+# A real ps exits non-zero with no output for a missing pid, so that case still
+# fails because there is no line to keep. A garbage line and a line cut off
+# before its command also fail. A command cut off partway through cannot be told
+# from a shorter one, so it would be read as a different identity.
+_fm_ps_signal_salvage() {  # <ps-status> <output> <lstart|lstart-command>
+  local re='^[[:space:]]*[[:upper:]][[:lower:]]{2} [[:upper:]][[:lower:]]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}'
+  [ "$1" -gt 128 ] 2>/dev/null || return 1
+  case "$2" in ''|*$'\n'*) return 1 ;; esac
+  if [ "$3" = lstart-command ]; then
+    re="${re}[[:space:]]+[^[:space:]]"
+  else
+    re="${re}[[:space:]]*\$"
+  fi
+  [[ $2 =~ $re ]]
+}
+
 fm_pid_identity() {
-  local pid=$1 out proc_root starttime cmdline_hex identity_key
+  local pid=$1 out proc_root starttime cmdline_hex identity_key ps_rc=0
   case "$pid" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -163,9 +186,13 @@ fm_pid_identity() {
   # the one-extra-continuation residual docs/turnend-guard.md describes. Only the
   # supervise-daemon lock (fm_afk_daemon_owns_supervision, daemon_pid_matches)
   # keeps the residual by design.
-  out=$(COLUMNS=10000 LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= -o command= 2>/dev/null) || return 1
+  out=$(COLUMNS=10000 LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= -o command= 2>/dev/null) || ps_rc=$?
+  if [ "$ps_rc" -ne 0 ]; then
+    _fm_ps_signal_salvage "$ps_rc" "$out" lstart-command || return 1
+  fi
   [ -n "$out" ] || return 1
-  printf '%s\n' "$out" | sed 's/^[[:space:]]*//'
+  out=${out#"${out%%[![:space:]]*}"}
+  printf '%s\n' "$out"
 }
 
 # fm_pid_start_time <pid>
@@ -173,7 +200,7 @@ fm_pid_identity() {
 # exec keeps a process's pid and start time but replaces its command, so a
 # record that must keep naming its holder across an exec compares this instead.
 fm_pid_start_time() {
-  local pid=$1 proc_root starttime out
+  local pid=$1 proc_root starttime out ps_rc=0
   case "$pid" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -183,7 +210,10 @@ fm_pid_start_time() {
     printf 'proc-starttime=%s\n' "$starttime"
     return 0
   fi
-  out=$(LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= 2>/dev/null) || return 1
+  out=$(LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= 2>/dev/null) || ps_rc=$?
+  if [ "$ps_rc" -ne 0 ]; then
+    _fm_ps_signal_salvage "$ps_rc" "$out" lstart || return 1
+  fi
   out=${out#"${out%%[![:space:]]*}"}
   out=${out%"${out##*[![:space:]]}"}
   [ -n "$out" ] || return 1

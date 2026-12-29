@@ -97,8 +97,8 @@
 # looks exactly there. `→` (U+2192) is Cursor's prompt glyph but ordinary text
 # everywhere else, so a statusLine opening with `→` was selected as a bare
 # composer, swallowed the hint row under it as wrapped input, and answered
-# `pending` on a visibly empty pane; `fm_task_inbox_ring` defers on exactly
-# that verdict, so every steer to a claude worker on herdr was skipped
+# `pending` on a visibly empty pane. The false reading caused
+# `fm_task_inbox_ring` to skip every steer to the affected Herdr Claude panes
 # (measured live 2026-09-20, claude 2.1.236 on herdr 0.8.0, three of five
 # panes). The rule is owned once, by the cursorless selection boundary: an
 # ENVELOPE that CLOSED over an agent prompt glyph is a proven composer
@@ -2184,9 +2184,12 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
   [ -n "$FM_COMPOSER_SELECTED_KIND" ]
 }
 
-fm_composer_extract_selected_content() {  # <caps> <screen>
+fm_composer_extract_selected_content() {  # <caps> <screen> [out-var]
   local caps=$1 screen=$2 styled=0 kv plain row raw content glyph joined='' footer_re prompt_row=-1
   local leading_blank=1 placeholder_position=0 prompt_is_shell=0 cwd_start
+  # The dollar expressions are awk fields.
+  # shellcheck disable=SC2016
+  local collapse_spaces='{$1=$1; printf "%s", $0}'
   footer_re=${FM_COMPOSER_LEFTBAR_FOOTER_RE:-$FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT}
   while IFS= read -r kv; do
     [ "$kv" = styled=1 ] && styled=1
@@ -2267,7 +2270,27 @@ EOF
     joined="${joined}${joined:+ }$content"
     row=$((row + 1))
   done
-  printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
+  if [ "$#" -ge 3 ]; then
+    printf -v "$3" '%s' "$(LC_ALL=C awk "$collapse_spaces" <<< "$joined")"
+  else
+    LC_ALL=C awk "$collapse_spaces" <<< "$joined"
+  fi
+}
+
+fm_composer_selected_claude_input() {  # <plain-screen>
+  local open=$FM_COMPOSER_SCAN_PI_OPEN close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR upper lower
+  [ "$FM_COMPOSER_SELECTED_KIND" = bare ] \
+    && [ "$open" -ge 0 ] \
+    && [ "$close" -gt "$FM_COMPOSER_SELECTED_LAST" ] \
+    && [ "$FM_COMPOSER_SELECTED_FIRST" -eq "$((open + 1))" ] \
+    && [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] || return 1
+  upper=$(_fm_composer_screen_row "$open" "$1")
+  [[ $upper == ─* ]] || return 1
+  lower=$(_fm_composer_screen_row "$close" "$1")
+  fm_composer_normalize_trim_var upper
+  fm_composer_normalize_trim_var lower
+  [ "$upper" = "$lower" ] || return 1
+  printf '%s\n' "$1" | sed -n "$((open + 2)),${close}p"
 }
 
 # Skip the extra scan on ordinary panes without starting a subshell.

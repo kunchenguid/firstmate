@@ -562,9 +562,14 @@ For each ship and scout task recorded in the home with Herdr endpoint metadata, 
 | `fm_task` | pane | The task id. |
 | `fm_sort` | pane | `<group order>.<group>.<status rank>.<task>`, at most 80 characters. |
 | `fm_group_order` | projected workspace | `<group order>.<group>`, the key that [placement](#placement-inside-the-group) compares. |
+| `fm_lead` | projected workspace | The id of the workspace the task was launched from, as the [presentation journal](#presentation-journal) records it, cut at 80 characters. |
 
 Workspace tokens go only to the task's own projected workspace: an exact version 2 [presentation journal](#presentation-journal) binding the task's recorded session, workspace, and pane, whose live workspace holds that single pane.
 A flat-layout task tab shares its workspace with other tasks, so it gets pane tokens only.
+`fm_lead` lets a reader link a worker to its lead without relying on the worker's position or label.
+It names the home's durable workspace when Firstmate itself runs outside Herdr.
+A secondmate's own workspace is not a projected task workspace, so it carries no `fm_lead`.
+The id is recorded when the task is launched, so a reader tolerates an id whose workspace has since closed.
 
 The display status comes from the task's status log through the shared classifier that `bin/fm-classify-lib.sh` owns, in this rank order:
 
@@ -688,7 +693,7 @@ A Claude composer that already holds text, or cannot be read, before the send is
 Before that Enter, the adapter continues only when the selected composer shows the typed payload, or only Claude paste placeholders with no literal remainder.
 Every herdr adapter composer read (`fm_backend_herdr_composer_state`, `fm_backend_herdr_composer_content`) captures the full visible viewport, never a bounded tail.
 An overlay Claude renders between the composer and the pane bottom - the slash-command popup is the verified shape - pushes the composer outside a tail window, and the composer is by definition inside the viewport.
-[`bin/fm-task-inbox-lib.sh`](../bin/fm-task-inbox-lib.sh) owns the separate shared inbox pending-line confirmation read.
+See [steering-inbox doorbell recovery](configuration.md#steering-inbox-doorbell-recovery) for the separate path that checks for an unsent doorbell in the composer.
 Dated measurement: docs/verification/runtime-backends.md "Claude exit behind the slash-command popup".
 
 That comparison ignores whitespace and U+2063, the invisible mark that starts operational inputs and ends the from-firstmate label.
