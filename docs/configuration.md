@@ -571,6 +571,7 @@ In a secondmate home, `bin/fm-captain-hold.sh hold --key <slug>` is an optional 
 It publishes the hold and its answer under a decision key the mate already raised, instead of the derived `captain-hold-<task>-<n>` key.
 With the switch absent, `hold` behaves exactly as before, and nothing infers a link between a held task and a status key.
 There is no file or environment setting for it.
+A hold published under `--key` is not exempt from the parent home's [open-decision reminders](#open-decision-reminders-configopen-decision-reminders), even with `--until`, because the watcher exempts only `captain-hold-*` keys.
 The [captain-hold lifecycle](captain-hold-lifecycle.md) owns how the key is recorded and how record divergence reads it.
 
 ### Automatic dispatch and completion
