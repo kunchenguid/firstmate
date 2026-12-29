@@ -1303,6 +1303,15 @@ command_hold() {
   task_show_or_fail "$id" "task $id disappeared while recording its hold-set stamp"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id did not retain its hold-set stamp"
+  occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  if [ -n "$key" ]; then
+    # restore_hold_body leaves a body that began empty alone, which would keep
+    # this key for a later unkeyed hold, so that case restores the stamp alone.
+    [ -n "$(decode_shown_value "$original_body")" ] || original_body=$(show_field "$show" body)
+    # Before the hold, because a held task without its key refuses the retry.
+    write_hold_annotation "$id" "$(show_field "$show" body)" key "$key (occurrence $occurrence)" \
+      || { restore_hold_body "$id" "$original_body" || true; exit 1; }
+  fi
   if [ -n "$until" ]; then
     tasks_axi hold "$id" --reason "$stored_reason" --kind captain --until "$until" >/dev/null \
       || hold_status=$?
@@ -1322,11 +1331,6 @@ command_hold() {
   [ "$hold_kind" = captain ] || fail "task $id did not retain its captain hold"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id lost its hold-set stamp while being held"
-  occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
-  if [ -n "$key" ]; then
-    write_hold_annotation "$id" "$(show_field "$show" body)" key "$key (occurrence $occurrence)" || exit $?
-    task_show_or_fail "$id" "task $id disappeared while recording its decision key"
-  fi
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
     write_hold_annotation "$id" "$(show_field "$show" body)" origin "$origin" || exit $?
@@ -2375,7 +2379,8 @@ EOF
 # same hold occurrence is still held, and that occurrence answered while the key
 # still reads open, as when the answer's channel write was lost. Only a hold
 # that recorded --key is linked; candidates come from the channel lines the
-# hold itself published, so an unkeyed home pays one grep of its channel.
+# hold itself published, so an unkeyed home pays one scan of its channel and
+# one task read per call whose closing line has not reached it.
 #
 # Output: one `<task-id>\t<origin>\t<key>\t<title>` line per divergence, in
 # status-log then key order, then the linked-key lines; an answered call whose
@@ -2467,15 +2472,17 @@ EOF
 }
 
 diverged_linked_keys() {
-  local channel origin pairs id key show body occurrence answered verb title opening line line_key mode
+  local channel origin pairs id key show body occurrence answered verb title opening line line_key mode own
   channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE" 2>/dev/null) || return 0
   [ -f "$channel" ] && [ -r "$channel" ] && [ ! -L "$channel" ] || return 0
   origin=${channel##*/}; origin=${origin%.status}
-  pairs=$(sed -n 's/^[a-z-]* \[key=\([A-Za-z0-9._-]*\)\][^:]*: captain hold \([A-Za-z0-9._-]*\): .*/\2 \1/p' "$channel" \
-    | LC_ALL=C sort -u)
-  while read -r id key; do
+  pairs=$(sed -n 's/^\([a-z-]*\) \[key=\([A-Za-z0-9._-]*\)\][^:]*: captain hold \([A-Za-z0-9._-]*\): .*/\3 \2 \1/p' "$channel" \
+    | awk '{ own[$1 " " $2] = $3 } END { for (pair in own) print pair, own[pair] }' | LC_ALL=C sort)
+  while read -r id key own; do
     [ -n "$key" ] || continue
-    case "$key" in "captain-hold-$id-"*) continue ;; esac
+    # A task read per settled unkeyed call would outgrow the drain's time bound,
+    # which drops the whole report; the hold's own closing line settles those.
+    case "$key $own" in "captain-hold-$id-"*" ${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") continue ;; esac
     task_show "$id" || continue
     show=$TASK_SHOW_OUTPUT
     body=$(decode_shown_value "$(show_field "$show" body)") || continue

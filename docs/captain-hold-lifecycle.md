@@ -518,7 +518,8 @@ Three states are deliberately not divergence:
 ### Cost and scope
 
 Cost stays flat: one `tasks-axi list`, one key scan per status log, and the precise per-key fold only for a key that already names a still-open task.
-In a secondmate home the guard also scans its parent channel once, and reads a task only when a channel line names a key other than the derived one.
+In a secondmate home the guard also scans its parent channel once.
+It then reads each task named there, except a call under its derived key whose closing line already arrived.
 The comparison is refused unless the status directory is the active home's own.
 Because tasks-axi reads that home's backlog, a mismatch would report one home's logs against another's tasks.
 If tasks-axi is unavailable or its listing cannot be parsed, the guard cannot read the structured record and prints nothing.

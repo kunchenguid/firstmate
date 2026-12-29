@@ -1709,6 +1709,81 @@ test_hold_key_refuses_a_different_key_after_its_deferral_expires() {
   pass "a date-expired hold occurrence keeps the one decision key it was held with"
 }
 
+# A keyed hold that fails partway must leave the task unheld and unlinked, so
+# the same command can simply run again and an unkeyed hold is not given its key.
+test_hold_key_retries_after_a_failed_key_write() {
+  local mate channel show
+  read -r mate channel <<<"$(make_linked_key_mate retry-key-mate)"
+  cat > "$mate/fakebin/tasks-axi" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = update ] && [ "${2:-}" = retry-call ] && [ "${3:-}" = --body-file ] \
+  && [ ! -e "$FM_HOME/key-write-failed-once" ] && grep -q '^Captain hold key: ' "$4"; then
+  : > "$FM_HOME/key-write-failed-once"
+  exit 92
+fi
+if [ "${1:-}" = hold ] && [ "${2:-}" = dropped-call ] && [ ! -e "$FM_HOME/hold-failed-once" ]; then
+  : > "$FM_HOME/hold-failed-once"
+  exit 93
+fi
+exec "$REAL_TASKS_AXI" "$@"
+EOF
+  chmod +x "$mate/fakebin/tasks-axi"
+  printf 'needs-decision [key=api-shape] [at=%s]: REST or gRPC?\n' "$(date +%s)" > "$channel"
+
+  if run_captain "$mate" hold retry-call --title "Choose the API shape" --reason "REST or gRPC?" \
+    --repo sample --key api-shape >/dev/null 2>&1; then
+    fail "a hold whose key write failed reported success"
+  fi
+  assert_present "$mate/key-write-failed-once" "the key write was never attempted"
+  run_captain "$mate" hold retry-call --title "Choose the API shape" --reason "REST or gRPC?" \
+    --repo sample --key api-shape >/dev/null || fail "the same keyed hold was refused after a failed key write"
+  show=$(tasks_in "$mate" show retry-call --full)
+  assert_contains "$show" "hold_kind: captain" "the retried hold did not hold the task"
+  assert_grep ': captain hold retry-call: REST or gRPC?' "$channel" \
+    "the retried hold did not reach the parent channel"
+  printf 'REST\n' > "$mate/decision.txt"
+  run_captain "$mate" answer retry-call --decision-file "$mate/decision.txt" >/dev/null \
+    || fail "the retried hold could not be answered"
+  assert_grep 'resolved [key=api-shape]' "$channel" \
+    "the answer did not close the original parent decision"
+
+  if run_captain "$mate" hold dropped-call --title "Pick one" --reason "which one?" \
+    --repo sample --key dropped >/dev/null 2>&1; then
+    fail "a refused backend hold reported success"
+  fi
+  run_captain "$mate" hold dropped-call --reason "which one?" >/dev/null \
+    || fail "an unkeyed hold was refused after a failed keyed hold"
+  assert_grep '[key=captain-hold-dropped-call-1]' "$channel" \
+    "an unkeyed hold inherited the key of a keyed hold that never took effect"
+  pass "a keyed hold that failed partway can be retried and leaves no key behind"
+}
+
+# A key named with --key is linked by its saved line, even when it is spelled
+# like a derived key; a hold without --key still records no link.
+test_linked_hold_key_reads_a_derived_looking_key() {
+  local mate channel decision out
+  read -r mate channel <<<"$(make_linked_key_mate derived-key-mate)"
+  decision="$mate/decision.txt"
+  printf 'yes\n' > "$decision"
+  run_captain "$mate" hold call --title "Linked call" --reason "go?" \
+    --repo sample --key captain-hold-call-1 >/dev/null || fail "keyed hold failed"
+  run_captain "$mate" hold plain --title "Plain call" --reason "go?" \
+    --repo sample >/dev/null || fail "unkeyed hold failed"
+  printf 'resolved [key=captain-hold-%s-1] [at=%s]: answered: yes\n' \
+    call "$(date +%s)" plain "$(date +%s)" >> "$channel"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on a parent-closed derived-looking key"
+  assert_equals "$(printf 'call\tderived-key-mate\tcaptain-hold-call-1\tLinked call')" "$out" \
+    "the parent-closed direction did not report exactly the linked call"
+  run_captain "$mate" hold call --reason "go now?" --key captain-hold-call-1 >/dev/null \
+    || fail "keyed re-hold failed"
+  with_lost_channel "$channel" run_captain "$mate" answer call --decision-file "$decision" \
+    || fail "an answer whose parent line was lost did not keep its durable close"
+  out=$(run_captain "$mate" diverged) || fail "diverged failed on an answered derived-looking key"
+  assert_equals "$(printf 'call\tderived-key-mate\tcaptain-hold-call-1\tLinked call\tanswered\tanswered')" "$out" \
+    "the lost-answer direction did not report exactly the linked call"
+  pass "diverged reads a --key link spelled like a derived key"
+}
+
 # Dots are valid key characters, so `api.v1` must not read as a pattern that
 # also matches a later occurrence's `api-v1` key line.
 test_linked_hold_key_compares_dotted_keys_literally() {
@@ -3092,6 +3167,8 @@ test_legitimate_holds_produce_no_divergence_signal
 test_linked_hold_key_divergence_reads_both_directions
 test_hold_key_refuses_a_different_key_for_an_active_occurrence
 test_hold_key_refuses_a_different_key_after_its_deferral_expires
+test_hold_key_retries_after_a_failed_key_write
+test_linked_hold_key_reads_a_derived_looking_key
 test_linked_hold_key_compares_dotted_keys_literally
 test_linked_hold_key_answered_ignores_key_mentions_in_notes
 test_linked_hold_key_reconciled_report_names_its_retry
