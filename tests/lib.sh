@@ -91,6 +91,13 @@ unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH 
 # against an ambient override sets TASKS_AXI_FILE itself.
 unset TASKS_AXI_FILE TASKS_AXI_BACKEND
 
+# Clear an inherited BASH_ENV startup file. Every non-interactive bash a suite
+# spawns re-sources it, so one that prepends a real tool directory to PATH (the
+# isolated validation service's node-path.sh does) outranks a fixture's PATH
+# shim and the suite silently drives the real tasks-axi or date instead of its
+# fake. A case that needs a startup file sets BASH_ENV on that invocation.
+unset BASH_ENV
+
 # Clear the Rex block identity an operator's terminal exports. Run directly
 # inside a Rex block, the suite would otherwise auto-detect the rex backend
 # (bin/fm-backend.sh's fm_backend_detect) and place fixture tasks into the
