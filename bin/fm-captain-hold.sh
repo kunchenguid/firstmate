@@ -261,8 +261,9 @@
 # back to an earlier `--until` is still delivered. A `hold --until` adds the
 # structured `[until=YYYY-MM-DD]` field to that line, which the parent watcher's
 # open-decision reminders read to keep the relayed key quiet until that date
-# (bin/fm-watch.sh open_decision_reminder_tick). A main home has no channel and
-# publishes nothing.
+# (bin/fm-watch.sh open_decision_reminder_tick). That applies to the derived
+# key only: a key named with --key below still draws reminders. A main home has
+# no channel and publishes nothing.
 # `hold --key <slug>` is the optional per-call link: it publishes this
 # occurrence under <slug> instead, for a call the mate already raised as
 # `needs-decision [key=<slug>]`, so the hold and its answer reopen and close
@@ -2347,9 +2348,9 @@ EOF
 # actually said with `answer`, or re-open the status decision when that
 # resolution was not the captain's word.
 #
-# What it flags, and only this: a task that is still open and still carries the
-# captain-hold annotations, whose key was closed on the status side by the
-# RESOLVE verb. The other closing verb is not a divergence: a `captain-held`
+# What it flags in this home's own status logs, and only this: a task that is
+# still open and still carries the captain-hold annotations, whose key was
+# closed on the status side by the RESOLVE verb. The other closing verb is not a divergence: a `captain-held`
 # close is the VERIFIED transfer to that very task, written by command_complete
 # only after verifying it, so the structured row staying open behind it is the
 # correct state. Neither is a still-open status decision - the OPEN DECISIONS

@@ -71,7 +71,8 @@ Repeat and edge cases:
 - `--key <slug>` is optional.
   A secondmate may pass it to hold a call it already raised as `needs-decision [key=<slug>]`.
   The hold and its answer then reopen and close that one parent decision, rather than opening a second one the answer never closes.
-  The key lives on a `Captain hold key: <slug> (occurrence <n>)` body line, so it applies to that hold occurrence only, and a later re-hold falls back to the derived key.
+  The key lives on a `Captain hold key: <slug> (occurrence <n>)` body line, so it applies to that hold occurrence only.
+  Re-holding without `--key` keeps the key while that occurrence is unanswered, and falls back to the derived key after an answer.
   Without `--key`, nothing links a held task to an existing status key.
   A re-hold of a still-held occurrence may repeat its key but cannot change it or add one, because the first parent decision would then stay open with nothing left to close it.
   A main home has no parent channel, so it refuses `--key` before recording anything.
@@ -480,7 +481,7 @@ The fold went quiet, the durable record kept saying the captain owed an answer, 
 `bin/fm-captain-hold.sh diverged` is the read-only report of that state.
 `bin/fm-wake-drain.sh` prints it as a bounded `RECORD DIVERGENCE` section beside OPEN DECISIONS on every drain.
 
-It flags exactly one condition, where all of these hold:
+In this home's own status logs, it flags exactly one condition, where all of these hold:
 
 - The task is still open.
 - The task still carries the captain-hold annotations.
@@ -510,7 +511,7 @@ Three states are deliberately not divergence:
 
 - A `captain-held [key=...]` close is the verified transfer `complete` writes, so the structured row staying open behind it is correct.
   `bin/fm-classify-lib.sh`'s `status_key_closing_verb` is what keeps the two closing verbs distinguishable.
-- A still-open keyed status decision belongs to the OPEN DECISIONS fold.
+- A still-open keyed status decision belongs to the OPEN DECISIONS fold, unless `hold --key` linked it to a call that was already answered.
 - The absence of a routed work item is legitimate rather than incomplete.
   When the decision is the deliverable, there is nothing to route, so routed work is no part of the test.
 
@@ -586,6 +587,7 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
   The backlog task, its hold, and the status log all survive the report unchanged, and the printed hint names both reconciliation directions.
 - The false-signal boundary holds.
   A captain call with no routed work item, a verified `captain-held` transfer, a still-open status decision, an already answered call, and an ordinary task whose keyed question was answered all stay silent.
+- `test_linked_hold_key_divergence_reads_both_directions` covers a `hold --key` link in both directions and the silence of an unkeyed hold.
 
 ### Completion and verification
 
