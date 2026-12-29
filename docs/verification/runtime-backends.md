@@ -761,6 +761,50 @@ The token-free live guard refreshes the per-version evidence and fails naming th
 bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ```
 
+## Lean worker tools
+
+[Lean worker tools](../configuration.md#lean-worker-tools-configcrew-opt-in-tools) owns the contract; this record owns the measurements behind its Claude launch shape.
+Verified on 2026-12-13 with Claude Code 2.1.332 on macOS, model `claude-opus-5-5` (1M context), in a home whose user settings set `ENABLE_TOOL_SEARCH=auto` and whose sessions connect four local MCP servers, the Claude in Chrome tools, and claude.ai connectors.
+Every arm used the worker's inline `--settings` keys (`feedbackDrafts`, `attribution`) and differed only in the lean additions; the lean arms passed `--disallowedTools 'mcp__claude-in-chrome,mcp__meta-ads,mcp__google-ads-ro,mcp__caveman,mcp__caveman-cloud,Artifact'` and added `"disableClaudeAiConnectors":true` to `--settings`.
+
+Token-free print-mode capture (`claude -p 'Reply with the single word OK.' --max-turns 1` against the capture-only server of `tests/fixtures/fm-claude-request-capture.py`), main-agent request:
+
+| Launch | Tools sent | Tool schema bytes | Request bytes | Tool search |
+| --- | --- | --- | --- | --- |
+| no lean additions | 12 | 25139 | 97029 | on |
+| `disableClaudeAiConnectors` only | 12 | 25139 | 92468 | on |
+| lean list, without the tool-search pin | 27 | 74436 | 136193 | off |
+| lean list, with `"env":{"ENABLE_TOOL_SEARCH":"true"}` | 12 | 25139 | 86896 | on |
+
+The unpinned lean arm's debug log (`--debug-file`) explains the regression:
+
+```text
+[DEBUG] Auto tool search disabled: 47973 chars (threshold: 250000, 10% of context) (char fallback) [source: query]
+```
+
+Real model calls, reading the first main-agent call's usage (`input_tokens` plus `cache_creation_input_tokens` plus `cache_read_input_tokens`):
+
+| Launch | Mode | First-call context tokens |
+| --- | --- | --- |
+| no lean additions | print | 34081 |
+| lean list, without the tool-search pin | print | 46885 |
+| no lean additions | interactive | 105361 |
+| tool-search pin only | interactive | 64016 |
+| lean list, with the tool-search pin | interactive | 52633 |
+
+The interactive arms ran `claude 'Reply with the single word OK.' --settings '<json>' [--disallowedTools '<list>']` in a PTY in a Firstmate worktree, the shape a worker launch takes, and read usage from the session transcript.
+Findings that shape the contract:
+
+- Hiding every large MCP server under `ENABLE_TOOL_SEARCH=auto` drops the deferrable schemas below Claude Code's threshold, so tool search turns off and every deferrable built-in tool is sent eagerly; without the pin the lean launch costs more than the full one.
+- An inline `--settings` `env` value overrides the user-settings `ENABLE_TOOL_SEARCH`, so the pin needs no inherited environment.
+- With the pin, the lean launch cut the interactive first call from 105361 to 52633 tokens; hiding the listed tools and connectors accounted for 11383 of that, and keeping tool search on for the first call accounted for the rest.
+
+The token-free live guard also proves the pin, failing naming the Claude Code version if a release stops honoring it:
+
+```sh
+bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
+```
+
 ## Secondmate busy contract
 
 Verified 2026-09-22 on this host with Claude Code 2.1.278, OpenCode 1.18.31, Pi 0.86.1, and Grok 1.0.40.
