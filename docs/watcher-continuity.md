@@ -77,6 +77,7 @@ omp's replacement follows its own generation-owner contract in `.omp/extensions/
 
 - It retires the predecessor arm at replacement shutdown instead of retaining it across the handoff.
 - It reports no shutdown reason, so every shutdown with a pending actionable close persists the handoff for the next owning `session_start` to replay.
+- A `session_shutdown` that the same session keeps running past is renewed by the next turn or arm request while this process owns the fleet lock, rather than refused as shutting down.
 
 ### Cursor stop hook
 
@@ -272,6 +273,9 @@ An acknowledgement carries two separable facts:
 
 A generation mismatch therefore does not block consumption of rows through that sequence.
 It is a non-fatal result that names its own remedy: re-drain, then acknowledge the newer episode.
+By default a drain presents a completed result once, so an interruption before the acknowledgement keeps the queued row and not the result's text.
+Under the opt-in [completed-result replay](configuration.md#completed-result-replay-configresult-replay), a presented completed result repeats under `UNHANDLED RESULTS` until a main acknowledgement retires it.
+That acknowledgement must match the generation and cover every wake row presented to main.
 
 The acknowledgement retires the marker only when no rows remain after sequence-bound consumption.
 A concurrently appended wake has a higher sequence, remains queued, and keeps the episode pending for presentation.
@@ -293,6 +297,7 @@ Every presented row is claimed to exactly one actor under the durable queue lock
   The grant is bound to the live branch process and extension generation recorded in `state/.branch-eligible-owner`.
   Publication is refused if main already claimed any requested row.
   Activation, publication, release, and deactivation exit nonzero if queue-lock acquisition fails, preserving both grant records and leaving another owner's lock intact.
+  Release and deactivation wait for the lock without a bound, except with `--cleanup`: the supervision host passes it from its exit trap, and the wait then stops after 2 seconds so a signal cannot strand exit.
 - A main drain validates that owner evidence under the queue lock and reclaims the grant when its process is gone or its identity no longer matches.
   A branch drain never reclaims: it drains the grant just published for its turn, and its sandbox may be unable to inspect the host pid.
 - A main drain claims every currently unclaimed row and excludes an active branch grant from both presentation and acknowledgement.

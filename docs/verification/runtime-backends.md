@@ -761,6 +761,50 @@ The token-free live guard refreshes the per-version evidence and fails naming th
 bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ```
 
+## Lean worker tools
+
+[Lean worker tools](../configuration.md#lean-worker-tools-configcrew-opt-in-tools) owns the contract; this record owns the measurements behind its Claude launch shape.
+Verified on 2026-12-13 with Claude Code 2.1.332 on macOS, model `claude-opus-5-5` (1M context), in a home whose user settings set `ENABLE_TOOL_SEARCH=auto` and whose sessions connect four local MCP servers, the Claude in Chrome tools, and claude.ai connectors.
+Every arm used the worker's inline `--settings` keys (`feedbackDrafts`, `attribution`) and differed only in the lean additions; the lean arms passed `--disallowedTools 'mcp__claude-in-chrome,mcp__meta-ads,mcp__google-ads-ro,mcp__caveman,mcp__caveman-cloud,Artifact'` and added `"disableClaudeAiConnectors":true` to `--settings`.
+
+Token-free print-mode capture (`claude -p 'Reply with the single word OK.' --max-turns 1` against the capture-only server of `tests/fixtures/fm-claude-request-capture.py`), main-agent request:
+
+| Launch | Tools sent | Tool schema bytes | Request bytes | Tool search |
+| --- | --- | --- | --- | --- |
+| no lean additions | 12 | 25139 | 97029 | on |
+| `disableClaudeAiConnectors` only | 12 | 25139 | 92468 | on |
+| lean list, without the tool-search pin | 27 | 74436 | 136193 | off |
+| lean list, with `"env":{"ENABLE_TOOL_SEARCH":"true"}` | 12 | 25139 | 86896 | on |
+
+The unpinned lean arm's debug log (`--debug-file`) explains the regression:
+
+```text
+[DEBUG] Auto tool search disabled: 47973 chars (threshold: 250000, 10% of context) (char fallback) [source: query]
+```
+
+Real model calls, reading the first main-agent call's usage (`input_tokens` plus `cache_creation_input_tokens` plus `cache_read_input_tokens`):
+
+| Launch | Mode | First-call context tokens |
+| --- | --- | --- |
+| no lean additions | print | 34081 |
+| lean list, without the tool-search pin | print | 46885 |
+| no lean additions | interactive | 105361 |
+| tool-search pin only | interactive | 64016 |
+| lean list, with the tool-search pin | interactive | 52633 |
+
+The interactive arms ran `claude 'Reply with the single word OK.' --settings '<json>' [--disallowedTools '<list>']` in a PTY in a Firstmate worktree, the shape a worker launch takes, and read usage from the session transcript.
+Findings that shape the contract:
+
+- Hiding every large MCP server under `ENABLE_TOOL_SEARCH=auto` drops the deferrable schemas below Claude Code's threshold, so tool search turns off and every deferrable built-in tool is sent eagerly; without the pin the lean launch costs more than the full one.
+- An inline `--settings` `env` value overrides the user-settings `ENABLE_TOOL_SEARCH`, so the pin needs no inherited environment.
+- With the pin, the lean launch cut the interactive first call from 105361 to 52633 tokens; hiding the listed tools and connectors accounted for 11383 of that, and keeping tool search on for the first call accounted for the rest.
+
+The token-free live guard also proves the pin, failing naming the Claude Code version if a release stops honoring it:
+
+```sh
+bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
+```
+
 ## Secondmate busy contract
 
 Verified 2026-09-22 on this host with Claude Code 2.1.278, OpenCode 1.18.31, Pi 0.86.1, and Grok 1.0.40.
@@ -983,7 +1027,7 @@ Every message the fleet tried to send and every worker restart or shutdown was r
 Opencode's left-bar composer draws its mode/model/branch line INSIDE the box as its last row, and that row's identifying cells are DE-EMPHASISED: the mode word is `ESC[38;2;67;133;190m` (luminance 119.8) and the middle-dot separators are `ESC[38;2;111;110;105m` (luminance 109.7), both under `FM_COMPOSER_GHOST_LUMA_MAX`'s 128, while the model, effort, and branch cells beside them are bright.
 `fm_composer_strip_ghost` exists to answer "what did the human type?", so it deleted precisely the cells that identify the footer, and the row reached `_fm_composer_classify_leftbar` opening at the bright model cell (`Space Bunny max fm-composer-footer` on the pane above, `Grok 4.7 ... tt-record-refresh` on the pane the incident was recorded from) instead of at `Build`.
 `FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT`'s `^(Build|Plan)` anchor therefore could not match on ANY styled backend - tmux, Herdr, and Zellij all pass `styled=1`, which is every backend except cmux, orca, and Paseo - so the exemption was unreachable and a real idle composer read `pending`.
-`pending` is the one verdict that blocks a steer: `fm_task_inbox_ring` defers on it and `bin/fm-watch.sh`'s re-ring calls the same function, and `bin/fm-send.sh` and `bin/fm-control.sh` refuse it, so the measured cost was three manual interventions into worker panes in one day.
+On those panes, `fm_task_inbox_ring` skipped both the initial doorbell and the watcher's re-rings, and `fm-control.sh` refused restart and shutdown, costing three manual interventions in one day.
 The geometry was never at fault: the pane's floor row is still `╹` + `▀` and `_fm_composer_leftbar_floor_row` still recognizes it, and the run's LAST row was correctly the footer row.
 
 `_fm_composer_row_is_leftbar_footer` now proves the footer from BOTH forms of that row, the ghost-stripped content and the ANSI-stripped plain row, because the second is the only form that still carries opencode's own de-emphasised mode cell.
@@ -1051,7 +1095,7 @@ After a Grok upgrade, rerun that live guard and refresh both this record and the
 Verified on 2026-09-20 on macOS arm64 (Darwin 25.6.0) against Claude Code 2.1.236 running as Firstmate workers in Herdr 0.8.0 panes, read through Herdr's ANSI capture with its exact capability descriptor (`styled=1`, `cursor=0`, `identity=1`, `rows=20`).
 Claude 2.x draws its composer as a bare `❯` + U+00A0 row between two solid `─` rules, and this home's configured statusLine plus Claude's permission-mode hint render on the two rows directly below the closing rule.
 The statusLine's first glyph is `→` (U+2192), which is Cursor's own prompt glyph, so the cursorless "bottom-most shape wins" rule selected the statusLine as a bare composer at `kind=bare first=18 last=19` within the 20-row tail, read the statusLine and the hint row as wrapped typed input, and answered `pending` on a composer holding nothing.
-`fm_task_inbox_ring` (`bin/fm-task-inbox-lib.sh`) defers on exactly that verdict, and `bin/fm-watch.sh`'s re-ring calls the same function, so both the first doorbell and every retry were skipped and the worker never saw the steer.
+On the affected Claude panes, `fm_task_inbox_ring` skipped the first doorbell and each watcher re-ring, so the workers never saw the steer.
 
 The capture is a read-only `herdr pane read <pane> --source recent --format ansi` of five live worker panes; each 20-row tail is fed to the shared classifier with the descriptor above, resolving the lazy identity sentinel with the pane's real `claude<TAB>idle` identity:
 
@@ -1086,7 +1130,7 @@ A run containing unclaimed activity (`Working on request...`, `→ ran npm test 
 The one exception, the selected row of Claude 2.1.291's slash-command popup, which leads with that same `❯`, is recorded in [Claude Code 2.1.291 marks the popup's selected row](#claude-code-21291-marks-the-popups-selected-row).
 `test_composer_footer_zone_refuses_rather_than_allows` pins both directions on the bordered-box and separator-pair shapes.
 
-Coverage is the bordered box and the separator pair, the two shapes claude 2.x renders. The opencode left bar is wired into the same rule but is **unexercised**: every left-bar row this repo records leads with plain text, and opencode's own prompt character is `>`, a shell glyph deliberately outside the agent set, so no opencode shape recorded here can prove a left-bar envelope or open a footer zone beneath one.
+The [classifier header](../../bin/fm-composer-lib.sh) owns current footer-zone coverage and the unexercised left-bar boundary.
 
 The live refresh for this entry is the cursorless arm added to the composer-matrix guard, which re-reads each harness's already-proven-idle pane the way every non-tmux backend reads it and fails naming the harness and version when that read is `pending`:
 
@@ -1095,7 +1139,7 @@ FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh
 ```
 
 On 2026-09-20 that guard could not reach its new arm for either installed harness, and the same failures reproduce on the unmodified library: bare `claude` 2.1.236 opens the session picker rather than a session, and the guard's mid-budget Escape then quits it, while codex-cli 0.147.0 parks on a hooks-trust modal the guard correctly refuses to confirm.
-The Herdr captures above are therefore this entry's live evidence, and the guard's claude arm owes a separate repair before it can refresh it.
+The Herdr captures above are this entry's live evidence; newer Claude guard results are recorded in [the fast-mode badge verification](#2026-11-20-claude-fast-mode-badge-top-rule-through-herdr).
 
 ### 2026-09-29 claude 2.1.284 named session through Herdr
 
@@ -1128,6 +1172,43 @@ ok - claude-named (2.1.284 (Claude Code)): real idle composer classifies empty
 ok - claude-named (2.1.284 (Claude Code)): the same idle pane read cursorless is not pending (verdict: empty)
 ```
 
+### 2026-11-20 claude fast-mode badge top rule through Herdr
+
+Verified on 2026-11-20 on Linux x86_64 against Claude Code 2.1.327, 2.1.328 and 2.1.329 in Herdr 0.9.0 panes of an isolated lab session and in an isolated tmux server.
+With fast mode enabled (`"fastMode": true` in Claude Code settings, or `claude --settings '{"fastMode":true}'`), freshly started sessions on all three versions burn a fast-mode badge into an unnamed composer's top rule: `───…─── ↯ /fast ─` while idle and `───…─── ↯ ─` once text is typed, with `↯` as U+21AF.
+With fast mode off the top rule stays solid, checked live on 2.1.329 by launching `claude --settings '{"fastMode":false}'` and `claude --settings '{"fastMode":true}'` side by side, so the CLI version alone does not predict the shape.
+The titled-rule predicate accepted ASCII titles only, so the badge rule never matched, the closing rule read as an unmatched separator, and the cursorless read was `unknown` unless an unrelated solid rule elsewhere in the viewport happened to pair with the closing rule.
+Herdr's Claude payload proof requires a readable empty composer before typing, so every doorbell to such a worker reported `send-failed`; tmux, which anchors on the cursor row and runs no payload proof, delivered normally.
+A typed doorbell also wraps onto a second composer row at the lab's 119-column panes; the existing [named-session wrap support](#2026-09-29-claude-21284-named-session-through-herdr) (#8501) handles those continuation rows once the badge rule is recognized.
+
+The badge is read on a **claude pane only**, and claude is the only harness with that exception: a caller that knows the target's recorded harness names it through `FM_COMPOSER_HARNESS` (the same boundary [`kiro.md`](kiro.md) and the [abacusai status-line title](abacusai.md) sit behind), and `_fm_composer_titled_rule_row` in `bin/fm-composer-lib.sh` maps `↯` to a column only for `claude`.
+Every other named harness, and a read with no harness named, still read residue in that rule and refuse the shape.
+`bin/fm-send.sh`, `bin/fm-watch.sh`, `bin/fm-procevent.sh` and `bin/fm-control.sh` each name the task's recorded harness, so the doorbell, the steering-inbox ladder, and guarded exit/relaunch all get the mapping; a reader that names no harness does not.
+
+The [classifier's titled-rule and sandwich comments](../../bin/fm-composer-lib.sh) own the accepted title, width, continuation, and envelope-selection constraints.
+`test_matrix_claude_fast_badge_top_rule` in `tests/fm-composer-lib.test.sh` pins the idle, wrapped-draft, extraction, broken-wrap-region, width, and foreign-glyph cases on every capability profile, and both harness directions: the badge rule classifies `empty` on a pane named `claude` and `unknown` both on another named harness and with no harness named.
+`test_matrix_claude_titled_envelope_lower_candidates` covers titled and badge composers with a `→ repo git:(main)` footer or marked slash popup, both with and without an earlier transcript separator and prompt, plus lower live drafts and stale-envelope refusals; its badge arm names `claude` while its plain ASCII title needs no harness.
+The composer-matrix guard's plain `claude` arm now also requires a cursorless `empty`, and its `claude-fast` arm forces fast mode on so the badge shape is proven whatever the operator's settings say.
+Each arm of that guard names its own launch binary as the pane's harness, and the Herdr submit-confirm guard names `claude`, so both read their panes the way the real steering paths do.
+The `claude-fast` arm additionally requires the `↯` badge in the real pane's top rule before it counts as verified: a login that cannot run fast mode falls back to the solid rule the plain arm already covers, so that arm reports `fast mode unavailable` and is **not** counted rather than passing on a shape it never exercised.
+
+```sh
+FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh
+FM_HERDR_SUBMIT_CONFIRM_LIVE=1 tests/fm-herdr-submit-confirm-live-e2e.test.sh
+```
+
+```text
+ok - claude (2.1.329 (Claude Code)): the same idle pane read cursorless is not pending (verdict: empty)
+ok - claude-named (2.1.329 (Claude Code)): the same idle pane read cursorless is not pending (verdict: empty)
+ok - claude-fast (2.1.329 (Claude Code)): the same idle pane read cursorless is not pending (verdict: empty)
+ok - live Herdr submit confirm: Claude Code (2.1.329 (Claude Code)) on herdr 0.9.0 reports empty and renders the requested reply in isolated session <lab-session>
+ok - live Herdr submit confirm: Claude Code (2.1.329 (Claude Code)) on herdr 0.9.0 proves and submits a typed /context behind its command popup and renders its report
+```
+
+Against the classifier without the `↯` mapping, the `claude-fast` arm fails with `read cursorless as unknown, expected empty`, as do the plain and named arms when the operator's settings enable fast mode.
+
+Claude Code 2.1.329 also retitled the `/context` report heading from `Context Usage` to `Context usage`; the Herdr guard accepts both.
+
 ### 2026-09-15 codex-cli 0.154.0 idle starfield and status footer through Herdr
 
 Verified on 2026-09-15 on macOS arm64 (Darwin 25.5.0) against codex-cli 0.154.0 (model gpt-6-astra, fast mode) running as a Codex second mate inside a Herdr pane, read through Herdr's ANSI capture with its exact capability descriptor (`styled=1`, `cursor=0`, `identity=1`, `rows=20`).
@@ -1151,7 +1232,7 @@ empty
 ```
 
 Before the fix the bare `›` shape extended its wrap region over the two rows beneath the glyph (`kind=bare first=17 last=19` within the 20-row tail), read the surviving starfield cells and the footer as wrapped typed input, and answered `pending`.
-The steering doorbell (`fm_task_inbox_ring` in `bin/fm-task-inbox-lib.sh`) defers on exactly that verdict, so every ring for the pane was recorded as skipped and the marked request was reported as a missed delivery.
+Every ring for that pane was recorded as skipped, and the marked request was reported as a missed delivery.
 After the fix, braille-only rows bound the wrap region (the status footer sits beneath the starfield row, so the region never reaches it), starfield cells behind the placeholder are stripped from the glyph row, and the same capture reads `empty` under the Herdr and Zellij styled profiles and with a tmux cursor on the glyph row, while a plain (`styled=0`) capture still reads `unknown`, never `pending`.
 A second read-only capture of the same pane, taken during the fix with a bright starfield cell drawn between the `›` and the placeholder, read `pending` before and `empty` after as well.
 `test_matrix_codex_idle_starfield_furniture` in `tests/fm-composer-lib.test.sh` carries both samples byte-for-byte, the divergence (the same screen with letters in place of the starfield reads `pending`), and the over-stripping negatives (wrapped typed input, braille mixed with text, a typed row with a middle dot, and the footer or a starfield row alone).
@@ -3872,6 +3953,19 @@ The resumed session start only nudges, the nudged digest retakes the lock under 
 A worker `needs-decision` written while the replaced process is down reaches the session exactly once through `codex queue`, and the drain presents it once as an actionable wake before the park re-arms.
 The re-registered park then polls for 15 seconds with no model request while the watcher beacon advances, and one registered check reaches the session exactly once through `codex queue`.
 It drives the app-server protocol the TUI uses, with a loopback model that runs only the commands the protocol asks for; it does not drive the interactive TUI itself.
+
+On 2026-12-11, the Linux app-server guard also exercised the transcript receipt with `codex-cli 0.177.1`.
+It suspended the isolated app-server while leaving its Stop hook and queue CLI running, and verified that the unconsumed wake remained pending with foreground fallback selected.
+
+```sh
+bash tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+Selected exact output:
+
+```text
+ok - codex codex-cli 0.177.1: suspended consumer left the wake pending (unconfirmed)
+```
 
 ## hc
 
