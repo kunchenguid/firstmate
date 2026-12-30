@@ -570,6 +570,256 @@ test_status_table() {
   pass "t3code status table: every V2 thread status, a pending request, archived, archived-but-draining, missing, unreachable, and unreadable rows"
 }
 
+# External launch keeps the T3 target across the primary ending its turn and
+# across an operator terminal carrying unrelated pane/backend variables.
+t3_afk() (
+  exec env -u TMUX_PANE -u HERDR_ENV -u HERDR_PANE_ID -u REX_SESSION -u REX_BLOCK \
+    FM_HOME="$REPO" FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$CASE_DIR/state" \
+    FM_BACKEND=t3code FM_TEST_SEAM=1 FM_TEST_HARNESS="${FM_TEST_HARNESS:-codex}" \
+    "$ROOT/bin/fm-afk-launch.sh" "$@"
+)
+
+test_external_away_launch_uses_recorded_thread_after_primary_settles() {
+  local entry record got
+  t3_case external-away running
+  t3_afk enter --words 'Hold anything that needs me.' >/dev/null || fail "external away: enter failed"
+  if t3_afk start >/dev/null 2>&1; then
+    fail "external away: T3 unexpectedly created a daemon terminal"
+  fi
+  t3_afk prepare-external >/dev/null || fail "external away: preparation failed"
+  record="$CASE_DIR/state/.afk-daemon-terminal"
+  [ "$(cat "$record")" = $'none\tthread-live\tt3code:codex' ] \
+    || fail "external away: primary thread and harness were not recorded"
+
+  # Discovery cannot find this now-idle primary. The external entry must use
+  # the prepared id and the daemon's real delivery path instead.
+  t3_world "$(t3_thread_json thread-live completed false)"
+  entry="$CASE_DIR/external-entry"
+  cat > "$entry" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[ "$FM_AFK_STATE_PREPARED" = 1 ] || exit 92
+[ "$FM_DAEMON_PRIMARY_HARNESS" = codex ] || exit 93
+. "$FM_T3_TEST_ROOT/bin/fm-supervise-daemon.sh"
+inject_msg external-launch-regression "$FM_STATE_OVERRIDE"
+SH
+  chmod +x "$entry"
+  FM_T3_TEST_ROOT="$ROOT" FM_AFK_LAUNCH_ENTRY="$entry" \
+    FM_SUPERVISOR_TARGET=unrelated-pane FM_SUPERVISOR_BACKEND=tmux \
+    t3_afk run-external >/dev/null || fail "external away: foreground launch failed"
+  [ "$(t3_dispatch_types)" = t3_thread_send ] || fail "external away: digest was not delivered exactly once"
+  got=$(t3_request "$(t3_log_line_of 'r.tool === "t3_thread_send"')" 'r.arguments.threadId')
+  [ "$got" = thread-live ] || fail "external away: delivered to $got instead of the recorded primary"
+  t3_afk stop >/dev/null || fail "external away: ordinary stop failed"
+  [ ! -e "$record" ] && [ ! -e "$CASE_DIR/state/.afk" ] \
+    || fail "external away: stop retained lifecycle state"
+  [ "$(t3_dispatch_types)" = t3_thread_send ] || fail "external away: stop tried to archive or interrupt the primary thread"
+  pass "external away: an idle Codex primary receives the digest through its recorded thread, without a model-owned job or operator-pane discovery"
+}
+
+test_external_away_command_carries_directory_overrides() {
+  local state="state with 'quote" config="config with 'quote" prepared entry absolute
+  t3_case external-away-directories running
+  mkdir -p "$CASE_DIR/$state" "$CASE_DIR/operator"
+  absolute=$(cd "$CASE_DIR" && pwd -P) || fail "external away directories: case directory is missing"
+  mv "$CONFIG" "$CASE_DIR/$config"
+  prepared=$(FM_HOME="$REPO" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" \
+    FM_TEST_SEAM=1 FM_TEST_HARNESS=codex FM_SUPERVISOR_BACKEND=t3code FM_SUPERVISOR_TARGET=thread-live \
+    bash -c '
+      cd "$1" || exit 1
+      "$2" enter >/dev/null || exit 1
+      "$2" prepare-external
+    ' _ "$CASE_DIR" "$ROOT/bin/fm-afk-launch.sh") || fail "external away directories: preparation failed"
+  entry="$CASE_DIR/external-entry"
+  cat > "$entry" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[ "$FM_STATE_OVERRIDE" = "$FM_T3_EXPECTED_STATE" ]
+[ "$FM_CONFIG_OVERRIDE" = "$FM_T3_EXPECTED_CONFIG" ]
+. "$FM_T3_TEST_ROOT/bin/fm-backend.sh"
+fm_backend_target_exists t3code "$FM_SUPERVISOR_TARGET"
+SH
+  chmod +x "$entry"
+  (
+    cd "$CASE_DIR/operator" || exit 1
+    env -u FM_HOME -u FM_CONFIG_OVERRIDE -u FM_STATE_OVERRIDE \
+      HOME="$PWD" FM_AFK_LAUNCH_ENTRY="$entry" FM_T3_TEST_ROOT="$ROOT" \
+      FM_T3_EXPECTED_STATE="$absolute/$state" FM_T3_EXPECTED_CONFIG="$absolute/$config" \
+      bash -c "${prepared##*$'\n'}"
+  ) || fail "external away directories: printed command could not use the prepared state and config"
+  pass "external away: the printed command carries both absolute overrides across terminals"
+}
+
+test_external_quiet_startup_failure_rolls_back() {
+  local out state
+  t3_case external-quiet-failure running
+  state="$CASE_DIR/state"
+  FM_AFK_MODE=quiet t3_afk enter >/dev/null || fail "external quiet: enter failed"
+  t3_afk prepare-external >/dev/null || fail "external quiet: preparation failed"
+  t3_world "$(t3_thread_json thread-live completed true)"
+  if out=$(t3_afk run-external 2>&1); then
+    fail "external quiet: startup accepted the archived thread"
+  fi
+  assert_contains "$out" "supervisor target 'thread-live' does not resolve" "external quiet: daemon did not reach target validation"
+  assert_absent "$state/.afk" "external quiet: a failed daemon startup left quiet mode active"
+  assert_absent "$state/.afk-contract" "external quiet: the failed posture was not archived"
+  assert_absent "$state/.afk-daemon-terminal" "external quiet: the failed launch record was retained"
+  pass "external quiet: a daemon startup refusal rolls back quiet mode"
+}
+
+test_external_away_stop_serializes_with_startup() (
+  local state entry start_pid stop_pid i
+  t3_case external-away-stop-during-start running
+  state="$CASE_DIR/state"
+  t3_afk enter >/dev/null || fail "external away race: enter failed"
+  t3_afk prepare-external >/dev/null || fail "external away race: preparation failed"
+  entry="$CASE_DIR/external-entry"
+  cat > "$entry" <<'SH'
+#!/usr/bin/env bash
+set -eu
+# Pause after the prepared-state check but before the daemon takes its lock.
+[ -f "$FM_STATE_OVERRIDE/.afk" ]
+printf '%s\n' "$$" > "$FM_STATE_OVERRIDE/entry-pid"
+for ((i=0; i<200; i++)); do
+  if [ -f "$FM_STATE_OVERRIDE/start-daemon" ]; then
+    exec "$FM_T3_TEST_ROOT/bin/fm-supervise-daemon.sh"
+  fi
+  sleep 0.1
+done
+exit 1
+SH
+  # Observe the stop process attempting acquisition while the entry is paused.
+  # This avoids guessing which process runs first with a wall-clock delay.
+  cat > "$CASE_DIR/mkdir" <<'SH'
+#!/usr/bin/env bash
+if "$FM_T3_TEST_MKDIR" "$@"; then exit 0; fi
+if [ "$#" = 1 ] && [ "$1" = "$FM_STATE_OVERRIDE/.afk-launch.lock" ]; then
+  : > "$FM_STATE_OVERRIDE/stop-contended"
+fi
+exit 1
+SH
+  chmod +x "$entry" "$CASE_DIR/mkdir"
+  FM_T3_TEST_ROOT="$ROOT" FM_AFK_LAUNCH_ENTRY="$entry" FM_WEDGE_ALARM_EXEC=discard \
+    t3_afk run-external >"$CASE_DIR/start.out" 2>&1 &
+  start_pid=$!
+  for ((i=0; i<200; i++)); do
+    [ ! -s "$state/entry-pid" ] || break
+    sleep 0.1
+  done
+  if [ ! -s "$state/entry-pid" ]; then
+    kill "$start_pid" 2>/dev/null || true
+    fail "external away race: the entry never reached the startup gap"
+  fi
+  trap 'kill "$(cat "$state/entry-pid")" 2>/dev/null || true; wait "$start_pid" 2>/dev/null || true' EXIT
+  (
+    FM_T3_TEST_MKDIR=$(command -v mkdir) PATH="$CASE_DIR:$PATH" t3_afk stop
+    printf '%s\n' "$?" > "$state/stop-result"
+  ) >"$CASE_DIR/stop.out" 2>&1 &
+  stop_pid=$!
+  for ((i=0; i<80; i++)); do
+    if [ -e "$state/stop-contended" ] || [ -e "$state/stop-result" ]; then break; fi
+    sleep 0.1
+  done
+  [ -e "$state/stop-contended" ] && [ ! -e "$state/stop-result" ] \
+    || fail "external away race: stop bypassed the pending startup"
+  : > "$state/start-daemon"
+  wait "$stop_pid"
+  [ "$(cat "$state/stop-result")" = 0 ] || fail "external away race: $(cat "$CASE_DIR/stop.out")"
+  for ((i=0; i<200; i++)); do
+    kill -0 "$start_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  ! kill -0 "$start_pid" 2>/dev/null || fail "external away race: daemon survived stop"
+  wait "$start_pid" || fail "external away race: $(cat "$CASE_DIR/start.out")"
+  trap - EXIT
+  assert_grep 'daemon shutting down' "$state/.supervise-daemon.log" "external away race: stop did not shut down the new daemon"
+  assert_absent "$state/.supervise-daemon.lock" "external away race: the new daemon still owns supervision"
+  assert_absent "$state/.afk" "external away race: stop left the away flag"
+  assert_absent "$state/.afk-contract" "external away race: stop left the posture record"
+  pass "external away: stop waits for startup and shuts down the new daemon"
+)
+
+test_external_away_launch_refuses_unprepared_and_unsupported_cases() {
+  local got candidate
+  t3_case external-away-refusals completed
+  if t3_afk run-external >/dev/null 2>&1; then
+    fail "external away: accepted an unprepared launch"
+  fi
+  t3_afk enter >/dev/null || fail "external away refusals: enter failed"
+  if t3_afk prepare-external >/dev/null 2>&1; then
+    fail "external away: discovered an idle primary without an explicit target"
+  fi
+  [ ! -e "$CASE_DIR/state/.afk" ] || fail "external away: failed discovery wrote the away flag"
+  t3_world "$(t3_thread_json thread-live running false)" "$(t3_thread_json thread-other running false)"
+  if t3_afk prepare-external >/dev/null 2>&1; then
+    fail "external away: accepted ambiguous primary discovery"
+  fi
+  if got=$(FM_SUPERVISOR_TARGET=thread-live FM_SUPERVISOR_BACKEND=tmux t3_afk prepare-external 2>&1); then
+    fail "external away: accepted a non-T3 supervisor backend"
+  fi
+  assert_contains "$got" 'requires a t3code supervisor' "external away: unsupported backend refusal is unclear"
+  fm_fake_exit0 "$CASE_DIR" external-entry
+  for candidate in $'none\t-\tnative' $'none\tthread-live\tt3code:claude' $'none\tthread-live\tt3code:pi' $'none\tbad target\tt3code:codex'; do
+    printf '%s\n' "$candidate" > "$CASE_DIR/state/.afk-daemon-terminal"
+    if FM_AFK_LAUNCH_ENTRY="$CASE_DIR/external-entry" t3_afk run-external >/dev/null 2>&1; then
+      fail "external away: accepted an unrelated or malformed lifecycle record"
+    fi
+  done
+  rm -f "$CASE_DIR/state/.afk-daemon-terminal"
+  : > "$CONFIG/supervision-host"
+  if FM_SUPERVISOR_TARGET=thread-live FM_SUPERVISOR_BACKEND=t3code t3_afk prepare-external >/dev/null 2>&1; then
+    fail "external away: bypassed the supervision-host refusal"
+  fi
+  [ ! -e "$CASE_DIR/state/.afk" ] || fail "external away: refused cases wrote the away flag"
+  [ -z "$(t3_dispatch_types)" ] || fail "external away: refusals mutated a T3 thread"
+  : > "$CONFIG/supervision-host-off"
+  if got=$(FM_TEST_HARNESS=claude FM_SUPERVISOR_TARGET=thread-live FM_SUPERVISOR_BACKEND=t3code t3_afk prepare-external 2>&1); then
+    fail "external away: accepted a Claude primary"
+  fi
+  assert_contains "$got" 'supports only a codex T3 primary' "external away: unsupported harness refusal is unclear"
+  [ ! -e "$CASE_DIR/state/.afk-daemon-terminal" ] && [ ! -e "$CASE_DIR/state/.afk" ] \
+    || fail "external away: rejected preparation wrote lifecycle state"
+  FM_TEST_HARNESS=claude t3_afk start-native >/dev/null || fail "external away: Claude native preparation failed"
+  [ "$(cat "$CASE_DIR/state/.afk-daemon-terminal")" = $'none\t-\tnative' ] \
+    || fail "external away: Claude native preparation changed its lifecycle record"
+  FM_TEST_HARNESS=claude t3_afk stop >/dev/null || fail "external away: Claude native stop failed"
+  [ ! -e "$CASE_DIR/state/.afk-daemon-terminal" ] && [ ! -e "$CASE_DIR/state/.afk" ] \
+    || fail "external away: Claude native stop retained lifecycle state"
+  [ -z "$(t3_dispatch_types)" ] || fail "external away: Claude native lifecycle mutated a T3 thread"
+  pass "external away: missing preparation, idle or ambiguous discovery, unrelated records, unsupported backends and the supervision host still fail closed"
+}
+
+test_external_away_refresh_keeps_the_live_daemon_target() {
+  local record before
+  t3_case external-away-refresh running
+  t3_afk enter >/dev/null || fail "external away refresh: enter failed"
+  t3_afk prepare-external >/dev/null || fail "external away refresh: preparation failed"
+  record="$CASE_DIR/state/.afk-daemon-terminal"
+  before=$(cat "$record")
+  FM_HOME="$REPO" FM_TEST_SEAM=1 FM_TEST_HARNESS=codex FM_BACKEND=t3code t3_run '
+    . "$0/bin/fm-afk-launch.sh"
+    lock="$FM_STATE_OVERRIDE/.supervise-daemon.lock"
+    mkdir "$lock" || exit 1
+    trap '\''rm -rf "$lock"'\'' EXIT
+    printf "%s\n" "$$" > "$lock/pid"
+    fm_pid_identity "$$" > "$lock/pid-identity" || exit 1
+    # A real, identity-bound process owns the daemon lock. Neither refresh may
+    # replace its target or execute another daemon entry.
+    FM_SUPERVISOR_TARGET=thread-other FM_SUPERVISOR_BACKEND=t3code \
+      "$0/bin/fm-afk-launch.sh" prepare-external >/dev/null || exit 1
+    FM_AFK_LAUNCH_ENTRY=/missing-external-entry \
+      "$0/bin/fm-afk-launch.sh" run-external >/dev/null || exit 1
+  ' || fail "external away refresh: attempted a second daemon entry"
+  [ "$(cat "$record")" = "$before" ] || fail "external away refresh: retargeted a live daemon"
+  : > "$CASE_DIR/state/.afk-return-catchup"
+  if t3_afk run-external >/dev/null 2>&1; then
+    fail "external away refresh: bypassed the pending-return refusal"
+  fi
+  [ "$(cat "$record")" = "$before" ] || fail "external away refresh: failed start changed the recorded target"
+  [ -z "$(t3_dispatch_types)" ] || fail "external away refresh: mutated a T3 thread"
+  pass "external away: refresh preserves the live daemon target, starts no duplicate, and pending return still blocks restart"
+}
+
 test_unreadable_thread_defers_like_busy() {
   local got state harness
   t3_case read-failure completed
@@ -2756,6 +3006,12 @@ test_thread_create_and_turn_start_payloads
 test_thread_create_uncertain_and_refused_outcomes
 test_thread_for_home_zero_one_and_ambiguous
 test_explicit_t3_selection_and_precedence
+test_external_away_launch_uses_recorded_thread_after_primary_settles
+test_external_away_command_carries_directory_overrides
+test_external_quiet_startup_failure_rolls_back
+test_external_away_stop_serializes_with_startup
+test_external_away_launch_refuses_unprepared_and_unsupported_cases
+test_external_away_refresh_keeps_the_live_daemon_target
 test_capture_renders_activity_and_status
 test_send_key_mapping
 test_send_text_submit_verdicts
