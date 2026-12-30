@@ -794,9 +794,9 @@ owed_parent_pr_rows() { # file of terminal "url<TAB>merged|closed" rows [first]
     while IFS=$'\t' read -r url state; do
       [ "$url" = "$found" ] || continue
       printf '%s\t%s\t%s\n' "$key" "$url" "$state"
+      [ -z "$first" ] || return 0
       break
     done < "$rows"
-    [ -z "$first" ] || return 0
   done < "$TMP/open-keys"
 }
 
