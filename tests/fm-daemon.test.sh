@@ -3954,6 +3954,39 @@ test_daemon_hc_refuses_replacement_core() {
   pass "daemon: a replacement hc core on the same socket and address gets nothing; the original core still does"
 }
 
+test_daemon_hc_refuses_startup_without_core_id() {
+  command -v jq >/dev/null 2>&1 || { pass "skip: jq absent; the hc adapter needs it"; return; }
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 absent; the live-socket probe needs it"; return; }
+  local log job real shim status
+  hc_supercase daemon-hc-no-id
+  hc_case_live_core default core-a
+  hc_case_terminal t4 idle
+  log="$HC_CASE_STATE/.supervise-daemon.log"
+  real=$(command -v python3)
+  shim="$HC_CASE_DIR/shim"
+  mkdir -p "$shim"
+  cat > "$shim/python3" <<SH
+#!/usr/bin/env bash
+case "\${2:-}" in
+  */default.sock) mkdir "$HC_CASE_DIR/core-was-down" 2>/dev/null && exit 1 ;;
+esac
+exec "$real" "\$@"
+SH
+  chmod +x "$shim/python3"
+  PATH="$shim:$PATH" FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 \
+    hc_case_env "$DAEMON" > "$HC_CASE_DIR/daemon.out" 2>&1 &
+  job=$!
+  fm_test_track_pid "$job"
+  hc_case_wait eval '! kill -0 "$job" || grep -q "daemon starting" "$log"' \
+    || fail "the daemon neither started nor refused: $(cat "$HC_CASE_DIR/daemon.out")"
+  assert_not_contains "$(cat "$log")" 'daemon starting' "a daemon that never read the core id must not start"
+  wait "$job"
+  status=$?
+  [ "$status" -ne 0 ] || fail "startup without a core id must fail: $(cat "$HC_CASE_DIR/daemon.out")"
+  hc_case_cleanup
+  pass "daemon: a core that is down when its id is read and back for the existence check refuses startup"
+}
+
 test_inject_msg_hc_submits_through_send_wait() {
   command -v jq >/dev/null 2>&1 || { pass "skip: jq absent; the hc adapter needs it"; return; }
   command -v python3 >/dev/null 2>&1 || { pass "skip: python3 absent; the live-socket probe needs it"; return; }
@@ -4478,6 +4511,7 @@ test_inject_msg_hc_composer_guard_defers
 test_inject_msg_hc_core_gone_defers
 test_inject_msg_hc_core_stops_mid_delivery
 test_daemon_hc_refuses_replacement_core
+test_daemon_hc_refuses_startup_without_core_id
 test_inject_msg_hc_submits_through_send_wait
 test_afk_start_hc_supervisor_startup
 test_discover_supervisor_t3code_after_env_tmux_and_herdr

@@ -1744,6 +1744,16 @@ window_for_task() {  # <task-key> [state]
   return 1
 }
 
+# inject_note_hc_refusal: the hc call guard's own reason is lost in transport, so
+# a failed hc delivery asks once whether the core was replaced.
+inject_note_hc_refusal() {  # <backend> <target>
+  [ "$1" = hc ] || return 0
+  supervisor_target_exists "$1" "$2" && return 0
+  [ -n "$SUPERVISOR_TARGET_REFUSAL" ] || return 0
+  INJECT_LAST_FAILURE="refused: $SUPERVISOR_TARGET_REFUSAL"
+  log "inject $INJECT_LAST_FAILURE"
+}
+
 # --- injection --------------------------------------------------------------
 # inject_msg: send one escalation digest to the supervisor endpoint.
 # Returns 0 on successful inject (or empty buffer), non-zero if the endpoint is
@@ -1811,6 +1821,7 @@ inject_msg() {  # <message> [state] [exact] [request-id]
   if pane_is_busy "$target" "$backend"; then
     INJECT_LAST_FAILURE="deferred: supervisor pane busy (agent mid-turn)"
     log "inject $INJECT_LAST_FAILURE"
+    inject_note_hc_refusal "$backend" "$target"
     return 1
   fi
   #   b) Composer-guard: pane backends inject ONLY into a confirmed-empty
@@ -1836,6 +1847,7 @@ inject_msg() {  # <message> [state] [exact] [request-id]
     esac
     INJECT_LAST_FAILURE="deferred: supervisor composer not confirmed-empty (state=${composer:-unknown}: $reason)"
     log "inject $INJECT_LAST_FAILURE"
+    inject_note_hc_refusal "$backend" "$target"
     return 1
   fi
   #   c) A primary that strips invisible characters from submitted prompts gets
@@ -1883,6 +1895,7 @@ inject_msg() {  # <message> [state] [exact] [request-id]
     INJECT_LAST_FAILURE="Enter confirmation: submit unconfirmed after $retries retries (verdict=${verdict:-none}, bytes=$bytes, text may be in composer)${err:+: $err}"
   fi
   log "inject failed at $INJECT_LAST_FAILURE"
+  inject_note_hc_refusal "$backend" "$target"
   return 1
 }
 
@@ -2277,11 +2290,11 @@ fm_super_main() {
   fi
 
   # Record the core's own id, so a replacement core that later serves the same
-  # session is refused (supervisor_target_exists). A gone core is left to the
-  # existence check below.
-  if [ "$BACKEND" = hc ] && fm_supervisor_hc_core_live "$TARGET"; then
+  # session is refused (supervisor_target_exists). No hc target is accepted
+  # without that id.
+  if [ "$BACKEND" = hc ]; then
     fm_backend_source hc && SUPERVISOR_HC_CORE_ID=$(fm_backend_hc_core_id "${TARGET%%:*}")
-    if [ -z "$SUPERVISOR_HC_CORE_ID" ]; then
+    if [ -z "$SUPERVISOR_HC_CORE_ID" ] && fm_supervisor_hc_core_live "$TARGET"; then
       echo "error: the hc core serving supervisor target '$TARGET' did not report its identity" >&2
       log "startup failed: the hc core serving '$TARGET' did not report its identity"
       fm_lock_release "$LOCK" 2>/dev/null || true
@@ -2293,7 +2306,8 @@ fm_super_main() {
   # --- validate supervisor target at startup (a missing target is a typo) ---
   # Dispatch through bin/fm-backend.sh so each supervisor pane or T3 thread is checked by
   # its backend.
-  if ! supervisor_target_exists "$BACKEND" "$TARGET"; then
+  if { [ "$BACKEND" = hc ] && [ -z "$SUPERVISOR_HC_CORE_ID" ]; } \
+    || ! supervisor_target_exists "$BACKEND" "$TARGET"; then
     echo "error: supervisor target '$TARGET' does not resolve to a $BACKEND pane; set FM_SUPERVISOR_TARGET" >&2
     log "startup failed: target '$TARGET' not found (backend=$BACKEND)"
     fm_lock_release "$LOCK" 2>/dev/null || true
