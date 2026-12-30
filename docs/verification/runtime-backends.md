@@ -203,6 +203,10 @@ The crewmate/scout-only Abacus AI CLI 2.10.23 adapter was verified on 2026-11-30
 Its native binary runs as `abacusai`, the anchored foreground identity that classified `alive` on both backends while a turn ran and `dead` after `/exit`, while `abacusai-helper` remained ambiguous in the portable regression.
 abacusai is not in Herdr's detection manifest, so its per-task hooks register the pane with Herdr; [`abacusai.md`](abacusai.md) owns that evidence, and `FM_ABACUSAI_SIGNALS_LIVE=1 FM_ABACUSAI_MODEL='<display name>' bin/fm-test-run.sh tests/fm-abacusai-signals-live-e2e.test.sh` refreshes it on tmux, with `FM_ABACUSAI_BACKEND=herdr` for Herdr.
 
+The crewmate/scout-only QuarScope Harness 1.1.0-beta.23 adapter was verified on 2026-12-18 against tmux 3.5a on Linux x86_64 using a deterministic loopback OpenAI-compatible backend.
+Its Node process sets `process.title` to `quarscope` and exports `QUARSCOPE_HARNESS=1`; the tmux liveness probe classified the live worker `alive`, the composer read `empty` at idle and `pending` with a typed draft, and `/exit` returned the pane to its shell.
+[`quarscope.md`](quarscope.md) owns that evidence, and `FM_QUARSCOPE_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-quarscope-signals-live-e2e.test.sh` refreshes it.
+
 The crewmate/scout-only Rovo CLI 202609.1.2 adapter added `*rovo*` to the same glob family as `*grok*`/`*kimi*` in the shared process-name classifier (now `fm_agent_process_classify_name` in `bin/fm-agent-process-lib.sh`), and was relaunched live under tmux 3.6a in an isolated private socket.
 `#{pane_current_command}` reported the truncated on-disk binary name `atlassian_cli_r` - macOS's 15-char `comm` truncation cuts `atlassian_cli_rovodev` off just before the `rovo` substring begins, the same truncation-volatility class codex/kimi's own patch-release name drift shows above - while the foreground ps-based `comm` correctly reported `rovo`, so `fm_backend_tmux_agent_state` returned `alive` through that primary source; the two-independent-name-sources design is exactly why the truncated title does not break the verdict.
 [`rovo.md`](rovo.md#backend-liveness-tmux-verified-live-herdr-placement-verified-live-with-a-herdr-side-agent-detection-gap) owns the fuller record, including the busy/interrupt/exit facts captured in that same live tmux session and the herdr agent-detection gap found when herdr placement was verified live in an isolated lab session.
@@ -4120,10 +4124,45 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 | Marker-less process with no `herdr-app.sock` at all | Undetected, resolving `tmux`. |
 | Real `default` core file-meta before/after | Byte-identical - the lab never drove the shared core. |
 
-`bin/fm-supervisor-target-lib.sh` now resolves `$HC_TERMINAL_ID`+`$HC_TERMINAL_SOCKET` to `<session>:<address>`/`hc`; `bin/fm-supervise-daemon.sh` still supports only `tmux herdr rex t3code` and refuses the resolved backend loudly.
+### Away-mode supervisor
+
+[`tests/fm-daemon.test.sh`](../../tests/fm-daemon.test.sh) covers hc target identity, core liveness, busy and composer deferral, and submit confirmation with a fake core.
+The live smoke below requires `python3` for the socket probe in addition to the [hc smoke prerequisites](../hc-backend.md#tests).
+
+Measured on 2026-11-15 with `hc 0.1.14` (installed by `bin/fm-install-hc.sh`) on Linux aarch64, inside `bin/fm-hc-lab.sh` sessions whose fleet-state tripwire passed at teardown.
+See [Away-mode supervisor backend](../configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) for the configuration contract.
+
+```sh
+FM_HC_BIN=/path/to/herdr-core tests/fm-afk-inject-hc-smoke.test.sh
+```
+
+```text
+ok - real hc: the plain-screen composer reader proves the idle supervisor composer empty
+ok - real hc: a terminal's own markers resolve <session>:<address> + hc and pass identity; another core's address is refused
+ok - real hc: the daemon accepts backend=hc and delivers exactly one clean envelope-first digest through send --wait
+ok - real hc: a composer holding a draft defers the digest; it arrives clean once the draft is submitted
+ok - real hc: the rendered busy line defers injection, and a gone core reads as gone without being started
+ok - real hc: a replacement core on the same socket path and address is refused; the original core still takes a digest and keeps its id across a restart
+FM_TEST_COMPLETE
+```
+
+The replacement-core line was measured on 2026-12-30 with the same version and host type.
+
+The supervisor terminal in that test is a scripted composer that reports no native status, so `send --wait` returned `started:null` and the verdict fell back to the composer screen.
+A real Claude Code 2.1.325 primary started directly as a lab terminal's program, then driven by `inject_msg` with `FM_SUPERVISOR_BACKEND=hc`, gave:
+
+| Probe | Result |
+| --- | --- |
+| `hc get` of the idle primary | `status` was `{"app":"claude-code","state":"idle"}`, so `fm_backend_hc_busy_state` read `idle` natively. |
+| `fm_backend_composer_state hc` of the idle primary | `empty` from the plain screen, a `❯` row between two rules with the auto-mode footer below. |
+| `inject_msg` into the idle primary | Returned 0 with verdict `empty`; the screen showed the record-backed doorbell submitted as one prompt. |
+| A second `inject_msg` while the primary showed a login prompt | `hc send` refused with exit 9 (`t1 is blocked (auth)`); the daemon kept the digest and never forced the send. Native status read neither working nor idle there, so the busy guard fell through to that refusal. |
+
+The lab terminal could not reach the primary's login, so the submitted turn ended at a login prompt rather than doing model work.
 
 ### Not verified
 
 - A spawn with a real harness rather than the stand-in.
-- `send --wait`'s `started`/`working` proof against a real status-reporting harness; the lab run covered a non-reporting shell, whose verdict falls to the composer screen.
+- `send --wait`'s `started`/`working` proof against a real status-reporting harness doing model work; the lab runs covered a non-reporting script and a Claude primary whose turn stopped at a login prompt.
 - Native `status.state` reported by a real harness launched through `bin/fm-spawn.sh`.
+- The away daemon on hc for a primary harness other than Claude, and an hc primary inside a real Herdr app window.

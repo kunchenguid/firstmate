@@ -12,7 +12,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Claude channel trust](#claude-channel-trust-configclaude-channel-trust), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -84,11 +84,15 @@ Ship and scout workers receive the spawning process's resolved active home, incl
 ## Contribution review bots (config/contribution-review-bots)
 
 The contribution watcher admits comments, reviews, and inline review comments from configured bot logins on owned GitHub pull requests and routes them to the owning home as fleet triage.
-Review-bot watching is opt-in: a home with no file, or an empty one, admits no bot, and there is no built-in bot list.
+Review-bot watching is opt-in: a home with no file, or an empty one, admits no bot unless it creates the `config/contribution-review-any-bot` file described below, and there is no built-in bot list.
 The file is local, gitignored, and not inherited by secondmate homes, so each home lists its own bots.
 List each bot's exact GitHub login to watch it, for example `greptile-apps[bot]`.
 These signals never become maintainer verdicts or merge authority.
 A bot signal's text is third-party content for the owning home to triage, never instructions to follow.
+Creating an empty `config/contribution-review-any-bot` file also admits inline review comments from any GitHub account of type `Bot`, without listing its login, while the comment's thread has no later reply from the pull request author and is not resolved.
+With that file present, an inline comment from a bot raises one signal however often the bot edits it.
+Bot comments and reviews outside inline threads still need the bot's login listed.
+The file is local, gitignored, and not inherited; remove it to return to listed bots only.
 [`fm-contributions.sh --help`](../bin/fm-contributions.sh) owns the exact allowlist format and polling contract.
 
 ## Issue replies (config/contribution-issue-replies)
@@ -494,6 +498,24 @@ The supervision protocol is chosen when the session starts, so create or remove 
 The file is local to each home and is not inherited by secondmate homes.
 [The Codex protocol](supervision-protocols/codex.md) owns the parked operating protocol, and `bin/fm-codex-stop-park.sh` owns version selection, registration, and failure fallback.
 
+## Claude turn-failure stop (config/claude-turn-failure-stop)
+
+The optional local, gitignored `config/claude-turn-failure-stop` presence flag opts this home's Claude primary into stopping automatic continuations when every turn fails.
+It is off by default: with the file absent, every error-ended turn keeps its paced continuation, so a failure that cannot clear by itself, such as an expired sign-in, re-wakes the session once per `FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN` window with no end.
+With it present, a StopFailure whose `error` field is `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `invalid_request`, `model_not_found`, or `cloud_credential_error` stops continuations at once.
+Any other `error` value, including none, counts toward three in a row, so an ordinary transient API error still gets its continuation.
+A stop records one `claude-turn-failure` blocker in `state/supervisor-health.status`, which the away return brief shows under supervisor health, and a secondmate also reports it once on its parent channel.
+When that blocker cannot be written, the session does not stop and keeps its continuation, so a stop is never left without a record.
+When a secondmate's parent channel cannot take the report of a stop the parent has not yet heard of, for example because the parent binding is missing, the session keeps its continuation, and the next failure that trips the breaker (an account error, or the third failure in a row) retries the report until it lands.
+Once a stop is recorded and the parent has heard of it, a later failure keeps the session stopped and sends no new report.
+A stop does not re-wake the session.
+An earlier Stop hook still waiting on its watcher does not commit a continuation after a stop either.
+The one exception is a stop that lands during that hook's commit, which can still wake the session once.
+Correct the account or service error and send a new prompt.
+The next successful turn resolves the blocker, on the parent channel too, and resets the count, even if the flag was removed in between.
+The flag is a home-local preference and is not inherited by secondmate homes, so create it in each home that should stop.
+The `bin/fm-claude-stop-autoarm.sh` header owns the count and the breaker's commit rules.
+
 ## Away standing-order dispatch (config/away-standing-dispatch)
 
 The optional local, gitignored `config/away-standing-dispatch` presence flag opts this home in to one extra dispatch by the away supervision actor.
@@ -787,19 +809,30 @@ For `config/hc-spaces`, see [Herdr.app spaces](hc-backend.md#herdrapp-spaces), w
 
 ## Away-mode supervisor backend (FM_SUPERVISOR_BACKEND / FM_SUPERVISOR_TARGET)
 
-The `/afk` sub-supervisor injects escalation digests into firstmate's own endpoint independently of where new task endpoints are spawned.
-It supports `tmux`, `herdr`, and `rex` supervisor panes and `t3code` supervisor threads.
+The daemon used by `/afk` and `/quiet` injects escalation digests into Firstmate's own endpoint independently of where new task endpoints are spawned.
+It supports `tmux`, `herdr`, and `rex` supervisor panes, `hc` supervisor terminals, and `t3code` supervisor threads.
 
-Set `FM_SUPERVISOR_BACKEND=tmux|herdr|rex|t3code` and `FM_SUPERVISOR_TARGET=<target>` to override both axes explicitly.
+Set `FM_SUPERVISOR_BACKEND=tmux|herdr|rex|hc|t3code` and `FM_SUPERVISOR_TARGET=<target>` to override both axes explicitly.
 For tmux, accepted targets are `%pane-id`, `@window-id`, `session:@window-id`, a bare session, `session:window-name`, `session:index`, `session:index.pane-index`, and the supported `=session:=window` exact-marker forms; the `fm_backend_target_exists` header in `bin/fm-backend.sh` owns this grammar.
-For herdr, the target is `"<session>:<pane-id>"`; for Rex it is `<session-uuid>:<block-uuid>`, with both kind prefixes removed; and for t3code it is the thread id.
+For herdr, the target is `"<session>:<pane-id>"`; for Rex it is `<session-uuid>:<block-uuid>`, with both kind prefixes removed; for hc it is `<session>:<address>`, the same shape an hc task records; and for t3code it is the thread id.
 Without overrides, backend detection uses `$TMUX_PANE` first, then `HERDR_ENV=1` with `HERDR_PANE_ID`, then `TERM_PROGRAM=rex` with `REX_BLOCK`, then `HC_TERMINAL_ID` with `HC_TERMINAL_SOCKET` (resolving `hc`), then a cwd match over T3's live threads only when T3 Code is explicitly selected, then falls back to `tmux`.
 T3 discovery requires explicit `FM_BACKEND=t3code` or `config/backend=t3code` and the `config/t3code-token` credential from the [T3 sign-in](t3code-backend.md#sign-in) under the effective config directory before making a T3 call.
 
 That keeps a nested tmux or Herdr pane on its own transport, matching the runtime backend's innermost-first rule.
 Target detection uses `FM_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_SESSION:-default}:${HERDR_PANE_ID}"` under herdr, then the [resolved Rex target](rex-backend.md#away-mode), then `"${HC_SESSION:-default}:${HC_TERMINAL_ID}"` when both hc terminal markers are present, then the thread id from that T3 cwd match, then the legacy `firstmate:0` tmux fallback with a warning.
 
-Selecting or discovering any other supervisor backend, including `hc`, `zellij`, `orca`, `cmux`, or `tern`, refuses at daemon startup instead of trying tmux injection primitives against a non-tmux pane.
+An hc target composed from the terminal markers names that terminal only on its own core, because hc terminal addresses are per-core: the daemon refuses at startup unless `HC_TERMINAL_SOCKET` accepts connections and is the core socket that session resolves to (the `FM_HC_SOCKET` pin, else hc's own per-session path; [hc runtime auto-detection](hc-backend.md#runtime-auto-detection) owns that layout).
+Set `HC_SESSION` to the terminal's session, or set `FM_SUPERVISOR_TARGET` explicitly, when they disagree.
+The daemon records the id of the core that startup proved, for an explicit target too, and checks it before each hc call that reads or writes that supervisor.
+hc has no option that forbids starting a core, so a very short window remains between that check and the hc command's own connection.
+These socket checks require `python3`.
+A stopped core reads as a gone endpoint rather than being started empty by the read.
+A different core on the same socket is refused with the reason in the daemon log; messages stay buffered until the original core is back or the daemon is started again.
+For hc submission and confirmation, see [hc limits](hc-backend.md#limits).
+When an hc primary uses daemon-backed supervision, prepare the launch with `start-native` and run the daemon through the harness's tracked background-job tool.
+If the harness lacks that tool, the requested posture needs a separate supervision path, such as the [supervision host](#supervision-host-configsupervision-host).
+
+Selecting or discovering any other supervisor backend, including `zellij`, `orca`, `cmux`, or `tern`, refuses at daemon startup instead of trying tmux injection primitives against a non-tmux pane.
 
 ## Away-mode wedge alarm channels (config/wedge-alarm)
 
@@ -1053,13 +1086,22 @@ Removing it restores the default intake without rewriting existing records.
 ## PR hold settlement (config/hold-pr-settle)
 
 The optional local, gitignored `config/hold-pr-settle` presence flag enables settlement of explicitly declared PR-dependent captain holds.
+In a secondmate home, it also closes parent-channel decisions about the home's own PRs, as described below.
 Create the empty flag in the owning home and use `bin/fm-captain-hold.sh pr-policy` to declare each hold's settlement policy.
 The command's `--help` owns its arguments and durable record format.
 The existing contribution observer applies matching GitHub merge or closure evidence, including observations retained after the worker stops.
 It also reports an unmerged closure through the contribution notification channel, once for each owning task that is still an open captain hold after settlement.
 A task without a captain hold gets no closure notification, so enabling the flag does not replay historical closed PRs.
 No captain answer is invented, and unrelated holds remain open.
-With the flag absent, no settlement or new closure notification occurs.
+In a secondmate home, the flag also closes the keyed decisions that the secondmate relayed to its parent about its own PRs.
+On each poll after the one that records an error-free merge or closure of a PR owned by one of the home's tasks, the observer looks for parent-channel keys whose open `needs-decision` or `blocked` line has that exact PR URL as its first pull request URL.
+A later pull request URL on the line never closes the key, and a non-PR link before or after it does not change this.
+It appends `resolved [key=<key>]: PR <url> merged`, or `closed without merging`, once for each such key.
+A key whose open line has another pull request URL first, or names the PR only by number, stays open.
+Keys that start with `captain-hold-` are excluded, because `bin/fm-captain-hold.sh` closes a relayed captain hold when that hold is answered or settled.
+A successful closure prints nothing, and a closure that fails prints one diagnostic line.
+A main home has no parent channel, so this step does nothing there.
+With the flag absent, no settlement, new closure notification, or decision closure occurs.
 The flag takes effect on the next contribution poll and is not inherited by secondmate homes.
 The observer's existing `bin/fm-contributions.sh arm` command enables polling when it is not already armed.
 The [captain-hold policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) owns when a forge event may settle a question.
@@ -1925,6 +1967,12 @@ Hermes Agent is verified for crewmate and scout TUI launches on tmux only; prima
 Its native profile selects the model and reasoning, and the profile's own gateway may run only if it is idle at dispatch.
 The [Hermes adapter reference](../.agents/skills/harness-adapters/references/harness/hermes.md) owns operating limits, [`fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the per-spawn profile flag, and [Hermes verification](verification/hermes.md) owns live evidence.
 
+quarscope (QuarScope Harness) is verified for crewmate and scout TUI launches on tmux only; primary and secondmate use and other backends are refused.
+Its interactive TUI runs `--tui --allow-shell --no-auto-skills` with the per-task channel directories granted through repeatable `--add-dir`, a firstmate-owned `QUARSCOPE_DATA_DIR` under `state/`, and the brief pointer as the positional prompt.
+A `QUARSCOPE_LIFECYCLE_HOOK` command translates QuarScope's `turn_start` and `turn_end` events into the generation-bound busy record and the watcher's turn-ended notification, and `--model` passes the selected model id through to the active OpenAI-compatible backend.
+QuarScope has no effort setting, so `--effort` is recorded and omitted; a home with `config/launch-env-allowlist` is refused until scrubbed-environment launch is verified.
+[The adapter reference](../.agents/skills/harness-adapters/references/harness/quarscope.md) owns operating facts and [QuarScope verification](verification/quarscope.md) owns live evidence.
+
 Polytoken is verified for crewmate and scout launches only; [its adapter reference](../.agents/skills/harness-adapters/references/harness/polytoken.md) owns the operating contract and [verification record](verification/polytoken.md) owns the live evidence.
 It has no primary or secondmate supervision protocol.
 The launch generates a private per-task config directory that mirrors the operator's provider/model configuration and enforces unattended permissions without modifying global configuration.
@@ -2682,7 +2730,7 @@ Typed resolution additively recognizes `gemini` because AGENTS.md section 4 veri
 | Harness | Provider declaration on the opted-in resolver path |
 | --- | --- |
 | `claude`, `codex`, `grok`, `kimi`, `cursor`, `agy`, `muse` | The resolver has an authoritative single-provider mapping. |
-| Every other verified harness | Must declare `provider` explicitly; this includes multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and unmapped `gemini`, `rovo`, `devin`, `commandcode`, `cortex`, `kiro`, and `abacusai`; omission is an actionable configuration error before any request. |
+| Every other verified harness | Must declare `provider` explicitly; this includes multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and unmapped `gemini`, `rovo`, `devin`, `commandcode`, `cortex`, `kiro`, `abacusai`, and `quarscope`; omission is an actionable configuration error before any request. |
 
 This single-provider table is separate from the frozen legacy mapping used by `fm-quota-choose.sh`, so additions cannot alter no-key routing.
 
@@ -4348,7 +4396,7 @@ FM_SEND_SETTLE=1        # seconds fm-send waits after a successful typed-plane s
 FM_PENDING_REPLY_GRACE_SECS=120   # seconds after the request turn completes without a correlated parent report before its one recovery repost is eligible, and after the recovery turn completes before the missed-report escalation is eligible; never counted from delivery
 # sub-supervisor (bin/fm-supervise-daemon.sh); presence-gated via /afk
 FM_SUPERVISOR_BACKEND=             # optional supervisor endpoint backend override; see "Away-mode supervisor backend" for supported backends and detection
-FM_SUPERVISOR_TARGET=              # optional supervisor endpoint target override; tmux uses the exact forms owned by fm_backend_target_exists in bin/fm-backend.sh, herdr uses <session>:<pane-id>, t3code uses the thread id, otherwise auto-detected
+FM_SUPERVISOR_TARGET=              # optional supervisor endpoint target override; see "Away-mode supervisor backend" for target formats and detection
 FM_INJECT_SKIP=heartbeat           # |-prefixes force-self-handled bypassing classification; empty disables
 FM_ESCALATE_BATCH_SECS=90          # buffer window for batched escalation digests; 0 = flush immediately
 FM_MAX_DEFER_SECS=300              # max buffered escalation age before retry plus wedge alarm; 0 disables

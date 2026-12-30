@@ -541,8 +541,9 @@ fm_backend_validate_spawn() {  # <name>
 #   secondmate         flag: bin/fm-spawn.sh accepts a --secondmate spawn.
 #   remote-secondmate  flag: a remote secondmate's endpoint can run on it
 #                      (bin/fm-remote-secondmate-control.sh says why).
-#   supervisor         flag: the away-mode daemon can supervise a firstmate
-#                      pane on it (bin/fm-supervise-daemon.sh says why).
+#   supervisor         flag: shared declaration for away-mode supervision.
+#                      bin/fm-supervise-daemon.sh also accepts hc through its
+#                      own transport with a live-core guard.
 #   required-tools     list: the backend-specific CLI tools a home on it needs
 #                      (fm_backend_required_tools says why each is).
 #
@@ -1313,10 +1314,10 @@ fm_backend_source() {  # <name>
   # word-split an unquoted expansion, so a space-separated string is one path.
   case "$name" in
     tmux)
-      set -- fm-tmux-lib.sh fm-composer-lib.sh fm-cursor-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-agent-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh
+      set -- fm-tmux-lib.sh fm-composer-lib.sh fm-cursor-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-agent-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-quarscope-process-lib.sh
       ;;
     herdr)
-      set -- fm-composer-lib.sh fm-transition-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh
+      set -- fm-composer-lib.sh fm-transition-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-quarscope-process-lib.sh
       ;;
     zellij)
       set -- fm-backend-hometag-lib.sh fm-composer-lib.sh
@@ -1328,16 +1329,16 @@ fm_backend_source() {  # <name>
       set -- fm-backend-hometag-lib.sh fm-composer-lib.sh
       ;;
     rex)
-      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh
+      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-quarscope-process-lib.sh
       ;;
     t3code)
       set -- fm-composer-lib.sh fm-transition-lib.sh
       ;;
     tern)
-      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-timeout-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh
+      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-timeout-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh fm-quarscope-process-lib.sh
       ;;
     hc)
-      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh
+      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh fm-quarscope-process-lib.sh
       ;;
     *)
       return 1
