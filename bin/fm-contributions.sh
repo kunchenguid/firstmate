@@ -230,7 +230,10 @@
 # needs no poll once its saved observation is merged or closed and its record
 # carries no error or pending signal, unless config/hold-pr-settle is on and
 # the task still has hold-pr-policy.json or an open captain hold with an
-# unrecorded unmerged PR closure. An unobserved supported URL, or any record
+# unrecorded unmerged PR closure. In a secondmate home with the switch on, an
+# open parent-channel key whose first pull request URL is an owned merged or
+# closed PR also keeps the check armed, because poll still owes it a resolved
+# line. An unobserved supported URL, or any record
 # carrying an error or pending signal, keeps the check armed; an unreadable
 # record or config/pr-health-monitor arms it unconditionally, and a failed
 # ownership check or a failed unregister fails the arm rather than arming,
@@ -792,6 +795,32 @@ close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
   done < "$TMP/open-keys"
 }
 
+# True while an open parent-channel key still names an owned merged or closed PR,
+# so poll owes it a resolved line and arm --if-owned keeps the check registered.
+# Without config/hold-pr-settle, or with no owned final PR, nothing is owed.
+owed_parent_pr_keys() {
+  local channel key note url found
+  [ -f "$CONFIG/hold-pr-settle" ] || return 1
+  jq -r '.[].records[] | select(.kind == "pr" and .error == null and .retired == null
+    and (.observation.state | IN("merged","closed"))) | .url' "$TMP/saved.json" > "$TMP/owed-prs.txt" || return 1
+  [ -s "$TMP/owed-prs.txt" ] || return 1
+  # Loaded here because it runs uname, which a snapshot caller's PATH may lack.
+  # shellcheck source=bin/fm-parent-channel-lib.sh
+  . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+  channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || return 1
+  [ -f "$channel" ] && [ ! -L "$channel" ] || return 1
+  open_parent_keys "$channel" '[key=' > "$TMP/owed-keys"
+  while IFS=$'\t' read -r key _ note; do
+    case "$key" in captain-hold-*) continue ;; esac
+    found=$(first_pull_url "$note")
+    [ -n "$found" ] || continue
+    while IFS= read -r url; do
+      [ "$url" != "$found" ] || return 0
+    done < "$TMP/owed-prs.txt"
+  done < "$TMP/owed-keys"
+  return 1
+}
+
 settle_final() { # canonical-url eligible-task...
   local url=$1 task
   shift
@@ -1074,6 +1103,10 @@ arm() {
                   )
                 )
             )' >/dev/null || need_rc=$?
+      # A final PR can still owe the parent channel a resolved key.
+      if [ "$need_rc" -eq 1 ] && owed_parent_pr_keys; then
+        need_rc=0
+      fi
       if [ "$need_rc" -eq 1 ]; then
         "$SCRIPT_DIR/fm-check-unregister.sh" contributions >/dev/null || fail 'failed to unregister contributions check'
         return 0
