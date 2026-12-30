@@ -508,7 +508,7 @@ render_words_account() {  # the away session's account of what it did under the 
   if [ -n "$rows" ]; then
     printf '  the away session acted on them:\n%s\n' "$rows"
   else
-    printf '  the away session took no action under them.\n'
+    printf '  no action under them was recorded; unrecorded actions are not shown here.\n'
   fi
 }
 
