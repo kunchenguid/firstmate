@@ -28,3 +28,10 @@ jq -r '.operations[][][], .harnesses[]' "$ROUTING_JSON" | sort -u | while IFS= r
     || fail "harness adapter routing target is unreadable: $path"
 done
 pass "harness adapter routing artifact is normalized and every target is readable"
+
+# Bob's remaining approval prompts are vendor security confirmations only the
+# captain may answer, so its reference must hand firstmate no key for them.
+if keys=$(grep -nE -- '--key|Enter' "$ROOT/.agents/skills/harness-adapters/references/harness/bob.md"); then
+  fail "the bob reference tells firstmate to answer a dialog with a key: $keys"
+fi
+pass "the bob reference gives no key for Bob's security confirmations"

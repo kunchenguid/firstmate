@@ -26,7 +26,8 @@ A Bob session is recognized for harness detection and the session lock so firstm
 - **"Command is too complex and needs manual verification"** comes from bob's command security check. It can be switched off only with `isCommandSecurityEnabled: false` in the user settings, `~/.bob/settings/settings.json`; the worktree's `.bob/settings.json` does not reach it, so firstmate cannot turn it off per task.
 - **"This operation accesses protected Bob files and requires explicit approval"** (Approve Once or Reject) is built in and cannot be switched off. It fires when a command names `.bob/settings.json`, even to read it, or when the edit tool changes a file under `~/.bob/`.
 
-The adapter already starts bob with `--auto-approve --trust` and there is nothing stronger to add, so firstmate answers such a dialog itself with `../../../bin/fm-send.sh <task> --key Enter` after reading the pane.
+The adapter already starts bob with `--auto-approve --trust` and there is nothing stronger to add.
+Both dialogs are vendor security confirmations, so firstmate never answers one: it reports the worker as blocked, with the dialog and the command it names, and the captain decides.
 A brief for a bob worker should avoid commands that name `.bob/settings.json`; `.bob/launch-brief.md` is not protected.
 
 ## Launch and readiness
