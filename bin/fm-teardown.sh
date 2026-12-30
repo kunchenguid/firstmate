@@ -3743,7 +3743,8 @@ cleanup_firstmate_home_children() {
       "$sub_state/$child_id.cortex-plugin" "$sub_state/$child_id.hermes-hooks" \
       "$sub_state/$child_id.polytoken-config" \
       "$sub_state/$child_id.polytoken-sessions" \
-      "$sub_state/$child_id.polytoken-sessions-v1"
+      "$sub_state/$child_id.polytoken-sessions-v1" \
+      "$sub_state/$child_id.quarscope-data"
   done
 }
 
@@ -3810,6 +3811,38 @@ if [ "$KIND" = secondmate ] && [ "$FORCE" = "--force" ]; then
   cleanup_firstmate_home_children "$HOME_PATH" || exit $?
 fi
 
+# Explain a failed scout completion gate: each open keyed decision with its
+# question (the first five, then a count), a missing inventory, and the
+# existing commands that clear them. Read-only: the verify call stays the only
+# verdict, and this resolves, transfers, and records nothing.
+scout_completion_refusal() {
+  local open key note count=0 shown=0
+  echo "REFUSED: scout task $ID has not passed the captain-call completion gate." >&2
+  open=$(status_open_decisions "$STATE/$ID.status")
+  if [ -n "$open" ]; then
+    count=$(printf '%s\n' "$open" | grep -c .)
+    echo "Open captain decisions block it ($count):" >&2
+    while IFS=$'\t' read -r key _ note; do
+      [ "$shown" -lt 5 ] || break
+      printf '  %s: %s\n' "$key" "$note" >&2
+      shown=$((shown + 1))
+    done <<EOF
+$open
+EOF
+    [ "$count" -le 5 ] || echo "  ... and $((count - 5)) more in state/$ID.status" >&2
+    echo "Answer one with the captain's words: bin/fm-send.sh $ID --resolve-key <key> \"<captain's answer>\"" >&2
+    echo "Or hold each for the captain and record the inventory:" >&2
+    echo "  bin/fm-captain-hold.sh hold <call-id> --title \"<title>\" --reason \"<question>\" --origin $ID" >&2
+    echo "  bin/fm-captain-hold.sh complete $ID <call-id>..." >&2
+  fi
+  if [ "$(fm_meta_get "$META" decisions_reviewed)" != 1 ]; then
+    echo "No captain-call inventory is recorded for $ID yet." >&2
+    [ -n "$open" ] || echo "After reviewing the report, record it: bin/fm-captain-hold.sh complete $ID --none, or complete $ID <call-id>... for the captain-held tasks." >&2
+  elif [ -z "$open" ]; then
+    echo "Its recorded inventory no longer verifies; the fm-captain-hold line above names the entry." >&2
+  fi
+}
+
 if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
   REPORT="$DATA/$ID/report.md"
   if [ ! -f "$REPORT" ]; then
@@ -3819,8 +3852,7 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
   fi
   if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-captain-hold.sh" verify "$ID" >/dev/null; then
-    echo "REFUSED: scout task $ID has not passed the captain-call completion gate." >&2
-    echo "Inventory its report and any visual review through bin/fm-captain-hold.sh before teardown." >&2
+    scout_completion_refusal
     exit 1
   fi
 fi
@@ -4117,6 +4149,17 @@ if [ "$KIND" = ship ] && teardown_owns_worktree && [ -e "$CONFIG/pipeline-spend"
     || echo "warning: could not record $ID's no-mistakes pipeline spend; cleanup continues" >&2
 fi
 
+# Deliver the final outcome before the copy goes back to the pool: a refusal
+# retains every record, and a retained record must not name a slot the pool can
+# already lease to another task, which a rerun would then reset.
+if [ "$KIND" != secondmate ]; then
+  if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+      "$SCRIPT_DIR/fm-inactive-reconcile.sh" report "$ID"; then
+    echo "error: $ID's final outcome has not reached the parent channel; retaining every durable task record so a rerun can retry the delivery" >&2
+    exit 1
+  fi
+fi
+
 # Fix 3 (see script header): sweep remote job workers abandoned by an already
 # pruned code root. Best effort - a sweep failure never blocks this teardown.
 "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
@@ -4222,13 +4265,6 @@ elif [ "$BACKEND" != orca ] && [ "$BACKEND" != t3code ] && [ "$BACKEND" != herdr
   fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" \
     || endpoint_close_refusal "$ID" "$BACKEND" "$T" 1 || exit 1
 fi
-if [ "$KIND" != secondmate ]; then
-  if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-      "$SCRIPT_DIR/fm-inactive-reconcile.sh" report "$ID"; then
-    echo "error: $ID's final outcome has not reached the parent channel; retaining every durable task record so a rerun can retry the delivery" >&2
-    exit 1
-  fi
-fi
 teardown_export_records "$STATE" "$ID" || exit 1
 if [ "$KIND" = secondmate ]; then
   [ -n "$HOME_PATH" ] || HOME_PATH=$WT
@@ -4321,7 +4357,8 @@ chmod u+w "$STATE/$ID.git-hooks" 2>/dev/null || true
 rm -rf "$STATE/$ID.inbox" "$STATE/$ID.git-hooks" "$STATE/$ID.push-guard" \
   "$STATE/$ID.cortex-plugin" "$STATE/$ID.hermes-hooks" \
   "$STATE/$ID.polytoken-config" \
-  "$STATE/$ID.polytoken-sessions" "$STATE/$ID.polytoken-sessions-v1"
+  "$STATE/$ID.polytoken-sessions" "$STATE/$ID.polytoken-sessions-v1" \
+  "$STATE/$ID.quarscope-data"
 # A presentation journal the close path left behind is orphaned once the
 # recorded pane is proven gone (the Herdr gate above) unless it still names a
 # live projected workspace - a version 2 binding of some other pane, or a
