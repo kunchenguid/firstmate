@@ -124,10 +124,8 @@
 #   other worker and the user's settings untouched (Code Mode turns off Claude
 #   in Chrome, Remote Control and computer use for that session). It is refused
 #   on any other harness, a raw launch, backend=t3code, and a secondmate,
-#   including a secondmate --relaunch. A model alias (opus,
-#   sonnet, haiku, fable) becomes its full Code Mode model name. That alias
-#   table pins current full names and must be bumped when Claude ships new
-#   models; pass a full model name to override it. The task
+#   including a secondmate --relaunch. --model passes through unchanged, so
+#   an alias follows the latest model of the installed Claude Code. The task
 #   records code_mode=1, which a claude relaunch replays because a Code Mode
 #   session resumes only with Code Mode on. Claude asks a one-time question per
 #   config dir before the first Code Mode session, defaulting to "No"; the
@@ -3585,15 +3583,6 @@ if [ "$CODE_MODE" -eq 1 ]; then
   if [ "$HARNESS" != claude ] || [ "$RAW_LAUNCH" -eq 1 ]; then
     echo "error: --code-mode requires the canonical --harness claude launch; harness '${HARNESS:-unknown}' has no Claude Code Mode" >&2
     exit 1
-  fi
-  case "$MODEL" in
-  opus | sonnet | haiku) CODE_MODE_MODEL="claude-$MODEL-5-5" ;;
-  fable) CODE_MODE_MODEL=claude-fable-5-2 ;;
-  *) CODE_MODE_MODEL= ;;
-  esac
-  if [ -n "$CODE_MODE_MODEL" ]; then
-    echo "notice: Claude Code Mode needs a full model name; launching --model $CODE_MODE_MODEL for alias '$MODEL'" >&2
-    MODEL=$CODE_MODE_MODEL
   fi
 fi
 if [ "$HARNESS" = hermes ]; then

@@ -50,25 +50,38 @@ run_emitted_launch() {  # <fakebin> <launch-file> [pane-preamble-file]
 $(cat "$2")"
 }
 
-test_code_mode_spawn_sets_variable_and_full_model() {
+test_code_mode_spawn_sets_variable_and_keeps_alias() {
   local out status seen meta
   make_case on claude cm-on-a1
   out=$(run_case_spawn cm-on-a1 "$PROJ_DIR" --mode local-only --yolo off --model opus --code-mode)
   status=$?
   expect_code 0 "$status" "claude --code-mode spawn should succeed: $out"
-  assert_contains "$out" "launching --model claude-opus-5-5 for alias 'opus'" \
-    "the alias translation should be announced"
   assert_contains "$out" "no accepted Code Mode confirmation" \
     "a store without the accepted confirmation should be called out"
   install_claude_probe "$FAKEBIN_DIR"
   seen=$(run_emitted_launch "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
     || fail "code mode: the emitted launch failed to run"
   assert_contains "$seen" "code_mode=1" "the worker must start with Code Mode on"
-  assert_contains "$seen" "--model claude-opus-5-5" "the worker must launch on the full model name"
+  assert_contains "$seen " "--model opus " "the worker must launch on the alias as given"
   meta="$HOME_DIR/state/cm-on-a1.meta"
   grep -qx 'code_mode=1' "$meta" || fail "the task record must carry code_mode=1"
-  grep -qx 'model=claude-opus-5-5' "$meta" || fail "the task record must carry the full model name"
-  pass "--code-mode launches the claude worker with Code Mode on and a full model name"
+  grep -qx 'model=opus' "$meta" || fail "the task record must carry the alias as given"
+  pass "--code-mode launches the claude worker with Code Mode on and the model alias as given"
+}
+
+test_full_model_name_passes_through() {
+  local out status seen
+  make_case full claude cm-full-a1
+  out=$(run_case_spawn cm-full-a1 "$PROJ_DIR" --mode local-only --yolo off --model claude-example-model --code-mode)
+  status=$?
+  expect_code 0 "$status" "claude --code-mode spawn on a full model name should succeed: $out"
+  install_claude_probe "$FAKEBIN_DIR"
+  seen=$(run_emitted_launch "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
+    || fail "full name: the emitted launch failed to run"
+  assert_contains "$seen " "--model claude-example-model " "the worker must launch on the full model name as given"
+  grep -qx 'model=claude-example-model' "$HOME_DIR/state/cm-full-a1.meta" \
+    || fail "the task record must carry the full model name"
+  pass "--code-mode launches on an explicit full model name as given"
 }
 
 test_accepted_store_is_quiet() {
@@ -76,7 +89,7 @@ test_accepted_store_is_quiet() {
   make_case accepted claude cm-acc-a1
   mkdir -p "$HOME_DIR/user-home"
   printf '{\n  "codeModeCaveatsAcceptedV1": true\n}\n' > "$HOME_DIR/user-home/.claude.json"
-  out=$(run_case_spawn cm-acc-a1 "$PROJ_DIR" --mode local-only --yolo off --model claude-haiku-5-5 --code-mode)
+  out=$(run_case_spawn cm-acc-a1 "$PROJ_DIR" --mode local-only --yolo off --model haiku --code-mode)
   status=$?
   expect_code 0 "$status" "claude --code-mode spawn with an accepted store should succeed: $out"
   case "$out" in
@@ -268,7 +281,7 @@ test_relaunch_keeps_code_mode() {
     echo "mode=local-only"
     echo "yolo=off"
     echo "tasktmp=$dir/tasktmp"
-    echo "model=claude-sonnet-5-5"
+    echo "model=sonnet"
     echo "effort=default"
     echo "code_mode=1"
   } > "$home/state/$id.meta"
@@ -288,7 +301,8 @@ test_relaunch_keeps_code_mode() {
   pass "relaunch keeps Code Mode on for a task that started in it"
 }
 
-test_code_mode_spawn_sets_variable_and_full_model
+test_code_mode_spawn_sets_variable_and_keeps_alias
+test_full_model_name_passes_through
 test_accepted_store_is_quiet
 test_default_spawn_stays_off
 test_other_harness_refused
