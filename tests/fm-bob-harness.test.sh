@@ -495,6 +495,26 @@ test_bob_tracked_brief_refuses_spawn() {
   pass "fm-spawn: bob refuses to replace a tracked .bob/launch-brief.md"
 }
 
+# A raw launch writes no .bob files, so the user's own never stand in its way.
+test_bob_raw_launch_accepts_the_users_own_files() {
+  local id rec out rc
+  id="bob-rawown-z1-$$"
+  rec=$(make_spawn_case rawown "$id")
+  read_spawn_record "$rec"
+  mkdir -p "$WT_DIR/.bob"
+  printf '.bob/\n' >>"$(git -C "$WT_DIR" rev-parse --git-path info/exclude)"
+  printf '{"user":"settings"}\n' >"$WT_DIR/.bob/settings.json"
+  printf 'user notes\n' >"$WT_DIR/.bob/launch-brief.md"
+  out=$(SPAWN_FLAGS='--mode no-mistakes --yolo off' \
+    run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" 'bob chat --auto-approve')
+  rc=$?
+  expect_code 0 "$rc" "a raw bob launch beside the user's own .bob files should succeed: $out"
+  assert_contains "$out" "spawned $id harness=bob" "the raw bob launch did not report success"
+  [ "$(cat "$WT_DIR/.bob/settings.json")" = '{"user":"settings"}' ] || fail "a raw bob launch changed the user's settings"
+  [ "$(cat "$WT_DIR/.bob/launch-brief.md")" = 'user notes' ] || fail "a raw bob launch changed the user's notes"
+  pass "fm-spawn: a raw bob launch runs beside the user's own .bob files"
+}
+
 test_bob_symlinked_dir_refuses_spawn() {
   local id rec out rc outside
   id="bob-symlink-z1-$$"
@@ -708,6 +728,7 @@ test_bob_missing_node_refuses_before_launch
 test_bob_relaunch_without_node_keeps_the_running_worker
 test_bob_tracked_settings_refuses_spawn
 test_bob_tracked_brief_refuses_spawn
+test_bob_raw_launch_accepts_the_users_own_files
 test_bob_symlinked_dir_refuses_spawn
 test_bob_concurrent_trust_registrations_all_persist
 test_bob_trust_waits_out_a_truncating_writer

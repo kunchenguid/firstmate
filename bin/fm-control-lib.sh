@@ -623,8 +623,9 @@ fm_control_harness_wiring_paths() {  # <harness> <worktree> <state-dir> <id> [ki
 # a committed wiring path would be replaced by content that then enters the
 # worker's commit, an untracked file firstmate did not write would be lost, and a
 # .bob symlink would carry the writes out of the worktree.
+# A raw launch writes neither file, so untracked ones cannot be lost to it.
 # fm-spawn runs this at launch and fm-control before a relaunch stops the worker.
-fm_control_bob_require_wiring_free() {  # <worktree> <state-dir> <id>
+fm_control_bob_require_wiring_free() {  # <worktree> <state-dir> <id> [raw-launch: 0|1]
   local wt=$1 name generated
   if [ -L "$wt/.bob" ]; then
     echo "error: $wt has .bob as a symlink; firstmate writes its hook file and brief copy through .bob, which would land outside the worktree" >&2
@@ -636,7 +637,7 @@ fm_control_bob_require_wiring_free() {  # <worktree> <state-dir> <id>
       echo "error: $wt tracks its own $name; firstmate writes its Bob hook file and brief copy to that path, so it would replace the project's committed content" >&2
       return 1
     fi
-    [ -e "$wt/$name" ] || continue
+    [ "${4:-0}" = 0 ] && [ -e "$wt/$name" ] || continue
     grep -qxF -- "$wt/$name" <<<"$generated" && continue
     echo "error: $wt has a $name that firstmate did not write; firstmate writes its Bob hook file and brief copy to that path, so move that file away first" >&2
     return 1

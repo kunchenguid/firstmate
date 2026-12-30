@@ -6245,7 +6245,7 @@ bob)
   # backstop. bin/fm-bob-trust.sh owns the structural scope test and refuses
   # anything outside the isolated worktree; the refusal blocks the spawn rather
   # than launching a worker with silent suppression of approval and hooks.
-  fm_control_bob_require_wiring_free "$WT" "$STATE" "$ID" || {
+  fm_control_bob_require_wiring_free "$WT" "$STATE" "$ID" "$RAW_LAUNCH" || {
     echo "error: refusing to launch a bob worker; $(spawn_endpoint_hint)" >&2
     exit 1
   }
