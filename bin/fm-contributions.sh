@@ -184,9 +184,11 @@
 # "check: contributions <task> <key> unanswered <url> <author> <age>".
 #
 # Re-raising unanswered review threads is opt-in. Unless
-# FM_CONTRIBUTIONS_REPLY_AGE is set to a positive number of seconds, poll makes
-# no review-thread read, tracks no threads and raises no "unanswered" signal,
-# and records carry no threads[] entry. arm copies a set value into the
+# FM_CONTRIBUTIONS_REPLY_AGE is set to a positive number of seconds, poll tracks
+# no threads and raises no review-thread "unanswered" signal, and records carry
+# no threads[] entry. Poll reads the forge's review threads only when this
+# setting, the re-raise interval or the any-bot flag is on.
+# arm copies a set value into the
 # generated check, as it does FM_CONTRIBUTIONS_BUDGET, so the watcher honors it.
 # arm also resolves FM_CONFIG_OVERRIDE against its working directory and embeds
 # the absolute effective config directory, so later polls keep the same bot
@@ -203,7 +205,7 @@
 # DISMISSED review from the same reviewer. A review requesting changes with an
 # empty body is not tracked, because its inline threads carry it. The record
 # keeps one threads[] entry per unanswered thread (key, source, author, at,
-# raised, plus review_bot:true for a configured bot). Once a thread is
+# raised, plus review_bot:true for a review-bot signal). Once a thread is
 # FM_CONTRIBUTIONS_REPLY_AGE seconds old, poll adds
 # one pending "unanswered" signal and a wake whose text names the thread's URL
 # and its age: "check: contributions <task> <key> unanswered <url> <age>". The
