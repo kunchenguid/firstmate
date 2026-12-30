@@ -124,12 +124,13 @@
 # (codex's `permissions: YOLO mode` startup banner) proves nothing and demotes
 # nothing.
 #
-# COVERAGE: this is exercised for the bordered box and the pi separator pair,
-# the two shapes claude 2.x renders. The opencode left bar is wired in for the
-# same treatment but is UNEXERCISED - every left-bar row this repo records
-# leads with plain text, and opencode's own prompt character is `>`, a SHELL
-# glyph deliberately outside the agent set, so no opencode shape recorded here
-# can prove a left-bar envelope and open a zone under it.
+# COVERAGE: tests/fm-composer-lib.test.sh exercises bordered boxes, solid
+# separator pairs, and titled/badge envelopes; the latter are pinned by
+# test_matrix_claude_titled_envelope_lower_candidates. The opencode left bar
+# is wired in for the same treatment but is UNEXERCISED - every left-bar row
+# this repo records leads with plain text, and opencode's own prompt character
+# is `>`, a SHELL glyph deliberately outside the agent set, so no opencode
+# shape recorded here can prove a left-bar envelope and open a zone under it.
 #
 # THE SAFETY RULE for glyphs: a bare shell prompt glyph (`>` `$` `%` `#`) -
 # what a pane shows once its agent has exited to a plain login shell - is a
@@ -997,17 +998,28 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
 # requires. Width is proven by comparing canonical space strings, never by
 # `${#row}`, which counts characters under UTF-8 and bytes under LC_ALL=C
 # (issue #1988). Title text is ASCII-printable only, the same boundary
-# _fm_composer_titled_bottom_ok holds; any other glyph leaves residue, and the
-# verdict stays `unknown`, the safe direction.
+# _fm_composer_titled_bottom_ok holds, apart from the two harness-scoped
+# shapes below; any other glyph leaves residue, and the verdict stays
+# `unknown`, the safe direction.
 #
-# One non-ASCII title shape is known: the Abacus AI CLI 2.10.23 status line is
-# its composer's top rule, `──── <model> • <cwd>`, where a long cwd is cut
-# short with `…` (verified on Herdr, which has no cursor row to anchor the
-# composer instead). Only when the caller names the pane's harness as abacusai
-# (FM_COMPOSER_HARNESS, see fm_composer_kiro_scope) does a title holding
-# exactly one ` • ` map that bullet and any `…` to single ASCII columns; every
-# other harness, a read with no harness named, and every other glyph still
-# leave residue.
+# Both exceptions stay behind the harness the caller names through
+# FM_COMPOSER_HARNESS (see fm_composer_kiro_scope), so a vendor's own screen
+# shape is only ever read on a pane recorded as running that vendor:
+#
+#   - claude, and no other harness, maps Claude Code's single-column
+#     fast-mode badge `↯` (U+21AF) to one space before the width comparison.
+#     Claude Code 2.1.327+ burns it into a fresh session's top rule; the dated
+#     captures and refresh commands live in
+#     docs/verification/runtime-backends.md, "claude fast-mode badge top rule
+#     through Herdr".
+#   - abacusai, and no other harness, maps the Abacus AI CLI 2.10.23 status
+#     line, which is its composer's top rule, `──── <model> • <cwd>`, where a
+#     long cwd is cut short with `…` (verified on Herdr, which has no cursor
+#     row to anchor the composer instead): a title holding exactly one ` • `
+#     has that bullet and any `…` mapped to single ASCII columns.
+#
+# Every other harness, a read with no harness named, and every other glyph
+# still leave residue.
 _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
   local row=$1 expected=$2 spaces title=
   case "$row" in
@@ -1024,6 +1036,7 @@ _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
       ;;
   esac
   spaces=${row//─/ }
+  [ "${FM_COMPOSER_HARNESS:-}" != claude ] || spaces=${spaces//↯/ }
   spaces=$(printf '%s' "$spaces" | LC_ALL=C sed 's/[!-~]/ /g')
   case "$spaces" in
     *[![:space:]]*) return 1 ;;
@@ -1052,6 +1065,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_UNSAFE=0
   FM_COMPOSER_SCAN_CURSOR_EDGE=0
   FM_COMPOSER_SCAN_BARE_ROW=-1
+  FM_COMPOSER_SCAN_BARE_RULE_ROW=-1
   FM_COMPOSER_SCAN_SHELL_ROW=-1
   FM_COMPOSER_SCAN_LEFTBAR_START=-1
   FM_COMPOSER_SCAN_LEFTBAR_END=-1
@@ -1119,6 +1133,11 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
     # earlier transcript rule can never outrank the live bottom composer pair.
     if _fm_composer_pi_separator_row "$trimmed"; then
       FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=$row
+      FM_COMPOSER_SCAN_BARE_RULE_ROW=-1
+      if [ -z "$cy" ] \
+         && _fm_composer_bare_rule_sandwich "$pane" "$FM_COMPOSER_SCAN_BARE_ROW"; then
+        FM_COMPOSER_SCAN_BARE_RULE_ROW=$FM_COMPOSER_SCAN_BARE_ROW
+      fi
       if [ "$pi_open" -ge 0 ]; then
         FM_COMPOSER_SCAN_PI_PAIR_FOUND=1
         FM_COMPOSER_SCAN_PI_OPEN=$pi_open
@@ -1963,6 +1982,21 @@ _fm_composer_locate_footer_zone() {  # <plain>
     FM_COMPOSER_FOOTER_GLYPH=$FM_COMPOSER_SCAN_PI_GLYPH_ROW
     proof=$FM_COMPOSER_SCAN_PI_GLYPH
   fi
+  # A titled or badge envelope the scan proved locally
+  # (_fm_composer_bare_rule_sandwich) outranks a broad separator pair that
+  # shares its closing row, so this candidate compares `-ge` where the others
+  # compare `-gt`: on that shared row the pair's proving glyph is an older
+  # transcript prompt, while the local envelope's is the live composer. If that
+  # row no longer leads with an agent glyph the envelope is unproven, and
+  # refusing the whole zone is the safe direction.
+  if [ "$FM_COMPOSER_SCAN_BARE_RULE_ROW" -ge 0 ] \
+     && [ "$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR" -ge "$FM_COMPOSER_FOOTER_AFTER" ]; then
+    FM_COMPOSER_FOOTER_AFTER=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
+    FM_COMPOSER_FOOTER_GLYPH=$FM_COMPOSER_SCAN_BARE_RULE_ROW
+    trimmed=$(_fm_composer_screen_row "$FM_COMPOSER_FOOTER_GLYPH" "$plain")
+    fm_composer_normalize_trim_var trimmed
+    fm_composer_leading_agent_glyph_var proof "$trimmed" || return 1
+  fi
   [ "$FM_COMPOSER_FOOTER_AFTER" -ge 0 ] || return 1
   # Nothing below the envelope can be demoted unless a bare candidate sits
   # there, so settle that from the scan's own record before walking any rows.
@@ -2021,19 +2055,27 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
 }
 
 # _fm_composer_bare_rule_sandwich: 0 when bare agent-glyph <row> sits in its
-# own titled composer: a titled rule directly above it and the screen's only
-# unmatched separator below it, which is that composer's closing rule. Input
+# own titled composer: a titled rule directly above it and a width-matched
+# solid separator below it, which is that composer's closing rule. Input
 # longer than the pane wraps, so the rows between the glyph row and the
 # closing rule may be its wrap rows: contiguous, non-blank, edge-free, and no
 # more than the FM_COMPOSER_PI_MAX_LINES bound a separator pair accepts.
 #
+# The scan records this local proof before lower footer or popup candidates
+# can replace the glyph row. It remains valid when an earlier transcript rule
+# pairs with the same closing separator: footer selection prefers the local
+# envelope's glyph over that broader pair's glyph. Because it therefore runs
+# inside an already open pair, the row above must carry a title or badge and
+# never be a plain separator, which a width match alone would accept: a solid
+# rule there means the pair IS the envelope, and the separator pair path
+# proves that shape on its own terms.
+#
 # The cursorless staleness rule reads an unmatched separator BELOW a candidate
 # as proof the candidate is scrollback. A titled top rule never opens the
-# separator pair, so the composer's own closing rule becomes that unmatched
-# separator and a genuinely idle composer read `unknown`. The titled rule
-# directly above and an unbroken wrap region down to the rule keep the
-# staleness rule intact everywhere else: a glyph stranded in scrollback has
-# transcript rows, not its own rules, around it.
+# separator pair, so without an earlier opening separator the composer's own
+# closing rule becomes that unmatched separator and a genuinely idle composer
+# read `unknown`. The width-proven top rule and unbroken wrap region justify
+# this local exemption; a later separator replaces the scan's local proof.
 _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
   local plain=$1 row=$2 above below close next max
   [ "$row" -ge 1 ] || return 1
@@ -2054,6 +2096,7 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
   _fm_composer_pi_separator_row "$below" || return 1
   above=$(_fm_composer_screen_row "$((row - 1))" "$plain")
   fm_composer_normalize_trim_var above
+  _fm_composer_pi_separator_row "$above" && return 1
   _fm_composer_titled_rule_row "$above" "${below//─/ }"
 }
 
@@ -2116,8 +2159,7 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
     # Spare only a bare glyph inside its own titled composer rules; see
     # _fm_composer_bare_rule_sandwich for why that shape is not scrollback.
     if ! { [ "$FM_COMPOSER_SELECTED_KIND" = bare ] \
-           && [ "$generic" = "$FM_COMPOSER_SCAN_BARE_ROW" ] \
-           && _fm_composer_bare_rule_sandwich "$plain" "$FM_COMPOSER_SCAN_BARE_ROW"; }; then
+           && [ "$generic" = "$FM_COMPOSER_SCAN_BARE_RULE_ROW" ]; }; then
       FM_COMPOSER_SELECTED_KIND=
       return 1
     fi

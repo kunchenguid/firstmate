@@ -149,7 +149,7 @@ test_untrusted_manifest_presents_nothing_and_is_left_alone() {
   new_home manifest
   manifest="$HOME_DIR/state/.status-presentation-cursor"
   original=$(cat "$manifest")
-  for bad in $'sample-task-001\tident-only' "$(head -n 1 "$manifest")" $'sample-task-099\tident\t12x\t0' $'sample-task-099\tident\t1\t0\textra'; do
+  for bad in $'sample-task-001\tident-only' "$(head -n 1 "$manifest")" $'sample-task-099\tident\t12x\t0' $'sample-task-099\tident\t1\t0\tresults\textra'; do
     printf '%s\n%s\n' "$original" "$bad" > "$manifest"
     out=$(run_drain) || true
     assert_not_contains "$out" 'OPEN DECISIONS (' "a drain presented from an untrusted manifest ($bad)"

@@ -56,6 +56,11 @@
 #   abacusai-screen  the idle close read from the version-pinned interrupt
 #                    screen check in bin/fm-abacusai-lib.sh, or unknown when
 #                    that check cannot prove the turn ended
+#   hermes-hook      Hermes Agent native TUI hooks (pre_llm_call opens a turn;
+#                    on_session_end closes every platform=tui turn)
+#   quarscope-hook   QuarScope Harness interactive turn lifecycle (turn_start
+#                    opens; complete/cancelled/error turn_end closes, and a
+#                    completed turn touches turn-ended)
 #   kiro-hook        Kiro V2 agent-config hooks (userPromptSubmit opens; stop
 #                    closes) - kiro's ONLY state source; its per-turn stop hook
 #                    also keeps the turn-ended notification touch
@@ -347,8 +352,9 @@ fm_busy_sources_for_harness() {  # <harness>
     gemini*) adapter=gemini-hook ;;
     devin) adapter=devin-hook ;;
     cortex) adapter=cortex-hook ;;
-    abacusai) adapter='abacusai-hook abacusai-screen' ;;
     hermes) adapter=hermes-hook ;;
+    quarscope) adapter=quarscope-hook ;;
+    abacusai) adapter='abacusai-hook abacusai-screen' ;;
     commandcode) adapter=commandcode-mod ;;
     polytoken) adapter=polytoken-hook ;;
     kiro) adapter=kiro-hook ;;

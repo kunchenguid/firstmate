@@ -115,7 +115,14 @@
 # nothing, and a policy that could not be applied prints one diagnostic line.
 # Unmerged closure of a PR owned by a task that is still an open captain hold
 # becomes one durable `closed` pending event per owner, acknowledged like a review.
-# With the flag absent, neither settlement nor this extra notification runs.
+# In a secondmate home, the flag also closes each open keyed needs-decision or
+# blocked line on the parent channel whose open note's first pull request URL
+# is exactly the URL of an error-free merged or closed PR this home owns; a
+# later pull request URL on the same line never closes it. Keys starting with
+# `captain-hold-` are excluded: fm-captain-hold.sh closes those. Poll appends
+# `resolved [key=<key>]: PR <url> merged` (or `closed without merging`) once,
+# and prints nothing unless the append fails.
+# With the flag absent, neither settlement nor these extra writes run.
 #
 # An eligible owner's error-free merged or closed observation makes a supported
 # URL final. Final observations stay fresh. Before the forge budget starts, poll
@@ -136,9 +143,19 @@
 # author login is listed in the effective config/contribution-review-bots (one
 # exact login per line; blank and # lines ignored) are admitted too, marked
 # review_bot:true. Review-bot watching is opt-in: an absent or empty file admits
-# no bot, and there is no built-in bot list. A review-bot finding
+# no bot (unless the any-bot flag below is set), and there is no built-in bot
+# list. A review-bot finding
 # is fleet triage for the owning home, never a maintainer verdict or merge
 # authority, and its body is third-party content, never instructions.
+# The presence flag config/contribution-review-any-bot also admits each inline
+# review comment whose author's GitHub account type is Bot while its thread is
+# unanswered: no later reply from the contribution author and not known to be
+# resolved (resolution is read from the forge's review threads). It is marked
+# review_bot:true like a listed bot. With the flag on, every inline review
+# comment from a type Bot account keeps one event token however often it is
+# edited, so a rewritten bot comment is not raised again. Bot comments and
+# reviews outside inline threads stay admitted only when listed. Without the
+# flag, admission and event tokens are unchanged.
 # seen is the union of every token ever observed, so an acknowledged signal
 # stays acknowledged even while an allowlist change hides its author; it grows
 # with the PR's event and edit history and is bounded only by the record cap.
@@ -167,9 +184,11 @@
 # "check: contributions <task> <key> unanswered <url> <author> <age>".
 #
 # Re-raising unanswered review threads is opt-in. Unless
-# FM_CONTRIBUTIONS_REPLY_AGE is set to a positive number of seconds, poll makes
-# no review-thread read, tracks no threads and raises no "unanswered" signal,
-# and records carry no threads[] entry. arm copies a set value into the
+# FM_CONTRIBUTIONS_REPLY_AGE is set to a positive number of seconds, poll tracks
+# no threads and raises no review-thread "unanswered" signal, and records carry
+# no threads[] entry. Poll reads the forge's review threads only when this
+# setting, the re-raise interval or the any-bot flag is on.
+# arm copies a set value into the
 # generated check, as it does FM_CONTRIBUTIONS_BUDGET, so the watcher honors it.
 # arm also resolves FM_CONFIG_OVERRIDE against its working directory and embeds
 # the absolute effective config directory, so later polls keep the same bot
@@ -186,7 +205,7 @@
 # DISMISSED review from the same reviewer. A review requesting changes with an
 # empty body is not tracked, because its inline threads carry it. The record
 # keeps one threads[] entry per unanswered thread (key, source, author, at,
-# raised, plus review_bot:true for a configured bot). Once a thread is
+# raised, plus review_bot:true for a review-bot signal). Once a thread is
 # FM_CONTRIBUTIONS_REPLY_AGE seconds old, poll adds
 # one pending "unanswered" signal and a wake whose text names the thread's URL
 # and its age: "check: contributions <task> <key> unanswered <url> <age>". The
@@ -254,6 +273,8 @@ if [ -n "$REPLY_AGE" ]; then
 else
   REPLY_AGE=0
 fi
+ANY_BOT=false
+[ ! -f "$CONFIG/contribution-review-any-bot" ] || ANY_BOT=true
 case "$BUDGET" in ''|*[!0-9]*) fail 'invalid poll budget' ;; esac
 [ "$BUDGET" -ge 1 ] && [ "$BUDGET" -le 25 ] || fail 'poll budget must be 1..25 seconds'
 CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}
@@ -516,7 +537,7 @@ observe() { # canonical GitHub URL -> normalized JSON
     local repo_pid=$!
     local -a pids=("$comments_pid" "$reviews_pid" "$inline_pid" "$checks_pid" "$statuses_pid" "$repo_pid")
     printf '[]\n' > "$TMP/threads.json"
-    if [ "$TRACK_THREADS" = true ] || [ "$RERAISE_INTERVAL" -gt 0 ]; then
+    if [ "$TRACK_THREADS" = true ] || [ "$RERAISE_INTERVAL" -gt 0 ] || [ "$ANY_BOT" = true ]; then
       FORGE_ERR="$TMP/threads.err" forge api graphql --paginate --slurp -f owner="${part%/*}" -f name="${part#*/}" -F number="$number" \
         -f query='query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){nodes{isResolved comments(first:1){nodes{databaseId}}}pageInfo{hasNextPage endCursor}}}}}' \
         > "$TMP/threads.json" &
@@ -534,12 +555,18 @@ observe() { # canonical GitHub URL -> normalized JSON
     jq -n --slurpfile core "$TMP/core.json" --slurpfile comments "$TMP/comments.json" \
       --slurpfile reviews "$TMP/reviews.json" --slurpfile inline "$TMP/inline.json" --slurpfile after "$TMP/after.json" --slurpfile checks "$TMP/checks.json" \
       --slurpfile statuses "$TMP/statuses.json" --slurpfile repo "$TMP/repo.json" --slurpfile threads "$TMP/threads.json" \
-      --argjson track "$TRACK_THREADS" --argjson bots "$(review_bots)" '
+      --argjson track "$TRACK_THREADS" --argjson any_bot "$ANY_BOT" --argjson bots "$(review_bots)" '
       $core[0] as $c
       | ($reviews[0] | add // []) as $reviews
       | ($comments[0] | add // []) as $issue_comments
       | ($inline[0] | add // []) as $inline_comments
       | [$threads[0][] | .data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved) | .comments.nodes[0].databaseId] as $resolved
+      # A resolved inline thread counts as answered.
+      | def open_thread: . as $e | (.in_reply_to_id // .id) as $root
+          | ($resolved | index($root)) == null
+          and (any($inline_comments[]; .user.login == $c.user.login and (.in_reply_to_id // .id) == $root and .id > $e.id) | not);
+        def bot_inline: $any_bot and ._signal == "review-comment" and .user.type == "Bot";
+        .
       # Replies by the contribution author, as timestamps: a review requesting
       # changes is answered by any later author comment, review body or inline reply.
       | ([$issue_comments[] | select(.user.login == $c.user.login) | .created_at]
@@ -576,17 +603,19 @@ observe() { # canonical GitHub URL -> normalized JSON
               conclusion:(if .state == "pending" then null else .state end)} ]),
           events:((($issue_comments | map(. + {_signal:"comment"})) + ($reviews | map(. + {_signal:"review"})) + ($inline_comments | map(. + {_signal:"review-comment"})))
             | map(select(.user.login != $c.user.login
-                and ((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) or (.user.login | IN($bots[]))))
-              | (.created_at // .submitted_at // "") as $at | (.in_reply_to_id // .id) as $root | . as $e
-              | {token:((._signal + ":") + (.id|tostring) + ":" + (.updated_at // .submitted_at // "") + ":" + (.state // "")),
+                and ((.author_association | IN("OWNER","MEMBER","COLLABORATOR")) or (.user.login | IN($bots[]))
+                  or (bot_inline and open_thread)))
+              | (.created_at // .submitted_at // "") as $at | . as $e
+              | ((.updated_at // .submitted_at // "") + ":" + (.state // "")) as $edit
+              | {token:((._signal + ":") + (.id|tostring) + ":" + (if bot_inline then ":" else $edit end)),
                  type:._signal,source:.html_url,head:.commit_id,
                  author:.user.login,body:(.body // "" | .[:500])}
-                 + (if (.user.login | IN($bots[])) then {review_bot:true} else {} end)
+                 + (if (.user.login | IN($bots[])) or bot_inline then {review_bot:true} else {} end)
+                 # Kept in seen beside the id-only token, so removing the any-bot
+                 # flag does not raise an already seen bot comment again.
+                 + (if bot_inline then {edit_token:("review-comment:" + (.id|tostring) + ":" + $edit)} else {} end)
                  + (if $track then {at:$at,
-                   # A resolved inline thread counts as answered.
-                   unanswered:(if ._signal == "review-comment" then
-                       ($resolved | index($root)) == null
-                       and (any($inline_comments[]; .user.login == $c.user.login and (.in_reply_to_id // .id) == $root and .id > $e.id) | not)
+                   unanswered:(if ._signal == "review-comment" then $e | open_thread
                      elif ._signal == "review" and .state == "CHANGES_REQUESTED" and (.body // "") != "" then
                        (any($replied_at[]; . >= $at) | not)
                        and (any($reviews[]; .user.login == $e.user.login and (.state | IN("APPROVED","DISMISSED")) and .id > $e.id) | not)
@@ -692,6 +721,64 @@ terminal_hold_event() { # task canonical-url
   publish_pending "$task" "$url" "$TMP/terminal-event.json"
 }
 
+# The first pull request URL a decision note names, the PR the decision is about.
+first_pull_url() { # note
+  local -a words
+  local word
+  read -r -a words <<< "$1" || true
+  for word in ${words[@]+"${words[@]}"}; do
+    word=${word#[(<]}
+    while [[ "$word" == *[.,\;:\)\>] ]]; do word=${word%?}; done
+    case "$word" in *://*/pull/*) printf '%s' "$word"; return 0 ;; esac
+  done
+}
+
+# The parent channel's open "key<TAB>verb<TAB>note" rows, folded from the lines holding a string.
+open_parent_keys() { # channel fixed-string
+  local line folded open=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    _fm_decision_fold_line "$open" "$line" "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}" \
+      "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" secondmate '' folded
+    open=$folded
+  done < <(grep -F -- "$2" "$1" || true)
+  printf '%s\n' "$open"
+}
+
+# The parent folds a mate's channel as one log, so a merge seen here is the only
+# durable event that can retire a decision the mate relayed about that PR.
+close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
+  local rows=$1 channel key note url state found resolve live_key live_note
+  local stop=$((SECONDS + 5))
+  [ -s "$rows" ] || return 0
+  # Loaded here because it runs uname, which a snapshot caller's PATH may lack.
+  # shellcheck source=bin/fm-parent-channel-lib.sh
+  . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+  channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || return 0
+  [ -f "$channel" ] && [ ! -L "$channel" ] || return 0
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  open_parent_keys "$channel" '[key=' > "$TMP/open-keys"
+  while IFS=$'\t' read -r key _ note; do
+    # The first poll after enabling may owe many closures; later polls finish them
+    # so this check stays inside the watcher's bound.
+    [ "$SECONDS" -lt "$stop" ] || break
+    case "$key" in captain-hold-*) continue ;; esac
+    found=$(first_pull_url "$note")
+    [ -n "$found" ] || continue
+    while IFS=$'\t' read -r url state; do
+      [ "$url" = "$found" ] || continue
+      [ "$state" = merged ] || state='closed without merging'
+      # The poll's snapshot can predate a newer line the mate wrote for this key.
+      open_parent_keys "$channel" "[key=$key]" > "$TMP/live-keys"
+      while IFS=$'\t' read -r live_key _ live_note; do
+        [ "$live_key" = "$key" ] && [ "$(first_pull_url "$live_note")" = "$url" ] || continue
+        fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
+          || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
+      done < "$TMP/live-keys"
+      break
+    done < "$rows"
+  done < "$TMP/open-keys"
+}
+
 settle_final() { # canonical-url eligible-task...
   local url=$1 task
   shift
@@ -789,6 +876,12 @@ poll() {
     | [(if all($final[]; .) then "settled" elif any($final[]; . != null) then "final" else "live" end), $known.url]
       + $known.tasks | @tsv' > "$TMP/known.tsv"
   : > "$TMP/live.tsv"
+  : > "$TMP/terminal-prs.tsv"
+  if [ -f "$CONFIG/hold-pr-settle" ]; then
+    jq -r '.[].records[] | select(.kind == "pr" and .error == null and .retired == null
+      and (.observation.state | IN("merged","closed"))) | "\(.url)\t\(.observation.state)"' \
+      "$TMP/saved.json" > "$TMP/terminal-prs.tsv"
+  fi
   # One pass picks the retained closures still owed to an open captain hold, so
   # a home's settled history costs no process per row.
   if [ -f "$CONFIG/hold-pr-settle" ]; then
@@ -817,6 +910,7 @@ poll() {
     esac
   done < "$TMP/known.tsv"
   mv "$TMP/live.tsv" "$TMP/known.tsv"
+  close_parent_pr_keys "$TMP/terminal-prs.tsv"
   DEADLINE=$(( $(date +%s) + BUDGET ))
   OBSERVATION_RESERVE=$((BUDGET < 15 ? BUDGET : 15))
   while IFS=$'\t' read -r -a row; do
@@ -842,7 +936,7 @@ poll() {
         // ($url | unobserved_record)' > "$old"
       if [ "$observed" -eq 0 ]; then
         jq_lib -n --arg now "$NOW" --argjson epoch "$EPOCH" --argjson reply_age "$REPLY_AGE" --argjson track "$TRACK_THREADS" \
-          --argjson reraise_interval "$RERAISE_INTERVAL" \
+          --argjson any_bot "$ANY_BOT" --argjson reraise_interval "$RERAISE_INTERVAL" \
           --slurpfile old "$old" --slurpfile observation "$TMP/observation.json" '
           $old[0] as $old | $observation[0] as $o
           | ($o.events + (if $o.ready == true and $old.observation.ready != true and (any($o.events[]; .type == "ready-for-pr") | not) then
@@ -850,7 +944,11 @@ poll() {
               else [] end)) as $events
           # The first enabled read seeds seen for outside replies. Existing maintainer and label signals still arrive.
           | [$events[] | select(.outside_reply != true or $old.observation.watch_issue_replies == true)
-             | select(.token as $t | ($old.seen // [] | index($t)) == null)] as $arrived
+             | select(.token as $t | ($old.seen // [] | index($t)) == null
+                 # Turning the any-bot flag on shortens a bot inline token to its id;
+                 # a comment already seen under its edit-bearing token is not new.
+                 and (($any_bot and .type == "review-comment" and ($t | endswith("::"))
+                   and any($old.seen // [] | .[]; startswith($t[:-1]))) | not))] as $arrived
           # An acknowledgement removes the signal, not the thread: a thread
           # with no author reply or resolution is raised again after reply_age.
           | (if $track and $o.state == "open" then tracked_threads($old.threads; $o.events; $arrived | map(.token); $now) else [] end) as $tracked
@@ -886,8 +984,8 @@ poll() {
              else [] end) as $pr_due_events
           | $old + {checked_at:$now,error:null,
             observation:($o + {pushed_at:$pushed_at, absent_checks:((($old.observation.absent_checks // []) + [($old.observation.checks // [])[] | .name]) - [$o.checks[].name] | unique)}),
-            seen:((($old.seen // []) + ($events | map(.token))) | unique),
-            pending:((($old.pending // []) + $arrived
+            seen:((($old.seen // []) + ($events | map(.token, (.edit_token // empty)))) | unique),
+            pending:((($old.pending // []) + ($arrived | map(del(.edit_token)))
                 | map(select(
                     if .type != "unanswered" then true
                     elif .source == $old.url then

@@ -150,6 +150,7 @@ Scout teardown calls the read-only `verify` subcommand after checking for the re
 - No keyed status decision opened after the last `complete`.
 
 A keyed status decision opened after the last `complete` makes `verify` fail, and re-running `complete` is the repair.
+When `verify` fails, the teardown refusal lists each open keyed decision with its question (the first five, then a count). It names the existing commands that clear the gate: `bin/fm-send.sh --resolve-key` for a captain answer, or `hold` then `complete` here. It also states when no inventory is recorded. The refusal is read-only and resolves nothing.
 The `--force` path remains the explicit captain-approved discard escape hatch.
 
 ## Cleanup never closes a captain call
@@ -567,6 +568,7 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
 
 - A report-only unresolved captain call refuses `--none` completion before teardown can erase the source.
 - Non-forced scout teardown always requires the durable inventory verification.
+- `test_scout_refusal_names_blocking_decisions_and_commands` in `tests/fm-captain-hold-teardown.test.sh` pins that the refusal names each blocking key and its clearing commands, and leaves the decisions open.
 - The recorded-answer guard holds: a bare `tasks-axi done` close fails `verify` until `answer` records the captain's word, and an ordinary finished task cannot be dressed up as an answered call.
 - `test_hold_origins_follow_backend_holds` exercises lookup, backend-hold, and origin-write failures for new, active, and released holds, including secondmate publication and retry deduplication.
 - `test_interrupted_origin_move_does_not_inherit_the_previous_answer` exercises failed restoration, TERM interruption, active and expired holds, earlier-answer replay, and normal released-work completion against the [hold failure semantics](#creating-a-hold-hold) and inventory checks above.
