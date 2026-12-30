@@ -156,7 +156,7 @@ send_item() {  # <n>
         "$ID" "$rel" > "$TMP/item.$n.err"
       : > "$TMP/item.$n.out"
       rc=1
-    elif [ "$rc" = 1 ] && grep -Fxq -- "error: path is not inherited material: $rel" "$TMP/item.$n.err"; then
+    elif [ "$plan" = absent ] && [ "$rc" = 1 ] && grep -Fxq -- "error: path is not inherited material: $rel" "$TMP/item.$n.err"; then
       printf 'unchanged: %s\n' "$rel" > "$TMP/item.$n.out"
       : > "$TMP/item.$n.err"
       rc=0

@@ -557,6 +557,10 @@ if [ "${FM_FIXTURE_OLD_RECEIVER:-0}" = 1 ] && [ "${args[1]}" = exclude ]; then
   printf 'Usage: fm-remote-inherit.sh put|absent <path> <bytes> <sha256> <generation>\n'
   exit 2
 fi
+if [ "${FM_FIXTURE_UNDECLARED_RECEIVER:-0}" = 1 ] && [ "${args[1]}" = exclude ]; then
+  printf 'error: path is not inherited material: %s\n' "${args[2]}" >&2
+  exit 1
+fi
 exec env FM_HOME="$receiver" FM_INHERITABLE_CONFIG="crew-harness crew-dispatch.json" \
   bash "$root/bin/${args[0]}" "${args[@]:1}"
 SH
@@ -652,6 +656,15 @@ test_remote_exclusion() {
   assert_contains "$out" "cannot apply the inheritance exclusion of config/crew-dispatch.json" "older receiver refusal"
   assert_present "$REMOTE_HOME/config/crew-dispatch.json" "older receiver refusal changed the item"
   pass "a receiver too old to apply an exclusion refuses rather than keeping the copy silently"
+
+  if out=$(FM_FIXTURE_UNDECLARED_RECEIVER=1 push_remote 2>&1); then
+    fail "an exclusion of an item the receiver does not declare was reported as success: $out"
+  fi
+  assert_not_contains "$out" "unchanged: config/crew-dispatch.json" "undeclared-item exclusion reported unchanged"
+  assert_contains "$out" "path is not inherited material: config/crew-dispatch.json" "undeclared-item exclusion refusal"
+  assert_present "$REMOTE_HOME/config/crew-dispatch.json" "undeclared-item exclusion refusal changed the item"
+  assert_absent "$REMOTE_HOME/config/.fm-inherit-crew-dispatch.json.excluded" "undeclared-item exclusion wrote a marker"
+  pass "an exclusion the receiver refuses as undeclared stays an error"
 }
 
 test_absent_file_keeps_full_inheritance
