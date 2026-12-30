@@ -101,11 +101,12 @@ Load `quota-array-dispatch` before choosing among a matched profile array or a C
 These invariants stay in force throughout:
 
 - Account for every candidate visibly; never omit one, guess, fall back silently, or call the result quota-informed without its evidence.
-- Missing or unmeasurable quota or authentication evidence is disclosed uncertainty that keeps a candidate eligible, never a credential or login escalation.
-- Only concrete contradictory evidence blocks a candidate; never infer a credential store, provider family, or quota mapping from a harness, model, or source name, and never launch another harness's CLI to judge a candidate.
+- Disclose missing or unmeasurable quota or authentication evidence as uncertainty and keep the candidate eligible.
+  Block a candidate or escalate a login problem only on concrete contradictory evidence.
+  Never infer a credential store, provider family, or quota mapping from a harness, model, or source name or launch another harness's CLI to judge a candidate.
 - Preserve malformed profile configuration as an actionable error rather than selecting around it.
-- When every candidate is tight, preserve the captain's strongest-reasoning class rather than silently downgrading it to conserve quota; stop and report if that class cannot proceed.
-- Break genuine evidence ties without array-order or harness bias.
+- When every candidate is tight, preserve the captain's strongest-reasoning class and stop and report if that class cannot proceed.
+  Break genuine evidence ties without array-order or harness bias.
 
 Run `bin/fm-dispatch-resolve.sh` directly on the written brief in the same turn, with no preflight, and on `clear` pass its `profile:` line to `fm-spawn`, or pass your reason to override as `--dispatch-override <reason>`, because `fm-spawn` refuses other flags without it; `ambiguous`, `escalate`, `error`, and off all mean the intake above, unchanged (contract: `docs/configuration.md` "Typed dispatch resolution").
 The generic effort fallback and its precedence are owned by `harness-adapters`: explicit captain and standing configured effort win; otherwise use low for well-understood explicit work, xhigh for ambiguous investigation or design, intermediate levels proportionally, and never max without explicit captain preference.
@@ -194,7 +195,9 @@ Classify the deliverable:
 Resolve every ship task's concrete delivery mode and `yolo` merge posture at intake.
 Pass the mode explicitly to the brief, and pass both values explicitly to the spawn and any scout promotion; each command refuses to guess the values it consumes.
 A current explicit captain instruction wins; otherwise the project's registry entry is the captain's standing posture, and dropping below its rigor needs a reason you can state.
-Resolve the project's registered ship-branch prefix, any non-default base branch the work must start from and target, and, for a ship on this firstmate repository, any captain-approved one-task upstream consent the same way, and pass each explicitly; the `bin/fm-brief.sh` and `bin/fm-spawn.sh` headers own the flags and agreement checks, and `firstmate-self-repo` owns the consent gate.
+Resolve the project's registered ship-branch prefix, any non-default base branch, and any captain-approved one-task upstream consent for this repository the same way.
+Follow the `bin/fm-brief.sh` and `bin/fm-spawn.sh` headers for briefing and launch, and the `bin/fm-promote.sh` header for passing the prefix and consent at promotion and carrying forward the scout's recorded base.
+`firstmate-self-repo` owns the consent gate.
 On a `no-mistakes-prod-only` project, classify the task's surface: internal-only tooling, automation, contributor or operator process, and release or submission work ships `direct-PR`, while product-facing, mixed, and uncertain work ships `no-mistakes`; never infer internal-only from file location or project name.
 An unregistered project or absent registry resolves to `no-mistakes` with yolo off, and the registration gap goes to the captain.
 Record the resulting mode, `yolo` merge posture, and the one-line reason for any deviation in the backlog item note.

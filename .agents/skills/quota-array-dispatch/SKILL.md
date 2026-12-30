@@ -44,13 +44,18 @@ It never removes this skill's authority, and its `ambiguous`, `escalate`, and `e
 ## Declared account lists
 
 When the home declares `config/claude-accounts` or `config/codex-accounts`, each candidate on that runner is one candidate per declared account, and the spawn needs the chosen account as `--account <entry>`.
-The opt-in typed resolver does this expansion itself: its per-account candidate lines and the `--account` on its `clear` profile line are the result, so there is nothing further to measure or choose for it.
-Do the rest of this section when the resolver is off, returns anything but `clear`, or the home declares the shared-quota opt-out, which measures no account.
-Measure them with `bin/fm-claude-account-quota.sh [--model <model>]` or `bin/fm-codex-account-quota.sh [--model <model>]` instead of the default TOON's single `claude` or `codex` row, which reads only the ambient account; `bin/fm-account-quota-lib.sh` owns the per-account read and output.
-It prints data only, never a choice: each account's applicable scopes and any uncertainty it could not measure.
-Apply the three gates below to each account's rows, taking a projected runway's time from the row's own `usableRunwaySeconds`, rank the eligible ones by their limiting scope's `spendPriority` exactly as for profiles, and pass the chosen entry as `--account <entry>`.
-A genuine tie or no rankable account is the same terminal case as below: decide in the open from the rows or ask the captain, never by file order.
-Account for every declared account in the rationale, including unmeasured ones.
+When the [shared-quota opt-out](#shared-quota-opt-out) applies, choose the account without quota evidence even if the resolver returned `clear`.
+Skip both per-account quota helpers and all quota-derived account gates and ranking.
+Use established eligibility evidence or ask the captain when it does not resolve the choice.
+
+With quota ranking enabled, the typed resolver's per-account candidate lines and the `--account` on its `clear` profile line are the result.
+When the resolver is off or returns anything other than `clear`, measure the declared accounts with `bin/fm-claude-account-quota.sh [--model <model>]` or `bin/fm-codex-account-quota.sh [--model <model>]`.
+The default TOON's single `claude` or `codex` row covers only the ambient account.
+`bin/fm-account-quota-lib.sh` owns the per-account read and output, which reports each account's applicable scopes and any uncertainty.
+Apply the three gates below to each account's rows, taking a projected runway's time from the row's own `usableRunwaySeconds`, and rank the eligible ones by their limiting scope's `spendPriority` exactly as for profiles.
+A genuine tie or no rankable account is the same terminal case as below: decide in the open from the rows or ask the captain.
+
+In either case, account for every declared account in the rationale, including unmeasured ones, and never choose an account by file order.
 The account is chosen once, at intake: a relaunch keeps the recorded one, and only an explicit `--account` relaunch moves a task ([`docs/configuration.md`](../../../docs/configuration.md#several-claude-accounts-configclaude-accounts) owns the contract and its [Codex specifics](../../../docs/configuration.md#several-codex-accounts-configcodex-accounts)).
 
 ## Read the default TOON
@@ -93,7 +98,7 @@ A scope the vendor reports outside those names, such as an Antigravity tier, bou
 Match the candidate to its `quota[]` row by that established provider, its `accountKey` when the snapshot is schema 6 (a Pi lane's auth provider id such as `openai-codex-work`, or `codex-home` for native Codex including Pi's `codex-native/` adapter, then the `default` row, else unmeasured; never a row picked by position, never rows summed across accounts), and scope; a stale, auth-required, or unmeasurable scope is named in `attention[]` instead of a fabricated number.
 
 A candidate authenticates through its own tuple's surface; another harness's CLI can never gate it, and `harness=pi` with `model=xai/grok-*` is Pi using xAI rather than the standalone Grok CLI.
-`quota-axi auth --json` lists each provider's credential sources independently, so read the one source the candidate actually uses rather than collapsing a provider to a single status.
+Outside the shared-quota opt-out, `quota-axi auth --json` lists each provider's credential sources independently, so read the one source the candidate actually uses rather than collapsing a provider to a single status.
 A provider can carry a healthy source beside a missing or expired one; the unused source's state is not the candidate's state.
 A Pi-hosted family may authenticate through the vendor's own store with no `pi:`-prefixed source at all, which is normal and never evidence against the candidate.
 
