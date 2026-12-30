@@ -313,8 +313,34 @@ run_extension_invocation_cleanup() {  # [cleanup selector...]
   fi
 }
 
-cleanup_extension_binding_invocations() {  # <binding-digest>
-  run_extension_invocation_cleanup --binding-digest "$1"
+# Sources that share one binding have separate invocations. Cleanup for one
+# source is scoped to that source, so a sibling's live poll never blocks it.
+cleanup_extension_source_invocations() {  # <source-id>
+  run_extension_invocation_cleanup --source-id "$1"
+}
+
+# Read an extension runner record through the pinned registry descriptor 9.
+# Prints "record:<first line>" for one small regular file and nothing when no
+# record exists. Fails for a symlink, FIFO, or other unsafe record without
+# following or blocking on it, because the caller holds the source lock.
+extension_runner_record_read() {  # <record-name>
+  perl -e '
+    use strict;
+    use warnings;
+    use Errno qw(ENOENT);
+    use Fcntl qw(O_NOFOLLOW O_NONBLOCK O_RDONLY);
+    my $name = shift;
+    open(my $registry, "<&=9") or exit 2;
+    chdir($registry) or exit 2;
+    sysopen(my $record, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit($! == ENOENT ? 0 : 2);
+    my @st = stat($record);
+    exit 2 unless @st && -f _ && $st[3] == 1 && $st[4] == $< && $st[7] <= 64;
+    my $bytes = "";
+    my $read = sysread($record, $bytes, 65);
+    exit 2 unless defined $read && $read <= 64;
+    my ($line) = split(/\n/, $bytes, 2);
+    print "record:", (defined $line ? $line : ""), "\n";
+  ' "$1"
 }
 
 cleanup_extension_registration_invocations_locked() {  # <source-id>
@@ -322,7 +348,7 @@ cleanup_extension_registration_invocations_locked() {  # <source-id>
   fm_procevent_extension_registration_load_locked "$STATE" "$1"
   owner_state=$?
   case "$owner_state" in
-    0) cleanup_extension_binding_invocations "$FM_PROCEVENT_EXTENSION_BINDING_DIGEST" ;;
+    0) cleanup_extension_source_invocations "$1" ;;
     1) return 0 ;;
     *) return 1 ;;
   esac
@@ -1279,6 +1305,37 @@ cmd_start() {
   esac
   exec 7<&-
   if [ "$extension_owner" -eq 1 ]; then
+    # This runner holds the claim and the source lock, so a runner record
+    # already here was left by an earlier owner that died before removing it.
+    # The capture helper creates the record exclusively and would refuse every
+    # launch. A recorded pid that is still alive may be a reused pid or a
+    # deliberately reclaimed generation, so refuse rather than remove it.
+    local stale_runner_record='' stale_runner_pid=''
+    stale_runner_record=$(extension_runner_record_read "$runner") || {
+      fm_procevent_source_lock_release "$id"
+      die "the runner record is not one small regular file: $id"
+    }
+    if [ -n "$stale_runner_record" ]; then
+      stale_runner_pid=${stale_runner_record#record:}
+      case "$stale_runner_pid" in
+        ''|*[!0-9]*) ;;
+        *)
+          if [ "$stale_runner_pid" != "$$" ] && kill -0 "$stale_runner_pid" 2>/dev/null; then
+            fm_procevent_source_lock_release "$id"
+            die "a live process holds the runner record: $id (pid $stale_runner_pid)"
+          fi
+          ;;
+      esac
+      # The dead runner's extension invocation runs in its own detached
+      # process group and can outlive it mid-poll. Reclaim that source's
+      # invocations, as reconcile does before a launch, so a second poll never
+      # runs beside the first.
+      if [ "$stale_runner_pid" != "$$" ] && ! cleanup_extension_source_invocations "$id"; then
+        fm_procevent_source_lock_release "$id"
+        die "cannot prove external adapter cleanup for the dead runner: $id"
+      fi
+      rm -f -- "$REG/$runner"
+    fi
     launch_ready=".$id.$CLAIM_TOKEN.launch-ready"
     launch_reply="$REG/.$id.$CLAIM_TOKEN.launch-reply"
     (umask 077; : > "$REG/$launch_ready" && : > "$launch_reply") || {
@@ -1748,8 +1805,10 @@ announce_source_once() {  # <marker> <generation> <key> <payload> [marker-record
 # consult the process group, so a deliberate `start` reclaims this - provided
 # the dead generation's reservation records can still be tidied, because that
 # tidy-up is only waived for a generation proven gone, and this one is not.
+# An extension source's start also refuses while the recorded pid is alive,
+# because its runner record names that pid.
 stranded_reused_pid_detail() {  # <source-id>
-  printf '%s' "its claim names a dead runner whose process group still has members, so reconcile preserves that claim and starts no replacement. Check that nothing is still polling the source, then reclaim it with: bin/fm-procevent.sh start $1 - that reclaims it provided the dead generation's reservation records can still be tidied, and otherwise refuses with: cannot claim source"
+  printf '%s' "its claim names a dead runner whose process group still has members, so reconcile preserves that claim and starts no replacement. Check that nothing is still polling the source, then reclaim it with: bin/fm-procevent.sh start $1 - that reclaims it provided the dead generation's reservation records can still be tidied, and otherwise refuses with: cannot claim source. For an extension source, start also refuses while the recorded pid is alive, with: a live process holds the runner record; confirm that pid is not a feed runner, then remove state/procevent/$1.runner and start again."
 }
 
 # The leaderless strand: the runner leader is gone and its group still has
@@ -2304,7 +2363,7 @@ cmd_retire() {
         die "cannot confirm runner identity; source remains registered: $id"
       fi
       if [ -n "$extension_binding_digest" ] \
-        && ! cleanup_extension_binding_invocations "$extension_binding_digest"; then
+        && ! cleanup_extension_source_invocations "$id"; then
         fm_procevent_source_lock_release "$id"
         die "cannot prove external adapter cleanup; source remains registered: $id"
       fi
@@ -2315,7 +2374,7 @@ cmd_retire() {
       rm -f -- "$(staging_file "$id" "$token")"
     fi
   elif [ -n "$extension_binding_digest" ] \
-    && ! cleanup_extension_binding_invocations "$extension_binding_digest"; then
+    && ! cleanup_extension_source_invocations "$id"; then
     fm_procevent_source_lock_release "$id"
     die "cannot prove external adapter cleanup; source remains registered: $id"
   fi

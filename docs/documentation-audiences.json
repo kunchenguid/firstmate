@@ -194,6 +194,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/harness-adapters/references/harness/abacusai.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/harness-adapters/references/harness/agy.md",
       "audience": "agent-runtime"
     },
@@ -315,6 +319,50 @@
     },
     {
       "path": "GROK_BOT.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.ar.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.de.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.es.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.fr.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.ja.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.ko.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.pt-BR.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.ru.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.vi.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.zh-CN.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "README.zh-Hant.md",
       "audience": "public-product"
     },
     {
@@ -556,6 +604,10 @@
     {
       "path": "docs/usage-warner.md",
       "audience": "operator-current"
+    },
+    {
+      "path": "docs/verification/abacusai.md",
+      "audience": "maintainer-verification"
     },
     {
       "path": "docs/verification/agy.md",

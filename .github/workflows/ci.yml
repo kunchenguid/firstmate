@@ -160,16 +160,15 @@ jobs:
           set -eu
           bin/fm-install-actionlint.sh "$RUNNER_TEMP/fm-ci-tools"
           echo "$RUNNER_TEMP/fm-ci-tools" >> "$GITHUB_PATH"
-      - name: Install tasks-axi
+      - name: Install frozen Pi and tasks-axi
         run: |
           set -eu
-          npm install -g tasks-axi
+          bin/fm-install-ci-npm.sh "$RUNNER_TEMP/fm-ci-npm"
+          echo "$RUNNER_TEMP/fm-ci-npm/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "FM_PI_PACKAGE_DIR=$RUNNER_TEMP/fm-ci-npm/node_modules/@earendil-works/pi-coding-agent" >> "$GITHUB_ENV"
+          PATH="$RUNNER_TEMP/fm-ci-npm/node_modules/.bin:$PATH"
           tasks-axi --version
-      - name: Install the Pi package for the Pi extension tests
-        run: |
-          set -eu
-          npm install -g @earendil-works/pi-coding-agent
-          npm ls -g --depth 0 @earendil-works/pi-coding-agent
+          npm ls --prefix "$RUNNER_TEMP/fm-ci-npm" --depth 0 @earendil-works/pi-coding-agent
       - name: Run portable parallel shard 1
         run: |
           set -eu
@@ -209,16 +208,15 @@ jobs:
           set -eu
           bin/fm-install-actionlint.sh "$RUNNER_TEMP/fm-ci-tools"
           echo "$RUNNER_TEMP/fm-ci-tools" >> "$GITHUB_PATH"
-      - name: Install tasks-axi
+      - name: Install frozen Pi and tasks-axi
         run: |
           set -eu
-          npm install -g tasks-axi
+          bin/fm-install-ci-npm.sh "$RUNNER_TEMP/fm-ci-npm"
+          echo "$RUNNER_TEMP/fm-ci-npm/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "FM_PI_PACKAGE_DIR=$RUNNER_TEMP/fm-ci-npm/node_modules/@earendil-works/pi-coding-agent" >> "$GITHUB_ENV"
+          PATH="$RUNNER_TEMP/fm-ci-npm/node_modules/.bin:$PATH"
           tasks-axi --version
-      - name: Install the Pi package for the Pi extension tests
-        run: |
-          set -eu
-          npm install -g @earendil-works/pi-coding-agent
-          npm ls -g --depth 0 @earendil-works/pi-coding-agent
+          npm ls --prefix "$RUNNER_TEMP/fm-ci-npm" --depth 0 @earendil-works/pi-coding-agent
       - name: Run portable parallel shard 2
         run: |
           set -eu
@@ -277,19 +275,18 @@ jobs:
             exit 1
           }
           tmux -V
-      - name: Install tasks-axi for backlog-handoff delegation
-        run: |
-          set -eu
-          npm install -g tasks-axi
-          tasks-axi --version
       # Runtime-facing Pi extension probes need the installed public package
       # to avoid capability skips. tests/fm-pi-primary-types.test.sh owns its
       # separate compiler dependencies.
-      - name: Install the Pi package for the Pi extension tests
+      - name: Install frozen Pi and tasks-axi
         run: |
           set -eu
-          npm install -g @earendil-works/pi-coding-agent
-          npm ls -g --depth 0 @earendil-works/pi-coding-agent
+          bin/fm-install-ci-npm.sh "$RUNNER_TEMP/fm-ci-npm"
+          echo "$RUNNER_TEMP/fm-ci-npm/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "FM_PI_PACKAGE_DIR=$RUNNER_TEMP/fm-ci-npm/node_modules/@earendil-works/pi-coding-agent" >> "$GITHUB_ENV"
+          PATH="$RUNNER_TEMP/fm-ci-npm/node_modules/.bin:$PATH"
+          tasks-axi --version
+          npm ls --prefix "$RUNNER_TEMP/fm-ci-npm" --depth 0 @earendil-works/pi-coding-agent
       - name: Run portable serial shard ${{ matrix.shard }}
         env:
           # job-total rather than a literal, so shrinking or growing the matrix
@@ -610,8 +607,8 @@ jobs:
           [ "$parse_fail" -eq 0 ] || { echo "::error::stock macOS Bash 3.2 parse sweep failed"; exit 1; }
 
           command -v npm >/dev/null || { echo "::error::npm is required to install tasks-axi"; exit 1; }
-          npm install -g tasks-axi@0.2.6 >/dev/null
-          PATH="$(npm prefix -g)/bin:$PATH"
+          bin/fm-install-ci-npm.sh "$RUNNER_TEMP/fm-ci-npm"
+          PATH="$RUNNER_TEMP/fm-ci-npm/node_modules/.bin:$PATH"
           export PATH
           command -v tasks-axi >/dev/null || { echo "::error::tasks-axi is required for the stock Bash regressions"; exit 1; }
 
