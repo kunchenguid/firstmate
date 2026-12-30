@@ -5,8 +5,7 @@
 # terminals alive and answers a JSON CLI (`hc run|get|ls|read|send|keys|kill|rm`).
 # It is not Herdr 1 (`herdr`, bin/backends/herdr.sh); the two share no socket,
 # no id space, and no CLI. Like tmux, hc is a session provider ONLY: the
-# worktree provider stays treehouse, driven by fm-spawn.sh through the same
-# send/current-path primitives it uses for tmux. docs/hc-backend.md owns the
+# worktree provider stays treehouse. docs/hc-backend.md owns the
 # user-facing mechanics and limits; this header owns the adapter's design.
 # Sourced only through bin/fm-backend.sh's fm_backend_source in normal
 # operation; the unit tests source it directly.
@@ -30,9 +29,11 @@
 #
 # Visibility in Herdr.app: the app shows a terminal that carries
 # herdr.space=<id> and herdr.tab=<id> labels, and an unknown id becomes a new
-# space or tab. create_task sets herdr.space=FM_HC_SPACE (default
-# fm-<hometag>) and herdr.tab=<scoped label>, so a home's tasks group in one
-# space with one tab each. Naming the space needs the app window and is not done.
+# space or tab. create_task sets herdr.space from fm_backend_hc_space and
+# herdr.tab=<scoped label>, so tasks group in one space per home (default) or
+# per home and project (config/hc-spaces `project`), with one tab each.
+# Firstmate never names a space: an unnamed space is called after its first
+# terminal's live repo, which a per-project space makes the project's name.
 #
 # Measured limits on hc 0.1.13 and 0.1.14 (docs/hc-backend.md "Limits"):
 #   - `hc send` always presses Enter after pasting. There is no paste without
@@ -45,8 +46,8 @@
 #
 # Binary gate: FM_HC_BIN wins, else `herdr-core`, else `hc` (the release
 # asset's name and its CLI alias). `<bin> --version` must report `hc x.y.z`
-# at or above FM_BACKEND_HC_MIN_VERSION, and container_ensure additionally
-# proves the session speaks protocol generation 1 through `hello`.
+# at or above the applicable floor below. container_ensure also checks the
+# session's protocol generation through `hello`.
 
 # shellcheck source=bin/fm-backend-hometag-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-backend-hometag-lib.sh"
@@ -55,9 +56,9 @@
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-agent-process-lib.sh"
 
-# The verified floor: the oldest herdr-core release every adapter surface
-# (including `send --wait` and the `hello` handshake) was exercised against.
+# The default floor covers the adapter without terminal retention.
 FM_BACKEND_HC_MIN_VERSION=0.1.14
+FM_BACKEND_HC_KEEP_MIN_VERSION=0.1.15
 
 # The one protocol generation this adapter speaks.
 FM_BACKEND_HC_GENERATION=1
@@ -83,7 +84,8 @@ fm_backend_hc_bin() {
 
 # fm_backend_hc_version_check: refuse loudly on a missing, misnamed, or
 # older-than-verified binary. `<bin> --version` must print `hc x.y.z`.
-fm_backend_hc_version_check() {
+fm_backend_hc_version_check() {  # [minimum]
+  local minimum=${1:-$FM_BACKEND_HC_MIN_VERSION}
   local bin raw ver major rest minor patch cur min fmaj fmin fpat
   bin=$(fm_backend_hc_bin) || {
     echo "error: backend=hc selected but no 'herdr-core' or 'hc' binary was found on PATH (install Herdr Core per docs/hc-backend.md or set FM_HC_BIN)" >&2
@@ -113,12 +115,12 @@ fm_backend_hc_version_check() {
   case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
   case "$patch" in ''|*[!0-9]*) patch=0 ;; esac
   IFS=. read -r fmaj fmin fpat <<EOF
-$FM_BACKEND_HC_MIN_VERSION
+$minimum
 EOF
   cur=$((major * 1000000 + minor * 1000 + patch))
   min=$((fmaj * 1000000 + fmin * 1000 + fpat))
   if [ "$cur" -lt "$min" ]; then
-    echo "error: herdr-core $ver is older than the verified minimum $FM_BACKEND_HC_MIN_VERSION; update herdr-core before using backend=hc" >&2
+    echo "error: herdr-core $ver is older than the verified minimum $minimum; update herdr-core before using backend=hc" >&2
     return 1
   fi
   return 0
@@ -149,14 +151,45 @@ fm_backend_hc_env_run() {  # <session> <args...>
   fi
 }
 
+# fm_backend_hc_core_id: the persistent id of the core serving <session>, read
+# with one `hello` straight over its socket. Unlike any hc CLI call, this never
+# starts a missing core. Measured on hc 0.1.14: the id lives in the core's
+# state, so it survives a restart of that core, and the core never reuses a
+# terminal address; a core with other state has another id.
+fm_backend_hc_core_id() {  # <session>
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$(HC_SESSION=$1 fm_backend_detect_hc_core_sock)" "$FM_BACKEND_HC_GENERATION" <<'PY' 2>/dev/null
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(2)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b'{"jsonrpc":"2.0","method":"hello","params":{"generation":%d},"id":1}\n' % int(sys.argv[2]))
+    core = json.loads(s.makefile("rb").readline())["result"]["core"]["id"]
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+if not core or not isinstance(core, str):
+    sys.exit(1)
+print(core)
+PY
+}
+
 # fm_backend_hc_cli: run hc against exactly <session>.
 # An invalid or empty session is refused: an empty HC_SESSION would let hc
 # fall back to whatever core the caller's environment names. stdin is
 # detached so hc never consumes a caller's loop input.
+# A caller bound to one core sets FM_BACKEND_HC_REQUIRE_CORE to its id: the
+# call is refused, without running hc, unless that core is serving <session>
+# now, so a stopped core is not started again and a replacement is not reached.
 fm_backend_hc_cli() {  # <session> <args...>
   local session=$1
   shift
   fm_backend_hc_atom_valid "$session" || { echo "error: refusing hc session '$session'" >&2; return 1; }
+  if [ -n "${FM_BACKEND_HC_REQUIRE_CORE:-}" ] \
+    && [ "$(fm_backend_hc_core_id "$session")" != "$FM_BACKEND_HC_REQUIRE_CORE" ]; then
+    echo "error: hc session '$session' is not served by core $FM_BACKEND_HC_REQUIRE_CORE; refusing the hc call" >&2
+    return 1
+  fi
   fm_backend_hc_env_run "$session" "$@" </dev/null
 }
 
@@ -191,6 +224,38 @@ fm_backend_hc_parse_target() {  # <target>
   fm_backend_hc_address_valid "${target#*:}" || return 1
   FM_BACKEND_HC_SESSION=${target%%:*}
   FM_BACKEND_HC_ADDRESS=${target#*:}
+}
+
+# fm_backend_hc_space: the herdr.space id for a new task of <project-dir>.
+# FM_HC_SPACE pins one id for every task. Otherwise config/hc-spaces picks:
+# absent, empty, or `home` gives fm-<hometag>; `project` gives
+# fm-<hometag>-<project>-<hash>: the project directory's name with every
+# character outside [A-Za-z0-9._-] replaced by `-`, then a short hash of the
+# exact directory name, so names that sanitize alike keep apart. `#` comments, blank lines, and
+# surrounding whitespace are ignored. Any other value, including more than one
+# value line, is refused, so a typo never silently regroups the window.
+fm_backend_hc_space() {  # [project-dir]
+  local project=${1:-} file mode dir name
+  if [ -n "${FM_HC_SPACE:-}" ]; then
+    printf '%s' "$FM_HC_SPACE"
+    return 0
+  fi
+  file="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/hc-spaces"
+  mode=home
+  if [ -f "$file" ]; then
+    mode=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file" 2>/dev/null | awk 'NF')
+    [ -n "$mode" ] || mode=home
+  fi
+  case "$mode" in
+    home) printf 'fm-%s' "$(fm_backend_hometag)" ;;
+    project)
+      dir=$(basename -- "${project%/}" 2>/dev/null)
+      case "$dir" in ''|.|..|/) echo "error: config/hc-spaces is 'project' but no project directory was given" >&2; return 1 ;; esac
+      name=$(printf '%s' "$dir" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
+      printf 'fm-%s-%s-%s' "$(fm_backend_hometag)" "$name" "$(fm_backend_short_hash "$dir")"
+      ;;
+    *) echo "error: config/hc-spaces holds '$mode'; expected 'home' or 'project'" >&2; return 1 ;;
+  esac
 }
 
 fm_backend_hc_scoped_label() {  # <window-label>
@@ -258,8 +323,9 @@ fm_backend_hc_hello() {  # <session>
 # core on first use) and speaks protocol generation 1, then print the
 # session name.
 fm_backend_hc_container_ensure() {
-  local session gen
-  fm_backend_hc_version_check || return 1
+  local session gen minimum=$FM_BACKEND_HC_MIN_VERSION
+  [ "${FM_HC_KEEP_TASKS:-}" != 1 ] || minimum=$FM_BACKEND_HC_KEEP_MIN_VERSION
+  fm_backend_hc_version_check "$minimum" || return 1
   command -v jq >/dev/null 2>&1 \
     || { echo "error: backend=hc selected but 'jq' is not installed (required to parse hc's JSON output)" >&2; return 1; }
   session=$(fm_backend_hc_session)
@@ -288,14 +354,19 @@ fm_backend_hc_windows_host() {
 
 # fm_backend_hc_create_task: start a login shell terminal in <cwd> for
 # <window-label>, refusing a live duplicate in this home. Prints the address.
+# <project-dir> only chooses the Herdr.app space.
 # --no-parent and --outlive-parent keep the terminal independent of whichever
 # hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
 # into any parent. fm-spawn types bash into the terminal, so on a Windows host
 # the program is the host's /usr/bin/bash (Git Bash under Git for Windows) as a
-# login shell; elsewhere hc's default shell runs.
-fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
-  local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path
-  local -a program=()
+# login shell; elsewhere hc's default shell runs. FM_HC_KEEP_TASKS=1 passes
+# --keep so a lost terminal program is replaced with a shell at the same address.
+fm_backend_hc_create_task() {  # <session> <window-label> <cwd> <project-dir>
+  local session=$1 label=$2 cwd=$3 project=$4 home scoped space dup out address bash_path
+  local -a program=() keep=()
+  if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
+    keep=(--keep)
+  fi
   if fm_backend_hc_windows_host; then
     bash_path=$(cygpath -w /usr/bin/bash 2>/dev/null) || bash_path=""
     [ -n "$bash_path" ] || {
@@ -306,6 +377,7 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
   fi
   home=$(fm_backend_hometag)
   scoped=$(fm_backend_hc_scoped_label "$label")
+  space=$(fm_backend_hc_space "$project") || return 1
   dup=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.task=$label" --label "firstmate.home=$home" 2>/dev/null) \
     || { echo "error: 'hc ls' failed for session '$session'; cannot create $label" >&2; return 1; }
   if [ -n "$(printf '%s' "$dup" | jq -r '.terminals[]?.address' 2>/dev/null)" ]; then
@@ -313,9 +385,10 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
     return 1
   fi
   out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
+    ${keep[@]+"${keep[@]}"} \
     --cwd "$cwd" \
     --label "firstmate.task=$label" --label "firstmate.home=$home" \
-    --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" \
+    --label "herdr.space=$space" --label "herdr.tab=$scoped" \
     ${program[@]+"${program[@]}"} 2>&1) \
     || { echo "error: hc run failed for $label: $out" >&2; return 1; }
   address=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
@@ -390,7 +463,9 @@ fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|p
 # proof-carrying submit vocabulary.
 #
 # A started turn or a still-working wait confirms the submit natively, which
-# no composer text can fake. A program that never reports status answers
+# no composer text can fake - unless the terminal already read `working` when
+# the text went in, where hc reports both even if no turn starts, so only the
+# composer counts. A program that never reports status answers
 # started:null once the bounded wait times out; the send still typed and
 # entered, so the verdict falls back to the composer screen, and only a
 # proven pending composer gets Enter retries through the shared loop. A
@@ -404,7 +479,7 @@ fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|p
 # Neither unattended path follows an uncertain send with Enter.
 fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label] [idle|done]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 expected=${6:-}
-  local guard=${7:-} wait_secs out rc started wait_status verdict record sent_status
+  local guard=${7:-} wait_secs out rc started wait_status prior_status verdict record
   local status_args=()
   case "$guard" in
     idle) status_args=(--if idle) ;;
@@ -437,16 +512,14 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
     10) if [ -n "$guard" ]; then printf 'unknown'; else printf 'send-failed'; fi; return 0 ;;
     *) printf 'send-failed'; return 0 ;;
   esac
-  if [ "$guard" = "done" ]; then
-    sent_status=$(jq -r '.status // empty' <<< "$out" 2>/dev/null)
-    if [ "$(fm_backend_hc_classify_status "$sent_status")" != idle ]; then
-      printf 'unknown'
-      return 0
-    fi
+  prior_status=$(printf '%s' "$out" | jq -r '.status // empty' 2>/dev/null)
+  if [ "$guard" = "done" ] && [ "$(fm_backend_hc_classify_status "$prior_status")" != idle ]; then
+    printf 'unknown'
+    return 0
   fi
   started=$(printf '%s' "$out" | jq -r '.started // empty' 2>/dev/null)
   wait_status=$(printf '%s' "$out" | jq -r '.wait.status // empty' 2>/dev/null)
-  if [ "$started" = true ] || [ "$wait_status" = working ]; then
+  if [ "$prior_status" != working ] && { [ "$started" = true ] || [ "$wait_status" = working ]; }; then
     printf 'empty'
     return 0
   fi
@@ -505,9 +578,8 @@ fm_backend_hc_kill() {  # <target> [unused] [expected-label]
 
 # fm_backend_hc_agent_state: recovery-grade state (vocabulary owned by
 # bin/fm-backend.sh's fm_backend_agent_state). A structured not_found or a
-# finished terminal is `missing`: an hc terminal whose program ended can never
-# host the agent again, exactly like a closed tmux window. A live terminal is
-# classified from hc's foreground process through the shared classifier.
+# finished terminal is `missing`. A kept terminal can have a fresh shell at
+# the same address, so classify a live terminal from its foreground process.
 fm_backend_hc_agent_state() {  # <target>
   local json rc fields state name argv0 args pid class
   fm_backend_hc_parse_target "${1:-}" || { printf 'unreadable'; return 0; }

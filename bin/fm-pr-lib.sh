@@ -486,7 +486,7 @@ fm_pr_metadata_identity_parse() {
           fm_pr_head_valid "$value" || post_pr_invalid=1
         fi
         ;;
-      control_relaunch_tx=*|x_request=*|x_request_ts=*|x_followups=*|x_platform=*|x_reply_max_chars=*)
+      control_relaunch_tx=*|claude_session_id=*|x_request=*|x_request_ts=*|x_followups=*|x_platform=*|x_reply_max_chars=*)
         # Lifecycle and relay fields may be appended after the PR identity.
         ;;
       *)
@@ -1286,8 +1286,12 @@ github_checks_not_green() {
 
 github_required_checks_missing() {
   local json=$1 required=$2 producers=$3
-  printf '%s' "$json" | jq -r --argjson required "$required" --argjson producers "$producers" '
-    if (.statusCheckRollup | type) != "array" then error("no check rollup") else . end
+  # Read from stdin, never argv: a large check set outgrows Linux's 128 KB
+  # limit on one command-line argument.
+  printf '%s\n%s\n%s\n' "$json" "$required" "$producers" | jq -nr '
+    input as $pr | input as $required | input as $producers
+    | $pr
+    | if (.statusCheckRollup | type) != "array" then error("no check rollup") else . end
     | .statusCheckRollup as $reported
     | $required
     | map(. as $requirement
@@ -1304,7 +1308,7 @@ github_required_checks_missing() {
   ' 2>/dev/null || return 1
 }
 
-# Reads the check runs at <head> with their producing app into
+# Reads the name and producing app of each check run at <head> into
 # FM_PR_GITHUB_PRODUCERS, only when a required check in FM_PR_GITHUB_REQUIRED
 # names its app; '[]' otherwise or when the read fails, which returns 1.
 FM_PR_GITHUB_PRODUCERS='[]'
@@ -1317,7 +1321,7 @@ github_read_required_producers() {  # <head>
     || ! FM_PR_GITHUB_PRODUCERS=$(printf '%s' "$runs" | jq -sc --arg head "$head" '
       [ .[] | if (.check_runs | type) == "array" then .check_runs[] else error("invalid check runs") end
         | if (.name | type) == "string" and (.app.id | type) == "number" and .head_sha == $head
-          then . else error("invalid check producer") end ]' 2>/dev/null); then
+          then {name, app: {id: .app.id}} else error("invalid check producer") end ]' 2>/dev/null); then
     # shellcheck disable=SC2034 # read by the callers
     FM_PR_GITHUB_PRODUCERS='[]'
     return 1

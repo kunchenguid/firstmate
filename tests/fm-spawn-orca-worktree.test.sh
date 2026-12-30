@@ -92,7 +92,12 @@ case "$1 $2" in
     if [ -n "${FM_TEST_ORCA_LOG:-}" ]; then
       prev=
       for a in "$@"; do
-        [ "$prev" != --text ] || printf '%s\n' "$a" >> "$FM_TEST_ORCA_LOG"
+        if [ "$prev" = --text ]; then
+          [ -n "$a" ] || { echo 'Missing value for --text' >&2; exit 1; }
+          printf '%s\n' "$a" >> "$FM_TEST_ORCA_LOG"
+        elif [ "$a" = --enter ]; then
+          printf '%s\n' '<ENTER>' >> "$FM_TEST_ORCA_LOG"
+        fi
         prev=$a
       done
     fi
@@ -683,7 +688,7 @@ EOF
         if [ "$phase" = enter ]; then
           [ ! -e "$case_dir/text-delivered" ] || break
         elif [ -f "$case_dir/terminal.log" ] &&
-          [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | sed -n 2p)" = '' ] &&
+          [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | sed -n 2p)" = '<ENTER>' ] &&
           [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | wc -l | tr -d ' ')" = 2 ]; then
           break
         fi

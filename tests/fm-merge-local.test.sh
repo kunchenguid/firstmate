@@ -42,6 +42,165 @@ land() {
     bash "${MERGE_SCRIPT:-$ROOT/bin/fm-merge-local.sh}" "$task"
 }
 
+approve_revision() {
+  FM_ROOT_OVERRIDE="$HOME_DIR" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    bash "${MERGE_SCRIPT:-$ROOT/bin/fm-merge-local.sh}" --approve-revision local-task "$@"
+}
+
+test_reapproved_revision_lands_exactly() {
+  local revised out
+  make_case revised
+  record_done || fail 'initial done was not accepted'
+  git -C "$WT" commit -q --allow-empty -m revision
+  revised=$(git -C "$WT" rev-parse HEAD)
+  printf 'Approved for local landing (%s).\n' "$revised" > "$CASE/approval"
+  out=$(land 2>&1) && fail 'landing adopted an unrecorded revision'
+  assert_contains "$out" 'differs from the recorded local done head' 'landing did not refuse the stale head'
+  out=$(approve_revision "$revised" "$CASE/approval" 2>&1) || fail "recording the revision refused: $out"
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'recording approval landed the branch'
+  [ "$(fm_dod_local_done_head "$META")" = "$X" ] || fail 'recording changed the first done head'
+  record_done || fail 'the revised head does not read ready'
+  git -C "$WT" commit -q --allow-empty -m 'second revision'
+  assert_refused
+  record_done >/dev/null 2>&1 && fail 'a new done report silently approved the next revision'
+  git -C "$WT" reset -q --hard "$revised"
+  land >/dev/null || fail 'the approved revision did not land'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$revised" ] || fail 'landing used a different commit'
+  pass 'approval lands only the revised commit, retaining the first done head and withholding later work'
+}
+
+test_consecutive_revision_approvals() {
+  local second third out
+  make_case consecutive
+  record_done || fail 'initial done was not accepted'
+  git -C "$WT" commit -q --allow-empty -m 'second head'
+  second=$(git -C "$WT" rev-parse HEAD)
+  printf 'Approved %s\n' "$second" > "$CASE/second"
+  approve_revision "$second" "$CASE/second" >/dev/null || fail 'second head was not approved'
+
+  git -C "$WT" reset -q --hard "$X"
+  git -C "$WT" commit -q --allow-empty -m 'sibling of second head'
+  third=$(git -C "$WT" rev-parse HEAD)
+  printf 'Approved %s\n' "$third" > "$CASE/third"
+  out=$(approve_revision "$third" "$CASE/third" 2>&1) && fail 'accepted a sibling of the last approval'
+  assert_contains "$out" "strict descendant of $second" 'refusal did not use the last approved head'
+
+  git -C "$WT" reset -q --hard "$second"
+  git -C "$WT" commit -q --allow-empty -m 'third head'
+  third=$(git -C "$WT" rev-parse HEAD)
+  out=$(approve_revision "$third" "$CASE/second" 2>&1) && fail 'reused approval words for the previous revision'
+  assert_contains "$out" "must contain the full commit ID $third" 'previous words did not trigger exact-ID refusal'
+  printf 'Approved %s\nThe second line is retained.\n' "$third" > "$CASE/third"
+  approve_revision "$third" "$CASE/third" >/dev/null || fail 'third head was not approved'
+  [ "$(fm_dod_local_done_head "$META")" = "$X" ] || fail 'initial pin changed across approvals'
+  record_done || fail 'latest approved head did not read ready'
+  land >/dev/null || fail 'latest approved head did not land'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$third" ] || fail 'landing did not use the latest approval'
+  pass 'each approval must name a strict descendant of the previous approved head'
+}
+
+test_revision_approval_refusals() {
+  local scenario revised expected out lock
+  for scenario in mode missing equal divergent branch dirty landed lock malformed words away; do
+    make_case "refuse-$scenario"
+    [ "$scenario" = missing ] || record_done || fail 'initial done was not accepted'
+    git -C "$WT" commit -q --allow-empty -m revision
+    revised=$(git -C "$WT" rev-parse HEAD)
+    case "$scenario" in
+      mode)
+        sed 's/^mode=local-only$/mode=direct-PR/' "$META" > "$CASE/meta"
+        mv "$CASE/meta" "$META"
+        expected='not local-only'
+        ;;
+      missing) expected='missing original done head' ;;
+      equal)
+        git -C "$WT" reset -q --hard "$X"
+        revised=$X
+        expected='not a strict descendant'
+        ;;
+      divergent)
+        git -C "$WT" reset -q --hard "$BASE"
+        git -C "$WT" commit -q --allow-empty -m diverged
+        revised=$(git -C "$WT" rev-parse HEAD)
+        expected='not a strict descendant'
+        ;;
+      branch)
+        git -C "$WT" reset -q --hard "$X"
+        expected='does not point at'
+        ;;
+      dirty) printf 'in progress\n' > "$WT/unfinished"; expected='uncommitted changes' ;;
+      landed) git -C "$PROJ" merge --ff-only -q "$X"; expected='already landed' ;;
+      lock)
+        lock="$HOME_DIR/state/.meta-local-task.lock"
+        mkdir "$lock"
+        printf '%s\n' "$$" > "$lock/pid"
+        expected='could not acquire lock'
+        ;;
+      malformed) printf 'local_revision_approval={"head":\n' >> "$META"; expected='malformed approval record' ;;
+      words) expected='must contain the full commit ID' ;;
+      away) printf 'away\n' > "$HOME_DIR/state/.afk"; expected='attended session' ;;
+    esac
+    if [ "$scenario" = words ]; then
+      printf 'Approved %s or %sx\n' "${revised:0:12}" "$revised" > "$CASE/approval"
+    else
+      printf 'Approved %s\n' "$revised" > "$CASE/approval"
+    fi
+    cp "$META" "$CASE/before"
+    git -C "$PROJ" show-ref > "$CASE/refs-before"
+    out=$(approve_revision "$revised" "$CASE/approval" 2>&1) && fail "$scenario was accepted"
+    assert_contains "$out" "$expected" "$scenario refused for the wrong reason: $out"
+    cmp -s "$CASE/before" "$META" || fail "$scenario changed task metadata"
+    git -C "$PROJ" show-ref > "$CASE/refs-after"
+    cmp -s "$CASE/refs-before" "$CASE/refs-after" || fail "$scenario changed a project ref"
+  done
+  pass 'ineligible tasks, heads, checkouts, locks, records and approval words leave metadata and refs unchanged'
+}
+
+test_revision_approval_is_atomic() {
+  local point real_mv revised out
+  real_mv=$(command -v mv)
+  for point in before after; do
+    make_case "crash-$point"
+    record_done || fail 'initial done was not accepted'
+    git -C "$WT" commit -q --allow-empty -m revision
+    revised=$(git -C "$WT" rev-parse HEAD)
+    printf 'Approve (%s).\n\nSecond paragraph.\n' "$revised" > "$CASE/approval"
+    cp "$META" "$CASE/before"
+    mkdir "$CASE/fakebin"
+    cat > "$CASE/fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+if [ "${3:-}" != "$LIVE_META" ]; then
+  exec "$REAL_MV" "$@"
+fi
+if [ "$CRASH_POINT" = after ]; then
+  "$REAL_MV" "$@" || exit $?
+fi
+printf '%s\n' "$CRASH_POINT" > "$CRASH_MARK"
+kill -KILL "$PPID"
+SH
+    chmod +x "$CASE/fakebin/mv"
+    PATH="$CASE/fakebin:$PATH" REAL_MV="$real_mv" LIVE_META="$META" \
+      CRASH_POINT="$point" CRASH_MARK="$CASE/crashed" approve_revision "$revised" "$CASE/approval" \
+      > "$CASE/output" 2>&1 && fail 'fault injection did not interrupt the writer'
+    [ "$(cat "$CASE/crashed")" = "$point" ] || fail "did not interrupt $point publication"
+    [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail "interruption $point publication landed the revision"
+    if [ "$point" = before ]; then
+      cmp -s "$CASE/before" "$META" || fail 'interruption before publication changed the record'
+      assert_refused
+    else
+      [ "$(fm_dod_local_done_head "$META")" = "$X" ] || fail 'interruption lost the original pin'
+      out=$(sed -n 's/^local_revision_approval=//p' "$META")
+      printf '%s\n' "$out" | jq -ej --arg old "$X" --arg new "$revised" \
+        'select(.previous == $old and .head == $new and (.at | tonumber > 0)) | .approval' \
+        > "$CASE/stored-approval" || fail 'interruption left an incomplete approval'
+      cmp -s "$CASE/approval" "$CASE/stored-approval" || fail 'interruption truncated the approval words'
+      land >/dev/null || fail 'complete approval did not survive the writer dying'
+      [ "$(git -C "$PROJ" rev-parse HEAD)" = "$revised" ] || fail 'landing did not use the surviving approval'
+    fi
+  done
+  pass 'a writer killed on either side of publication leaves the old record or the complete new approval'
+}
+
 assert_refused() {
   local out rc=0
   out=$(land 2>&1) || rc=$?
@@ -364,8 +523,69 @@ SH
   pass 'two approved tasks with the same tree cannot roll back a successful landing'
 }
 
-fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
+# A task with a recorded base lands its accepted done head on that local
+# branch: a checkout on another branch refuses, a ship branch advanced past the
+# done head still refuses there, and the default branch never moves.
+test_recorded_base_lands_the_done_head_on_that_branch() {
+  local main out rc
+  make_case based
+  main=$(git -C "$PROJ" branch --show-current)
+  git -C "$PROJ" branch feature "$BASE"
+  printf 'base_branch=feature\n' >> "$META"
+  record_done || fail 'based done head was not accepted'
+  [ "$(fm_dod_local_done_head "$META")" = "$X" ] || fail 'based readiness did not pin X'
+
+  rc=0
+  out=$(land 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a based task landed while the checkout was on $main: $out"
+  assert_contains "$out" "recorded base branch 'feature'" 'the wrong-branch refusal did not name the recorded base'
+  [ "$(git -C "$PROJ" rev-parse "$main")" = "$BASE" ] || fail 'the wrong-branch refusal moved the default branch'
+  [ "$(git -C "$PROJ" rev-parse feature)" = "$BASE" ] || fail 'the wrong-branch refusal moved the base branch'
+
+  git -C "$PROJ" checkout -q feature || fail 'could not check out the base branch'
+  git -C "$WT" commit -q --allow-empty -m Y
+  assert_refused
+  [ "$(git -C "$PROJ" rev-parse feature)" = "$BASE" ] || fail 'an advanced ship branch moved the base branch'
+
+  git -C "$WT" reset -q --hard "$X"
+  out=$(land 2>&1) || fail "the accepted done head did not land on the recorded base: $out"
+  assert_contains "$out" 'into local feature' 'the landing did not report the base branch'
+  [ "$(git -C "$PROJ" rev-parse feature)" = "$X" ] || fail 'the base branch was not fast-forwarded to X'
+  [ "$(git -C "$PROJ" rev-parse "$main")" = "$BASE" ] || fail 'landing on the base branch moved the default branch'
+  [ "$(cat "$PROJ/approved.txt")" = 'approved X' ] || fail 'landing did not update the checkout'
+  pass 'a recorded base lands exactly the accepted done head there and refuses any other checkout branch'
+}
+
+# A tag that shares the recorded base's name must not stand in for the branch:
+# the fast-forward starts from the branch tip and leaves a clean checkout.
+test_recorded_base_shadowed_by_a_tag_lands_on_the_branch() {
+  local out tip
+  make_case based-tag
+  git -C "$PROJ" checkout -q -b feature
+  printf 'on the base\n' > "$PROJ/base.txt"
+  git -C "$PROJ" add base.txt
+  git -C "$PROJ" commit -q -m B
+  tip=$(git -C "$PROJ" rev-parse HEAD)
+  git -C "$WT" rebase -q "$tip" >/dev/null || fail 'could not rebase the ship onto the base branch'
+  X=$(git -C "$WT" rev-parse HEAD)
+  git -C "$PROJ" tag feature "$BASE"
+  printf 'base_branch=feature\n' >> "$META"
+  record_done || fail 'based done head was not accepted'
+
+  out=$(land 2>&1) || fail "a tag named like the base blocked the landing: $out"
+  assert_contains "$out" "into local feature ($tip -> " 'the landing did not start from the base branch tip'
+  [ "$(git -C "$PROJ" rev-parse refs/heads/feature)" = "$X" ] || fail 'the base branch was not fast-forwarded to X'
+  [ "$(git -C "$PROJ" rev-parse refs/tags/feature)" = "$BASE" ] || fail 'the landing moved the tag'
+  [ -z "$(git -C "$PROJ" status --porcelain)" ] || fail "the landing left a dirty checkout: $(git -C "$PROJ" status --porcelain)"
+  [ "$(cat "$PROJ/base.txt")" = 'on the base' ] || fail 'the landing dropped the base branch content'
+  pass 'a same-named tag does not displace the recorded base branch it lands on'
+}
+
+fm_test_run test_reapproved_revision_lands_exactly test_consecutive_revision_approvals \
+  test_revision_approval_refusals test_revision_approval_is_atomic \
+  test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
-  test_control_locked_done_recording_takes_metadata_lock
+  test_control_locked_done_recording_takes_metadata_lock \
+  test_recorded_base_lands_the_done_head_on_that_branch test_recorded_base_shadowed_by_a_tag_lands_on_the_branch
