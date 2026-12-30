@@ -226,7 +226,9 @@
 #      capture as gone. The fallback's own comment owns the per-verdict rules.
 #
 # Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch, which
-# runs only for a Codex pane when config/done-head-latch is set. Always
+# runs whenever an accepted ship `done:` names a local-only head, whether read
+# from the run step or from the status log of an idle pane or secondmate, and
+# for an unverified Codex pane only under config/done-head-latch. Always
 # exits 0 on a successful read regardless of state; exit 2 only on a usage
 # error (no id).
 set -u
