@@ -458,7 +458,9 @@ fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|p
 # proof-carrying submit vocabulary.
 #
 # A started turn or a still-working wait confirms the submit natively, which
-# no composer text can fake. A program that never reports status answers
+# no composer text can fake - unless the terminal already read `working` when
+# the text went in, where hc reports both even if no turn starts, so only the
+# composer counts. A program that never reports status answers
 # started:null once the bounded wait times out; the send still typed and
 # entered, so the verdict falls back to the composer screen, and only a
 # proven pending composer gets Enter retries through the shared loop. A
@@ -467,7 +469,7 @@ fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|p
 # (3 not_found, 11 finished) and any other failure are send-failed.
 fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 expected=${6:-}
-  local wait_secs out rc started wait_status verdict
+  local wait_secs out rc started wait_status prior_status verdict
   case "$retries" in ''|*[!0-9]*) retries=1 ;; esac
   case "$sleep_s" in ''|*[!0-9.]*) sleep_s=0.4 ;; esac
   case "$settle" in ''|*[!0-9.]*) settle=0 ;; esac
@@ -488,7 +490,8 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
   esac
   started=$(printf '%s' "$out" | jq -r '.started // empty' 2>/dev/null)
   wait_status=$(printf '%s' "$out" | jq -r '.wait.status // empty' 2>/dev/null)
-  if [ "$started" = true ] || [ "$wait_status" = working ]; then
+  prior_status=$(printf '%s' "$out" | jq -r '.status // empty' 2>/dev/null)
+  if [ "$prior_status" != working ] && { [ "$started" = true ] || [ "$wait_status" = working ]; }; then
     printf 'empty'
     return 0
   fi

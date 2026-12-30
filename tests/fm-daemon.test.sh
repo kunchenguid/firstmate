@@ -3784,7 +3784,7 @@ hc_case_terminal() {  # <address> <status>
 # hc_case_env <cmd...>: run <cmd> against the fake core.
 hc_case_env() {
   FM_HC_SOCKET=${HC_CASE_PIN:-} FAKE_HC_DIR=$HC_CASE_DIR FM_HC_BIN="$HC_CASE_FB/herdr-core" XDG_RUNTIME_DIR=$HC_CASE_RUN \
-    FM_STATE_OVERRIDE=$HC_CASE_STATE FM_DAEMON_PRIMARY_HARNESS=claude "$@"
+    FM_STATE_OVERRIDE=$HC_CASE_STATE FM_DAEMON_PRIMARY_HARNESS=${HC_CASE_HARNESS:-claude} "$@"
 }
 
 HC_CLAUDE_IDLE=$'transcript line\n────────────────────────\n❯\xc2\xa0\n────────────────────────\n  bypass permissions'
@@ -3854,8 +3854,16 @@ test_inject_msg_hc_busy_guard_defers() {
   FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 hc_case_env inject_msg hello "$HC_CASE_STATE" \
     || fail "an idle composer must receive the digest while hc reports working: $INJECT_LAST_FAILURE"
   assert_contains "$(cat "$HC_CASE_DIR/log")" $'\x1fsend\x1f' "the digest must be sent"
+  # Every other harness keeps hc's native `working` as proof of a running turn.
+  : > "$HC_CASE_DIR/log"
+  if HC_CASE_HARNESS=codex FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 \
+    hc_case_env inject_msg hello "$HC_CASE_STATE"; then
+    fail "inject_msg should defer while hc reports a non-Claude supervisor working"
+  fi
+  assert_contains "$INJECT_LAST_FAILURE" "supervisor pane busy" "the busy guard must be what deferred"
+  assert_not_contains "$(cat "$HC_CASE_DIR/log")" $'\x1fsend\x1f' "a working non-Claude hc supervisor must receive no send"
   hc_case_cleanup
-  pass "inject_msg: hc defers on the rendered busy line, not on a lingering native working status"
+  pass "inject_msg: hc ignores a lingering native working status for a Claude primary only"
 }
 
 test_inject_msg_hc_composer_guard_defers() {
@@ -4002,7 +4010,7 @@ test_inject_msg_hc_submits_through_send_wait() {
   afk_enter "$HC_CASE_STATE"
   hc_case_terminal t4 idle
   printf '%s\n' "$HC_CLAUDE_IDLE" > "$HC_CASE_DIR/screen.txt"
-  printf '{"started":true,"status":"working","turn":2}\n' > "$HC_CASE_DIR/send.json"
+  printf '{"started":true,"status":"idle","turn":2}\n' > "$HC_CASE_DIR/send.json"
   printf 'no composer on this screen\n' > "$HC_CASE_DIR/screen-after.txt"
   HC_SESSION=other HC_SOCKET=/tmp/fm-inherited.sock FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 hc_case_env inject_msg hello "$HC_CASE_STATE" \
     || fail "inject_msg should succeed when hc send --wait reports the started turn"

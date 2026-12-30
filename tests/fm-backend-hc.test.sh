@@ -45,7 +45,7 @@ case "$cmd" in
     cat "$D/$last.json"
     ;;
   rm) [ -e "$D/rm-sticks" ] || rm -f "$D/$last.json"; printf '{}\n' ;;
-  read) printf 'screen of %s\n' "$last" ;;
+  read) cat "$D/screen.txt" 2>/dev/null || printf 'screen of %s\n' "$last" ;;
   send)
     if [ -f "$D/send.exit" ]; then
       printf '{"error":{"kind":"%s"}}\n' "$(cat "$D/send.kind" 2>/dev/null || echo blocked)" >&2
@@ -479,6 +479,15 @@ test_send_text_submit_confirms_through_send_wait() {
   printf '{"started":null,"wait":{"status":"idle","timed_out":true}}\n' > "$D/send.json"
   out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "deploy now" 3 0.4 0 fm-a1')
   assert_equals "$out" unknown "a silent program falls back to the composer screen, which cannot prove empty on a plain pane"
+  # Recorded from real hc 0.1.14: a send to a terminal already `working` that
+  # starts no turn still answers started:true with a still-working wait.
+  printf '{"started":true,"status":"working","turn":0,"wait":{"ended":false,"reason":"timeout","status":"working","turn":0}}\n' > "$D/send.json"
+  printf 'transcript\n────────────────────────\n❯ deploy now\n────────────────────────\n' > "$D/screen.txt"
+  out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "deploy now" 1 0.1 0 fm-a1')
+  assert_equals "$out" unknown "text still in the composer of an already working terminal is not confirmed"
+  printf 'transcript\n────────────────────────\n❯\xc2\xa0\n────────────────────────\n  bypass permissions\n' > "$D/screen.txt"
+  out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "deploy now" 1 0.1 0 fm-a1')
+  assert_equals "$out" empty "an emptied composer proves the submit on an already working terminal"
   pass "hc: send_text_submit proves the turn through send --wait and never forces a blocked terminal"
 }
 
