@@ -560,6 +560,9 @@ render_return_brief() {  # <evidence-file> <blockers-file> <since-epoch> <drain-
   # 1. health, first, always.
   printf 'Supervisor health:\n'
   awk -F '\t' '$1 == "evidence" && ($2 == "health" || ($2 == "lifecycle" && ($3 ~ /^outcome store unreadable/ || $3 ~ /^status file unreadable:/ || $3 ~ /^away-posture record (unreadable|missing):/ || $3 ~ /^archived away-posture record/ || $3 ~ /^superseded away-posture record/))) { print "  - " $3 }' "$evidence"
+  # The opt-in Claude turn-failure stop (bin/fm-claude-stop-autoarm.sh header).
+  status_open_decisions "$STATE/supervisor-health.status" | awk -F '\t' '
+    $1 == "claude-turn-failure" && $2 == "blocked" { printf "  - supervisor-health.status: %s\n", $3 }'
 
   # 2. the captain's instructions, verbatim, then the session's account.
   printf 'Your instructions:\n'
