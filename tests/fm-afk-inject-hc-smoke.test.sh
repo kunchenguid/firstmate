@@ -22,8 +22,8 @@
 # Covers: discovery of this terminal's own target from real markers and the
 # core identity check, startup acceptance of backend=hc, one clean digest
 # through the real daemon, deferral while the composer holds text, deferral
-# while the rendered busy line shows, and a gone core judged without contacting
-# hc. Skips cleanly when no herdr-core binary or jq is installed.
+# while the rendered busy line shows, a gone core judged without contacting
+# hc, and refusal of a replacement core on the same socket path. Skips cleanly when no herdr-core binary or jq is installed.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -48,6 +48,7 @@ export FM_HC_BIN=$HC_BIN
 
 TMP_ROOT=$(fm_test_tmproot fm-afk-inject-hc-smoke)
 HC_TEST_SES=$("$ROOT/bin/fm-hc-lab.sh" name afkinject)
+HC_OTHER_SES=$("$ROOT/bin/fm-hc-lab.sh" name afkother)
 DAEMON_PID=
 
 stop_daemon() {
@@ -65,6 +66,7 @@ cleanup_lab() {
   trap - EXIT
   stop_daemon
   hc_test_safe_teardown "$ROOT" "$HC_TEST_SES" || rc=1
+  hc_test_safe_teardown "$ROOT" "$HC_OTHER_SES" || rc=1
   fm_test_cleanup
   exit "$rc"
 }
@@ -72,6 +74,8 @@ trap cleanup_lab EXIT
 
 "$ROOT/bin/fm-hc-lab.sh" provision "$HC_TEST_SES" \
   || fail "hc lab could not provision with $HC_BIN"
+"$ROOT/bin/fm-hc-lab.sh" provision "$HC_OTHER_SES" \
+  || fail "the second hc lab could not provision with $HC_BIN"
 HC_TEST_SOCK=$("$ROOT/bin/fm-hc-lab.sh" socket "$HC_TEST_SES")
 [ -n "$HC_TEST_SOCK" ] || fail "hc lab provisioned without a socket"
 hc_test_refuse_if_unsafe "$HC_TEST_SES" \
@@ -323,5 +327,35 @@ fi
 [ ! -e "$TMP_ROOT/gone.sock" ] || fail "judging a gone core must not start one at its socket"
 [ ! -s "$LOG_FILE" ] || fail "nothing may be submitted in the busy or gone cases: $(cat "$LOG_FILE")"
 pass "real hc: the rendered busy line defers injection, and a gone core reads as gone without being started"
+
+# Scenario: another real core, with its own terminal at the same address, takes
+# over the socket path the daemon uses. It gets nothing; the original still does.
+reset_state
+afk_enter "$STATE_DIR"
+OTHER_LOG="$FIX/other-submitted.log"
+: > "$OTHER_LOG"
+mkdir -p "$FIX/other"
+OUT=$("$ROOT/bin/fm-hc-lab.sh" run "$HC_OTHER_SES" run --bg --json --no-parent --outlive-parent --no-notify \
+  --cwd "$FIX" -- bash "$LOOP_SCRIPT" "$OTHER_LOG" "$FIX/other" 2>&1) || fail "hc run on the second core failed: $OUT"
+[ "$(printf '%s' "$OUT" | jq -r '.address // empty')" = "$ADDR" ] || fail "both cores must use the same terminal address: $OUT"
+CORE_LINK="$(TMPDIR=/tmp fm_test_tmproot fm-ahc)/core.sock"
+ln -s "$HC_TEST_SOCK" "$CORE_LINK"
+SUPERVISOR_HC_CORE_ID=$(FM_HC_SOCKET="$CORE_LINK" fm_backend_hc_core_id "$SES") || fail "the real core reported no id"
+inject_via_link() {
+  FM_HC_SOCKET="$CORE_LINK" FM_DAEMON_PRIMARY_HARNESS=unknown FM_STATE_OVERRIDE="$STATE_DIR" \
+    FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET="$TARGET" inject_msg "$1" "$STATE_DIR"
+}
+ln -sfn "$("$ROOT/bin/fm-hc-lab.sh" socket "$HC_OTHER_SES")" "$CORE_LINK"
+! inject_via_link "replacement probe" || fail "inject_msg must refuse a replacement core"
+case "$INJECT_LAST_FAILURE" in *"is not the core $SUPERVISOR_HC_CORE_ID proved at startup"*) ;; *) fail "the refusal must name the core identity: $INJECT_LAST_FAILURE" ;; esac
+sleep 1
+[ ! -s "$OTHER_LOG" ] || fail "a replacement core must receive nothing: $(cat "$OTHER_LOG")"
+ln -sfn "$HC_TEST_SOCK" "$CORE_LINK"
+inject_via_link "original probe" || fail "the original core must still take a digest: $INJECT_LAST_FAILURE"
+grep -q 'original probe' "$LOG_FILE" || fail "the original core's terminal never showed the digest: $(cat "$LOG_FILE")"
+"$ROOT/bin/fm-hc-lab.sh" stop "$HC_TEST_SES" >/dev/null || fail "could not stop the lab core"
+fm_backend_hc_cli "$SES" ls --json >/dev/null 2>&1 || fail "the lab core did not start again"
+[ "$(fm_backend_hc_core_id "$SES")" = "$SUPERVISOR_HC_CORE_ID" ] || fail "a restarted core must keep its id"
+pass "real hc: a replacement core on the same socket path and address is refused; the original core still takes a digest and keeps its id across a restart"
 
 echo FM_TEST_COMPLETE

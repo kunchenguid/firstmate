@@ -3670,6 +3670,7 @@ test_discover_supervisor_hc() {
 # HC_CASE_STATE. The fake answers `get` from <dir>/<address>.json (exit 3 when
 # absent), `read` from <dir>/screen.txt, and `send` from <dir>/send.json or
 # with exit <dir>/send.exit; every call is logged with its session and socket.
+# A <dir>/stop-core-on-read holding "<pid> <socket>" stops that core after a read.
 hc_supercase() {  # <name>
   local fb
   HC_CASE_DIR=$(make_supercase "$1")
@@ -3695,6 +3696,11 @@ case "${1:-}" in
     ;;
   read)
     if [ -f "$D/sent" ] && [ -f "$D/screen-after.txt" ]; then cat "$D/screen-after.txt"; else cat "$D/screen.txt" 2>/dev/null; fi
+    if [ -f "$D/stop-core-on-read" ]; then
+      read -r core_pid core_sock < "$D/stop-core-on-read"
+      kill -9 "$core_pid"
+      rm -f "$core_sock"
+    fi
     ;;
   send)
     : > "$D/sent"
@@ -3715,15 +3721,38 @@ SH
   HC_CASE_PIDS=""
 }
 
-# hc_case_live_core <session>: park a listening socket at hc's own path for
-# <session>, so the core reads as live.
-hc_case_live_core() {  # <session>
+# hc_case_live_core <session> [core-id]: serve hc's own socket path for
+# <session>, answering `hello` with <core-id>, so the core reads as live.
+# HC_CASE_CORE_PID names the listener.
+hc_case_live_core() {  # <session> [core-id]
   local sock="$HC_CASE_RUN/herdr-core/$1.sock" pid tries=50
-  python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(5); time.sleep(300)' "$sock" >/dev/null 2>&1 &
+  python3 -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+s.listen(5)
+while True:
+    c = s.accept()[0]
+    c.settimeout(2)
+    try:
+        if c.recv(4096):
+            c.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"core": {"id": sys.argv[2]}}}) + "\n").encode())
+    except OSError:
+        pass
+    c.close()
+' "$sock" "${2:-core-$1}" >/dev/null 2>&1 &
   pid=$!
+  HC_CASE_CORE_PID=$pid
   HC_CASE_PIDS="$HC_CASE_PIDS $pid"
   while [ ! -S "$sock" ] && [ "$tries" -gt 0 ]; do sleep 0.05; tries=$((tries - 1)); done
   [ -S "$sock" ] || fail "the stand-in core socket for $1 never bound"
+}
+
+# hc_case_stop_core <session>: end the last started core and free its socket.
+hc_case_stop_core() {  # <session>
+  kill "$HC_CASE_CORE_PID" 2>/dev/null || true
+  wait "$HC_CASE_CORE_PID" 2>/dev/null || true
+  rm -f "$HC_CASE_RUN/herdr-core/$1.sock"
 }
 
 hc_case_cleanup() {
@@ -3733,6 +3762,15 @@ hc_case_cleanup() {
     wait "$pid" 2>/dev/null || true
   done
   rm -rf "$HC_CASE_RUN"
+}
+
+hc_case_wait() {  # <cmd...>: retry <cmd> for up to 20 s
+  local tries=200
+  until "$@" 2>/dev/null; do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || return 1
+    sleep 0.1
+  done
 }
 
 # hc_case_terminal <address> <status>: a live terminal whose native agent
@@ -3850,6 +3888,70 @@ test_inject_msg_hc_core_gone_defers() {
   [ ! -s "$HC_CASE_DIR/log" ] || fail "a gone hc core must not be contacted (an hc call starts one): $(cat "$HC_CASE_DIR/log")"
   hc_case_cleanup
   pass "inject_msg: an hc supervisor whose core is gone defers without contacting hc"
+}
+
+test_inject_msg_hc_core_stops_mid_delivery() {
+  command -v jq >/dev/null 2>&1 || { pass "skip: jq absent; the hc adapter needs it"; return; }
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 absent; the live-socket probe needs it"; return; }
+  hc_supercase inject-hc-stops
+  hc_case_live_core default core-a
+  disown "$HC_CASE_CORE_PID"
+  afk_enter "$HC_CASE_STATE"
+  hc_case_terminal t4 idle
+  printf '%s\n' "$HC_CLAUDE_IDLE" > "$HC_CASE_DIR/screen.txt"
+  printf '%s %s\n' "$HC_CASE_CORE_PID" "$HC_CASE_RUN/herdr-core/default.sock" > "$HC_CASE_DIR/stop-core-on-read"
+  if SUPERVISOR_HC_CORE_ID=core-a FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 \
+    hc_case_env inject_msg hello "$HC_CASE_STATE"; then
+    fail "inject_msg must not report delivery when the core stops before the send"
+  fi
+  assert_contains "$(tail -1 "$HC_CASE_DIR/log")" $'\x1fread\x1f' "no hc call may follow the core's stop, because it would start the core again"
+  hc_case_cleanup
+  pass "inject_msg: a core that stops after the existence check is not started again by a later hc call"
+}
+
+test_daemon_hc_refuses_replacement_core() {
+  command -v jq >/dev/null 2>&1 || { pass "skip: jq absent; the hc adapter needs it"; return; }
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 absent; the live-socket probe needs it"; return; }
+  local log pid job
+  hc_supercase daemon-hc-replaced
+  hc_case_live_core default core-a
+  afk_enter "$HC_CASE_STATE"
+  hc_case_terminal t4 idle
+  printf '%s\n' "$HC_CLAUDE_IDLE" > "$HC_CASE_DIR/screen.txt"
+  log="$HC_CASE_STATE/.supervise-daemon.log"
+  FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 FM_INJECT_FAIL_SLEEP=1 \
+    FM_ESCALATE_BATCH_SECS=0 FM_HOUSEKEEPING_TICK=1 FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_STALE_ESCALATE_SECS=999999 \
+    hc_case_env "$DAEMON" > "$HC_CASE_DIR/daemon.out" 2>&1 &
+  job=$!
+  hc_case_wait grep -q 'daemon starting' "$log" || fail "the daemon never started: $(cat "$HC_CASE_DIR/daemon.out")"
+  pid=$(cat "$HC_CASE_STATE/.supervise-daemon.pid")
+  fm_test_track_pid "$pid"
+
+  # The core goes away, and another core takes its socket with its own t4.
+  hc_case_stop_core default
+  hc_case_wait grep -q "supervisor target 'default:t4' gone; backing off" "$log" || fail "a stopped core must read as gone: $(cat "$log")"
+  echo 'done: PR https://example.test/pr/77' > "$HC_CASE_STATE/fake-c1.status"
+  hc_case_live_core default core-b
+  hc_case_wait grep -q "supervisor target 'default:t4' refused: .*(core-b) is not the core core-a" "$log" \
+    || fail "the log must say why a replacement core is refused: $(cat "$log")"
+  sleep 3
+  assert_not_contains "$(cat "$HC_CASE_DIR/log")" $'\x1fsend\x1f' "a replacement core must receive nothing"
+  if SUPERVISOR_HC_CORE_ID=core-a FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 \
+    hc_case_env inject_msg hello "$HC_CASE_STATE"; then
+    fail "inject_msg must refuse a replacement core"
+  fi
+  assert_contains "$INJECT_LAST_FAILURE" "refused: the hc core now serving session default (core-b)" "the delivery refusal must name the replacement core"
+  assert_not_contains "$(cat "$HC_CASE_DIR/log")" $'\x1fsend\x1f' "a refused delivery must send nothing"
+
+  # The original core comes back, and the waiting event is delivered to it.
+  hc_case_stop_core default
+  hc_case_live_core default core-a
+  hc_case_wait grep -q $'\x1fsend\x1f' "$HC_CASE_DIR/log" || fail "the original core must receive the digest once it is back: $(cat "$log")"
+  kill "$pid" 2>/dev/null || true
+  wait "$job" 2>/dev/null || true
+  hc_case_cleanup
+  pass "daemon: a replacement hc core on the same socket and address gets nothing; the original core still does"
 }
 
 test_inject_msg_hc_submits_through_send_wait() {
@@ -4374,6 +4476,8 @@ test_hc_supervisor_identity_and_live_core
 test_inject_msg_hc_busy_guard_defers
 test_inject_msg_hc_composer_guard_defers
 test_inject_msg_hc_core_gone_defers
+test_inject_msg_hc_core_stops_mid_delivery
+test_daemon_hc_refuses_replacement_core
 test_inject_msg_hc_submits_through_send_wait
 test_afk_start_hc_supervisor_startup
 test_discover_supervisor_t3code_after_env_tmux_and_herdr

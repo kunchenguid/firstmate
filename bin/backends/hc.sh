@@ -146,14 +146,45 @@ fm_backend_hc_env_run() {  # <session> <args...>
   fi
 }
 
+# fm_backend_hc_core_id: the persistent id of the core serving <session>, read
+# with one `hello` straight over its socket. Unlike any hc CLI call, this never
+# starts a missing core. Measured on hc 0.1.14: the id lives in the core's
+# state, so it survives a restart of that core, and the core never reuses a
+# terminal address; a core with other state has another id.
+fm_backend_hc_core_id() {  # <session>
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$(HC_SESSION=$1 fm_backend_detect_hc_core_sock)" "$FM_BACKEND_HC_GENERATION" <<'PY' 2>/dev/null
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(2)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b'{"jsonrpc":"2.0","method":"hello","params":{"generation":%d},"id":1}\n' % int(sys.argv[2]))
+    core = json.loads(s.makefile("rb").readline())["result"]["core"]["id"]
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+if not core or not isinstance(core, str):
+    sys.exit(1)
+print(core)
+PY
+}
+
 # fm_backend_hc_cli: run hc against exactly <session>.
 # An invalid or empty session is refused: an empty HC_SESSION would let hc
 # fall back to whatever core the caller's environment names. stdin is
 # detached so hc never consumes a caller's loop input.
+# A caller bound to one core sets FM_BACKEND_HC_REQUIRE_CORE to its id: the
+# call is refused, without running hc, unless that core is serving <session>
+# now, so a stopped core is not started again and a replacement is not reached.
 fm_backend_hc_cli() {  # <session> <args...>
   local session=$1
   shift
   fm_backend_hc_atom_valid "$session" || { echo "error: refusing hc session '$session'" >&2; return 1; }
+  if [ -n "${FM_BACKEND_HC_REQUIRE_CORE:-}" ] \
+    && [ "$(fm_backend_hc_core_id "$session")" != "$FM_BACKEND_HC_REQUIRE_CORE" ]; then
+    echo "error: hc session '$session' is not served by core $FM_BACKEND_HC_REQUIRE_CORE; refusing the hc call" >&2
+    return 1
+  fi
   fm_backend_hc_env_run "$session" "$@" </dev/null
 }
 

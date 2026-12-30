@@ -4112,8 +4112,11 @@ ok - real hc: a terminal's own markers resolve <session>:<address> + hc and pass
 ok - real hc: the daemon accepts backend=hc and delivers exactly one clean envelope-first digest through send --wait
 ok - real hc: a composer holding a draft defers the digest; it arrives clean once the draft is submitted
 ok - real hc: the rendered busy line defers injection, and a gone core reads as gone without being started
+ok - real hc: a replacement core on the same socket path and address is refused; the original core still takes a digest and keeps its id across a restart
 FM_TEST_COMPLETE
 ```
+
+The replacement-core line was measured on 2026-12-30 with the same version and host type.
 
 The supervisor terminal in that test is a scripted composer that reports no native status, so `send --wait` returned `started:null` and the verdict fell back to the composer screen.
 A real Claude Code 2.1.325 primary started directly as a lab terminal's program, then driven by `inject_msg` with `FM_SUPERVISOR_BACKEND=hc`, gave:

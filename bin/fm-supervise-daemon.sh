@@ -774,10 +774,25 @@ fm_daemon_primary_harness() {
 # Every backend answers through fm_backend_target_exists; an hc target must
 # first have a core accepting connections (fm_supervisor_hc_core_live), so a
 # captain core that died reads as gone instead of being restarted empty by the
-# `hc get` behind the existence read.
+# `hc get` behind the existence read. Terminal addresses are per-core, so once
+# startup has recorded SUPERVISOR_HC_CORE_ID, a live core with another id is
+# refused and SUPERVISOR_TARGET_REFUSAL says why; it is empty for a gone target.
+SUPERVISOR_HC_CORE_ID=
+SUPERVISOR_TARGET_REFUSAL=
 supervisor_target_exists() {  # <backend> <target>
+  local core FM_BACKEND_HC_REQUIRE_CORE=
+  SUPERVISOR_TARGET_REFUSAL=
   if [ "$1" = hc ]; then
     fm_supervisor_hc_core_live "$2" || return 1
+    if [ -n "$SUPERVISOR_HC_CORE_ID" ]; then
+      fm_backend_source hc || return 1
+      core=$(fm_backend_hc_core_id "${2%%:*}")
+      if [ "$core" != "$SUPERVISOR_HC_CORE_ID" ]; then
+        SUPERVISOR_TARGET_REFUSAL="the hc core now serving session ${2%%:*} (${core:-no id reported}) is not the core $SUPERVISOR_HC_CORE_ID proved at startup, so $2 may be another terminal"
+        return 1
+      fi
+      FM_BACKEND_HC_REQUIRE_CORE=$SUPERVISOR_HC_CORE_ID
+    fi
   fi
   fm_backend_target_exists "$1" "$2"
 }
@@ -1781,8 +1796,17 @@ inject_msg() {  # <message> [state] [exact] [request-id]
   # its backend. Falls back to tmux when unset (sourced/test contexts that never
   # ran fm_super_main's startup discovery), matching this function's default.
   backend="${FM_SUPERVISOR_BACKEND:-tmux}"
-  supervisor_target_exists "$backend" "$target" \
-    || { INJECT_LAST_FAILURE="supervisor target $target not found on $backend"; return 1; }
+  if ! supervisor_target_exists "$backend" "$target"; then
+    INJECT_LAST_FAILURE="supervisor target $target not found on $backend"
+    if [ -n "$SUPERVISOR_TARGET_REFUSAL" ]; then
+      INJECT_LAST_FAILURE="refused: $SUPERVISOR_TARGET_REFUSAL"
+      log "inject $INJECT_LAST_FAILURE"
+    fi
+    return 1
+  fi
+  # Every hc call below, retries included, runs only while that same core
+  # serves the session (fm_backend_hc_cli).
+  local FM_BACKEND_HC_REQUIRE_CORE=$SUPERVISOR_HC_CORE_ID
   # (3) Busy-guard: never inject into an in-use supervisor endpoint.
   if pane_is_busy "$target" "$backend"; then
     INJECT_LAST_FAILURE="deferred: supervisor pane busy (agent mid-turn)"
@@ -2252,6 +2276,20 @@ fm_super_main() {
     exit 1
   fi
 
+  # Record the core's own id, so a replacement core that later serves the same
+  # session is refused (supervisor_target_exists). A gone core is left to the
+  # existence check below.
+  if [ "$BACKEND" = hc ] && fm_supervisor_hc_core_live "$TARGET"; then
+    fm_backend_source hc && SUPERVISOR_HC_CORE_ID=$(fm_backend_hc_core_id "${TARGET%%:*}")
+    if [ -z "$SUPERVISOR_HC_CORE_ID" ]; then
+      echo "error: the hc core serving supervisor target '$TARGET' did not report its identity" >&2
+      log "startup failed: the hc core serving '$TARGET' did not report its identity"
+      fm_lock_release "$LOCK" 2>/dev/null || true
+      rm -f "$PIDFILE" 2>/dev/null || true
+      exit 1
+    fi
+  fi
+
   # --- validate supervisor target at startup (a missing target is a typo) ---
   # Dispatch through bin/fm-backend.sh so each supervisor pane or T3 thread is checked by
   # its backend.
@@ -2314,7 +2352,7 @@ fm_super_main() {
     WATCHER_PID=$!
   }
 
-  local rc reason
+  local rc reason refusal
   while true; do
     # --- pane-gone guard (preserved) ---------------------------------------
     # With the #29 watcher's enqueue-before-suppress, a wake is no longer
@@ -2324,7 +2362,8 @@ fm_super_main() {
     # Catch-up signals persist in state/*.status and flow on the next run, so
     # this delays rather than loses work.
     if ! supervisor_target_exists "$BACKEND" "$TARGET"; then
-      log "warn: supervisor target '$TARGET' gone; backing off ${INJECT_FAIL_SLEEP}s, will retry"
+      refusal=${SUPERVISOR_TARGET_REFUSAL:+refused: $SUPERVISOR_TARGET_REFUSAL}
+      log "warn: supervisor target '$TARGET' ${refusal:-gone}; backing off ${INJECT_FAIL_SLEEP}s, will retry"
       # Flush is pointless with no pane; preserve any buffered escalations.
       sleep "$INJECT_FAIL_SLEEP"
       continue
