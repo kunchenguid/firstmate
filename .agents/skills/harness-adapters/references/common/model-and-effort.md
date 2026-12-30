@@ -29,7 +29,10 @@ Harness identity is independent of model provider.
 `harness=cursor` with `model=cursor-grok-4.5-*` is Cursor routing a Grok model, not `harness=grok`.
 
 No script resolves credential provenance for you.
-Establish it from the tool's discovery surface and `quota-axi auth --json` per-provider sources, and show the reasoning rather than inferring it from a name.
+Establish it from the tool's discovery surface and show the reasoning rather than inferring it from a name.
+For dispatch, check the active home's `config/crew-dispatch.json` before any quota lookup.
+When it declares `"shared_quota": true`, make no `quota-axi` call, including during discovery, as required by the `quota-array-dispatch` opt-out.
+Use `quota-axi auth --json` per-provider sources only when quota calls are allowed.
 
 ## Discovery
 

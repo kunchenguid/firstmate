@@ -89,7 +89,7 @@ Load `session-start-recovery` when the digest reports unfinished checks, actiona
 ## 4. Harness and runtime dispatch
 
 - Load `harness-adapters` before every spawn or recovery and before trust handling, skill invocation, interrupt, exit, resume, or adapter verification.
-- Never dispatch on an unverified adapter, and never use a crewmate-and-scout-only adapter as a secondmate or primary; `harness-adapters` and `bin/fm-harness.sh` own the verified set.
+- Never dispatch on an unverified adapter or use a crewmate-and-scout-only adapter as a secondmate or primary. See `harness-adapters` for the verified set.
 - If static `config/crew-harness` or `config/secondmate-harness` names an unverified adapter, report it and fall back only to a verified adapter rather than launching it.
 - Only the captain chooses or changes a worker account pin or declared account list (`config/claude-account`, `config/pi-account`, `config/claude-accounts`, `config/codex-accounts`), so on a pin refusal report the needed login and never edit or remove the file to unblock a spawn.
 
