@@ -2142,6 +2142,7 @@ Turning the setting off stops future channel registration and leaves existing tr
 
 With the setting on, Firstmate records channel trust before launch in the store selected by the [worker account configuration](#worker-account-pin-configclaude-account-configpi-account).
 This clears the separate added-directory startup prompt [observed in Claude Code 2.1.326](verification/runtime-backends.md#added-task-channel-directories).
+Registration applies to every Claude launch; raw `claude` commands and T3 Code launches get no Firstmate `--add-dir` grants, so their channel entries go unused.
 Channel entries grant directory trust only and leave external `CLAUDE.md` import consent to the existing workspace rules.
 Firstmate refuses the launch if a channel resolves away from its declared path under its configured root or if preparation or registration fails.
 If a custom launcher uses a separate store, such as a container-private `.claude.json`, register the worker-visible paths in that store to clear the same prompt.
