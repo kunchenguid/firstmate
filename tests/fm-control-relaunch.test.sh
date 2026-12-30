@@ -812,6 +812,13 @@ test_refused_relaunch_onto_bob_leaves_the_running_agent() {
     git -C "$dir/wt" -c user.email=t@t -c user.name=t commit -q -m "project bob file"
     fm_fake_exit0 "$dir/fakebin" bob
     expect_bob_relaunch_refused "$dir" rl90 "tracks its own .bob/$file"
+    dir=$(new_case bobforeign rl96)
+    add_ship_task "$dir" rl96 claude
+    mkdir -p "$dir/wt/.bob"
+    printf 'user content\n' > "$dir/wt/.bob/$file"
+    fm_fake_exit0 "$dir/fakebin" bob
+    expect_bob_relaunch_refused "$dir" rl96 "has a .bob/$file that firstmate did not write"
+    [ "$(cat "$dir/wt/.bob/$file")" = 'user content' ] || fail "a refused relaunch onto bob must keep the user's .bob/$file"
   done
   dir=$(new_case bobsymlink rl91)
   add_ship_task "$dir" rl91 claude
@@ -834,13 +841,23 @@ test_refused_relaunch_onto_bob_leaves_the_running_agent() {
   pass "fm-control relaunch: bob's executable, wiring, and trust refusals leave the running agent untouched"
 }
 
+# The markers firstmate's own Bob files carry; tests/fm-bob-harness.test.sh proves
+# a real spawn writes files the retirement table recognizes.
+write_bob_hook_file() {  # <worktree>
+  printf '%s\n' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"fm-busy-event.sh apply s i idle --gen g --source bob-hook --event stop"}]}]}}' \
+    > "$1/.bob/settings.json"
+}
+write_bob_brief_copy() {  # <worktree>
+  printf '# Current worker role contract\nbrief\n' > "$1/.bob/launch-brief.md"
+}
+
 test_relaunch_off_bob_retires_its_wiring_and_keeps_a_tracked_copy() {
   local dir out
   dir=$(new_case bobretire rl93)
   add_ship_task "$dir" rl93 bob
   mkdir -p "$dir/wt/.bob"
-  printf '{}\n' > "$dir/wt/.bob/settings.json"
-  printf 'brief\n' > "$dir/wt/.bob/launch-brief.md"
+  write_bob_hook_file "$dir/wt"
+  write_bob_brief_copy "$dir/wt"
   printf 'zsh' > "$dir/fake/command"
   out=$(run_spawn "$dir" rl93 --relaunch --harness claude)
   assert_contains "$out" "spawned rl93 harness=claude" "the relaunch off bob should complete"
@@ -853,7 +870,7 @@ test_relaunch_off_bob_retires_its_wiring_and_keeps_a_tracked_copy() {
   printf 'project settings\n' > "$dir/wt/.bob/settings.json"
   git -C "$dir/wt" add .bob/settings.json
   git -C "$dir/wt" -c user.email=t@t -c user.name=t commit -q -m "project bob settings"
-  printf 'brief\n' > "$dir/wt/.bob/launch-brief.md"
+  write_bob_brief_copy "$dir/wt"
   printf 'zsh' > "$dir/fake/command"
   out=$(run_spawn "$dir" rl94 --relaunch --harness claude)
   assert_contains "$out" "spawned rl94 harness=claude" "the relaunch off bob should complete"
@@ -861,6 +878,26 @@ test_relaunch_off_bob_retires_its_wiring_and_keeps_a_tracked_copy() {
     "retiring bob must keep the project's tracked copy"
   [ ! -e "$dir/wt/.bob/launch-brief.md" ] || fail "retiring bob must still remove the untracked brief copy"
   pass "fm-spawn --relaunch: bob's generated wiring is retired and a tracked copy stays"
+}
+
+# A raw `bob chat ...` launch records harness=bob but writes no .bob files, so any
+# that exist are the project's or the user's, gitignored or not.
+test_relaunch_off_raw_bob_keeps_files_firstmate_did_not_write() {
+  local dir out
+  dir=$(new_case bobraw rl97)
+  add_ship_task "$dir" rl97 bob
+  mkdir -p "$dir/wt/.bob"
+  printf '.bob/\n' >> "$(git -C "$dir/wt" rev-parse --git-path info/exclude)"
+  printf '{"user":"settings"}\n' > "$dir/wt/.bob/settings.json"
+  printf 'user notes\n' > "$dir/wt/.bob/launch-brief.md"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" rl97 --relaunch --harness claude)
+  assert_contains "$out" "spawned rl97 harness=claude" "the relaunch off a raw bob launch should complete"
+  [ "$(cat "$dir/wt/.bob/settings.json" 2>/dev/null)" = '{"user":"settings"}' ] \
+    || fail "a relaunch off bob must keep a .bob/settings.json firstmate did not write"
+  [ "$(cat "$dir/wt/.bob/launch-brief.md" 2>/dev/null)" = 'user notes' ] \
+    || fail "a relaunch off bob must keep a .bob/launch-brief.md firstmate did not write"
+  pass "fm-spawn --relaunch: .bob files firstmate did not write survive a relaunch off bob"
 }
 
 test_relaunch_off_opencode_removes_tracked_wiring() {
@@ -3217,6 +3254,7 @@ SH
 
 test_refused_relaunch_onto_bob_leaves_the_running_agent
 test_relaunch_off_bob_retires_its_wiring_and_keeps_a_tracked_copy
+test_relaunch_off_raw_bob_keeps_files_firstmate_did_not_write
 test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock

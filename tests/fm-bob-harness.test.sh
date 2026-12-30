@@ -238,6 +238,10 @@ test_bob_launch_then_send_is_verified() {
   node -e 'const h=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).hooks;
     if(!h.UserPromptSubmit||!h.Stop||!/bob-hook/.test(JSON.stringify(h))) process.exit(1)' "$settings" \
     || fail "bob hook settings lack the UserPromptSubmit/Stop bob-hook pair"
+  # Retirement removes only files recognized as firstmate's, so both must be.
+  [ "$(. "$ROOT/bin/fm-control-lib.sh"; fm_control_harness_wiring_paths bob "$WT_DIR" "$HOME_DIR/state" "$id")" \
+    = "$settings"$'\n'"$WT_DIR/.bob/launch-brief.md" ] \
+    || fail "the retirement table does not recognize the files this spawn wrote"
 
   wt_real=$(cd "$WT_DIR" && pwd -P)
   trust="$HOME_DIR/.bob/trustedFolders.json"

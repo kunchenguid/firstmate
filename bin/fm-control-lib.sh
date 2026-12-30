@@ -533,9 +533,17 @@ fm_control_harness_wiring_paths() {  # <harness> <worktree> <state-dir> <id> [ki
       fi
       ;;
     opencode) printf '%s\n' "$wt/.opencode/plugins/fm-busy-state.js" ;;
+    # Bob's worktree files share the project's own .bob/ directory, and a raw
+    # launch records harness=bob without writing them, so each is named only
+    # while it carries what fm-spawn generates: the bob-hook busy command, and
+    # the worker role heading every launch brief opens with.
     bob)
-      printf '%s\n' "$wt/.bob/settings.json"
-      printf '%s\n' "$wt/.bob/launch-brief.md"
+      if grep -qsF -- '--source bob-hook' "$wt/.bob/settings.json"; then
+        printf '%s\n' "$wt/.bob/settings.json"
+      fi
+      if grep -qsxF '# Current worker role contract' "$wt/.bob/launch-brief.md"; then
+        printf '%s\n' "$wt/.bob/launch-brief.md"
+      fi
       ;;
     pi|pi-signed) printf '%s\n' "$state/$id.pi-ext.ts" ;;
     omp) printf '%s\n' "$state/$id.omp-ext.ts" ;;
@@ -613,22 +621,26 @@ fm_control_harness_wiring_paths() {  # <harness> <worktree> <state-dir> <id> [ki
 
 # Refuse a worktree firstmate cannot wire for bob, before anything has changed:
 # a committed wiring path would be replaced by content that then enters the
-# worker's commit, and a .bob symlink would carry the writes out of the worktree.
+# worker's commit, an untracked file firstmate did not write would be lost, and a
+# .bob symlink would carry the writes out of the worktree.
 # fm-spawn runs this at launch and fm-control before a relaunch stops the worker.
 fm_control_bob_require_wiring_free() {  # <worktree> <state-dir> <id>
-  local wt=$1 path name
+  local wt=$1 name generated
   if [ -L "$wt/.bob" ]; then
     echo "error: $wt has .bob as a symlink; firstmate writes its hook file and brief copy through .bob, which would land outside the worktree" >&2
     return 1
   fi
-  while IFS= read -r path; do
-    name=${path#"$wt"/}
-    git -C "$wt" ls-files --error-unmatch -- "$name" >/dev/null 2>&1 || continue
-    echo "error: $wt tracks its own $name; firstmate writes its Bob hook file and brief copy to that path, so it would replace the project's committed content" >&2
+  generated=$(fm_control_harness_wiring_paths bob "$wt" "$2" "$3") || return 1
+  for name in .bob/settings.json .bob/launch-brief.md; do
+    if git -C "$wt" ls-files --error-unmatch -- "$name" >/dev/null 2>&1; then
+      echo "error: $wt tracks its own $name; firstmate writes its Bob hook file and brief copy to that path, so it would replace the project's committed content" >&2
+      return 1
+    fi
+    [ -e "$wt/$name" ] || continue
+    grep -qxF -- "$wt/$name" <<<"$generated" && continue
+    echo "error: $wt has a $name that firstmate did not write; firstmate writes its Bob hook file and brief copy to that path, so move that file away first" >&2
     return 1
-  done <<EOF
-$(fm_control_harness_wiring_paths bob "$wt" "$2" "$3")
-EOF
+  done
 }
 
 # Prints the shell-quoted absolute command that starts the bob on PATH, and fails

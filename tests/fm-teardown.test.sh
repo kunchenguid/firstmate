@@ -3077,8 +3077,8 @@ test_teardown_retires_bob_wiring_on_pool_return() {
   write_meta "$case_dir" local-only ship
   printf 'harness=bob\n' >> "$case_dir/state/task-x1.meta"
   mkdir -p "$case_dir/wt/.bob"
-  printf '{}\n' > "$case_dir/wt/.bob/settings.json"
-  printf 'brief\n' > "$case_dir/wt/.bob/launch-brief.md"
+  printf '{"command":"fm-busy-event.sh apply s task-x1 idle --gen g --source bob-hook"}\n' > "$case_dir/wt/.bob/settings.json"
+  printf '# Current worker role contract\nbrief\n' > "$case_dir/wt/.bob/launch-brief.md"
   printf '.bob/settings.json\n.bob/launch-brief.md\n' >> "$(git -C "$case_dir/wt" rev-parse --git-path info/exclude)"
   rc=0
   run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -3097,7 +3097,7 @@ test_teardown_preserves_tracked_bob_wiring() {
   printf 'project settings\n' > "$case_dir/wt/.bob/settings.json"
   git -C "$case_dir/wt" add .bob/settings.json
   git -C "$case_dir/wt" -c user.email=t@t -c user.name=t commit -q -m "project bob settings"
-  printf 'brief\n' > "$case_dir/wt/.bob/launch-brief.md"
+  printf '# Current worker role contract\nbrief\n' > "$case_dir/wt/.bob/launch-brief.md"
   printf '.bob/launch-brief.md\n' >> "$(git -C "$case_dir/wt" rev-parse --git-path info/exclude)"
   rc=0
   run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
