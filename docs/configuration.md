@@ -819,7 +819,9 @@ Target detection uses `FM_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_
 
 An hc target composed from the terminal markers names that terminal only on its own core, because hc terminal addresses are per-core: the daemon refuses at startup unless `HC_TERMINAL_SOCKET` accepts connections and is the core socket that session resolves to (the `FM_HC_SOCKET` pin, else hc's own per-session path; [hc runtime auto-detection](hc-backend.md#runtime-auto-detection) owns that layout).
 Set `HC_SESSION` to the terminal's session, or set `FM_SUPERVISOR_TARGET` explicitly, when they disagree.
-The daemon records the id of the core that startup proved, for an explicit target too, and reads or writes an hc supervisor only while that same core serves the session.
+The daemon records the id of the core that startup proved, for an explicit target too, and checks it before each hc call that reads or writes that supervisor.
+hc has no option that forbids starting a core, so a very short window remains between that check and the hc command's own connection.
+These socket checks require `python3`.
 A stopped core reads as a gone endpoint rather than being started empty by the read.
 A different core on the same socket is refused with the reason in the daemon log; messages stay buffered until the original core is back or the daemon is started again.
 For hc submission and confirmation, see [hc limits](hc-backend.md#limits).
