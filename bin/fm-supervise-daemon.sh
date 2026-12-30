@@ -810,7 +810,11 @@ pane_is_busy() {  # <target> [backend]
     return 0
   fi
   harness=$(fm_daemon_primary_harness)
-  native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)
+  # hc's native status stays `working` while a finished Claude turn still has a
+  # background shell, which includes this daemon when the primary launched it,
+  # so an hc supervisor is judged by its rendered busy line alone.
+  native=unknown
+  [ "$backend" = hc ] || native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)
   case "$native" in
     busy) return 0 ;;
   esac

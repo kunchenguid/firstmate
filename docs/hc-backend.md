@@ -176,6 +176,7 @@ Firstmate never names a space, and the app calls an unnamed space after its firs
 - Naming a Herdr.app space needs the running app and is not done; see [Herdr.app spaces](#herdrapp-spaces) for the name the app chooses.
   The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
 - hc has no event stream this adapter consumes; supervision polls like tmux.
+- The away-mode daemon judges an hc primary busy from its rendered busy line, not from `status.state`, which stays `working` while a finished Claude turn still has a background shell.
 - On an hc primary, away-mode and quiet-mode messages wait while the harness shows placeholder or suggestion text in its input line, because hc returns unstyled text.
   No message is lost, because it stays buffered and the existing delay alarm still applies.
   For Claude, starting the primary with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` turns off prompt suggestions.

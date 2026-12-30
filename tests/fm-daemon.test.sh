@@ -3842,14 +3842,20 @@ test_inject_msg_hc_busy_guard_defers() {
   hc_case_live_core default
   afk_enter "$HC_CASE_STATE"
   hc_case_terminal t4 working
-  printf '%s\n' "$HC_CLAUDE_IDLE" > "$HC_CASE_DIR/screen.txt"
+  printf '%s\n  esc to interrupt\n' "$HC_CLAUDE_IDLE" > "$HC_CASE_DIR/screen.txt"
   if FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 hc_case_env inject_msg hello "$HC_CASE_STATE"; then
-    fail "inject_msg should defer while hc reports the supervisor agent working"
+    fail "inject_msg should defer while the hc supervisor shows its busy line"
   fi
   assert_contains "$INJECT_LAST_FAILURE" "supervisor pane busy" "the busy guard must be what deferred"
   assert_not_contains "$(cat "$HC_CASE_DIR/log")" $'\x1fsend\x1f' "a busy hc supervisor must receive no send"
+  # Claude Code 2.1.358 on hc 0.1.14 stays `working` after its turn ends while a
+  # background shell runs, and the daemon can be that shell.
+  printf '%s\n' "$HC_CLAUDE_IDLE" > "$HC_CASE_DIR/screen.txt"
+  FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=default:t4 hc_case_env inject_msg hello "$HC_CASE_STATE" \
+    || fail "an idle composer must receive the digest while hc reports working: $INJECT_LAST_FAILURE"
+  assert_contains "$(cat "$HC_CASE_DIR/log")" $'\x1fsend\x1f' "the digest must be sent"
   hc_case_cleanup
-  pass "inject_msg: hc native busy state defers before any submit"
+  pass "inject_msg: hc defers on the rendered busy line, not on a lingering native working status"
 }
 
 test_inject_msg_hc_composer_guard_defers() {
