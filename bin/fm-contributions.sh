@@ -781,8 +781,9 @@ parent_channel_path() {
 # Prints one "key<TAB>url<TAB>state" row per open parent-channel key that is not a
 # captain hold and whose first pull request URL is in the terminal rows: the keys
 # poll owes a resolved line, which arm --if-owned keeps the check registered for.
-owed_parent_pr_rows() { # file of terminal "url<TAB>merged|closed" rows
-  local rows=$1 key note url state found
+# With <first>, returns after the first owed row instead of scanning every key.
+owed_parent_pr_rows() { # file of terminal "url<TAB>merged|closed" rows [first]
+  local rows=$1 first=${2:-} key note url state found
   [ -s "$rows" ] || return 0
   parent_channel_path || return 0
   open_parent_keys "$PARENT_CHANNEL" '[key=' > "$TMP/open-keys"
@@ -795,22 +796,25 @@ owed_parent_pr_rows() { # file of terminal "url<TAB>merged|closed" rows
       printf '%s\t%s\t%s\n' "$key" "$url" "$state"
       break
     done < "$rows"
+    [ -z "$first" ] || return 0
   done < "$TMP/open-keys"
 }
 
 # The parent folds a mate's channel as one log, so a merge seen here is the only
 # durable event that can retire a decision the mate relayed about that PR.
 close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
-  local rows=$1 key url state resolve live_key live_note
-  local stop=$((SECONDS + 5))
+  local rows=$1 key url state resolve live_key live_note attempted=0
   owed_parent_pr_rows "$rows" > "$TMP/owed-rows"
   [ -s "$TMP/owed-rows" ] || return 0
+  # The limit starts after the enumeration, which a busy home can stretch, and
+  # the first owed row always closes. The first poll after enabling may owe many
+  # closures; later polls finish them so this check stays inside the watcher's bound.
+  local stop=$((SECONDS + 5))
   # A printed row means the library is loaded and PARENT_CHANNEL is set.
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   while IFS=$'\t' read -r key url state; do
-    # The first poll after enabling may owe many closures; later polls finish them
-    # so this check stays inside the watcher's bound.
-    [ "$SECONDS" -lt "$stop" ] || break
+    attempted=$((attempted + 1))
+    [ "$attempted" -le 1 ] || [ "$SECONDS" -lt "$stop" ] || break
     [ "$state" = merged ] || state='closed without merging'
     # The poll's snapshot can predate a newer line the mate wrote for this key.
     open_parent_keys "$PARENT_CHANNEL" "[key=$key]" > "$TMP/live-keys"
@@ -829,7 +833,7 @@ owed_parent_pr_keys() {
   [ -f "$CONFIG/hold-pr-settle" ] || return 1
   terminal_pr_rows > "$TMP/owed-prs.tsv" || return 1
   [ -s "$TMP/owed-prs.tsv" ] || return 1
-  [ -n "$(owed_parent_pr_rows "$TMP/owed-prs.tsv")" ]
+  [ -n "$(owed_parent_pr_rows "$TMP/owed-prs.tsv" first)" ]
 }
 
 settle_final() { # canonical-url eligible-task...
