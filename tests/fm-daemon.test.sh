@@ -3991,6 +3991,7 @@ SH
     hc_case_env "$DAEMON" > "$HC_CASE_DIR/daemon.out" 2>&1 &
   job=$!
   fm_test_track_pid "$job"
+  # shellcheck disable=SC2016 # hc_case_wait evaluates this on each try.
   hc_case_wait eval '! kill -0 "$job" || grep -q "daemon starting" "$log"' \
     || fail "the daemon neither started nor refused: $(cat "$HC_CASE_DIR/daemon.out")"
   assert_not_contains "$(cat "$log")" 'daemon starting' "a daemon that never read the core id must not start"

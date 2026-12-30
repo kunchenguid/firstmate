@@ -1821,6 +1821,7 @@ inject_msg() {  # <message> [state] [exact] [request-id]
   fi
   # Every hc call below, retries included, runs only while that same core
   # serves the session (fm_backend_hc_cli).
+  # shellcheck disable=SC2034 # Read by fm_backend_hc_cli in bin/backends/hc.sh.
   local FM_BACKEND_HC_REQUIRE_CORE=$SUPERVISOR_HC_CORE_ID
   # (3) Busy-guard: never inject into an in-use supervisor endpoint.
   if pane_is_busy "$target" "$backend"; then
