@@ -593,6 +593,118 @@ test_branch_outcomes_keep_a_drain_presented_outcome_across_an_index_repair() {
   pass "drain: an outcome the host drain presented but main never acknowledged survives an outcome index repair"
 }
 
+# With config/ack-outcome-count, a caller that filters the drain down to its
+# acknowledgement line still sees how many outcomes BRANCH OUTCOMES holds,
+# counted before the section marks them read, and an unreadable store is never
+# counted as none. Without the file the line is exactly as before.
+test_ack_line_counts_the_outcomes_a_filter_would_hide() {
+  local home ack
+  home="$TMP_ROOT/drain-ack-count"
+  mkdir -p "$home/state" "$home/config"
+  : > "$home/config/supervision-host"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task alpha --verdict routine --summary 'rebased, checks running' >/dev/null \
+    || fail "fixture: could not record the routine outcome"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task alpha --verdict routine --summary 'still running, no change' --silent true >/dev/null \
+    || fail "fixture: could not record the silent outcome"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task beta --verdict captain --summary 'beta needs a merge call' >/dev/null \
+    || fail "fixture: could not record the captain outcome"
+  recovery_ack_line() {
+    FM_HOME="$home" bash -c '. "$1"; fm_recovery_marker_publish "$STATE/.watcher-down" downtime' _ "$ROOT/bin/fm-wake-lib.sh" \
+      || fail "fixture: could not publish a recovery episode"
+    FM_HOME="$home" "$FAKE_CLAUDE" -c '"$0" 2>&1' "$ROOT/bin/fm-wake-drain.sh" | grep '^WAKE_ACK_REQUIRED:'
+  }
+  queued_ack_line() {
+    FM_HOME="$home" bash -c '. "$1"; fm_wake_append check probe "check: probe"' _ "$ROOT/bin/fm-wake-lib.sh" \
+      || fail "fixture: could not queue a wake"
+    FM_HOME="$home" "$FAKE_CLAUDE" -c '"$0" 2>&1' "$ROOT/bin/fm-wake-drain.sh" | grep '^WAKE_ACK_REQUIRED:'
+  }
+
+  ack=$(recovery_ack_line)
+  assert_re '^WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain\.sh --ack-through 0 --recovery-generation [A-Za-z0-9._-]+$' <(printf '%s\n' "$ack") \
+    "without config/ack-outcome-count the acknowledgement line must be unchanged"
+  assert_contains "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" present)" '"seq":3' \
+    "fixture: the captain outcome must still be waiting"
+
+  # The first drain marked the routine row read, so record fresh ones.
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task alpha --verdict routine --summary 'checks green' >/dev/null \
+    || fail "fixture: could not record the second routine outcome"
+  : > "$home/config/ack-outcome-count"
+  ack=$(queued_ack_line)
+  assert_re '^WAKE_ACK_REQUIRED: branch-outcomes=2 \(full reader: bin/fm-branch-outcome\.sh list\)\. After handling completes run bin/fm-wake-drain\.sh --ack-through [0-9]+ --recovery-generation [A-Za-z0-9._-]+$' \
+    <(printf '%s\n' "$ack") "a queued wake's acknowledgement line must count the routine and captain outcomes before they are marked read"
+  # shellcheck disable=SC2086 # the printed command's arguments split on spaces
+  FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" ${ack##* run bin/fm-wake-drain.sh } >/dev/null 2>&1 \
+    || fail "the counted acknowledgement command was refused: $ack"
+
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task gamma --verdict routine --summary 'rebased again' >/dev/null \
+    || fail "fixture: could not record the third routine outcome"
+  ack=$(recovery_ack_line)
+  assert_contains "$ack" 'WAKE_ACK_REQUIRED: branch-outcomes=2 (full reader: bin/fm-branch-outcome.sh list). After handling completes run bin/fm-wake-drain.sh --ack-through 0 ' \
+    "the recovery acknowledgement line must count before the section marks the routine outcome read"
+  ack=$(recovery_ack_line)
+  assert_contains "$ack" 'branch-outcomes=1 ' "an unacknowledged captain outcome must stay counted after its routine neighbour was read"
+  [ "$(cat "$home/state/.branch-outcomes-processed" 2>/dev/null || echo 0)" = 0 ] || fail "counting outcomes acknowledged one"
+
+  printf '{not json\n' >> "$home/state/branch-outcomes.jsonl"
+  ack=$(recovery_ack_line)
+  assert_contains "$ack" 'branch-outcomes=unknown ' "an unreadable outcome store must not be counted as zero"
+
+  rm -f "$home/config/ack-outcome-count"
+  ack=$(recovery_ack_line)
+  assert_not_contains "$ack" 'branch-outcomes=' "removing config/ack-outcome-count must restore the plain line"
+  pass "drain: with config/ack-outcome-count the acknowledgement line counts the outcomes BRANCH OUTCOMES holds before marking them read, reads an unreadable store as unknown, and is unchanged without it"
+}
+
+# A store that is empty when the acknowledgement line counts it must still be
+# presented only as counted: an outcome recorded after the count, before the
+# section runs, stays unread and is presented by the next drain.
+test_ack_count_of_an_empty_store_leaves_a_later_outcome_unread() {
+  local home out holder drain
+  home="$TMP_ROOT/drain-ack-empty-store"
+  mkdir -p "$home/state" "$home/config"
+  : > "$home/config/supervision-host"
+  : > "$home/config/ack-outcome-count"
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append check probe "check: probe"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    || fail "fixture: could not queue a wake"
+
+  # The drain prints its acknowledgement line before it takes the status
+  # presentation lock. Holding that lock until the line appears places the
+  # captain outcome after the count and before the section.
+  out="$home/drain-first.out"
+  FM_HOME="$home" bash -c '
+    . "$1"
+    fm_lock_acquire_wait "$STATE/.status-presentation-lock" || exit 1
+    for i in $(seq 1 200); do
+      grep -q "^WAKE_ACK_REQUIRED" "$2" 2>/dev/null && break
+      sleep 0.05
+    done
+    "$3" append --task beta --verdict captain --summary "beta needs a merge call" >/dev/null || exit 1
+    fm_lock_release "$STATE/.status-presentation-lock"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$out" "$ROOT/bin/fm-branch-outcome.sh" &
+  holder=$!
+  for _ in $(seq 1 100); do
+    [ -e "$home/state/.status-presentation-lock" ] || [ -L "$home/state/.status-presentation-lock" ] && break
+    sleep 0.05
+  done
+  FM_HOME="$home" "$FAKE_CLAUDE" -c '"$0" >"$1" 2>&1' "$ROOT/bin/fm-wake-drain.sh" "$out" &
+  drain=$!
+  wait "$holder" || fail "fixture: the status lock holder could not record the captain outcome"
+  wait "$drain" || true
+
+  assert_contains "$(cat "$out")" 'WAKE_ACK_REQUIRED: branch-outcomes=0 ' \
+    "the acknowledgement line must count the empty store as zero before the captain outcome is recorded"
+  assert_not_contains "$(cat "$out")" 'beta needs a merge call' \
+    "an outcome recorded after the count must not be presented by the drain that counted it"
+  assert_contains "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" present)" 'beta needs a merge call' \
+    "the captain outcome recorded after the count must still be waiting"
+
+  out="$home/drain-next.out"
+  FM_HOME="$home" "$FAKE_CLAUDE" -c '"$0" >"$1" 2>&1' "$ROOT/bin/fm-wake-drain.sh" "$out"
+  assert_contains "$(cat "$out")" 'beta needs a merge call' \
+    "the next drain must present the captain outcome that the earlier drain left unread"
+  pass "drain: with config/ack-outcome-count an empty store counted as zero leaves an outcome recorded after the count unread, and the next drain presents it"
+}
+
 fm_test_run \
   test_report_surface_enforces_actor_turn_and_scope \
   test_report_after_the_return_is_queued_for_main \
@@ -610,4 +722,6 @@ fm_test_run \
   test_branch_outcomes_date_an_outcome_carried_across_a_switch_off_pi \
   test_branch_outcomes_keep_an_unshown_outcome_until_acknowledged \
   test_branch_outcomes_keep_a_drain_presented_outcome_across_a_switch_to_pi \
-  test_branch_outcomes_keep_a_drain_presented_outcome_across_an_index_repair
+  test_branch_outcomes_keep_a_drain_presented_outcome_across_an_index_repair \
+  test_ack_line_counts_the_outcomes_a_filter_would_hide \
+  test_ack_count_of_an_empty_store_leaves_a_later_outcome_unread

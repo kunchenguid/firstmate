@@ -12,7 +12,12 @@
 # contract.
 # For local-only tasks, the first accepted done head is latched as exactly one
 # local_done_head= full commit id in the live task metadata. Observing done again
-# never changes that identity. Revised work needs a new task/approval record.
+# never changes that identity. Each explicit approval recorded by
+# fm-merge-local.sh --approve-revision appends one local_revision_approval=
+# JSON row with the previous and new heads, Unix time, and approval words.
+# The rows and original pin are published together. All landing consumers use
+# fm_dod_local_landing_head, which refuses a broken chain instead of falling
+# back to any earlier approval.
 # The optional third argument is the task's full ship-branch name (a project's
 # registered prefix may replace the legacy `fm/` one); it defaults to `fm/<task-id>`
 # and is the immutable task branch rendered in every delivery contract.
@@ -907,15 +912,66 @@ fm_dod_meta_value() {  # <meta> <key>
   grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-
 }
 
-# Read the single owned local landing identity. Never accept rev expressions,
-# abbreviated hashes, duplicate fields, or a record with no head.
+# Read the original pin, which remains history after a revised approval.
 fm_dod_local_done_head() {  # <meta>
   local value count
   count=$(awk -F= '$1 == "local_done_head" { n++ } END { print n+0 }' "$1") || return 1
   [ "$count" = 1 ] || return 1
   value=$(fm_dod_meta_value "$1" local_done_head) || return 1
-  case "$value" in ''|*[!0-9a-f]*) return 1 ;; esac
-  case ${#value} in 40|64) printf '%s\n' "$value" ;; *) return 1 ;; esac
+  fm_dod_full_commit_id "$value" || return 1
+  printf '%s\n' "$value"
+}
+
+fm_dod_full_commit_id() {
+  case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac
+  case ${#1} in 40|64) return 0 ;; *) return 1 ;; esac
+}
+
+# Use the same validator before publication and when consuming stored rows.
+fm_dod_revision_head() {  # <JSON-row> <previous-head>
+  jq -erR --arg previous "$2" '
+    fromjson as $record
+    | select(. == ($record | tojson))
+    | $record
+    | select(type == "object" and keys == ["approval", "at", "head", "previous"])
+    | select(.previous == $previous and (.at | type == "string" and test("^[1-9][0-9]*\\z")))
+    | select(.head | type == "string" and test("^([a-f0-9]{40}|[a-f0-9]{64})\\z"))
+    | .head as $head
+    | select(.approval | type == "string" and test("(^|[^a-zA-Z0-9])" + $head + "([^a-zA-Z0-9]|$)"))
+    | .head
+  ' <<< "$1"
+}
+
+fm_dod_strict_descendant() {  # <project> <previous-head> <head>
+  [ "$2" != "$3" ] && git --no-replace-objects -C "$1" merge-base --is-ancestor "$2" "$3"
+}
+
+fm_dod_local_landing_head() {  # <meta>
+  local records head project row revised
+  # Read all fields from one open file so a concurrent atomic replacement
+  # cannot mix the original pin with another revision or task generation.
+  records=$(awk '
+    /^local_done_head(=|$)/ { head = substr($0, 17); count++ }
+    /^project=/ { project = substr($0, 9) }
+    /^local_revision_approval(=|$)/ { revisions[++n] = $0 }
+    END {
+      if (count != 1) exit 1
+      print head
+      print project
+      for (i = 1; i <= n; i++) print revisions[i]
+    }
+  ' "$1") || return 1
+  {
+    IFS= read -r head
+    IFS= read -r project || project=
+    fm_dod_full_commit_id "$head" || return 1
+    while IFS= read -r row; do
+      revised=$(fm_dod_revision_head "${row#local_revision_approval=}" "$head") || return 1
+      [ -n "$project" ] && fm_dod_strict_descendant "$project" "$head" "$revised" || return 1
+      head=$revised
+    done
+  } <<< "$records"
+  printf '%s\n' "$head"
 }
 
 # Latch the head before reporting readiness, not at landing time. Snapshot
@@ -926,7 +982,7 @@ fm_dod_local_done_head() {  # <meta>
 # and retains its locks. A snapshot may request a private copy of newly pinned
 # metadata so it can compose its observation without reopening the live record.
 fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [control-locked|meta-locked] [<pinned-meta-copy>]
-  local state=$1 id=$2 meta=$3 sha=$4 captured=$5 script_dir live control='' lock='' tmp='' pinned
+  local state=$1 id=$2 meta=$3 sha=$4 captured=$5 script_dir live control='' lock='' tmp='' pinned branch project
   script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   # These lazy imports are canonical lint roots. Keep their subshell-local
   # initializers out of ShellCheck's analysis of the sourcing caller's globals.
@@ -953,10 +1009,15 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [con
   fm_backlog_record_present "$live" 'local readiness metadata' "$state" || return 1
   cmp -s "$meta" "$live" || return 1
   [ "$(cat "$live")" = "$captured" ] || return 1
-  if grep -q '^local_done_head=' "$live"; then
-    pinned=$(fm_dod_local_done_head "$live") || return 1
-    [ "$pinned" = "$sha" ]
-    return
+  if grep -Eq '^(local_done_head=|local_revision_approval(=|$))' "$live"; then
+    pinned=$(fm_dod_local_landing_head "$live") || return 1
+    [ "$pinned" = "$sha" ] || return 1
+    if grep -q '^local_revision_approval=' "$live"; then
+      branch=$(fm_dod_meta_value "$live" branch) || return 1
+      project=$(fm_dod_meta_value "$live" project) || return 1
+      [ "$(git -C "$project" show-ref --hash --verify "refs/heads/$branch")" = "$pinned" ] || return 1
+    fi
+    return 0
   fi
   tmp=$(mktemp "$state/.local-done-$id.XXXXXX") || return 1
   { cat "$live" && printf '\nlocal_done_head=%s\n' "$sha"; } > "$tmp" || return 1
@@ -1229,7 +1290,7 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     if [ "$mode" = local-only ] && [ -n "$meta" ]; then
       if [ -z "$state" ] || [ -z "$id" ] \
         || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}" "${10:-}"; then
-        printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; revised work requires a new task/approval record"
+        printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; for an explicitly approved descendant use bin/fm-merge-local.sh --approve-revision"
         return 1
       fi
     fi
