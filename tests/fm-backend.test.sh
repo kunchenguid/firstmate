@@ -1180,6 +1180,14 @@ test_backend_source_requires_unreadable_agy_helper() {
   _backend_source_helper_condition fm-agy-process-lib.sh agy unreadable
 }
 
+test_backend_source_requires_missing_quarscope_helper() {
+  _backend_source_helper_condition fm-quarscope-process-lib.sh QuarScope missing
+}
+
+test_backend_source_requires_unreadable_quarscope_helper() {
+  _backend_source_helper_condition fm-quarscope-process-lib.sh QuarScope unreadable
+}
+
 test_backend_validate_spawn_accepts_orca() {
   local out
   fm_backend_validate_spawn tmux 2>/dev/null || fail "fm_backend_validate_spawn should accept tmux"
@@ -1851,7 +1859,9 @@ if [ -n "${FM_TEST_STOCK_BASH:-}" ]; then
     test_backend_source_requires_missing_hermes_helper \
     test_backend_source_requires_unreadable_hermes_helper \
     test_backend_source_requires_missing_agy_helper \
-    test_backend_source_requires_unreadable_agy_helper
+    test_backend_source_requires_unreadable_agy_helper \
+    test_backend_source_requires_missing_quarscope_helper \
+    test_backend_source_requires_unreadable_quarscope_helper
   exit 0
 fi
 if [ -n "${FM_TEST_ONLY:-}" ]; then
@@ -1889,6 +1899,8 @@ test_backend_source_requires_missing_hermes_helper
 test_backend_source_requires_unreadable_hermes_helper
 test_backend_source_requires_missing_agy_helper
 test_backend_source_requires_unreadable_agy_helper
+test_backend_source_requires_missing_quarscope_helper
+test_backend_source_requires_unreadable_quarscope_helper
 test_backend_validate_spawn_accepts_orca
 test_meta_get_and_backend_of_meta
 test_resolve_selector_three_forms

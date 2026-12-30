@@ -77,6 +77,7 @@ omp's replacement follows its own generation-owner contract in `.omp/extensions/
 
 - It retires the predecessor arm at replacement shutdown instead of retaining it across the handoff.
 - It reports no shutdown reason, so every shutdown with a pending actionable close persists the handoff for the next owning `session_start` to replay.
+- A `session_shutdown` that the same session keeps running past is renewed by the next turn or arm request while this process owns the fleet lock, rather than refused as shutting down.
 
 ### Cursor stop hook
 
@@ -93,7 +94,7 @@ On either event, an eligible primary with supervision need admits one home-scope
 If a session exits mid-cycle and leaves an orphaned auto-arm hook, the replacement session's first eligible Stop or StopFailure supersedes its claim, attaches to the running watcher through `bin/fm-watch-arm.sh`, and delivers the cycle's close.
 [`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition.
 While supervision is still needed, or the [supervision host](supervision-host.md#captain-outcomes) hands back captain outcomes, and away mode remains inactive, an actionable close wakes the idle session through exit 2.
-StopFailure-driven continuations are paced rather than dropped during persistent API errors; after waiting, the hook stands down silently if away mode appeared or neither supervision nor such a hand-back still needs main.
+StopFailure-driven continuations are paced rather than dropped during persistent API errors, unless the home opted into the [Claude turn-failure stop](configuration.md#claude-turn-failure-stop-configclaude-turn-failure-stop); after waiting, the hook stands down silently if away mode appeared or neither supervision nor such a hand-back still needs main.
 The script header owns the storm-bound mechanics, [configuration](configuration.md#environment-variables) lists the cooldown override, and [StopFailure verification](verification/supervision.md#stopfailure-auto-arm) records the Herdr-hosted evidence and deterministic regression entry point.
 
 ### Claude session-lock ownership
@@ -272,6 +273,9 @@ An acknowledgement carries two separable facts:
 
 A generation mismatch therefore does not block consumption of rows through that sequence.
 It is a non-fatal result that names its own remedy: re-drain, then acknowledge the newer episode.
+By default a drain presents a completed result once, so an interruption before the acknowledgement keeps the queued row and not the result's text.
+Under the opt-in [completed-result replay](configuration.md#completed-result-replay-configresult-replay), a presented completed result repeats under `UNHANDLED RESULTS` until a main acknowledgement retires it.
+That acknowledgement must match the generation and cover every wake row presented to main.
 
 The acknowledgement retires the marker only when no rows remain after sequence-bound consumption.
 A concurrently appended wake has a higher sequence, remains queued, and keeps the episode pending for presentation.
@@ -293,6 +297,7 @@ Every presented row is claimed to exactly one actor under the durable queue lock
   The grant is bound to the live branch process and extension generation recorded in `state/.branch-eligible-owner`.
   Publication is refused if main already claimed any requested row.
   Activation, publication, release, and deactivation exit nonzero if queue-lock acquisition fails, preserving both grant records and leaving another owner's lock intact.
+  Release and deactivation wait for the lock without a bound, except with `--cleanup`: the supervision host passes it from its exit trap, and the wait then stops after 2 seconds so a signal cannot strand exit.
 - A main drain validates that owner evidence under the queue lock and reclaims the grant when its process is gone or its identity no longer matches.
   A branch drain never reclaims: it drains the grant just published for its turn, and its sandbox may be unable to inspect the host pid.
 - A main drain claims every currently unclaimed row and excludes an active branch grant from both presentation and acknowledgement.
@@ -562,6 +567,7 @@ It checks that a newly appended keyed decision is classified without rereading e
 - Benign live-watcher cycle ends.
 - One-notice failure episodes.
 - Exit-2 translation.
+- The opt-in turn-failure stop's error classes, count, blocker record, and commit refusal, with [configuration](configuration.md#claude-turn-failure-stop-configclaude-turn-failure-stop) owning the behavior.
 - The handling successor an ended attached cycle starts with the closed arm as its predecessor and that outlives the rewake.
 - An unconfirmed successor reported in the banner without withholding the wake.
 - The [session-bound HUP/TERM/INT failure handoff](turnend-guard.md#failure-progression-and-block-budget) and replacement-session notice isolation.

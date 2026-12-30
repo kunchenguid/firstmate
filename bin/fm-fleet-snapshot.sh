@@ -18,7 +18,7 @@
 # the result reports a merge or closure, a valid retirement receipt matches its
 # URL, or a merge notification matches its parsed identity. Landing evidence
 # for an earlier PR leaves the current PR eligible.
-# For local-only delivery, the project branch must still point to the pinned
+# For local-only delivery, the project branch must still point to the approved
 # done head, and Git must confirm that head is outside the base branch's history.
 # Use the recorded base or the project's default branch when none was recorded.
 # The first summary that pins the head can use it in the same observation.
@@ -803,7 +803,7 @@ ship_awaiting_landing() (  # <meta> <id> <current-json>
   if [ "$(meta_value "$meta" mode)" = local-only ]; then
     # shellcheck source=bin/fm-tangle-lib.sh
     . "$SCRIPT_DIR/fm-tangle-lib.sh"
-    head=$(fm_dod_local_done_head "$meta") || return 1
+    head=$(fm_dod_local_landing_head "$meta") || return 1
     project=$(meta_value "$meta" project)
     branch=$(meta_value "$meta" branch)
     [ -n "$project" ] && [ -n "$branch" ] || return 1
