@@ -356,14 +356,14 @@ A successful settlement prints nothing, so it causes no wake.
 
 A question put to the captain again can rest on a stale reason or a remembered summary, even when the evidence that settles it has already changed.
 `bin/fm-captain-hold.sh present <task>` gathers that evidence in one read so the agent can judge whether the premise still holds before it asks again.
-It prints the recorded question unchanged beside the current forge state of the call's structured links and the captain's inbox notes since the hold was set.
+It prints the recorded question unchanged beside the current forge state of the issues and pull requests that the call's structured links and hold reason name, and the captain's inbox notes since the hold was set.
 `bin/fm-captain-hold.sh --help` owns its output, bounds, and exit codes.
 
 The view is opt-in: nothing calls it by default, and it changes no other command or default path.
 It only reads, and nothing it prints settles the call.
 Whether a call is already answered comes only from its recorded resolution, never from words in a note.
 Recorded and forge text is printed as quoted data, and an unreadable source is named unavailable rather than read as unchanged.
-`tests/fm-captain-hold-present.test.sh` exercises an open call with a merged pull request and notes on both sides of the hold time, unreadable forge and inbox sources, an answered call, and an absent task.
+`tests/fm-captain-hold-present.test.sh` exercises an open call with a merged pull request and notes on both sides of the hold time, subjects named only in the hold reason, unreadable forge, inbox, and archive sources, a timed-out backlog read, answered and archived calls, and an absent task.
 
 ## Card hygiene: a landed subject is not a live call
 
