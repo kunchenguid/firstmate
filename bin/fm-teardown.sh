@@ -325,6 +325,7 @@
 #     shell (issue #7420: a pane that inherited the worktree as its cwd). A
 #     shell running no command string or script, on a terminal other than the
 #     task endpoint's, REFUSES the reap, also under --force: nothing is signaled and
+#     (only sh, bash, zsh, dash, ksh, mksh, fish, csh and tcsh count; nu and pwsh do not)
 #     the folders and records stay until it leaves. task_endpoint_terminal owns
 #     which backends can tell the task's terminal apart; the others reap as
 #     above. state/teardown-processes.log durably records each refusal and each
@@ -2578,7 +2579,7 @@ process_is_person_shell() {  # <pid> <task-terminal>
   comm=$(LC_ALL=C ps -p "$1" -o comm= 2>/dev/null) || return 1
   comm=${comm##*/}
   case "${comm#-}" in
-    sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|nu) ;;
+    sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh) ;;
     *) return 1 ;;
   esac
   read -r -a argv <<< "$(LC_ALL=C ps -p "$1" -o args= 2>/dev/null)"
@@ -2591,8 +2592,6 @@ process_is_person_shell() {  # <pid> <task-terminal>
       --init-command*|--rcfile|--init-file|-rcfile|-init-file) return 0 ;;
       -C) [ "${comm#-}" = fish ] && return 0 ;;
       --command=*) return 1 ;;
-      -c|--commands) [ "${comm#-}" = nu ] && return 1 ;;
-      --config|--env-config|-e|--execute) [ "${comm#-}" = nu ] && value=1 ;;
       [-+][oO]|-[!-]*[oO]) value=1 ;;
       -*|+*) ;;
       *) return 1 ;;
