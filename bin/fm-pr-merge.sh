@@ -28,11 +28,11 @@
 # default_merge_style, read live, and a merge is refused when it cannot be read.
 # A GitHub merge is refused unless every pre-merge condition holds, each read
 # live at merge time rather than taken from recorded metadata: the pull request
-# is open, not a draft, mergeable, free of conflicts, every unwaived check
-# is green at the exact current head commit, where github_checks_not_green in bin/fm-pr-lib.sh
-# owns what makes a check green and judges each one by its current run, and
-# every unwaived check the forge requires for the base branch has reported at
-# that head. When mergeable is the only failing condition and reads UNKNOWN,
+# is open, not a draft, mergeable, and free of conflicts. Every check entry
+# that remains non-green after github_checks_not_green in bin/fm-pr-lib.sh
+# applies its producer-scoped rerun rule must be explicitly waived. Every
+# unwaived check required by the base branch must have reported at that head.
+# When mergeable is the only failing condition and reads UNKNOWN,
 # meaning GitHub has not finished recomputing it, the caller re-reads and
 # re-checks every condition after a short bounded wait instead of refusing;
 # once that bound is spent it reports mergeability still pending rather than
@@ -275,11 +275,6 @@ PR_PATH=$FM_PR_PATH
 PR_OWNER=$FM_PR_OWNER
 PR_REPO=$FM_PR_REPO
 PR_NUMBER=$FM_PR_NUMBER
-# gh and gh-axi address github.com unless told otherwise, so a GitHub Enterprise
-# host is exported once here and every forge call this run makes addresses the
-# host the parsed identity names, including the gh merge command that carries
-# only owner and repository. A gitlab, gerrit, or forgejo run keeps its own
-# per-call host handling.
 if [ "$PROVIDER" = github ]; then
   fm_pr_github_host_export "$PR_HOST"
 fi
@@ -380,8 +375,8 @@ if [ -n "$EXPECTED_HEAD" ] && ! fm_pr_head_valid "$EXPECTED_HEAD"; then
   echo "error: --expected-head requires a full lowercase commit sha" >&2
   exit 2
 fi
-# --allow-red names one check run to waive, which only GitHub's per-check
-# reading can match. GitLab and Forgejo each collapse their checks into a
+# Only GitHub's per-check reading can match the name passed to --allow-red.
+# GitLab and Forgejo each collapse their checks into a
 # single head verdict - a head pipeline status and a combined commit status -
 # so there is no per-check name to waive there; GitLab's only waiver is the
 # whole-pipeline absence --allow-no-pipeline covers. Refuse the combination
@@ -1062,7 +1057,7 @@ forgejo_default_merge_style() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name covered missing unreported producers pending
+  local json fields line red failed name covered missing unreported producers pending rollup read_status=0
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
@@ -1072,9 +1067,10 @@ github_verify_mergeable() {
   FM_PR_GITHUB_UNREPORTED=false
   FM_PR_GITHUB_LIVE_HEAD=
 
-  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup 2>/dev/null) \
-    || [ -z "$json" ]; then
+  json=$(github_read_pr_checks "$PR_OWNER" "$PR_REPO" "$PR_NUMBER" '' "${1-}") || read_status=$?
+  if [ "$read_status" -ne 0 ]; then
     echo "error: could not read the GitHub pull request state before merging" >&2
+    [ "$read_status" -ne 10 ] || return 10
     return 1
   fi
   if ! fields=$(printf '%s' "$json" | jq -r '
@@ -1116,12 +1112,12 @@ FIELDS
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
-  if ! red=$(github_checks_not_green "$json"); then
+  rollup=$(printf '%s' "$json" | jq -c '{statusCheckRollup: .statusCheckRollup.contexts.nodes}') || return 1
+  if ! red=$(github_checks_not_green "$rollup"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
-  # Reuse current-run supersession when separating settled failures from waits.
-  if ! failed=$(github_checks_not_green "$json" true); then
+  if ! failed=$(github_checks_not_green "$rollup" true); then
     echo "error: could not read the GitHub pull request checks before merging" >&2
     return 1
   fi
@@ -1132,7 +1128,7 @@ FIELDS
   done <<EOF
 $failed
 EOF
-  pending=$(printf '%s' "$json" | jq -r '.statusCheckRollup[] |
+  pending=$(printf '%s' "$rollup" | jq -r '.statusCheckRollup[] |
     if .__typename == "CheckRun" and .status != "COMPLETED" then .name // "(unnamed check)"
     elif .__typename == "StatusContext" and (.state == "PENDING" or .state == "EXPECTED") then .context // "(unnamed check)"
     else empty end' 2>/dev/null) || pending=''
@@ -1196,7 +1192,7 @@ EOF
 "
   fi
   producers=$FM_PR_GITHUB_PRODUCERS
-  if ! missing=$(github_required_checks_missing "$json" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
+  if ! missing=$(github_required_checks_missing "$rollup" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
     FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - the GitHub pull request check rollup could not be read
 "
@@ -1241,53 +1237,56 @@ EOF
 }
 
 github_update_behind_branch() {
-  local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status
+  local updating_from=$FM_PR_MERGE_HEAD new_head='' attempt_error status
   local poll=${mergeable_retry_delay:-3} deadline
   deadline=$((SECONDS + poll * 5))
   attempt_error=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-update.XXXXXX") || return 1
   if ! gh api --method PUT "repos/$PR_OWNER/$PR_REPO/pulls/$PR_NUMBER/update-branch" \
-    -f "expected_head_sha=$old_head"; then
+    -f "expected_head_sha=$updating_from"; then
     rm -f "$attempt_error"
     return 1
   fi
   while :; do
     status=0
-    github_verify_mergeable 2> "$attempt_error" || status=$?
-    if [ -z "$FM_PR_GITHUB_LIVE_HEAD" ]; then
-      cat "$attempt_error" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ -z "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$old_head" ]; then
-      new_head=$FM_PR_GITHUB_LIVE_HEAD
-      if ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; then
-        echo "error: could not record the updated GitHub head $new_head" >&2
+    github_verify_mergeable "$updating_from" 2> "$attempt_error" || status=$?
+    if [ "$status" -ne 10 ]; then
+      if [ -z "$FM_PR_GITHUB_LIVE_HEAD" ]; then
+        cat "$attempt_error" >&2
         rm -f "$attempt_error"
         return 1
       fi
-    fi
-    if [ -n "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$new_head" ]; then
-      echo "error: the GitHub pull request head moved again after its branch update" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ "$status" -ne 0 ] && [ "$status" -ne 3 ] && { [ "$FM_PR_GITHUB_CHECKS_FAILED" = true ] \
-      || [ "$FM_PR_GITHUB_OTHER_REFUSAL" = true ] || {
-      [ "$FM_PR_GITHUB_CHECKS_PENDING" != true ] \
-      && [ "$FM_PR_GITHUB_UNREPORTED" != true ]; }; }; then
-      cat "$attempt_error" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ "$status" -eq 0 ] && [ -n "$new_head" ]; then
-      if [ "$FM_PR_GITHUB_BEHIND" = false ]; then
+      if [ -n "$updating_from" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$updating_from" ]; then
+        new_head=$FM_PR_GITHUB_LIVE_HEAD
+        updating_from=''
+        if ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; then
+          echo "error: could not record the updated GitHub head $new_head" >&2
+          rm -f "$attempt_error"
+          return 1
+        fi
+      fi
+      if [ -n "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$new_head" ]; then
+        echo "error: the GitHub pull request head moved again after its branch update" >&2
+        rm -f "$attempt_error"
+        return 1
+      fi
+      if [ "$status" -ne 0 ] && [ "$status" -ne 3 ] && { [ "$FM_PR_GITHUB_CHECKS_FAILED" = true ] \
+        || [ "$FM_PR_GITHUB_OTHER_REFUSAL" = true ] || {
+        [ "$FM_PR_GITHUB_CHECKS_PENDING" != true ] \
+        && [ "$FM_PR_GITHUB_UNREPORTED" != true ]; }; }; then
         cat "$attempt_error" >&2
         rm -f "$attempt_error"
-        return 0
+        return 1
       fi
-      echo "error: the GitHub pull request head or base moved again after its branch update" >&2
-      rm -f "$attempt_error"
-      return 1
+      if [ "$status" -eq 0 ] && [ -n "$new_head" ]; then
+        if [ "$FM_PR_GITHUB_BEHIND" = false ]; then
+          cat "$attempt_error" >&2
+          rm -f "$attempt_error"
+          return 0
+        fi
+        echo "error: the GitHub pull request head or base moved again after its branch update" >&2
+        rm -f "$attempt_error"
+        return 1
+      fi
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
       cat "$attempt_error" >&2

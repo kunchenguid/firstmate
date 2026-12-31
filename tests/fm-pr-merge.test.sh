@@ -137,10 +137,6 @@ status_context() {
   printf '{"__typename":"StatusContext","context":"%s","state":"%s"}' "$name" "$state"
 }
 
-# Live GitHub JSON whose rollup holds the given entries verbatim, so a test can
-# put several runs of one check name at the same head the way GitHub does after
-# it cancels a pull request's in-flight run and re-triggers it. mergeStateStatus
-# stays CLEAN because that is what GitHub reports for exactly this case.
 # Args: case_dir head_sha <rollup-entry-json>...
 write_github_rollup_json() {
   local case_dir=$1 head=$2 entry rollup=''
@@ -181,48 +177,14 @@ SH
   cat > "$case_dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
+[ -z "${FM_TEST_EXPECT_GH_HOST:-}" ] || [ "${GH_HOST:-}" = "$FM_TEST_EXPECT_GH_HOST" ] || exit 1
 case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
-      *statusCheckRollup*)
-        view_json=$FM_TEST_GH_VIEW_JSON
-        if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
-          view_json=$FM_TEST_GH_UPDATE_VIEW
-        fi
-        if [ -n "${FM_TEST_GH_MERGEABLE_SEQUENCE:-}" ]; then
-          call_n=$(( $(cat "$FM_TEST_GH_MERGEABLE_CALLS" 2>/dev/null || echo 0) + 1 ))
-          printf '%s\n' "$call_n" > "$FM_TEST_GH_MERGEABLE_CALLS"
-          call_m=$(sed -n "${call_n}p" "$FM_TEST_GH_MERGEABLE_SEQUENCE")
-          [ -n "$call_m" ] || call_m=$(tail -n1 "$FM_TEST_GH_MERGEABLE_SEQUENCE")
-          # An optional second word overrides the first check's conclusion.
-          read -r call_m call_c <<< "$call_m"
-          call_h=
-          view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
-          if [ -f "$view_dir/github-head-by-call" ]; then
-            call_h=$(sed -n "${call_n}p" "$view_dir/github-head-by-call")
-          fi
-          jq -c --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" \
-            '.mergeable = $m | if $h != "" then .headRefOid = $h else . end | if $c != "" then .statusCheckRollup[0].conclusion = $c else . end' \
-            "$view_json"
-        else
-          cat "$view_json"
-        fi
-        if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ] \
-          && [ -f "${FM_TEST_GH_UPDATE_FINAL_VIEW:-}" ]; then
-          cp "$FM_TEST_GH_UPDATE_FINAL_VIEW" "$FM_TEST_GH_UPDATE_VIEW"
-        fi
-        if [ -f "${FM_TEST_AWAY_RECORD_AFTER_VIEW:-}" ]; then
-          if [ -s "${FM_TEST_AWAY_RECORD_AFTER_VIEW}" ]; then
-            cp "$FM_TEST_AWAY_RECORD_AFTER_VIEW" "$FM_STATE_OVERRIDE/.afk-contract"
-          else
-            rm -f "$FM_STATE_OVERRIDE/.afk-contract"
-          fi
-        fi
-        view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
-        if [ -f "$view_dir/github-head-after-view" ]; then
-          cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
-          rm -f "$view_dir/github-head-after-view"
-        fi
+      *headRefOid,baseRefName*)
+        file="$(dirname "$FM_TEST_GH_VIEW_JSON")/github-cli-preflight.json"
+        [ -f "$file" ] || exit 1
+        cat "$file"
         exit 0
         ;;
       *headRefOid*)
@@ -283,6 +245,60 @@ case "${1:-} ${2:-}" in
     exit "$merge_rc"
     ;;
   "api graphql")
+    case "$*" in
+      *statusCheckRollup*)
+        case " $* " in *' --slurp '*) exit 1 ;; esac
+        view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+        file="$view_dir/github-producer-rollup.json"
+        view_json=$FM_TEST_GH_VIEW_JSON
+        if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ]; then
+          view_json=$FM_TEST_GH_UPDATE_VIEW
+        fi
+        call_m= call_c= call_h=
+        if [ -n "${FM_TEST_GH_MERGEABLE_SEQUENCE:-}" ]; then
+          call_n=$(( $(cat "$FM_TEST_GH_MERGEABLE_CALLS" 2>/dev/null || echo 0) + 1 ))
+          printf '%s\n' "$call_n" > "$FM_TEST_GH_MERGEABLE_CALLS"
+          call_m=$(sed -n "${call_n}p" "$FM_TEST_GH_MERGEABLE_SEQUENCE")
+          [ -n "$call_m" ] || call_m=$(tail -n1 "$FM_TEST_GH_MERGEABLE_SEQUENCE")
+          # An optional second word overrides the first check's conclusion.
+          read -r call_m call_c <<< "$call_m"
+          if [ -f "$view_dir/github-head-by-call" ]; then
+            call_h=$(sed -n "${call_n}p" "$view_dir/github-head-by-call")
+          fi
+        fi
+        if [ "$view_json" = "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "$view_dir/github-producer-rollup-after-update.json" ]; then
+          cat "$view_dir/github-producer-rollup-after-update.json" || exit 1
+          rm "$view_dir/github-producer-rollup-after-update.json"
+        elif [ -f "$file" ]; then
+          cat "$file" || exit 1
+        else
+          jq -ce --arg m "$call_m" --arg c "${call_c:-}" --arg h "$call_h" '
+            select(type == "object")
+            | if $m != "" then .mergeable = $m else . end
+            | if $h != "" then .headRefOid = $h else . end
+            | if $c != "" then .statusCheckRollup[0].conclusion = $c else . end
+            | . as $pr
+            | {data:{repository:{pullRequest:($pr | del(.statusCheckRollup) | .commits = {nodes:[{commit:{
+              oid:$pr.headRefOid, statusCheckRollup:{state:"PENDING", contexts:{pageInfo:{hasNextPage:false}, nodes:$pr.statusCheckRollup}}
+            }}]})}}}' "$view_json" || exit 1
+        fi
+        if [ "$view_json" = "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_FINAL_VIEW:-}" ]; then
+          cp "$FM_TEST_GH_UPDATE_FINAL_VIEW" "$FM_TEST_GH_UPDATE_VIEW"
+        fi
+        if [ -f "${FM_TEST_AWAY_RECORD_AFTER_VIEW:-}" ]; then
+          if [ -s "${FM_TEST_AWAY_RECORD_AFTER_VIEW}" ]; then
+            cp "$FM_TEST_AWAY_RECORD_AFTER_VIEW" "$FM_STATE_OVERRIDE/.afk-contract"
+          else
+            rm -f "$FM_STATE_OVERRIDE/.afk-contract"
+          fi
+        fi
+        if [ -f "$view_dir/github-head-after-view" ]; then
+          cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
+          rm -f "$view_dir/github-head-after-view"
+        fi
+        exit 0
+        ;;
+    esac
     if [ -f "${FM_TEST_GH_GRAPHQL_FAIL:-}" ]; then
       echo 'error: could not reach the GitHub API' >&2
       exit 1
@@ -889,7 +905,7 @@ test_github_merged_outcome_is_verified() {
   expect_code 0 "$rc" "github-verified-merged: a merged PR should succeed"
   assert_grep 'verified: https://github.com/example/repo/pull/51 is merged' \
     "$case_dir/stdout" "github-verified-merged: success was not reported as verified"
-  assert_grep 'api graphql' "$case_dir/gh.log" \
+  assert_grep 'state merged isInMergeQueue baseRefName' "$case_dir/gh.log" \
     "github-verified-merged: the PR outcome was not read back after merging"
   pass "fm-pr-merge verifies a genuinely merged GitHub pull request"
 }
@@ -967,8 +983,8 @@ test_github_mergeable_unknown_retries_then_succeeds() {
   set -e
 
   expect_code 0 "$rc" "github-mergeable-unknown-then-mergeable: a merge should succeed once mergeable resolves"
-  [ "$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
-    || fail "github-mergeable-unknown-then-mergeable: expected exactly 2 mergeable reads, got $(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")"
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    || fail "github-mergeable-unknown-then-mergeable: expected exactly 2 mergeable reads"
   assert_logged_gh_merge "$case_dir" 83 example/repo --squash
   [ "$(grep -c '^pr merge ' "$case_dir/gh.log")" -eq 1 ] \
     || fail "github-mergeable-unknown-then-mergeable: the wrapper attempted more than one merge"
@@ -999,8 +1015,8 @@ test_github_mergeable_unknown_exhausts_bound_and_reports_pending() {
   set -e
 
   expect_code 1 "$rc" "github-mergeable-unknown-exhausted: a mergeable read that never resolves must still fail"
-  [ "$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")" -eq 5 ] \
-    || fail "github-mergeable-unknown-exhausted: expected exactly 5 bounded mergeable reads, got $(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")"
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 5 ] \
+    || fail "github-mergeable-unknown-exhausted: expected exactly 5 bounded mergeable reads"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-mergeable-unknown-exhausted: a merge was attempted while mergeable never resolved"
   assert_grep "mergeability for https://github.com/example/repo/pull/84 is still being computed by GitHub; retry shortly" \
@@ -1030,8 +1046,8 @@ test_github_mergeable_unknown_retry_rechecks_checks() {
   set -e
 
   expect_code 1 "$rc" "github-mergeable-unknown-check-turns-red: a check that turned red must refuse"
-  [ "$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
-    || fail "github-mergeable-unknown-check-turns-red: expected exactly 2 reads, got $(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")"
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    || fail "github-mergeable-unknown-check-turns-red: expected exactly 2 reads"
   assert_grep "check 'ci' is not green" "$case_dir/stderr" \
     "github-mergeable-unknown-check-turns-red: the re-check did not refuse the red check"
   assert_no_grep 'still being computed' "$case_dir/stderr" \
@@ -1062,7 +1078,7 @@ test_github_mergeable_conflicting_is_not_retried() {
   set -e
 
   expect_code 1 "$rc" "github-mergeable-conflicting: a genuine conflict must refuse"
-  [ "$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")" -eq 1 ] \
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 1 ] \
     || fail "github-mergeable-conflicting: a genuine conflict was retried instead of refused immediately"
   assert_grep 'mergeable is "CONFLICTING", not MERGEABLE' "$case_dir/stderr" \
     "github-mergeable-conflicting: the conflict was not named"
@@ -2914,8 +2930,8 @@ test_expected_head_later_preflight_does_not_adopt_a_new_head() {
     "expected-head-gh-preflight: the later read was not compared with the supplied head"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "expected-head-gh-preflight: a later preflight adopted the new head and merged it"
-  [ "$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
-    || fail "expected-head-gh-preflight: expected exactly 2 live reads, got $(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")"
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    || fail "expected-head-gh-preflight: expected exactly 2 live reads"
   pass "fm-pr-merge does not replace --expected-head when a later preflight reads a new head"
 }
 
@@ -3535,7 +3551,7 @@ test_github_updated_head_other_refusals_stop_waiting() {
         assert_absent "$case_dir/state/.afk-contract.lock" "$visibility-$blocker-$waiting: away-authority lock remained held"
         [ "$(grep -c '/pulls/6190/update-branch' "$case_dir/gh.log")" -eq 1 ] \
           || fail "$visibility-$blocker-$waiting: the update request was repeated"
-        reads=$(grep -c 'statusCheckRollup' "$case_dir/gh.log")
+        reads=$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")
         advice=false
         if grep -q 'checks are not ready\|once its checks pass' "$case_dir/stderr"; then advice=true; fi
         printf 'observation: visibility=%s blocker=%s waiting=%s preflight_reads=%s retry_advice=%s\n' \
@@ -3886,7 +3902,7 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
   local case_dir rc kind old_head new_head
   old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  for kind in check-run status-context; do
+  for kind in check-run status-context cancelled-beside-pass; do
     case_dir=$(make_case "github-behind-failed-and-pending-$kind")
     add_gh_mocks "$case_dir" "$old_head"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
@@ -3896,6 +3912,10 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
       .statusCheckRollup = (if $kind == "check-run" then
         [{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"FAILURE"},
          {"__typename":"CheckRun","name":"slow","status":"IN_PROGRESS","conclusion":null}]
+      elif $kind == "cancelled-beside-pass" then
+        [{__typename:"CheckRun",name:"ci",status:"COMPLETED",conclusion:"CANCELLED",startedAt:"2026-01-01T00:00:01Z"},
+         {__typename:"CheckRun",name:"ci",status:"COMPLETED",conclusion:"SUCCESS",startedAt:"2026-01-01T00:00:09Z"},
+         {__typename:"CheckRun",name:"slow",status:"QUEUED",conclusion:null,startedAt:null}]
       else
         [{"__typename":"StatusContext","context":"ci","state":"FAILURE"},
          {"__typename":"StatusContext","context":"slow","state":"PENDING"}]
@@ -3912,7 +3932,7 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending() {
       "github-behind-failed-and-pending-$kind: refusal did not name the failure"
     assert_no_grep 'checks are not ready' "$case_dir/stderr" \
       "github-behind-failed-and-pending-$kind: refusal obscured failure with a timeout"
-    [ "$(grep -c 'statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
       || fail "github-behind-failed-and-pending-$kind: retried after a known failure"
     assert_no_grep 'pr merge' "$case_dir/gh.log" \
       "github-behind-failed-and-pending-$kind: merged the failed head"
@@ -3933,9 +3953,10 @@ test_github_behind_updates_and_rechecks_before_merge() {
     "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
 
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
+  GH_HOST=github.enterprise.example FM_TEST_EXPECT_GH_HOST=github.com \
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-green: green updated head should merge: $(cat "$case_dir/stderr")"
+    || fail "github-behind-green: green updated head should merge on the URL's host: $(cat "$case_dir/stderr")"
   assert_grep "api --method PUT repos/example/repo/pulls/6178/update-branch -f expected_head_sha=$old_head" "$case_dir/gh.log" \
     "github-behind-green: the branch was not updated"
   assert_logged_gh_merge "$case_dir" 6178 example/repo --merge
@@ -3948,14 +3969,26 @@ test_github_behind_updates_and_rechecks_before_merge() {
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
   mv "$case_dir/view.tmp" "$case_dir/github-view.json"
   cp "$case_dir/github-view.json" "$case_dir/github-view-after-update.json"
+  jq 'del(.statusCheckRollup)' "$case_dir/github-view.json" > "$case_dir/github-cli-preflight.json"
   jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
     "$case_dir/github-view.json" > "$case_dir/github-view-after-update-final.json"
+  jq -sc '
+    to_entries[] | .key as $page | .value as $pr
+    | {data:{repository:{pullRequest:($pr | del(.statusCheckRollup) | .commits.nodes = [{commit:{
+        oid:$pr.headRefOid, statusCheckRollup:{state:"SUCCESS", contexts:{
+          nodes:(if $page == 0 then [$pr.statusCheckRollup[],
+            (range(99) | {__typename:"StatusContext", context:"shard-\(.)", state:"SUCCESS"})]
+            else $pr.statusCheckRollup end),
+          pageInfo:{hasNextPage:($page == 0),endCursor:(if $page == 0 then "next" else null end)}
+        }}
+      }}])}}}' "$case_dir/github-view-after-update.json" "$case_dir/github-view-after-update-final.json" \
+    > "$case_dir/github-producer-rollup-after-update.json"
   printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
   FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=1 \
     run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-delayed-head: the old visible head should be awaited: $(cat "$case_dir/stderr")"
-  [ "$(grep -c 'statusCheckRollup' "$case_dir/gh.log")" -eq 3 ] \
+    || fail "github-behind-delayed-head: pages straddling the update should be discarded and reread: $(cat "$case_dir/stderr")"
+  [ "$(grep -c '^api graphql .*statusCheckRollup' "$case_dir/gh.log")" -eq 3 ] \
     || fail "github-behind-delayed-head: did not wait for the new head"
   assert_grep "--match-head-commit $new_head" "$case_dir/gh.log" \
     "github-behind-delayed-head: did not merge the verified new head"
@@ -4152,25 +4185,62 @@ test_github_draft_or_unreadable_draft_state_refuses() {
   pass "fm-pr-merge refuses a draft pull request and one with no boolean draft state"
 }
 
-# When the base branch advances, GitHub cancels a pull request's in-flight run
-# and re-triggers it, leaving the cancelled run in the rollup beside the passing
-# re-run while reporting the pull request itself CLEAN. The merge must follow the
-# current run rather than the one that re-run replaced.
-test_superseded_failed_check_run_no_longer_refuses() {
-  local case_dir head
+test_same_named_checks_keep_independent_failures() {
+  local case_dir head rc variant
   head=cccccccccccccccccccccccccccccccccccccccc
-  case_dir=$(make_case github-superseded-red)
-  mkdir -p "$case_dir/wt"
-  add_gh_mocks "$case_dir" "$head"
-  write_github_rollup_json "$case_dir" "$head" \
-    "$(check_run ci COMPLETED CANCELLED 2026-01-01T00:00:01Z)" \
-    "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
-
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-superseded-red: a failed run replaced by a passing re-run must merge"$'\n'"$(cat "$case_dir/stderr")"
-  assert_logged_gh_merge "$case_dir" 90 example/repo --squash
-  pass "fm-pr-merge merges when a failed check run was replaced by a passing re-run"
+  for variant in cross-app cross-workflow unknown-app unknown-workflow malformed-workflow stale-head switched-head truncated cancelled-rerun late-cancel app-only-rerun paginated-rerun; do
+    case_dir=$(make_case "github-$variant")
+    add_gh_mocks "$case_dir" "$head"
+    jq -n --arg head "$head" --arg variant "$variant" '
+      [{__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"CANCELLED", startedAt:"2026-01-01T00:00:01Z", completedAt:null},
+       {__typename:"CheckRun", name:"ci", status:"COMPLETED", conclusion:"SUCCESS", startedAt:"2026-01-01T00:00:09Z", completedAt:"2026-01-01T00:00:09Z"},
+       {__typename:"StatusContext", context:"legacy-ci", state:"SUCCESS", createdAt:"2026-01-01T00:00:04Z"}]
+      | .[0:2] |= map(. + {checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:"42"}}}})
+      | if $variant == "cross-app" then .[1].checkSuite.app.databaseId = 999
+        elif $variant == "cross-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = "43"
+        elif $variant == "unknown-app" then .[1].checkSuite.app = null
+        elif $variant == "unknown-workflow" then .[1].checkSuite.workflowRun = null
+        elif $variant == "malformed-workflow" then .[1].checkSuite.workflowRun.workflow.databaseId = "42x"
+        elif $variant == "app-only-rerun" then
+          .[0:2] |= map(.checkSuite = {app:{databaseId:999, slug:"external-ci"}, workflowRun:null})
+        elif $variant == "late-cancel" then .[0].completedAt = "2026-01-01T00:00:10Z"
+        else . end
+      | {data:{repository:{pullRequest:{state:"OPEN", isDraft:false, mergeable:"MERGEABLE", mergeStateStatus:"CLEAN",
+        baseRefName:"main", headRefOid:$head, commits:{nodes:[{commit:{
+          oid:(if $variant == "stale-head" then "other" else $head end),
+          statusCheckRollup:{state:"FAILURE", contexts:{pageInfo:{hasNextPage:($variant == "truncated")}, nodes:.}}
+        }}]}}}}}
+      | if ($variant | IN("paginated-rerun", "switched-head")) then
+          . as $page | range(2) as $i | $page
+          | .data.repository.pullRequest |= (
+              .commits.nodes[0].commit.statusCheckRollup.contexts
+                |= (.nodes = (if $i == 0 then .nodes[:1] else .nodes[1:] end)
+                  | .pageInfo = {hasNextPage:($i == 0), endCursor:(if $i == 0 then "next" else null end)})
+              | if $variant == "switched-head" and $i == 1 then
+                  .headRefOid = "dddddddddddddddddddddddddddddddddddddddd" | .commits.nodes[0].commit.oid = .headRefOid
+                else . end)
+        else . end' > "$case_dir/github-producer-rollup.json"
+    rc=0
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    case "$variant" in
+      cancelled-rerun|late-cancel|app-only-rerun|paginated-rerun)
+        expect_code 0 "$rc" "github-$variant: a newer success must clear a cancelled run of the same producer"
+        assert_logged_gh_merge "$case_dir" 90 example/repo --squash
+        ;;
+      stale-head|switched-head|truncated)
+        expect_code 1 "$rc" "github-$variant: merge must refuse without a complete rollup at the verified head"
+        assert_grep "could not read the GitHub pull request state before merging" "$case_dir/stderr" "expected an unreadable check rollup"
+        assert_no_regex '^pr merge ' "$case_dir/gh.log" "merge ran without a complete rollup at the verified head"
+        ;;
+      *)
+        expect_code 1 "$rc" "github-$variant: a newer success must not clear an independently reported failure"
+        assert_grep "check 'ci' is not green" "$case_dir/stderr" "expected the failed check to be named"
+        assert_no_regex '^pr merge ' "$case_dir/gh.log" "merge ran despite the unrelated failure"
+        ;;
+    esac
+    pass "fm-pr-merge check supersession: $variant"
+  done
 }
 
 # Legacy status contexts remain independent from check runs, even when their
@@ -4198,15 +4268,24 @@ test_check_runs_never_supersede_status_contexts() {
   pass "fm-pr-merge never lets a check run supersede a legacy status context"
 }
 
-# The inverse, and the one that matters most: a check whose current run failed is
-# still red however many earlier runs of it passed.
+write_github_known_producer_rollup() {
+  local case_dir=$1 head=$2
+  shift 2
+  printf '%s\n' "$@" | jq -sc --arg head "$head" '
+    map(. + {checkSuite:{app:{databaseId:15368, slug:"github-actions"}, workflowRun:{workflow:{databaseId:"42"}}}})
+    | {data:{repository:{pullRequest:{state:"OPEN", isDraft:false, mergeable:"MERGEABLE", mergeStateStatus:"CLEAN",
+        baseRefName:"main", headRefOid:$head, commits:{nodes:[{commit:{oid:$head,
+          statusCheckRollup:{state:"FAILURE", contexts:{pageInfo:{hasNextPage:false}, nodes:.}}
+        }}]}}}}}' > "$case_dir/github-producer-rollup.json"
+}
+
 test_current_failed_check_run_still_refuses() {
   local case_dir rc head
   head=dddddddddddddddddddddddddddddddddddddddd
   case_dir=$(make_case github-current-red)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
-  write_github_rollup_json "$case_dir" "$head" \
+  write_github_known_producer_rollup "$case_dir" "$head" \
     "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:01Z)" \
     "$(check_run ci COMPLETED FAILURE 2026-01-01T00:00:09Z)"
 
@@ -4220,17 +4299,16 @@ test_current_failed_check_run_still_refuses() {
     "github-current-red: the red check was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-current-red: gh pr merge ran on a currently failing check"
-  pass "fm-pr-merge still refuses when a check's current run failed after an earlier pass"
+  pass "fm-pr-merge still refuses when a same-named pass preceded the failure"
 }
 
-# Run generation follows startedAt rather than the order overlapping runs finish.
 test_late_finishing_old_success_does_not_hide_current_failure() {
   local case_dir rc head
   head=dededededededededededededededededededede
   case_dir=$(make_case github-old-success-finishes-last)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
-  write_github_rollup_json "$case_dir" "$head" \
+  write_github_known_producer_rollup "$case_dir" "$head" \
     "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:01Z 2026-01-01T00:00:10Z)" \
     "$(check_run ci COMPLETED FAILURE 2026-01-01T00:00:09Z 2026-01-01T00:00:09Z)"
 
@@ -4244,12 +4322,11 @@ test_late_finishing_old_success_does_not_hide_current_failure() {
     "github-old-success-finishes-last: the current failure was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-old-success-finishes-last: completion order hid the current failure"
-  pass "fm-pr-merge uses start order when the old success finishes last"
+  pass "fm-pr-merge keeps the later-started failure red when the same producer's older success finishes last"
 }
 
-# A cancelled old run may settle after the passing re-run that superseded it.
-test_late_finishing_old_cancellation_is_superseded() {
-  local case_dir head
+test_late_finishing_cancellation_still_refuses() {
+  local case_dir head rc=0
   head=dfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdf
   case_dir=$(make_case github-old-cancellation-finishes-last)
   mkdir -p "$case_dir/wt"
@@ -4259,14 +4336,13 @@ test_late_finishing_old_cancellation_is_superseded() {
     "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z 2026-01-01T00:00:09Z)"
 
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/99 \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-old-cancellation-finishes-last: the passing re-run must merge"$'\n'"$(cat "$case_dir/stderr")"
-  assert_logged_gh_merge "$case_dir" 99 example/repo --squash
-  pass "fm-pr-merge supersedes an old cancellation that finishes last"
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "github-old-cancellation-finishes-last: a separately reported cancellation must block merge"
+  assert_grep "check 'ci' is not green" "$case_dir/stderr" "github-old-cancellation-finishes-last: cancellation was not named"
+  assert_no_regex '^pr merge ' "$case_dir/gh.log" "github-old-cancellation-finishes-last: merged despite cancellation"
+  pass "fm-pr-merge keeps a reported cancellation red regardless of its timing"
 }
 
-# A re-run that has not finished proves nothing, so it can neither be superseded
-# nor supersede: the check stays red whether the run it replaces passed or failed.
 test_unfinished_rerun_keeps_a_check_red() {
   local case_dir rc head prior
   head=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
@@ -4274,7 +4350,7 @@ test_unfinished_rerun_keeps_a_check_red() {
     case_dir=$(make_case "github-pending-rerun-$prior")
     mkdir -p "$case_dir/wt"
     add_gh_mocks "$case_dir" "$head"
-    write_github_rollup_json "$case_dir" "$head" \
+    write_github_known_producer_rollup "$case_dir" "$head" \
       "$(check_run ci COMPLETED "$prior" 2026-01-01T00:00:01Z)" \
       "$(check_run ci IN_PROGRESS - -)"
 
@@ -4300,7 +4376,7 @@ test_supersession_never_crosses_check_names() {
   case_dir=$(make_case github-cross-name)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
-  write_github_rollup_json "$case_dir" "$head" \
+  write_github_known_producer_rollup "$case_dir" "$head" \
     "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
     "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
 
@@ -4317,14 +4393,13 @@ test_supersession_never_crosses_check_names() {
   pass "fm-pr-merge never lets one check's pass clear another check's failure"
 }
 
-# Supersession has to be proven from the forge's own start timestamps, so a run
-# GitHub dated in any other way is treated as undated and clears nothing.
 test_undated_runs_never_supersede() {
   local case_dir rc spec label older newer
   local head=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
   set -- \
     'undated-failure|-|2026-01-01T00:00:09Z' \
     'undated-pass|2026-01-01T00:00:01Z|-' \
+    'tied-start|2026-01-01T00:00:01Z|2026-01-01T00:00:01Z' \
     'fractional-pass|2026-01-01T00:00:01Z|2026-01-01T00:00:09.500Z' \
     'offset-pass|2026-01-01T00:00:01Z|2026-01-01T00:00:09+00:00'
   for spec in "$@"; do
@@ -4335,7 +4410,7 @@ test_undated_runs_never_supersede() {
     case_dir=$(make_case "github-undated-$label")
     mkdir -p "$case_dir/wt"
     add_gh_mocks "$case_dir" "$head"
-    write_github_rollup_json "$case_dir" "$head" \
+    write_github_known_producer_rollup "$case_dir" "$head" \
       "$(check_run ci COMPLETED FAILURE "$older")" \
       "$(check_run ci COMPLETED SUCCESS "$newer")"
 
@@ -4350,16 +4425,13 @@ test_undated_runs_never_supersede() {
     assert_no_grep 'pr merge' "$case_dir/gh.log" \
       "github-undated-$label: gh pr merge ran on an unproven supersession"
   done
-  pass "fm-pr-merge clears a failure only on a proven later pass of the same check"
+  pass "fm-pr-merge keeps undated failures independent of same-named passes"
 }
 
-# A superseded failure changes nothing about the waiver: --allow-red still covers
-# exactly the named check, still needs every other check green, and the merge is
-# still bound to the verified head.
-test_allow_red_still_waives_only_the_current_failure() {
+test_allow_red_still_waives_only_the_named_check() {
   local case_dir rc head
   head=0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
-  case_dir=$(make_case github-superseded-allow-red-wrong-name)
+  case_dir=$(make_case github-independent-allow-red-other-failure)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
   write_github_rollup_json "$case_dir" "$head" \
@@ -4372,24 +4444,24 @@ test_allow_red_still_waives_only_the_current_failure() {
     --allow-red ci > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  expect_code 1 "$rc" "superseded-allow-red-wrong-name: waiving the green check must not merge"
+  expect_code 1 "$rc" "independent-allow-red-other-failure: waiving ci must not waive lint"
   assert_grep "check 'lint' is not green" "$case_dir/stderr" \
-    "superseded-allow-red-wrong-name: the unwaived red check was not named"
+    "independent-allow-red-other-failure: the unwaived red check was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "superseded-allow-red-wrong-name: gh pr merge ran with an unwaived red check"
+    "independent-allow-red-other-failure: gh pr merge ran with an unwaived red check"
 
-  case_dir=$(make_case github-superseded-allow-red-named)
+  case_dir=$(make_case github-independent-allow-red-named)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
   write_github_rollup_json "$case_dir" "$head" \
     "$(check_run ci COMPLETED FAILURE 2026-01-01T00:00:01Z)" \
     "$(check_run ci COMPLETED SUCCESS 2026-01-01T00:00:09Z)" \
-    "$(check_run lint COMPLETED FAILURE 2026-01-01T00:00:09Z)"
+    "$(check_run lint COMPLETED SUCCESS 2026-01-01T00:00:09Z)"
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/96 \
-    --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "superseded-allow-red-named: the named waiver should merge"$'\n'"$(cat "$case_dir/stderr")"
+    --allow-red ci > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "independent-allow-red-named: the named waiver should merge"$'\n'"$(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 96 example/repo --squash
-  pass "fm-pr-merge keeps --allow-red scoped to its named check beside a superseded failure"
+  pass "fm-pr-merge keeps --allow-red scoped to its named check beside an unrelated failure"
 }
 
 test_allow_red_is_refused_while_away() {
@@ -5537,15 +5609,15 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending
 test_github_behind_updates_and_rechecks_before_merge
 test_github_red_checks_refuse_and_allow_red_waives_named
 test_github_draft_or_unreadable_draft_state_refuses
-test_superseded_failed_check_run_no_longer_refuses
+test_same_named_checks_keep_independent_failures
 test_check_runs_never_supersede_status_contexts
 test_current_failed_check_run_still_refuses
 test_late_finishing_old_success_does_not_hide_current_failure
-test_late_finishing_old_cancellation_is_superseded
+test_late_finishing_cancellation_still_refuses
 test_unfinished_rerun_keeps_a_check_red
 test_supersession_never_crosses_check_names
 test_undated_runs_never_supersede
-test_allow_red_still_waives_only_the_current_failure
+test_allow_red_still_waives_only_the_named_check
 test_allow_red_is_refused_while_away
 test_quiet_record_keeps_merges_attended
 test_allow_red_requires_one_separate_name
