@@ -210,7 +210,9 @@
 # refused with --key, with an explicit backend target (no task ledger in this
 # home), and with an empty message.
 #
-# Captain-hold refusal: a text steer, on either plane, to a task whose backlog
+# Captain-hold refusal (opt-in): only a home with the config/held-steer-refusal
+# presence flag refuses anything here; without it the hold is never read. With
+# it, a text steer, on either plane, to a task whose backlog
 # item is held for the captain (hold_kind captain, not closed) exits 1 before
 # anything is recorded or typed. The message names the task, the hold reason's
 # first line, and the release command. A hold whose --until date has passed
@@ -803,7 +805,8 @@ fm_send_feed_resolved_holds() { # <answer-text>
   fi
 }
 
-# A text steer to a task whose backlog item is held for the captain is refused:
+# With the opt-in config/held-steer-refusal flag (docs/configuration.md), a text
+# steer to a task whose backlog item is held for the captain is refused:
 # the owner stopped that work, and no supervisor may restart or redirect it. The
 # hold is read through bin/fm-captain-hold.sh, which counts a date-expired hold
 # as held until it is answered or released. The one exempt send answers the
@@ -812,6 +815,7 @@ fm_send_feed_resolved_holds() { # <answer-text>
 # (exit 2) may hide a live hold, so it refuses.
 fm_send_refuse_if_captain_held() { # <task-id>
   local id=$1 rc=0 show reason data=${FM_DATA_OVERRIDE:-$FM_HOME/data}
+  [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/held-steer-refusal" ] || return 0
   [ -e "$data" ] || [ -L "$data" ] || return 0
   "$SCRIPT_DIR/fm-captain-hold.sh" open "$id" --distinguish-absent >/dev/null 2>&1 || rc=$?
   case "$rc" in

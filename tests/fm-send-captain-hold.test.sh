@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# tests/fm-send-captain-hold.test.sh - fm-send refuses a text steer to a task
-# whose backlog item is held for the captain.
+# tests/fm-send-captain-hold.test.sh - in a home with config/held-steer-refusal,
+# fm-send refuses a text steer to a task whose backlog item is held for the
+# captain; a home without that flag sends as if there were no hold.
 #
 # Drives the real fm-send and fm-captain-hold executables over a scratch home
 # with a real tasks-axi backlog and a stubbed tmux, and pins:
@@ -17,6 +18,8 @@
 #   7. A window target that resolves to a held task's meta is refused.
 #   8. A backlog that exists but cannot be read refuses.
 #   9. An unheld task, and a home with no backlog or data directory, steer as before.
+#  10. Without the flag, every hold state, target form, and actor is delivered.
+# Cases 1-9 run with the flag set.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -29,10 +32,11 @@ HOLD="$ROOT/bin/fm-captain-hold.sh"
 TMP_ROOT=$(fm_test_tmproot fm-send-captain-hold)
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd)
 
-make_case() { # <name> [with-backlog: 1|0] -> echoes case dir
+make_case() { # <name> [with-backlog: 1|0] [with-flag: 1|0] -> echoes case dir
   local dir="$TMP_ROOT/$1" fb
   fb="$dir/fakebin"
   mkdir -p "$dir/home/state" "$dir/home/data" "$dir/home/config" "$fb"
+  [ "${3:-1}" != 1 ] || : >"$dir/home/config/held-steer-refusal"
   if [ "${2:-1}" = 1 ]; then
     fm_test_tasks_toml "$dir/home/.tasks.toml"
     printf '## In flight\n\n## Queued\n\n## Done\n' >"$dir/home/data/backlog.md"
@@ -69,6 +73,14 @@ hold_task() { # <case-dir> <id> <reason> [hold args...]
   local dir=$1 id=$2 reason=$3
   shift 3
   in_home "$dir" "$HOLD" hold "$id" --reason "$reason" "$@" >/dev/null 2>&1 || fail "could not hold $id"
+}
+
+write_away_record() { # <case-dir>
+  printf '%s\n' 'version: 1' 'entered: 2026-09-20T01:00:00Z' 'entered_epoch: 1789600000' \
+    'expected_return: 2026-09-20T09:00:00Z' 'reach_channels: none' \
+    'reach_announced: No phone channel is configured; anything that needs you waits for your return.' \
+    'spend_max_concurrent_workers: 3' 'merge_grants:' 'confirmed: 2026-09-20T01:00:05Z' \
+    'confirmed_epoch: 1789600005' 'words: |-' '  away' 'clauses:' 'refused:' >"$1/home/state/.afk-contract"
 }
 
 send() { # <case-dir> <send args...>; stderr to <case-dir>/send.err
@@ -172,11 +184,7 @@ test_branch_cannot_self_release_with_resolve_key() {
   dir=$(make_case branch-resolve)
   add_task "$dir" t1
   hold_task "$dir" t1 "Resume only on his word"
-  printf '%s\n' 'version: 1' 'entered: 2026-09-20T01:00:00Z' 'entered_epoch: 1789600000' \
-    'expected_return: 2026-09-20T09:00:00Z' 'reach_channels: none' \
-    'reach_announced: No phone channel is configured; anything that needs you waits for your return.' \
-    'spend_max_concurrent_workers: 3' 'merge_grants:' 'confirmed: 2026-09-20T01:00:05Z' \
-    'confirmed_epoch: 1789600005' 'words: |-' '  away' 'clauses:' 'refused:' >"$dir/home/state/.afk-contract"
+  write_away_record "$dir"
   in_home "$dir" env FM_SUPERVISION_ACTOR=branch "$SEND" t1 --resolve-key t1 "resume" >/dev/null 2>"$dir/send.err"
   rc=$?
   assert_contains "$(cat "$dir/send.err")" "away-posture record" "the away posture should pass the lease gate"
@@ -225,6 +233,51 @@ test_unheld_and_backlogless_homes_steer() {
   pass "fm-send captain hold: unheld tasks, backlog-less and data-less homes steer as before"
 }
 
+# Intent: the refusal is opt-in; without the flag a hold changes nothing.
+test_without_flag_nothing_is_refused() {
+  local hold form actor dir n=0
+  for hold in held expired unreadable; do
+    for form in id window resolve-other resolve-own; do
+      for actor in main branch; do
+        n=$((n + 1))
+        dir=$(make_case "off-$n" 1 0)
+        add_task "$dir" t1
+        add_task "$dir" t2
+        hold_task "$dir" t2 "Pick a design"
+        case "$hold" in
+        held) hold_task "$dir" t1 "Resume only on his word" ;;
+        expired) hold_task "$dir" t1 "Resume only on his word" --until 2020-01-01 ;;
+        unreadable)
+          printf '#!/usr/bin/env bash\nexit 1\n' >"$dir/fakebin/tasks-axi"
+          chmod +x "$dir/fakebin/tasks-axi"
+          ;;
+        esac
+        case "$form" in
+        id) set -- t1 ;;
+        window) set -- sess:fm-t1 ;;
+        resolve-other) set -- t1 --resolve-key t2 ;;
+        resolve-own) set -- t1 --resolve-key t1 ;;
+        esac
+        # --resolve-key cannot resolve a hold in a backlog it cannot read.
+        case "$hold/$form" in unreadable/resolve-*) continue ;; esac
+        if [ "$actor" = branch ]; then
+          write_away_record "$dir"
+          in_home "$dir" env FM_SUPERVISION_ACTOR=branch "$SEND" "$@" "resume the work" >/dev/null 2>"$dir/send.err"
+        else
+          send "$dir" "$@" "resume the work"
+        fi || fail "without the flag, $hold/$form/$actor was refused: $(cat "$dir/send.err")"
+        # A window target is typed into the terminal; a task id is recorded.
+        case "$form" in
+        window) [ -s "$dir/send.log" ] ;;
+        *) [ -f "$dir/home/state/t1.inbox/001.msg" ] ;;
+        esac || fail "without the flag, $hold/$form/$actor delivered no steer"
+      done
+    done
+  done
+  pass "fm-send captain hold: without config/held-steer-refusal no hold state, target form, or actor is refused"
+}
+
+test_without_flag_nothing_is_refused
 test_held_task_refuses_steer
 test_relocated_data_dir_reason_in_refusal
 test_expired_hold_still_refuses
