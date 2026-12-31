@@ -1,7 +1,7 @@
 Supervision host: on for this home (`config/supervision-host-off` turns it off; [`supervision-host.md`](../supervision-host.md) owns the design).
 {claude} The Stop hook runs the supervision host in the arm's place, and everything above still holds with these additions:
 {cursor} The `stop` hook park runs the supervision host in the arm's place, and everything above still holds with these additions:
-{agy} The Stop-hook park runs the supervision host in the arm's place, and everything above still holds with these additions:
+{agy} The Stop hook runs the supervision host in the arm's place, and everything above still holds with these additions:
 {opencode} The OpenCode TUI plugin runs the supervision host in the arm's place, and everything above still holds with these additions:
 {omp} The omp watch extension runs the supervision host in the arm's place, and everything above still holds with these additions:
 {grok} Your tracked background arm above runs the supervision host (`bin/fm-supervision-host.sh park`) in the plain arm's place, and everything above still holds with these additions:
@@ -15,14 +15,16 @@ Supervision host: on for this home (`config/supervision-host-off` turns it off; 
 {claude,cursor}    Routine outcomes never wake you; your next drain lists only visible routine outcomes under `BRANCH OUTCOMES, ROUTINE` for awareness, with nothing to acknowledge. Silent rows do not appear there, but remain available through `bin/fm-branch-outcome.sh list`.
 2. Away (an away record exists and no daemon runs): the host hands each wake to a headless away session that runs the supervision branch's contract under the record, and you are parked.
 {claude}    Only a wake the host hands back reaches you, as `Stop hook feedback` carrying the close plus one `supervision-host: <why>` line.
-{cursor,opencode,omp,agy}    Only a wake the host hands back reaches you, as a `watcher` follow-up carrying the close plus one `supervision-host: <why>` line.
+{agy}    Only a wake the host hands back reaches you through the Antigravity wake path above, carrying one `supervision-host: <why>` line.
+{cursor,opencode,omp}    Only a wake the host hands back reaches you, as a `watcher` follow-up carrying the close plus one `supervision-host: <why>` line.
 {grok}    Only a wake the host hands back reaches you, as the arm's background-task-completed notification whose output carries the close plus one `supervision-host: <why>` line.
 {codex-checkpoint}    Only a wake the host hands back reaches you, as checkpoint output carrying the close plus one `supervision-host: <why>` line.
 {codex-checkpoint}    While an away record exists each checkpoint uses the longer away bound (`FM_CODEX_WATCH_CHECKPOINT_AWAY`, default 3600s, subject to the host's park cap; see [`supervision-host.md`](../supervision-host.md#the-park-boundary)), so a captain message waits until the checkpoint returns unless the captain interrupts it.
    That wake is automatic supervision, not the captain's return: drain and handle it under the away posture, and never run the return from it.
    After the return, a `supervision-host:` line naming the captain's return during a turn means that turn has visible outcomes missing from the return brief, whether the wake was handled or handed back: relay every following `supervision-host: outcome ...` line to the captain (the rows also remain in `bin/fm-branch-outcome.sh list`), then drain and handle any queued wake before acknowledging.
    Each such visible outcome is also a queued `check: supervision-host outcome <n> ... was recorded after the captain returned` wake, which the drain presents until acknowledged: relay each outcome once, whichever arrives first, and acknowledge its `BRANCH OUTCOMES` entry too when it has one. Silent outcomes remain in the store but do not generate a handoff line or check wake.
-{claude,cursor,agy} 3. `supervision-host: cycle boundary ...` means the host ended its park at its bound: run `bin/fm-wake-drain.sh`, handle whatever it presents, run its printed acknowledgement (an empty queue prints `--ack-through 0`), and end the turn; the next park starts at that turn end.
+{agy} 3. On a `supervision-host: cycle boundary ...` wake, drain and acknowledge as above, then end the turn to start the next cycle.
+{claude,cursor} 3. `supervision-host: cycle boundary ...` means the host ended its park at its bound: run `bin/fm-wake-drain.sh`, handle whatever it presents, run its printed acknowledgement (an empty queue prints `--ack-through 0`), and end the turn; the next park starts at that turn end.
 {opencode,omp} 3. `supervision-host: cycle boundary ...` means the host ended its park at its bound and the next park has already started: run `bin/fm-wake-drain.sh`, handle whatever it presents, and run its printed acknowledgement (an empty queue prints `--ack-through 0`).
 {grok} 3. `supervision-host: cycle boundary ...` means the host ended its park at its bound: run `bin/fm-wake-drain.sh`, handle whatever it presents, run its printed acknowledgement (an empty queue prints `--ack-through 0`), and re-arm the same background host call.
 {codex-park} 3. Quiet host park boundaries retain the same watcher and recovery generation without a model call.

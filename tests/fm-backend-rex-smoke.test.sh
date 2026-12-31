@@ -29,9 +29,34 @@ PAIR=$(rex_test_new_session smoke) || fail "could not create the test's own fm-t
 read -r SMOKE_SID MAIN_BLOCK <<<"$PAIR"
 pass "real rex: created the test's own session $SMOKE_SID"
 
+# shellcheck source=bin/fm-supervisor-target-lib.sh
+. "$ROOT/bin/fm-supervisor-target-lib.sh"
+TARGET=$(TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" FM_SUPERVISOR_TARGET="" \
+  TMUX_PANE="" HERDR_ENV="" discover_supervisor_target) || fail "could not resolve the Rex supervisor target"
+[ "$TARGET" = "${SMOKE_SID#session:}:${MAIN_BLOCK#block:}" ] || fail "supervisor discovery returned a different endpoint"
+pass "real rex: supervisor target resolves from the launcher block"
+
+# --- launcher resolution: the server must show the block in the chosen session
+
+GOT=$(TERM_PROGRAM=rex REX_SESSION="$SMOKE_SID" REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_launcher_session) \
+  || fail "a REX_SESSION that holds the launcher block must resolve"
+[ "$GOT" = "$SMOKE_SID" ] || fail "REX_SESSION resolution returned $GOT"
+GOT=$(unset REX_SESSION; TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_launcher_session) \
+  || fail "without REX_SESSION the inventory walk must resolve the launcher block"
+[ "$GOT" = "$SMOKE_SID" ] || fail "the inventory walk returned $GOT"
+OTHER=$(rex_test_new_session other) || fail "could not create a second fm-test- session"
+read -r OTHER_SID _ <<<"$OTHER"
+: >"$WORK/calls"
+TERM_PROGRAM=rex REX_SESSION="$OTHER_SID" REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_launcher_session >/dev/null 2>"$WORK/refusal" \
+  && fail "a REX_SESSION that does not hold the launcher block must refuse"
+grep -q 'unset TERM_PROGRAM' "$WORK/refusal" || fail "the refusal must say what to do next"
+grep -qE $'\t''(--[^ ]+ |-[SC] [^ ]+ )*ls( |$)' "$WORK/calls"
+[ "$?" = 1 ] || fail "a refused REX_SESSION must not walk the inventory, got:"$'\n'"$(cat "$WORK/calls")"
+pass "real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses"
+
 # --- placement: a Rex-hosted launcher gets focus-safe tabs in its own session
 
-TRIPLE=$(TERM_PROGRAM=rex REX_SESSION="$SMOKE_SID" REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_create_task fm-test-alpha "$WORK") \
+TRIPLE=$(TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_create_task fm-test-alpha "$WORK") \
   || fail "create_task from a Rex-hosted launcher failed"
 read -r SID WID BID <<<"$TRIPLE"
 [ "$SID" = "$SMOKE_SID" ] || fail "the task tab must open in the launcher's own session, got $SID"
@@ -45,7 +70,7 @@ SIZE=$(fm_backend_rex_block_call "$T" size)
 SCOPED=$(fm_backend_rex_scoped_name fm-test-alpha)
 [ "$(printf '%s' "$VIEW" | jq -r --arg b "$BID" '.windows[].layers[].blocks[] | select(.block_id == $b) | .label')" = "$SCOPED" ] \
   || fail "the task block must carry the home-scoped label $SCOPED"
-TERM_PROGRAM=rex REX_SESSION="$SMOKE_SID" REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_create_task fm-test-alpha "$WORK" >/dev/null 2>&1 \
+TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_create_task fm-test-alpha "$WORK" >/dev/null 2>&1 \
   && fail "a duplicate task label in the session must be refused"
 pass "real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused"
 
@@ -110,6 +135,28 @@ fm_backend_rex_create_task_in_session "session:00000000-0000-7000-8000-000000000
 [ "$?" = 2 ] || fail "create_task_in_session on a session that does not exist must return 2"
 pass "real rex: relaunch reclaim opens a tab in the exact session, and a gone session returns 2 creating nothing"
 
+# --- the per-home session survives a rename ------------------------------------
+
+SAVED_HOME_LABEL=$(declare -f fm_backend_rex_home_label)
+fm_backend_rex_home_label() { printf 'fm-test-home-%s' "$$"; }
+HOME_LABEL=$(fm_backend_rex_home_label)
+RECORD="$STATE/.home-rex-session"
+HOME_TRIPLE=$(fm_backend_rex_create_task fm-test-home-one "$WORK") || fail "per-home create_task failed"
+read -r HOME_SID _ <<<"$HOME_TRIPLE"
+[ "$HOME_SID" != "$SMOKE_SID" ] || fail "outside a launcher the task must open in a per-home session, not the test's own"
+[ "$(cat "$RECORD" 2>/dev/null)" = "$HOME_SID" ] || fail "the per-home session id must be recorded, got '$(cat "$RECORD" 2>/dev/null)'"
+RENAMED_LABEL="fm-test-renamed-$$"
+rex_test_cli session rename "$HOME_SID" "$RENAMED_LABEL" >/dev/null || fail "could not rename the per-home session"
+[ "$(fm_backend_rex_session_view "$HOME_SID" | jq -r '.label')" = "$RENAMED_LABEL" ] || fail "the rename did not take effect"
+HOME_TRIPLE2=$(fm_backend_rex_create_task fm-test-home-two "$WORK") || fail "create_task after the rename failed"
+read -r HOME_SID2 _ <<<"$HOME_TRIPLE2"
+[ "$HOME_SID2" = "$HOME_SID" ] || fail "the second task must open in the renamed per-home session $HOME_SID, got $HOME_SID2"
+[ "$(rex_test_cli ls --json | jq --arg a "$HOME_LABEL" --arg b "$RENAMED_LABEL" '[.sessions[] | select(.label == $a or .label == $b)] | length')" = 1 ] \
+  || fail "exactly one per-home session must exist after the second spawn"
+[ "$(fm_backend_rex_session_view "$HOME_SID" | jq '.windows | length')" = 2 ] || fail "the renamed session must hold both task tabs"
+eval "$SAVED_HOME_LABEL"
+pass "real rex: a renamed per-home session is found by its recorded id and reused by the next spawn"
+
 rex_test_assert_isolated
 
 # --- server stop, passive recovery, and reclaim after session loss -------------
@@ -123,6 +170,8 @@ rex_test_stop_server
 ! grep -q '^default' "$WORK/calls" \
   || fail "every passive read must disable autostart itself, got:"$'\n'"$(cat "$WORK/calls")"
 pass "real rex: passive reads disable autostart and do not start a stopped server"
+mv "$WORK/server-state" "$WORK/previous-server-state" || fail "could not move the private server state aside"
+mkdir "$WORK/server-state" || fail "could not create an empty state directory for the private Rex server"
 rex_test_start_server || fail "the private Rex server did not recover after restart"
 [ "$(fm_backend_rex_endpoint_absence_recheck "$LIVE" "$ENDPOINT")" = missing ] \
   || fail "a session lost at server stop must be proven missing after the private server recovers"

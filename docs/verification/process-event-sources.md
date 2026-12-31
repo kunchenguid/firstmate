@@ -98,7 +98,7 @@ Exercised by `tests/fm-procevent.test.sh` against a fake blocking source whose c
 | terminal retirement preserves the result | the retired source's captured output, its announced event, its handled acknowledgement, and later explicit `retire` all still behave normally |
 | registration-generation retirement | an old terminal runner preserves a concurrently replaced registration and releases ownership so the replacement runs independently; injected registration-removal failure retains a terminal claim, performs no second poll, and completes idempotently once removal recovers; a live owner retiring its own terminal source mid-capture tolerates only its transient reservation-removal failure and still removes the registration under exact ownership |
 | one `Send & End`, one result | an armed Lavish source driven against a stand-in for the published poll, which delivers the final `session_ended` feedback once and empty ended sessions afterward, polls exactly once, captures exactly one result, publishes one distinct event, and retires itself |
-| bounded re-announcement until handled | a durably captured result with no handled acknowledgement is re-announced by `reconcile` with the same source and sequence on every call - not only the first restart after a crash - and a presented-but-unacknowledged wake resurfaces identically after a simulated replacement session |
+| bounded re-announcement until handled | a durably captured result with no handled acknowledgement is re-announced by `reconcile` with the same source and sequence on every call - not only the first restart after a crash - and, with `config/procevent-publish-once`, only whenever its queued row is absent, while concurrent reconciles against a still-queued identical row neither duplicate it nor change the recovery marker, a row removed under the queue lock mid-publication is retried, only a matching source, sequence, and payload suppresses publication, and a presented-but-unacknowledged wake resurfaces identically after a simulated replacement session |
 | handled acknowledgement | `fm-procevent.sh handled <source-id> <sequence>` atomically and idempotently records handling at mode `0600`, fails without leaving a marker when private-mode enforcement fails, reports the first call distinctly from every repeat, stops further re-announcement once recorded, and never authorizes a paired effect twice across repeat calls |
 | publication-and-acknowledgement serialization | a concurrent `reconcile` cannot append a wake after `handled` wins the shared per-source boundary, so an acknowledged result is not re-announced by a publication race |
 | acknowledgement precondition | `handled` is refused, with no marker created, unless matching captured result and adapter records already exist, so a premature or mistyped acknowledgement cannot suppress a future result |
@@ -228,6 +228,21 @@ Refresh the regressions with `bash tests/fm-procevent.test.sh`; the dated measur
 Both direct `start` and `reconcile` use a Perl launcher that forks the runner, calls `setpgrp(0, 0)` in that child, marks the expected group leader, and then executes the private start path.
 The private path verifies that the runner PID is also its process-group id before it records a claim, so neither entry point can inherit and claim the caller's process group.
 Without this launcher, reconcile would silently fail to start a runner on macOS and direct start could make retirement signal unrelated caller-group processes.
+
+Reading that process-group id is platform-specific too, both for this startup check and for the proof a stop makes before it signals the group.
+Git for Windows, MSYS2, and Cygwin share a `ps` that rejects `-o`, so where `uname -s` matches `MINGW*`, `MSYS*`, or `CYGWIN*` the runner reads the PGID column of `ps -p <pid>`, and every other platform keeps `ps -o pgid=`.
+Verified on 2026-12-01 under Git for Windows (`uname -s` reports `MINGW64_NT-10.0-26300`, `ps --version` reports `ps (cygwin) 3.6.10`):
+
+```sh
+$ ps -o pgid= -p $$
+ps: unknown option -- o
+Try `ps --help' for more information.
+$ ps -p $$ | head -1
+      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND
+```
+
+With only the `-o` read, every runner on that host refuses with `cannot inspect runner process group`, so no listener can start; with the table read, `bin/fm-procevent.sh start` for an unregistered source passes its group check and stops at `source is not registered`.
+[`tests/fm-procevent.test.sh`](../../tests/fm-procevent.test.sh) pins both reads with a stand-in `ps` for each platform family, and requires the startup check and the stop to refuse a group that cannot be read or that the runner does not lead.
 
 ## Scope
 

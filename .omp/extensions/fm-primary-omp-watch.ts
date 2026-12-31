@@ -46,6 +46,13 @@
 // handoff carries actionable closes that were still pending delivery; its
 // durable state lives at state/extensions/omp-primary-watch/session-replacement-actionable.json.
 // Stale callbacks from a prior generation are no-ops against the active replacement.
+// A session_shutdown with no following session_start is not necessarily the
+// end: omp can keep the same session taking turns. While the stopped generation
+// is still the active one and this process owns the fleet lock, the next turn
+// or arm request (tool or command) renews it with a fresh generation and arms
+// it exactly as session_start does, replaying any persisted handoff. The
+// stopped generation itself never revives, so a genuine shutdown (a replaced
+// binding, a lost lock, process exit) cannot arm through it.
 //
 // Delivery versus consumption (stated once here):
 // A main follow-up is delivered once omp accepts it (sendUserMessage returns).
@@ -54,9 +61,9 @@
 // before_agent_start, so waiting on that event stalls every later close.
 // Consumption is tracked only so a replacement can replay a follow-up omp had
 // not consumed. An idle main consumes at before_agent_start; a streaming main
-// consumes at the user message_start carrying the exact wake text; either
-// event finishes the pending record, and a still-unconsumed record rides the
-// replacement handoff.
+// consumes at the user message_start carrying the exact wake text, and several
+// wakes omp merged into one message each count; either event finishes the
+// pending record, and a still-unconsumed record rides the replacement handoff.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -557,6 +564,7 @@ const cleanupOnProcessExit = () => {
 process.once("exit", cleanupOnProcessExit);
 
 export default function (pi: ExtensionAPI) {
+  if (process.env.FM_TASK_ID) return;
   let generation = createGeneration();
   activateGeneration(generation);
 
@@ -584,11 +592,20 @@ export default function (pi: ExtensionAPI) {
     return generationIsLive(owner);
   }
 
-  // omp consumed a main follow-up: an idle main at before_agent_start, a
-  // streaming main at the user message_start that joins the running run.
+  // omp consumed main follow-ups: an idle main at before_agent_start, a
+  // streaming main at the user message_start that joins the running run. omp
+  // can merge several queued follow-ups into one prompt or one text part
+  // (joined by a blank line), so every pending wake whose full content the
+  // text carries is consumed, once per occurrence. Longest content first keeps
+  // a wake from claiming text that belongs to a longer one; each matched
+  // occurrence is cut out so identical wakes need as many occurrences.
   function consumeWake(owner: SessionGeneration, text: string): void {
-    for (const [token, wake] of owner.unconsumedWakes) {
-      if (wake.content !== text) continue;
+    let remaining = text;
+    const byLength = [...owner.unconsumedWakes].sort((a, b) => b[1].content.length - a[1].content.length);
+    for (const [token, wake] of byLength) {
+      const at = remaining.indexOf(wake.content);
+      if (at < 0) continue;
+      remaining = `${remaining.slice(0, at)}\n\n${remaining.slice(at + wake.content.length)}`;
       owner.unconsumedWakes.delete(token);
       wake.pending.delivered = true;
       try {
@@ -597,7 +614,6 @@ export default function (pi: ExtensionAPI) {
         surfaceCleanupFailure(owner, error);
         schedulePendingCleanup(owner);
       }
-      return;
     }
   }
 
@@ -1098,8 +1114,29 @@ export default function (pi: ExtensionAPI) {
     return result;
   }
 
+  // omp reports no shutdown reason, so a session_shutdown with no following
+  // session_start can be an in-place transition after which this same session
+  // keeps taking turns. The stopped generation never revives, but while it is
+  // still the active one and this process owns the fleet lock, the next turn
+  // or arm request renews it like session_start would. A generation another
+  // binding already replaced, and a process that no longer owns the lock,
+  // stay refused.
+  function reviveAfterInPlaceShutdown(): boolean {
+    if (!generation.stopping || activeGeneration !== generation) return false;
+    if (lockOwnership() !== "owned") return false;
+    generation = createGeneration();
+    activateGeneration(generation);
+    return true;
+  }
+
+  function armFromRequest(): ArmResult {
+    reviveAfterInPlaceShutdown();
+    return activateOwnedWatch(generation);
+  }
+
   pi.on?.("before_agent_start", (event) => {
     consumeWake(generation, String((event as { prompt?: unknown })?.prompt ?? ""));
+    if (reviveAfterInPlaceShutdown()) activateOwnedWatch(generation);
   });
   pi.on?.("message_start", (event) => {
     const message = (event as { message?: { role?: unknown; content?: unknown } })?.message;
@@ -1125,7 +1162,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand?.("fm-watch-arm-omp", {
     description: "Arm firstmate watcher supervision through the omp extension instead of foreground bash.",
     handler: async (_args, ctx) => {
-      const result = activateOwnedWatch(generation);
+      const result = armFromRequest();
       ctx?.ui?.notify?.(result.message, result.ok ? "info" : "warning");
     },
   });
@@ -1140,7 +1177,7 @@ export default function (pi: ExtensionAPI) {
     ],
     parameters: Type.Object({}),
     execute: async () => {
-      const result = activateOwnedWatch(generation);
+      const result = armFromRequest();
       return {
         content: [{ type: "text", text: result.message }],
         details: result,
