@@ -33,7 +33,7 @@ class VibeStateTest(unittest.TestCase):
         return subprocess.check_output(["python3", str(READER), str(self.session.parent), str(self.work)], text=True).strip()
 
     def test_checkpoint_states(self):
-        for status, expected in (("completed", "idle"), ("in_progress", "busy"), ("interrupted", "idle"), ("failed", "idle"), ("new_vendor_status", "unknown")):
+        for status, expected in (("completed", "idle"), ("in_progress", "busy"), ("interrupted", "idle"), ("failed", "idle"), ("running", "unknown"), ("cancelled", "unknown"), ("new_vendor_status", "unknown")):
             with self.subTest(status=status):
                 self.checkpoint(status)
                 self.assertEqual(self.verdict(), expected)
@@ -55,6 +55,12 @@ class VibeStateTest(unittest.TestCase):
         self.assertEqual(self.verdict(), "unknown")
         self.projection.unlink()
         self.assertEqual(self.verdict(), "unknown")
+
+    def test_journal_unsupported_statuses_are_unknown(self):
+        for status in ("running", "cancelled", "new_vendor_status"):
+            with self.subTest(status=status):
+                self.write(self.session / "journal/0002.jsonl", {"sequence": 2, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": status}}}]}})
+                self.assertEqual(self.verdict(), "unknown")
 
     def test_incomplete_journal_does_not_claim_idle(self):
         journal = self.session / "journal/0002.jsonl"

@@ -84,9 +84,9 @@ def classify(root, work):
         if turn is None:
             return "unknown"
         status = turn["status"]
-        if status in ("running", "in_progress"):
+        if status == "in_progress":
             return "busy"
-        if status in ("completed", "interrupted", "failed", "cancelled"):
+        if status in ("completed", "interrupted", "failed"):
             return "idle"
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass

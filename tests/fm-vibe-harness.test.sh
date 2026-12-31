@@ -405,7 +405,9 @@ out=$(VIBE_HOME="$configured_home" VIBE_ACTIVE_MODEL=mistral-5-0-flash FM_VIBE_C
 check_vibe_launch "$case_dir/launch-configured-off" "$configured_home" mistral-large-4 off "$case_dir/config-off"
 [ "$(VIBE_HOME=relative-vibe-home python3 "$ROOT/bin/fm-vibe-config.py" --home)" = "$PWD/relative-vibe-home" ] || fail 'relative Vibe home did not bind to the preflight directory'
 
-project_wt="$case_dir/project-worker"
+project_slots="$case_dir/project-slots"
+project_wt="$project_slots/1/project"
+mkdir -p "$project_slots/1"
 project_source="$case_dir/project-source"
 fm_git_init_commit "$project_source"
 mkdir -p "$project_source/.vibe"
@@ -414,6 +416,7 @@ git -C "$project_source" add .vibe/active-model
 git -C "$project_source" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm 'project configuration'
 fm_git_add_origin "$project_source" "$project_source.origin.git"
 git -C "$project_source" worktree add --quiet -b fm/vibe-project "$project_wt"
+printf '{"worktrees":[{"name":"1","path":"%s"}]}\n' "$project_wt" > "$project_slots/treehouse-state.json"
 for model in omitted default; do
   id="vibe-project-$model"
   fm_test_spawn_brief "$home" "$id"
@@ -424,10 +427,29 @@ for model in omitted default; do
   fi
   assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" 'spawn used the wrong project configuration'
   assert_absent "$case_dir/$id.launch" 'invalid project effort reached launch'
+  assert_absent "$home/state/$id.meta" 'invalid project effort left a task record'
+  [ "$(PATH="$fakebin:$PATH" tmux list-windows -t firstmate -F '#{window_name}')" != "fm-$id" ] || fail 'invalid project effort left its allocated endpoint'
+  assert_absent "$project_slots/1/.fm-slot-owner" 'invalid project effort left a slot claim'
 done
-fm_test_spawn_brief "$home" vibe-project-low
-out=$(VIBE_HOME="$configured_home" FM_VIBE_CONFIG_LOG="$case_dir/config-project" FM_FAKE_LAUNCH_LOG="$case_dir/launch-project" fm_test_run_spawn "$home" "$project_wt" "$fakebin" vibe-project-low "$project_source" --scout --harness vibe --effort low --backend tmux) || fail "supported project effort refused: $out"
+fm_test_spawn_brief "$home" vibe-project-omitted
+out=$(VIBE_HOME="$configured_home" FM_VIBE_CONFIG_LOG="$case_dir/config-project" FM_FAKE_LAUNCH_LOG="$case_dir/launch-project" fm_test_run_spawn "$home" "$project_wt" "$fakebin" vibe-project-omitted "$project_source" --scout --harness vibe --effort low --backend tmux) || fail "corrected project effort could not retry: $out"
 check_vibe_launch "$case_dir/launch-project" "$configured_home" mistral-5-0-flash low "$case_dir/config-project" "$project_wt"
+[ -f "$home/state/vibe-project-omitted.meta" ] || fail 'successful retry lost its task record'
+[ "$(PATH="$fakebin:$PATH" tmux list-windows -t firstmate -F '#{window_name}')" = fm-vibe-project-omitted ] || fail 'successful retry lost its endpoint'
+expected_claim=$(printf 'task=vibe-project-omitted\nhome=%s\n' "$home")
+[ "$(cat "$project_slots/1/.fm-slot-owner")" = "$expected_claim" ] || fail 'successful retry lost its owned slot claim'
+id=vibe-pin-retry
+fm_test_spawn_brief "$home" "$id"
+if out=$(FM_FAKE_LAUNCH_LOG="$case_dir/invalid-pin.launch" fm_test_run_spawn "$home" "$project_wt" "$fakebin" "$id" "$project_source" --scout --harness vibe --model mistral-5-flash --effort medium --backend tmux); then
+  fail 'unsupported explicit Vibe thinking level was accepted'
+fi
+assert_contains "$out" 'does not support effort' 'wrong explicit Vibe pin refusal'
+assert_absent "$case_dir/invalid-pin.launch" 'unsupported explicit Vibe pin reached launch'
+assert_absent "$home/state/$id.meta" 'unsupported explicit Vibe pin left a task record'
+[ "$(PATH="$fakebin:$PATH" tmux list-windows -t firstmate -F '#{window_name}')" != "fm-$id" ] || fail 'unsupported explicit Vibe pin left its allocated endpoint'
+assert_absent "$project_slots/1/.fm-slot-owner" 'unsupported explicit Vibe pin left a slot claim'
+out=$(FM_FAKE_LAUNCH_LOG="$case_dir/launch-pin-retry" fm_test_run_spawn "$home" "$project_wt" "$fakebin" "$id" "$project_source" --scout --harness vibe --model mistral-5-flash --effort low --backend tmux) || fail "corrected explicit Vibe pin could not retry: $out"
+check_vibe_launch "$case_dir/launch-pin-retry" "$VIBE_HOME" mistral-5-0-flash low '' "$project_wt"
 fm_test_spawn_brief "$home" vibe-project-pinned
 out=$(VIBE_HOME="$configured_home" FM_VIBE_CONFIG_LOG="$case_dir/config-project-pinned" FM_FAKE_LAUNCH_LOG="$case_dir/launch-project-pinned" fm_test_run_spawn "$home" "$project_wt" "$fakebin" vibe-project-pinned "$project_source" --scout --harness vibe --model mistral-large-4 --effort medium --backend tmux) || fail "explicit model did not override project default: $out"
 check_vibe_launch "$case_dir/launch-project-pinned" "$configured_home" mistral-large-4 medium "$case_dir/config-project-pinned" "$project_wt"
