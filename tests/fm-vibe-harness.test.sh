@@ -501,9 +501,25 @@ for filtering in absent empty; do
 done
 rm -f "$home/config/launch-env-allowlist"
 
-# Forwarding MISTRAL_API_KEY or any VIBE_* variable through launch-env-allowlist
-# is refused before launch because destination-pane overrides cannot be verified.
-for forbidden_entry in MISTRAL_API_KEY VIBE_ALLOWED_MODELS vibe_allowed_models; do
+for representation in upper lower; do
+  case "$representation" in
+    upper)
+      filter_entry=VIBE_ALLOWED_MODELS
+      expected_settings='{"VIBE_ALLOWED_MODELS":"[\"*large-4*\"]","VIBE_AGENT":"caller-worker","VIBE_DEFAULT_AGENT":"caller-mode","VIBE_NOTE":"caller-note"}'
+      ;;
+    lower)
+      filter_entry=vibe_allowed_models
+      expected_settings='{"vibe_allowed_models":"[\"*large-4*\"]","VIBE_AGENT":"caller-worker","VIBE_DEFAULT_AGENT":"caller-mode","VIBE_NOTE":"caller-note"}'
+      ;;
+  esac
+  printf '%s\n' VIBE_HOME VIBE_ACTIVE_MODEL VIBE_ENABLE_UPDATE_CHECKS VIBE_SESSION_LOGGING__SAVE_DIR VIBE_AGENT VIBE_DEFAULT_AGENT VIBE_NOTE "$filter_entry" > "$home/config/launch-env-allowlist"
+  id="vibe-allow-$representation"
+  fm_test_spawn_brief "$home" "$id"
+  out=$(VIBE_ACTIVE_MODEL=mistral-5-0-flash VIBE_ENABLE_UPDATE_CHECKS=true VIBE_SESSION_LOGGING__SAVE_DIR="$case_dir/caller-sessions" VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' VIBE_AGENT=caller-worker VIBE_DEFAULT_AGENT=caller-mode VIBE_NOTE=caller-note FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort medium --backend tmux) || fail "$representation: allowlisted Vibe settings were refused: $out"
+  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" mistral-large-4 medium '' "$wt" '' '["*flash*"]' '' "$expected_settings"
+done
+
+for forbidden_entry in MISTRAL_API_KEY mistral_api_key; do
   printf '%s\n' "$forbidden_entry" > "$home/config/launch-env-allowlist"
   id="vibe-forbid-${forbidden_entry//_/-}"
   fm_test_spawn_brief "$home" "$id"
@@ -618,21 +634,21 @@ if out=$(VIBE_HOME="$case_dir/vibe-home-clean" FM_HOME="$home" PATH="$fakebin:$P
 fi
 assert_contains "$out" 'does not support effort' 'wrong fm-control unsupported Vibe --effort off refusal'
 
-for filtering in absent empty forbidden-vibe forbidden-key; do
+for filtering in absent empty allowed-vibe allowed-lower forbidden-key; do
   case "$filtering" in
     absent) rm -f "$home/config/launch-env-allowlist" ;;
     empty) : > "$home/config/launch-env-allowlist" ;;
-    forbidden-vibe) printf 'VIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
+    allowed-vibe) printf 'VIBE_HOME\nVIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
+    allowed-lower) printf 'VIBE_HOME\nvibe_allowed_models\n' > "$home/config/launch-env-allowlist" ;;
     forbidden-key) printf 'MISTRAL_API_KEY\n' > "$home/config/launch-env-allowlist" ;;
   esac
-  if out=$(VIBE_HOME="$case_dir/vibe-home-clean" VIBE_ALLOWED_MODELS='["*large-4*"]' FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/filter-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model default --effort medium 2>&1); then
+  if out=$(VIBE_HOME="$case_dir/vibe-home-clean" VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/filter-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model default --effort medium 2>&1); then
     fail "$filtering: replacement proceeded without its required note"
   fi
   case "$filtering" in
     empty) assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" 'replacement used a filtered-out caller setting' ;;
-    forbidden-vibe) assert_contains "$out" 'config/launch-env-allowlist forwards VIBE_ALLOWED_MODELS' 'replacement accepted forbidden VIBE_* allowlist entry' ;;
     forbidden-key) assert_contains "$out" 'config/launch-env-allowlist forwards MISTRAL_API_KEY' 'replacement accepted forbidden MISTRAL_API_KEY allowlist entry' ;;
-    absent) assert_contains "$out" 'requires --note' "$filtering: replacement discarded a permitted model restriction" ;;
+    absent | allowed-vibe | allowed-lower) assert_contains "$out" 'requires --note' "$filtering: replacement discarded a permitted model restriction" ;;
   esac
   assert_absent "$case_dir/filter-control.enter" 'replacement sent input before finishing preflight'
 done

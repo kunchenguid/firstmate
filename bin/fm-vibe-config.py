@@ -87,12 +87,12 @@ def vibe_environment(home, sessions_dir="", allowlist=None, configuration=None):
             names = [name for name in stream.read().split("\n") if name and not name.startswith("#")]
         if any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None for name in names):
             raise ValidationError("error: config/launch-env-allowlist must contain one environment name per line, blank lines, or # comments")
-        forbidden = [name for name in names if name.upper() == "MISTRAL_API_KEY" or name.upper().startswith("VIBE_")]
+        forbidden = [name for name in names if name.upper() == "MISTRAL_API_KEY"]
         if forbidden:
             joined = ", ".join(forbidden)
             raise ValidationError(
                 f"error: vibe cannot launch when config/launch-env-allowlist forwards {joined}; "
-                "destination-pane Vibe credentials and VIBE_* overrides cannot be verified before launch"
+                "destination-pane Vibe credentials cannot be verified before launch"
             )
         retained = {"HOME", "PATH", *names}
         env = {key: value for key, value in env.items() if key in retained}
