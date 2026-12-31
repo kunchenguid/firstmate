@@ -42,6 +42,8 @@ FAKE_CLAUDE="$FAKEBIN/claude"
 #   handle      drain, claim the task's lease, report, acknowledge, release
 #   captain     the same as handle, but report verdict captain naming the rows
 #               the drain presented
+#   captain-last the same as captain, then clean up the task's record as a
+#               branch closing a finished scout does, leaving nothing in flight
 #   hold-lease  the same, but leave the lease held (the host must release it),
 #               logging its check line while held
 #   return      handle, but the captain returns (the record is archived) before
@@ -106,13 +108,13 @@ verdict=routine
 [ "$mode" != go-away ] || verdict=captain
 case "$mode" in
   fail) exit 3 ;;
-  handle|captain|captain-close-before-return|held|captain-held|hold-lease|hold-marker|return|return-silent|return-fail|return-fail-silent|return-many|return-lookup-fail|return-first|noack|emptyresult|go-away)
+  handle|captain|captain-last|captain-close-before-return|held|captain-held|hold-lease|hold-marker|return|return-silent|return-fail|return-fail-silent|return-many|return-lookup-fail|return-first|noack|emptyresult|go-away)
     case "$mode" in held|captain-held) read -r _ < "$FM_HOME/stub-release" ;; esac
     [ "$mode" != return-first ] || "$FM_REPO/bin/fm-afk-contract.sh" archive >> "$FM_HOME/engine-return.log" 2>&1
     [ "$mode" != go-away ] || "$FM_REPO/bin/fm-afk-contract.sh" enter --words 'gone mid-turn' >> "$FM_HOME/engine-return.log" 2>&1
     "$FM_REPO/bin/fm-lease.sh" claim "$task" >> "$FM_HOME/engine-lease.log" 2>&1
     [ "$mode" != hold-lease ] || "$FM_REPO/bin/fm-lease.sh" check "$task" >> "$FM_HOME/engine-lease.log" 2>&1
-    if [ "$mode" = captain ] || [ "$mode" = captain-held ] \
+    if [ "$mode" = captain ] || [ "$mode" = captain-last ] || [ "$mode" = captain-held ] \
       || [ "$mode" = captain-close-before-return ]; then
       "$FM_REPO/bin/fm-branch-report.sh" --task "$task" --verdict captain \
         --summary "stub escalated: $(printf '%s\n' "$drain" | grep -v '^WAKE_' | tr '\n' ' ' | cut -c1-400)" \
@@ -150,6 +152,7 @@ case "$mode" in
       ;;
     esac
     [ "$mode" = hold-lease ] || "$FM_REPO/bin/fm-lease.sh" release "$task" >> "$FM_HOME/engine-lease.log" 2>&1
+    [ "$mode" != captain-last ] || rm -f "$STATE/$task.meta"
     case "$mode" in
       return|return-silent|return-fail|return-fail-silent|return-many|return-lookup-fail) "$FM_REPO/bin/fm-afk-contract.sh" archive >> "$FM_HOME/engine-return.log" 2>&1 ;;
     esac
@@ -331,39 +334,39 @@ wait_until_deadline() {  # <seconds> <command...>
 dump_host_handback_diagnostics() {  # <home> [wait-name]
   local home=${1:-} waited=${2:-host_exited}
   printf 'wait_until_deadline: %s timed out for %s\n' "$waited" "${home:-<missing home>}" >&2
-  printf '--- host.out ---\n' >&2
+  printf '%s\n' '--- host.out ---' >&2
   if [ -n "$home" ] && [ -f "$home/host.out" ]; then
     cat "$home/host.out" >&2
   else
     printf '(missing)\n' >&2
   fi
-  printf '--- .supervision-host.log ---\n' >&2
+  printf '%s\n' '--- .supervision-host.log ---' >&2
   if [ -n "$home" ] && [ -f "$home/state/.supervision-host.log" ]; then
     cat "$home/state/.supervision-host.log" >&2
   else
     printf '(missing)\n' >&2
   fi
-  printf '--- .supervision-host-health ---\n' >&2
+  printf '%s\n' '--- .supervision-host-health ---' >&2
   if [ -n "$home" ] && [ -f "$home/state/.supervision-host-health" ]; then
     cat "$home/state/.supervision-host-health" >&2
   else
     printf '(missing)\n' >&2
   fi
   if [ "$waited" = hook_exited ]; then
-    printf '--- hook.out ---\n' >&2
+    printf '%s\n' '--- hook.out ---' >&2
     if [ -n "$home" ] && [ -f "$home/hook.out" ]; then
       cat "$home/hook.out" >&2
     else
       printf '(missing)\n' >&2
     fi
-    printf '--- hook.err ---\n' >&2
+    printf '%s\n' '--- hook.err ---' >&2
     if [ -n "$home" ] && [ -f "$home/hook.err" ]; then
       cat "$home/hook.err" >&2
     else
       printf '(missing)\n' >&2
     fi
   fi
-  printf '--- process tree ---\n' >&2
+  printf '%s\n' '--- process tree ---' >&2
   if ps -axo pid,ppid,pgid,etime,command >/dev/null 2>&1; then
     ps -axo pid,ppid,pgid,etime,command >&2
   else

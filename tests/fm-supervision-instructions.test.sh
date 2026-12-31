@@ -258,10 +258,20 @@ test_cross_harness_ordinary_continuation_and_repair_matrix() {
   assert_contains "$out" "Mode: Antigravity Stop-hook-owned supervision." "agy mode line missing"
   assert_contains "$out" "bin/fm-turnend-guard-agy.sh" "agy block lost the Stop-hook park script name"
   ordinary=$(printf '%s\n' "$out" | grep -F -- '- Ordinary wake:')
+  assert_contains "$ordinary" "Stop-hook park" "agy default ordinary-wake line lost Stop-hook park"
   assert_contains "$ordinary" "bin/fm-turnend-guard-agy.sh" "agy ordinary-wake line lost the Stop-hook park script name"
   assert_not_contains "$ordinary" "bin/fm-watch-arm.sh" "agy ordinary-wake line must not call the manual arm"
   out=$("$RENDER" --harness agy --repair-line)
   assert_contains "$out" "Stop-hook park" "agy recovery line lost its Stop-hook park guidance"
+
+  local agy_async_cfg="$TMP_ROOT/agy-async-cfg"
+  mkdir -p "$agy_async_cfg"
+  : > "$agy_async_cfg/agy-async"
+  out=$(FM_CONFIG_OVERRIDE="$agy_async_cfg" "$RENDER" --harness agy)
+  ordinary=$(printf '%s\n' "$out" | grep -F -- '- Ordinary wake:')
+  assert_contains "$ordinary" "the Stop hook (bin/fm-turnend-guard-agy.sh)" "agy opt-in ordinary-wake line must reference the Stop hook"
+  out=$(FM_CONFIG_OVERRIDE="$agy_async_cfg" "$RENDER" --harness agy --repair-line)
+  assert_contains "$out" "Stop hook" "agy opt-in recovery line must reference the Stop hook"
 
   out=$("$RENDER" --harness grok)
   ordinary=$(printf '%s\n' "$out" | grep -F -- '- Ordinary wake:')

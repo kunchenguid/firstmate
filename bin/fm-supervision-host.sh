@@ -112,6 +112,14 @@
 # verified arm for the next park to take over. Its header owns retry delivery
 # and limits. Without the flag all hand-back paths below are unchanged.
 #
+# MID-TURN SWEEP (Claude only, config/supervision-midturn-sweep). With that
+# opt-in and without the acknowledged hand-back, a main-only pass-through,
+# before the engine turn or after handle_wake finds the close main-only, leaves
+# the same detached owner in --sweep mode in place of its one-shot
+# successor: it replaces each closed cycle while main's turn lasts, queues and
+# delivers nothing of its own, and the next park takes it over as above.
+# Without the flag the pass-through is unchanged.
+#
 # THE LATCH. An opted-in host persists engine health across short-lived
 # parks; docs/supervision-host.md "The broken-session latch" owns the policy.
 #
@@ -183,10 +191,12 @@
 # successor cycle may take to verify), FM_SUPERVISION_HOST_POLL (1).
 # Park duration uses Bash's process-relative SECONDS counter (including Bash
 # 3.2), while durable timestamps still use epoch time. This is not a portable
-# monotonic-clock guarantee. Arm exit probes use ordinary 0.5-second child
-# sleeps within the unchanged POLL-cadence maintenance and boundary checks;
+# monotonic-clock guarantee. Arm exit probes wait 0.5 seconds at a time
+# (probe_interval: no child process on Bash 4.1 and later, a child sleep on
+# Bash 3.2) within the unchanged POLL-cadence maintenance and boundary checks;
 # close observation and a shell-only caught signal may wait that interval plus
-# work/scheduling time. No stop-signal disposition or cleanup bound changes.
+# work/scheduling time. A stop still exits 128 plus the signal number, after the
+# same bounded cleanup.
 # FM_TEST_SUPERVISION_HOST_CLOCK names a file holding the park's elapsed
 # seconds, which the park and turn boundary checks read in place of SECONDS
 # only when FM_TEST_SEAM=1; tests/lib.sh arms the marker for isolated suites.
@@ -253,6 +263,10 @@ PRIMARY=${FM_SUPERVISION_HOST_PRIMARY:-}
 OWNER_PREDECESSOR=${FM_WATCH_PREDECESSOR_ARM_PID:-}
 case "$OWNER_PREDECESSOR" in *[!0-9]*) OWNER_PREDECESSOR= ;; esac
 unset FM_WATCH_PREDECESSOR_ARM_PID FM_SUPERVISION_ACTOR FM_BRANCH_REPORT_TURN
+# The agy rewaker's verified lock owner and its fd-8 delegate secret reach this
+# host only, never the arms, handoff owner, or engine session it starts.
+fm_session_lock_agy_delegate_adopt
+export -n FM_AGY_SESSION_OWNER_PID FM_AGY_SESSION_OWNER_IDENTITY 2>/dev/null || true
 
 HOST_RECORD="$STATE/.supervision-host"
 ENGINE_RECORD="$STATE/.supervision-host-engine"
@@ -321,17 +335,20 @@ record_process() {  # <role> <pid>
 
 # Re-record a process under its current identity. Safe only for this host's
 # own unreaped child, whose pid cannot be recycled: its first identity may have
-# been read between its fork and its exec.
+# been read between its fork and its exec. Returns 0 when the record now
+# matches the identity just read, 1 when it could not be read or rewritten.
 refresh_process() {  # <pid>
-  local pid=$1 identity tmp
-  [ -n "$pid" ] && [ -f "$HOST_RECORD" ] || return 0
+  local pid=$1 identity tmp rc=1
+  [ -n "$pid" ] && [ -f "$HOST_RECORD" ] || return 1
   identity=$(identity_of "$pid")
-  [ -n "$identity" ] || return 0
-  awk -F '\t' -v pid="$pid" -v id="$identity" '$2 == pid && $3 != id { found = 1 } END { exit !found }' "$HOST_RECORD" 2>/dev/null || return 0
-  tmp=$(mktemp "$HOST_RECORD.tmp.XXXXXX" 2>/dev/null) || return 0
+  [ -n "$identity" ] || return 1
+  awk -F '\t' -v pid="$pid" -v id="$identity" '$2 == pid && $3 != id { found = 1 } END { exit !found }' "$HOST_RECORD" 2>/dev/null
+  case $? in 0) ;; 1) return 0 ;; *) return 1 ;; esac
+  tmp=$(mktemp "$HOST_RECORD.tmp.XXXXXX" 2>/dev/null) || return 1
   awk -F '\t' -v OFS='\t' -v pid="$pid" -v id="$identity" '$2 == pid { $3 = id } { print }' "$HOST_RECORD" > "$tmp" 2>/dev/null \
-    && mv -f "$tmp" "$HOST_RECORD" 2>/dev/null
+    && mv -f "$tmp" "$HOST_RECORD" 2>/dev/null && rc=0
   rm -f "$tmp" 2>/dev/null || true
+  return "$rc"
 }
 
 forget_process() {  # <pid>
@@ -455,8 +472,8 @@ cleanup() {
   retire_arm "$SUCCESSOR_PID" "$SUCCESSOR_OUT"
   retire_arm "$ARM_PID" "$ARM_OUT"
   if [ "$GRANT_ACTIVE" -eq 1 ]; then
-    "$SCRIPT_DIR/fm-wake-grant.sh" release "$GEN" >/dev/null 2>&1 || true
-    "$SCRIPT_DIR/fm-wake-grant.sh" deactivate "$HOST_PID" "$GEN" >/dev/null 2>&1 || true
+    "$SCRIPT_DIR/fm-wake-grant.sh" release "$GEN" --cleanup >/dev/null 2>&1 || true
+    "$SCRIPT_DIR/fm-wake-grant.sh" deactivate "$HOST_PID" "$GEN" --cleanup >/dev/null 2>&1 || true
   fi
   release_branch_leases
   rm -f "$TURN_FILE" "$ENGINE_PID_FILE" 2>/dev/null || true
@@ -656,20 +673,77 @@ mark_engine_compacted() {  # <ended>
   fi
 }
 
+# Half-second waits for the arm-exit probe. On Bash 4.1 and later a read with a
+# fractional timeout waits on a FIFO that nothing writes, opened read-write so
+# the open never blocks and the read never sees end of file, and starts no
+# process. Bash 3.2 has only whole-second read timeouts and keeps the child
+# sleep, as does any read that returns before its timeout, so the probe never
+# spins.
+# Bash aborts in a later command substitution when a trap exits from inside a
+# timed read, which cuts the cleanup short, so a stop caught there waits for
+# the read to return.
+PROBE_FD=
+PROBE_OPENED=0
+PROBE_READING=0
+STOP_RC=
+probe_interval() {
+  local rc
+  if [ "$PROBE_OPENED" -eq 0 ]; then
+    PROBE_OPENED=1
+    open_probe_fd
+  fi
+  if [ -n "$PROBE_FD" ]; then
+    PROBE_READING=1
+    read -r -t 0.5 -u "$PROBE_FD" _ 2>/dev/null
+    rc=$?
+    PROBE_READING=0
+    [ -z "$STOP_RC" ] || exit "$STOP_RC"
+    [ "$rc" -le 128 ] || return 0
+  fi
+  sleep 0.5
+}
+
+# shellcheck disable=SC2329 # Invoked by the HUP, TERM, and INT traps.
+stop_on_signal() {  # <exit-code>
+  STOP_RC=$1
+  [ "$PROBE_READING" -eq 1 ] || exit "$STOP_RC"
+}
+
+open_probe_fd() {
+  local dir
+  [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; } || return 0
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-supervision-host-probe.XXXXXX" 2>/dev/null) || return 0
+  if mkfifo "$dir/probe" 2>/dev/null; then
+    { exec {PROBE_FD}<>"$dir/probe"; } 2>/dev/null || PROBE_FD=
+  fi
+  rm -f "$dir/probe" 2>/dev/null
+  rmdir "$dir" 2>/dev/null || true
+}
+
 # Wait for the current arm to close. Returns 0 with ARM_TEXT set,
 # or 1 when the park boundary arrives first.
 await_close() {
-  local i
+  local i settled=0
   while fm_pid_alive "$ARM_PID"; do
-    refresh_process "$ARM_PID"
+    # The arm's identity changes only when it execs, and its first output comes
+    # after its last exec (a failed exec prints and exits), so the first refresh
+    # that succeeds once output exists is the last one that could change the
+    # record.
+    if [ "$settled" -eq 0 ]; then
+      if [ -s "$ARM_OUT" ]; then
+        refresh_process "$ARM_PID" && settled=1
+      else
+        refresh_process "$ARM_PID"
+      fi
+    fi
     [ "$READY_PENDING" -eq 0 ] || stream_ready_line
     boundary_reached && return 1
     warm_compact_tick
     # Probe the arm's exit twice a second between POLL-cadence checks, without
-    # changing the outer identity refresh, readiness, or boundary cadence.
+    # changing the outer readiness or boundary cadence.
     i=$((POLL * 2))
     while [ "$i" -gt 0 ] && fm_pid_alive "$ARM_PID"; do
-      sleep 0.5
+      probe_interval
       i=$((i - 1))
     done
   done
@@ -732,7 +806,7 @@ exit_to_main() {  # <why> [further lines]
 acknowledged_handback() {  # [extra output lines]; returns only when disabled
   [ "$PRIMARY" = claude ] && [ -e "$CONFIG/supervision-handoff-ack" ] || return 1
   host_still_owner || stand_down "this session no longer owns supervision"
-  local predecessor=${SUCCESSOR_PID:-${ARM_PID:-${CLOSED_ARM_PID:-$HOST_PID}}} pid out deadline tmp
+  local predecessor=${SUCCESSOR_PID:-${ARM_PID:-${CLOSED_ARM_PID:-$HOST_PID}}} tmp
   retire_arm "$ARM_PID" "$ARM_OUT"
   ARM_PID=''
   ARM_OUT=''
@@ -745,10 +819,47 @@ acknowledged_handback() {  # [extra output lines]; returns only when disabled
     emit "$@" 'supervision-host: the acknowledged hand-back could not be recorded'
     exit 1
   fi
+  start_detached_owner "$GEN" "$predecessor" "handoff	$GEN" \
+    'supervision-host: the acknowledged hand-back successor could not be verified' "$@"
+}
+
+# The opt-in mid-turn sweep (config/supervision-midturn-sweep): a main-only
+# pass-through leaves a detached owner that keeps replacing the closed one-shot
+# successor until the next park takes it over, so check sweeps keep running
+# while main's turn lasts. It queues nothing and delivers nothing. Before the
+# engine turn it publishes downtime as leave_successor_for_main does; after a
+# confirmed handling handoff it hands the downtime back as already announced.
+# Returns only when disabled.
+midturn_sweep() {  # <publish|handback>
+  [ "$PRIMARY" = claude ] && [ -e "$CONFIG/supervision-midturn-sweep" ] || return 1
+  host_still_owner || stand_down "this session no longer owns supervision"
+  local predecessor=${SUCCESSOR_PID:-${ARM_PID:-${CLOSED_ARM_PID:-$HOST_PID}}}
+  retire_arm "$ARM_PID" "$ARM_OUT"
+  ARM_PID=''
+  ARM_OUT=''
+  retire_successor
+  if [ "$1" = handback ]; then
+    [ -z "$SUCCESSOR_GENERATION" ] || fm_recovery_marker_handback "$STATE/.watcher-down" >/dev/null 2>&1
+  else
+    fm_recovery_marker_publish "$STATE/.watcher-down" downtime >/dev/null 2>&1
+  fi || {
+    log_line "pass-through	downtime-unrestored	$(printf '%s\n' "$REASON" | head -n 1)"
+    printf 'watcher: FAILED - the main-only hand-back could not restore watcher downtime\n'
+    exit 1
+  }
+  start_detached_owner --sweep "$predecessor" "pass-through	midturn-sweep" \
+    'supervision-host: the mid-turn sweep successor could not be verified'
+}
+
+# Start bin/fm-supervision-handoff.sh and verify its watcher before emitting
+# the close; exits either way.
+start_detached_owner() {  # <token|--sweep> <predecessor> <log line> <failure line> [extra output lines]
+  local arg=$1 predecessor=$2 logged=$3 failed=$4 pid out deadline
+  shift 4
   out=$(mktemp "$STATE/.supervision-handoff-start.XXXXXX") || exit 1
   set -m
   FM_SUPERVISION_HOST_READY_TIMEOUT="$READY_TIMEOUT" \
-    nohup "$SCRIPT_DIR/fm-supervision-handoff.sh" "$GEN" "$predecessor" > "$out" 2>&1 </dev/null &
+    nohup "$SCRIPT_DIR/fm-supervision-handoff.sh" "$arg" "$predecessor" > "$out" 2>&1 </dev/null &
   pid=$!
   set +m
   record_process handoff "$pid"
@@ -759,7 +870,7 @@ acknowledged_handback() {  # [extra output lines]; returns only when disabled
       disown "$pid" 2>/dev/null || true
       forget_process "$pid"
       rm -f "$out"
-      log_line "handoff	$GEN"
+      log_line "$logged"
       emit "$@"
       exit 0
     fi
@@ -767,7 +878,7 @@ acknowledged_handback() {  # [extra output lines]; returns only when disabled
   done
   kill -TERM "$pid" 2>/dev/null || true
   rm -f "$out"
-  emit "$@" 'supervision-host: the acknowledged hand-back successor could not be verified'
+  emit "$@" "$failed"
   exit 1
 }
 
@@ -1235,9 +1346,9 @@ if ! host_still_owner; then
   stand_down "this session does not own supervision"
 fi
 trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 143' TERM
-trap 'exit 130' INT
+trap 'stop_on_signal 129' HUP
+trap 'stop_on_signal 143' TERM
+trap 'stop_on_signal 130' INT
 activate || { echo "supervision-host stood down: the host record could not be written"; exit 0; }
 log_line "start	gen=$GEN	primary=$PRIMARY"
 
@@ -1279,6 +1390,7 @@ while :; do
       log_line "pass-through	attended	$ATTENDED_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
       acknowledged_handback
       if [ "$ATTENDED_WHY" = main-only ]; then
+        midturn_sweep publish
         leave_successor_for_main
         PASS_THROUGH_RC=$?
         if [ "$PASS_THROUGH_RC" -eq 2 ]; then
@@ -1327,6 +1439,7 @@ while :; do
   if [ "$HANDLE_RC" -eq 2 ]; then
     log_line "pass-through	attended	$ATTENDED_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
     acknowledged_handback
+    [ "$ATTENDED_WHY" != main-only ] || midturn_sweep handback
     # The successor this turn already started and confirmed stays up. Retiring
     # it is what left no watcher after a close that became main-only.
     detach_successor

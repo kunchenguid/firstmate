@@ -314,7 +314,11 @@ case " $* " in
         running=true
       fi
     fi
-    printf '{"client":{"version":"0.7.5","protocol":16},"server":{"running":%s,"socket":"%s"}}\n' "$running" "$FM_FAKE_HERDR_SOCKET"
+    capabilities=
+    if [ -f "$FM_FAKE_STATE/detached-server-daemon" ]; then
+      capabilities=",\"capabilities\":{\"detached_server_daemon\":$(cat "$FM_FAKE_STATE/detached-server-daemon")}"
+    fi
+    printf '{"client":{"version":"0.7.5","protocol":16},"server":{"running":%s,"socket":"%s"%s}}\n' "$running" "$FM_FAKE_HERDR_SOCKET" "$capabilities"
     ;;
   *"server "*)
     printf 'true\n' > "$running_file"
@@ -550,6 +554,21 @@ assert_not_contains "$DOCTOR_OUT" 'fix launchagent-loaded=applied:' "a second --
 [ ! -s "$CASE_LAUNCHCTL_LOG" ] || assert_not_contains "$(cat "$CASE_LAUNCHCTL_LOG")" bootstrap \
   "a second --fix re-bootstrapped a loaded launch agent"
 pass "--fix is idempotent once the host is ready"
+
+# --- a non-session-leader server is a note, never a gap or a restart ---------
+
+printf 'false\n' > "$CASE_STATE/detached-server-daemon"
+: > "$CASE_LAUNCHCTL_LOG"
+doctor --fix
+expect_code 0 "$DOCTOR_RC" "a launch-agent server that herdr saved machines refuse failed readiness"
+assert_contains "$DOCTOR_OUT" 'check herdr-detached=note:' "a darwin server reporting detached_server_daemon=false was not noted"
+assert_contains "$DOCTOR_OUT" 'action: herdr-detached: none for second mates' "the darwin note did not say no Firstmate repair applies"
+assert_not_contains "$DOCTOR_OUT" 'live-handoff' "the darwin note offered a handoff that would move the server out of the launch agent"
+assert_not_contains "$DOCTOR_OUT" 'fix herdr-detached=' "--fix acted on a note"
+[ ! -s "$CASE_LAUNCHCTL_LOG" ] || assert_no_regex '^(bootout|bootstrap|kickstart)' "$CASE_LAUNCHCTL_LOG" \
+  "a note made --fix reload or restart the launch agent"
+rm -f "$CASE_STATE/detached-server-daemon"
+pass "a darwin launch-agent server that herdr saved machines refuse is a note with no repair"
 
 # --- a second code root must not rewrite the shared running service ----------
 
@@ -1097,7 +1116,68 @@ assert_contains "$DOCTOR_OUT" 'check herdr-server=ok:' "the started server was n
 [ "$(cat "$CASE_HOME/.firstmate/remote-herdr-owner")" = "$ROOT" ] \
   || fail "the Linux server owner marker does not record its code root"
 [ ! -s "$CASE_LAUNCHCTL_LOG" ] || fail "the linux path invoked launchctl"
+assert_not_contains "$DOCTOR_OUT" 'herdr-detached' "a server that does not report the detached capability was noted"
 pass "a non-darwin host skips launch agents and starts its herdr server directly"
+
+# A running linux server that herdr saved machines refuse is noted, with a
+# live-handoff action behind the replacement marker; it never fails readiness,
+# and neither the check nor --fix stops or restarts it.
+printf 'false\n' > "$CASE_STATE/detached-server-daemon"
+doctor --fix
+expect_code 0 "$DOCTOR_RC" "a linux server that herdr saved machines refuse failed readiness"
+assert_contains "$DOCTOR_OUT" "check herdr-detached=note: session fm-remote's server does not lead its own session (detached_server_daemon=false)" \
+  "a linux server reporting detached_server_daemon=false was not noted"
+assert_contains "$DOCTOR_OUT" "(set -C; : > '$CASE_STATE/firstmate-server-replacing') && { herdr --session fm-remote server live-handoff; rm -f '$CASE_STATE/firstmate-server-replacing'; }" \
+  "the linux note's action is not the marker-guarded live handoff"
+# Run the printed action against a recording herdr: it hands off and removes
+# only its own marker, and refuses while another replacement holds the marker.
+handoff_action=$(printf '%s\n' "$DOCTOR_OUT" | sed -n "s/^action: herdr-detached: .*: \((set -C; .*\)$/\1/p")
+[ -n "$handoff_action" ] || fail "the linux note printed no runnable handoff action"
+handoff_bin="$CASE_STATE/handoff-bin"
+mkdir -p "$handoff_bin"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\n' "$CASE_STATE/handoff.log" > "$handoff_bin/herdr"
+chmod +x "$handoff_bin/herdr"
+PATH="$handoff_bin:$PATH" bash -c "$handoff_action" || fail "the handoff action failed with no marker present"
+[ "$(cat "$CASE_STATE/handoff.log")" = "--session fm-remote server live-handoff" ] || fail "the handoff action did not hand off exactly once"
+[ ! -e "$CASE_STATE/firstmate-server-replacing" ] || fail "the handoff action left its own marker behind"
+printf 'held\n' > "$CASE_STATE/firstmate-server-replacing"
+if PATH="$handoff_bin:$PATH" bash -c "$handoff_action" 2>/dev/null; then fail "the handoff action ran while another replacement held the marker"; fi
+[ "$(cat "$CASE_STATE/firstmate-server-replacing")" = held ] || fail "the handoff action removed a marker another replacement holds"
+[ "$(wc -l < "$CASE_STATE/handoff.log" | tr -d ' ')" = 1 ] || fail "the handoff action handed off while another replacement held the marker"
+rm -f "$CASE_STATE/firstmate-server-replacing" "$CASE_STATE/handoff.log"
+assert_not_contains "$DOCTOR_OUT" 'server stop' "the linux note offered a stop"
+assert_not_contains "$DOCTOR_OUT" 'fix herdr-detached=' "--fix acted on a note"
+assert_not_contains "$DOCTOR_OUT" 'fix herdr-server=' "--fix restarted a running server over a note"
+[ "$(cat "$CASE_HERDR_RUNNING")" = true ] || fail "the note changed the running server's state"
+printf 'true\n' > "$CASE_STATE/detached-server-daemon"
+doctor
+expect_code 0 "$DOCTOR_RC" "a linux server that leads its own session failed readiness"
+assert_not_contains "$DOCTOR_OUT" 'herdr-detached' "a server reporting detached_server_daemon=true was noted"
+pass "a linux server that herdr saved machines refuse is a non-gating note whose action is a marker-guarded live handoff"
+
+# --- an installed but incompatible tasks-axi is OUTDATED, an absent one MISSING ---
+
+new_case Linux with-herdr no-gui
+rm -f "$CASE_BIN/tasks-axi"
+doctor
+expect_code 1 "$DOCTOR_RC" "an absent tasks-axi was reported ready"
+assert_contains "$DOCTOR_OUT" 'required tasks-axi=MISSING' "an absent tasks-axi was not reported MISSING"
+assert_not_contains "$DOCTOR_OUT" 'tasks-axi=OUTDATED' "an absent tasks-axi was reported OUTDATED"
+
+new_case Linux with-herdr no-gui
+cat > "$CASE_BIN/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --version) printf '0.0.1\n' ;;
+esac
+SH
+chmod +x "$CASE_BIN/tasks-axi"
+doctor
+expect_code 1 "$DOCTOR_RC" "an incompatible tasks-axi was reported ready"
+assert_contains "$DOCTOR_OUT" 'required tasks-axi=OUTDATED (incompatible)' "an installed incompatible tasks-axi was not reported OUTDATED"
+assert_not_contains "$DOCTOR_OUT" 'tasks-axi=MISSING' "an installed incompatible tasks-axi was reported MISSING"
+assert_contains "$DOCTOR_OUT" 'required tools do not resolve on the remote runtime PATH: tasks-axi' "an OUTDATED tasks-axi did not still fail readiness"
+pass "the remote doctor separates an absent tasks-axi (MISSING) from an installed incompatible one (OUTDATED)"
 
 new_case Linux with-herdr no-gui
 rm -f "$CASE_BIN/claude"
@@ -1180,6 +1260,18 @@ assert_contains "$DOCTOR_OUT" 'fix remote-job-worker=applied:' "--fix did not re
 assert_contains "$DOCTOR_OUT" 'check remote-job-worker=ok:' "the refreshed worker was not confirmed ready"
 assert_contains "$DOCTOR_OUT" 'check remote-job-probe=ok: the remote job worker completed the required-tool probe' \
   "doctor did not probe tools through the refreshed worker"
+# The worker's probe result keeps OUTDATED as a required-tool gap rather than rejecting it as invalid.
+cat > "$CASE_BIN/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --version) printf '0.0.1\n' ;;
+esac
+SH
+doctor
+expect_code 1 "$DOCTOR_RC" "an OUTDATED tasks-axi probed through the worker was reported ready"
+assert_contains "$DOCTOR_OUT" 'required tasks-axi=OUTDATED (incompatible)' "the worker probe lost the OUTDATED status"
+assert_contains "$DOCTOR_OUT" 'check remote-job-probe=ok: the remote job worker completed the required-tool probe' \
+  "the worker probe rejected an OUTDATED result as invalid"
 DOCTOR_WORKER_PID=$(cat "$CASE_HOME/.firstmate/remote-job/worker.pid")
 kill -TERM "$DOCTOR_WORKER_PID"
 for _ in $(seq 1 100); do

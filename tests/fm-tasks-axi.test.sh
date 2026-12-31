@@ -165,6 +165,47 @@ test_wrapper_writes_through_to_home() {
   pass "fm-tasks-axi.sh writes, holds, archives, and reads relative body files through to the home from the code root"
 }
 
+# The split layout with the code root carrying the REAL committed .tasks.toml
+# (read from HEAD, so an operator's local edit cannot leak in) and no code-root
+# backlog link, so anything written under the code root's data/ is a leak.
+# Lifecycle transitions (what spawn and teardown call) and a direct write that
+# names the home's backlog with --file from the code root as its working
+# directory must leave that data/ empty: the tracked config used to pin the
+# archive to a cwd-relative data/done-archive.md, which sent the archive of a
+# foreign --file backlog into the code root.
+test_transitions_never_write_code_root_data() {
+  local dir home status
+  dir="$TMP_ROOT/transition-leak"
+  home="$dir/home"
+  mkdir -p "$dir/code/data" "$home/data" "$home/state" "$home/config"
+  git -C "$ROOT" show HEAD:.tasks.toml > "$dir/code/.tasks.toml" \
+    || fail "could not read the committed .tasks.toml"
+  printf 'backend = "markdown"\n\n[markdown]\npath = "data/backlog.md"\ndone_keep = 1\n' > "$home/.tasks.toml"
+  empty_backlog "$home/data/backlog.md"
+  wrapper_from_code "$dir" add tl-1 "first" >/dev/null || fail "add tl-1 failed"
+  wrapper_from_code "$dir" add tl-2 "second" >/dev/null || fail "add tl-2 failed"
+  status=$(cd "$dir/code" && FM_HOME="$home" FM_ROOT_OVERRIDE="$dir/code" bash -c '
+    . "$1/bin/fm-tasks-axi-lib.sh"
+    . "$1/bin/fm-backlog-transition-lib.sh"
+    for id in tl-1 tl-2; do
+      fm_backlog_start "$2/data" "$id" || { echo "start $id: $FM_BACKLOG_TRANSITION_ERROR"; exit 1; }
+      fm_backlog_done "$2/data" "$id" --note "closed" || { echo "done $id: $FM_BACKLOG_TRANSITION_ERROR"; exit 1; }
+    done
+  ' _ "$ROOT" "$home" 2>&1) || fail "lifecycle transitions failed: $status"
+  assert_grep "tl-1" "$home/data/done-archive.md" "the transition archive did not land beside the home's backlog"
+  assert_equals "" "$(ls -A "$dir/code/data")" "a lifecycle transition wrote under the code root's data/"
+
+  # A direct --file write whose working directory is the code root.
+  wrapper_from_code "$dir" add tl-3 "third" >/dev/null || fail "add tl-3 failed"
+  wrapper_from_code "$dir" add tl-4 "fourth" >/dev/null || fail "add tl-4 failed"
+  (cd "$dir/code" && tasks-axi "done" tl-3 --file "$home/data/backlog.md" --keep 0 >/dev/null 2>&1 \
+    && tasks-axi "done" tl-4 --file "$home/data/backlog.md" --keep 0 >/dev/null 2>&1) \
+    || fail "direct done with --file failed"
+  assert_grep "tl-3" "$home/data/done-archive.md" "the direct --file archive did not land beside the home's backlog"
+  assert_equals "" "$(ls -A "$dir/code/data")" "a direct --file write wrote under the code root's data/"
+  pass "lifecycle transitions and --file writes from the code root leave the code root's data/ empty"
+}
+
 test_wrapper_overrides_ambient_file() {
   local dir
   dir=$(make_split wrapper-ambient)
@@ -245,6 +286,7 @@ test_guard_silent_for_single_home
 if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_bare_tasks_axi_fork_is_detected
   test_wrapper_writes_through_to_home
+  test_transitions_never_write_code_root_data
   test_wrapper_overrides_ambient_file
   test_wrapper_refusals
   test_wrapper_refuses_add_start

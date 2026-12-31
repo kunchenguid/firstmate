@@ -176,7 +176,7 @@ Commands that refresh this evidence after a kiro upgrade.
 
 ## Steering a kiro worker: fixed
 
-A real idle kiro composer used to classify as `pending`, and `fm_task_inbox_ring` defers on an exact `pending`, so every steer was skipped and the watcher re-rang forever because the verdict never changed.
+A real idle kiro composer used to classify as `pending`, so `fm_task_inbox_ring` skipped each steer to that pane and the watcher kept re-ringing as long as the verdict persisted.
 `fm_backend_composer_state` returning `pending` on a live idle pane was reproduced directly, and the cause is a colour threshold.
 
 kiro draws its idle placeholder in truecolor `38;2;158;158;158`, luminance 158.0, above the 128 `FM_COMPOSER_GHOST_LUMA_MAX` default, so `fm_composer_strip_ghost` left it in place and it read as real typed content.
