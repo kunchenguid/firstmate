@@ -4850,7 +4850,7 @@ const project = `${process.env.FM_HOME}/projects/approved`;
 const mainOnlyRows = [
   "1\t1\tcheck\tx-inbox\tcheck: pending x mention",
   "1\t1\tcheck\tsome-poll.check.sh\tcheck: some-poll.check.sh: merged",
-  "1\t1\tcheck\tunauthenticated-state-checks\tcheck: rejected unauthenticated state checks",
+  "1\t1\tcheck\tuntrusted-state-checks\tcheck: rejected untrusted state checks",
 ];
 for (const row of mainOnlyRows) {
   writeFileSync(`${state}/.wake-queue`, row);
@@ -5291,7 +5291,7 @@ test_branch_dispatch_routes_secondmate_signal_by_new_span() {
     node --input-type=module > "$TMP_ROOT/node-output" 2>&1 <<'EOF'
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const { branchOfferForWake, scopeForUnreadWake } = await import(pathToFileURL(process.env.LIB).href);
 const state = `${process.env.FM_HOME}/state`;
@@ -5358,6 +5358,13 @@ stage("mate", hold, "done: sample-d PR merged\n");
 rmSync(`${state}/.status-presentation-cursor`);
 if (verdicts().some(Boolean)) throw new Error("a missing presentation cursor did not fall back to the whole log");
 
+// A row carrying pending results (config/result-replay) is still a readable
+// cursor, so the presented span keeps scoping the route.
+stage("mate", hold, "done: sample-f PR merged\n");
+const cursor = `${state}/.status-presentation-cursor`;
+writeFileSync(cursor, readFileSync(cursor, "utf8").replace(/\n$/, "\t31:s:done: pending%2C retained\n"));
+if (!verdicts().every(Boolean)) throw new Error("a presentation cursor row with pending results lost its presented span");
+
 // A stale row stays a whole-log liveness check, and a co-queued signal row for
 // the same second mate keeps its own verdict in either order.
 for (const [order, queue, signalSeq, staleSeq] of [
@@ -5385,18 +5392,6 @@ EOF
   out=$(cat "$TMP_ROOT/node-output")
   expect_code 0 "$status" "second-mate signal rows must be routed by their new span: $out"
   pass "second-mate signal rows route by their new span while crewmate and stale routing stay unchanged"
-}
-
-link_real_pi_dependency() {
-  local package_dir=$1 fixture=$2 dependency=$3 candidate
-  for candidate in "$package_dir/node_modules/$dependency" "$package_dir/../../$dependency"; do
-    if [ -f "$candidate/package.json" ]; then
-      ln -s "$candidate" "$fixture/node_modules/$dependency" || return 1
-      return 0
-    fi
-  done
-  echo "missing Pi dependency $dependency: checked $package_dir/node_modules and $package_dir/../.." >&2
-  return 1
 }
 
 test_real_pi_dependency_layouts() {

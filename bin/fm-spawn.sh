@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -268,7 +268,7 @@
 #   profile consultation. A --secondmate spawn is exempt and resolves the SECONDMATE
 #   harness (config/secondmate-harness -> config/crew-harness -> own), so the
 #   secondmate-vs-crewmate split is DURABLE across every respawn (recovery,
-#   /updatefirstmate, restart). A bare adapter name (claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|cortex|kiro|abacusai)
+#   /updatefirstmate, restart). A bare adapter name (claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|cortex|kiro|abacusai|quarscope)
 #   overrides it for this spawn (either kind). A non-flag string containing
 #   whitespace is treated as a RAW launch command - the escape hatch for verifying
 #   new adapters. For pi and pi-signed, fm-spawn resolves the selected executable
@@ -329,6 +329,19 @@
 #   verified safe there: it has set its saved login aside before as unreadable
 #   (a precaution, docs/verification/abacusai.md). The CLI's version is recorded
 #   as abacusai_version= for the version-pinned interrupt screen read.
+#   QuarScope Harness (`quarscope`) is worker-only and tmux-only: its TUI runs
+#   in a tmux pane and its TUI composer row uses the Claude agent glyph, while
+#   other backends have not been live-verified. The resolved `quarscope-harness`
+#   (or `quarscope`) binary launches `--tui --allow-shell`, grants the task
+#   channel directories through its repeatable `--add-dir` flag, receives the
+#   brief pointer as its positional prompt, and uses a firstmate-owned
+#   QUARSCOPE_DATA_DIR under state/ so the worktree stays clean. A
+#   QUARSCOPE_LIFECYCLE_HOOK command (bin/fm-quarscope-hook.sh) turns QuarScope's
+#   interactive turn_start/turn_end events into the generation-bound busy
+#   record and touches state/<id>.turn-ended on normal completion. `--model` is
+#   passed through; QuarScope has no effort flag, so --effort is recorded and
+#   omitted. The launch clears inherited foreign harness markers and exports
+#   QUARSCOPE_HARNESS=1.
 #   For omp (Oh My Pi), fm-spawn resolves the `omp` executable from PATH once and
 #   refuses when it is absent. Every omp launch clears the foreign harness
 #   markers (omp publishes none of its own), sets the Firstmate-owned
@@ -381,7 +394,14 @@
 #   out as a transient rather than adopted and then refused, so a home that is
 #   itself a linked worktree of the project repository still launches. A pane
 #   that never reaches an isolated worktree refuses at the end of that wait,
-#   naming the last path seen and why it was rejected.
+#   naming the last path seen and why it was rejected. The wait polls once a
+#   second for 60 polls, or for the positive integer of seconds in this home's
+#   optional config/worktree-wait (docs/configuration.md "Worktree wait"), and
+#   never fewer than the 2 polls one accepted read needs to be confirmed. The
+#   bound counts the total time spent sleeping in the polling loop, so the time
+#   each pane probe takes adds to it. A value that is not a positive integer of
+#   at most 9 digits, or a path that is not a readable regular file, refuses the
+#   fresh spawn before any endpoint, worktree, or record exists.
 #   The root home acquires every task slot from Treehouse's default pool; a
 #   local secondmate home passes `--root` so its slot comes from a pool outside
 #   the Firstmate home and is a worktree of that home's own clone, never
@@ -530,11 +550,22 @@
 #   firstmate observes a bypass approval prompt or policy refusal; no polling.
 #   T3 Code always uses full-access, so it refuses Claude `auto` and Codex
 #   `approve-for-me` or `restricted` before mutation.
-# Worker tool exclusions:
-#   docs/configuration.md "Worker tool exclusions" owns config/crew-exclude-tools
-#   and its operator contract. Resolve it with bin/fm-exclude-tools-lib.sh
-#   before provisioning; __PIEXCLUDE__ and __CLAUDEEXCLUDE__ below own the Pi and
-#   Claude launch substitutions.
+# Worker tool exclusions and lean worker tools (--opt-in-tools <list>):
+#   docs/configuration.md "Worker tool exclusions" owns config/crew-exclude-tools,
+#   and "Lean worker tools" owns config/crew-opt-in-tools and its per-task
+#   opt-in, including precedence. A ship or scout spawn passes the comma-joined
+#   entries of config/crew-opt-in-tools this task needs as --opt-in-tools; the
+#   spawn refuses an entry that file does not list or that
+#   config/crew-exclude-tools hides, and a single claude.ai connector entry
+#   whose opt-in cannot turn connector loading on for this task alone,
+#   records the list as opt_in_tools= in
+#   state/<id>.meta, and a relaunch reuses it (the flag is refused on
+#   --relaunch, --secondmate, and batch spawns, because it names one task's
+#   tools). Both files resolve through bin/fm-exclude-tools-lib.sh before
+#   provisioning; __PIEXCLUDE__, __CLAUDEEXCLUDE__, and __CLAUDESETTINGS__ below
+#   own the Pi and Claude launch substitutions, and the launch brief gains a
+#   short "# Worker tools" section naming the task's opted-in and unloaded lean
+#   tools whenever the lean list applies.
 # Worker account pin (config/claude-account, config/pi-account):
 #   Opt-in. docs/configuration.md's "Worker account pin" section owns unpinned
 #   account selection. A present file pins every supported launch of
@@ -580,17 +611,28 @@
 #                  supplies its own trailing space, empty never used)
 #     __CLAUDESETTINGS__ the single claude --settings value: a quoted inline
 #                  JSON object for a crewmate or scout, or a quoted path to
-#                  state/<task-id>.claude-settings.json for a secondmate
+#                  state/<task-id>.claude-settings.json for a secondmate. The
+#                  inline object carries "disableClaudeAiConnectors":true when
+#                  the launch hides the reserved claude.ai-connectors entry, and
+#                  "env":{"ENABLE_TOOL_SEARCH":"<value>"} whenever the lean
+#                  list applies (claude_lean_tool_search): nothing when the
+#                  highest-precedence Claude settings file of the worker that
+#                  sets the key holds a value other than auto or auto:N, else
+#                  the launch environment's explicit value carried literally,
+#                  else true, so both ride the launch itself rather than an
+#                  inherited environment a terminal daemon's pane would not
+#                  receive, and an explicit operator value stays in force.
 #     __PIBIN__    quoted concrete Pi-family executable path resolved from PATH
 #     __PITUIMODE__ optional --tui-mode regular when that executable advertises it
 #     __PIAPPROVE__ optional --approve on a seeded Pi/pi-signed secondmate when
 #                  that executable advertises the flag (empty otherwise; session
 #                  trust for the launch cwd only, never a trust.json rewrite)
 #     __PIEXCLUDE__ optional ` --exclude-tools '<comma-joined names>'` from
-#                  config/crew-exclude-tools on Pi/pi-signed ship and scout
-#                  launches (supplies its own leading space, empty otherwise)
+#                  config/crew-exclude-tools plus the lean entries this task
+#                  did not opt in to, on Pi/pi-signed ship and scout launches
+#                  (supplies its own leading space, empty otherwise)
 #     __CLAUDEEXCLUDE__ optional `--disallowedTools '<comma-joined names>' ` from
-#                  config/crew-exclude-tools on Claude ship and scout launches
+#                  the same two lists on Claude ship and scout launches
 #                  (supplies its own trailing space, empty otherwise). Claude
 #                  Code drops a disallowed tool's schema from every request, and
 #                  a later flag always follows so the variadic option cannot
@@ -632,6 +674,14 @@
 #     __ABACUSBIN__ resolved Abacus AI CLI executable
 #     __ABACUSSETTINGS__ private per-task abacusai settings file with lifecycle hooks
 #     __ABACUSADDDIRS__ the task-channel --add-dir grants (claude_add_dirs_flag)
+#     __QUARSCOPEBIN__ resolved quarscope-harness (or quarscope) executable
+#     __QUARSCOPEHOOK__ absolute path to bin/fm-quarscope-hook.sh
+#     __QUARSCOPESTATE__ absolute state dir the lifecycle hook writes busy state in
+#     __QUARSCOPEID__ task id the lifecycle hook writes busy state for
+#     __QUARSCOPEGEN__ busy generation token the lifecycle hook writes under
+#     __QUARSCOPEDATA__ firstmate-owned per-task QUARSCOPE_DATA_DIR
+#     __QUARSCOPEADDDIRS__ the task-channel --add-dir grants (claude_add_dirs_flag)
+#     __QUARSCOPEPROMPT__ shell-quoted brief pointer positional prompt
 #     __AGYBIN__    resolved, agy-verified executable for an agy launch
 #     __OPENCODEBIN__ quoted concrete opencode executable path resolved from PATH -
 #                  the same binary the version-gate probe reads, so the recorded
@@ -653,7 +703,7 @@
 # a mate's completed turns stay in its own home. Codex stays unknown until a semantic
 # source exists. Grok keeps its rendered-tail fallback and is not given a parent
 # turn-end hook. Cursor's transcript binding is written for a secondmate the same way
-# as for a crewmate. Muse, gemini, devin, cortex, abacusai, and rovo are refused as secondmates.
+# as for a crewmate. Muse, gemini, devin, cortex, abacusai, quarscope, and rovo are refused as secondmates.
 # A raw launch command for a claude, pi, pi-signed, or omp secondmate is not armed
 # and retires any arm an earlier launch of that mate left, so its verdict is unknown:
 # the raw command carries no --settings or -e flag to load the wiring.
@@ -680,7 +730,7 @@
 # plus a gitignored .fm-grok-turnend worktree pointer and a state token.
 # muse installs no hook at all - its plugin engine is off in the default build - so
 # it writes state/<id>.muse-session to bind the pane to muse's own session event
-# log; muse, gemini, devin, commandcode, cortex, and kiro are crewmate/scout only and are refused for --secondmate, as is abacusai.
+# log; muse, gemini, devin, commandcode, cortex, kiro, and quarscope are crewmate/scout only and are refused for --secondmate, as is abacusai.
 # rovo installs no hook either - its eventHooks fire at tool granularity only,
 # never turn-end - so it carries no busy-source wiring at all and no turn-end
 # hook. A positional brief is dead-on-arrival (rovo loads, never works, and drops
@@ -1073,6 +1123,8 @@ CLOSES_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
+OPT_IN_TOOLS=
+OPT_IN_TOOLS_SET=0
 RELAUNCH=0
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
@@ -1140,6 +1192,10 @@ for a in "$@"; do
     account)
       ACCOUNT_ARG=$a
       ACCOUNT_SET=1
+      ;;
+    opt-in-tools)
+      OPT_IN_TOOLS=$a
+      OPT_IN_TOOLS_SET=1
       ;;
     *)
       echo "error: internal parser state for --$want_value" >&2
@@ -1224,6 +1280,11 @@ for a in "$@"; do
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
     ;;
+  --opt-in-tools) want_value=opt-in-tools ;;
+  --opt-in-tools=*)
+    OPT_IN_TOOLS=${a#--opt-in-tools=}
+    OPT_IN_TOOLS_SET=1
+    ;;
   *) POS+=("$a") ;;
   esac
 done
@@ -1277,6 +1338,21 @@ fi
 }
 [ "$ACCOUNT_SET" -eq 0 ] || [ -n "$ACCOUNT_ARG" ] || {
   echo "error: --account requires a non-empty value" >&2
+  exit 1
+}
+[ "$OPT_IN_TOOLS_SET" -eq 0 ] || [ -n "$OPT_IN_TOOLS" ] || {
+  echo "error: --opt-in-tools requires a non-empty comma-separated list" >&2
+  exit 1
+}
+# The lean worker tool list covers ship and scout workers only, and an opt-in
+# names one task's tools, so a secondmate or a relaunch (which reuses the
+# recorded opt-in) refuses it rather than ignoring it.
+[ "$OPT_IN_TOOLS_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
+  echo "error: --opt-in-tools applies to ship and scout spawns; a secondmate's own agent is not covered by config/crew-opt-in-tools" >&2
+  exit 1
+}
+[ "$OPT_IN_TOOLS_SET" -eq 0 ] || [ "$RELAUNCH" -eq 0 ] || {
+  echo "error: --relaunch reuses the task's recorded opt-in tools; --opt-in-tools cannot override it" >&2
   exit 1
 }
 # A secondmate, local or remote, never launches on a declared account list, so
@@ -2252,6 +2328,10 @@ if [ "$RELAUNCH" -eq 1 ] && [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart"
   exit 1
 fi
 if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in */*) false ;; *) true ;; esac then
+  if [ "$OPT_IN_TOOLS_SET" -eq 1 ]; then
+    echo "error: --opt-in-tools names one task's extra tools, so a batch refuses it; spawn that task on its own" >&2
+    exit 1
+  fi
   if [ "$KIND" != secondmate ] && [ -z "$HARNESS_ARG" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
     echo "error: config/crew-dispatch.json is active - pass an explicit harness resolved from the dispatch rules (the consultation backstop, so the rules are never silently skipped)." >&2
     exit 1
@@ -2748,7 +2828,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
 elif [ "$KIND" = secondmate ]; then
   case "${POS[1]:-}" in
-  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai)
+  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai | quarscope)
     ARG3=${POS[1]:-}
     ;;
   *' '*)
@@ -3239,6 +3319,10 @@ launch_template() {
   # verified. The in-pane boundary script owns the Claude-marker clearing and
   # the ABACUS_* pins; the other foreign markers are cleared here.
   abacusai) printf '%s' 'env -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI __ABACUSEXEC__ __ABACUSBIN__ --permission-mode unsupervised __ABACUSADDDIRS__--settings __ABACUSSETTINGS__ __MODELFLAG____EFFORTFLAG____BRIEFDOORBELL__' ;;
+  # QuarScope Harness TUI worker: lifecycle hook env for semantic busy state,
+  # isolated per-task data dir, task-channel --add-dir grants, shell mode for
+  # worker status/inbox commands, and the brief pointer as initial prompt.
+  quarscope) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI QUARSCOPE_HARNESS=1 QUARSCOPE_LIFECYCLE_HOOK=__QUARSCOPEHOOK__ FM_QUARSCOPE_STATE=__QUARSCOPESTATE__ FM_QUARSCOPE_ID=__QUARSCOPEID__ FM_QUARSCOPE_GEN=__QUARSCOPEGEN__ QUARSCOPE_DATA_DIR=__QUARSCOPEDATA__ __QUARSCOPEBIN__ --tui __MODELFLAG____EFFORTFLAG__--allow-shell --no-auto-skills __QUARSCOPEADDDIRS__ __QUARSCOPEPROMPT__' ;;
   # Hermes's native interactive query starts a visible TUI, never one-shot.
   hermes) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI FM_HERMES_HARNESS=hermes HERMES_HOME=__HERMESHOME__ HERMES_MANAGED_DIR=__HERMESHOOKS__ __HERMESBIN__ __HERMESPROFILE__chat --tui --yolo --accept-hooks -q "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
@@ -3376,7 +3460,7 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
   fi
 fi
 
-# muse, gemini, devin, commandcode, polytoken, cortex, and kiro are verified as CREWMATE/SCOUT adapters only. A secondmate is
+# muse, gemini, devin, commandcode, polytoken, cortex, kiro, and quarscope are verified as CREWMATE/SCOUT adapters only. A secondmate is
 # a firstmate instance, so it needs a primary supervision protocol.
 # gemini has none: docs/supervision-protocols/ carries no gemini wake protocol
 # and this task verified only crewmate-side launch, busy state, interrupt, and
@@ -3397,7 +3481,9 @@ fi
 # kiro has none either: this task verified only crewmate-side launch, busy state,
 # interrupt, exit, and resume on the V2 engine, and docs/supervision-protocols/
 # carries no kiro wake protocol (kiro-cli 2.21.4).
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
+# quarscope has none either: only its interactive TUI worker lifecycle is
+# verified, and docs/supervision-protocols/ carries no quarscope wake protocol.
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = quarscope ]; }; then
   echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no primary supervision protocol. Select a harness verified for secondmates." >&2
   exit 1
 fi
@@ -3456,6 +3542,14 @@ if [ "$HARNESS" = hermes ] && [ "$BACKEND" != tmux ]; then
   echo "error: hermes is verified on the tmux backend only; backend=$BACKEND is unsupported" >&2
   exit 1
 fi
+# QuarScope Harness TUI lifecycle, composer glyph, and process identity are
+# verified on tmux only; other backends are refused until live-verified. Its
+# model endpoint and per-task lifecycle environment have also not been verified
+# under a scrubbed env -i launch, so a home opting into the allowlist fails
+# closed. The shared preflight also resolves the executable for the launch.
+if [ "$HARNESS" = quarscope ]; then
+  QUARSCOPE_BIN=$(fm_control_harness_launch_preflight quarscope "$BACKEND" "$CONFIG") || exit 1
+fi
 if [ "$HERMES_PROFILE_SET" -eq 1 ] && [ "$HARNESS" != hermes ]; then
   echo "error: --hermes-profile requires --harness hermes" >&2
   exit 1
@@ -3479,11 +3573,24 @@ if [ "$HARNESS" = hermes ]; then
   fm_hermes_gateway_check "$HERMES_PROFILE_HOME" "${HERMES_PROFILE:-${HERMES_PROFILE_HOME##*/}}" || exit 1
 fi
 
-# config/crew-exclude-tools (header above): refuse before worker provisioning
-# if this launch cannot honor the list. Secondmate agents are not covered.
+# config/crew-exclude-tools and config/crew-opt-in-tools (header above):
+# resolve before worker provisioning, refusing an invalid file, an opt-in
+# naming a tool the lean list does not hide, or a hard exclusion list this
+# launch cannot honor. A relaunch reuses the task's recorded opt-in. Secondmate
+# agents are not covered.
 EXCLUDE_TOOLS=
+HIDDEN_TOOLS=
+FM_TOOLS_CONNECTORS_OFF=0
+FM_TOOLS_LEAN=none
 if [ "$KIND" != secondmate ]; then
-  EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG") || exit 1
+  if [ "$RELAUNCH" -eq 1 ]; then
+    OPT_IN_TOOLS=$(fm_meta_get "$RELAUNCH_META" opt_in_tools)
+  elif [ "$OPT_IN_TOOLS_SET" -eq 1 ]; then
+    OPT_IN_TOOLS=$(fm_opt_in_tools_request "$CONFIG" "$OPT_IN_TOOLS") || exit 1
+  fi
+  fm_worker_tools_resolve "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$CONFIG" "$OPT_IN_TOOLS" || exit 1
+  EXCLUDE_TOOLS=$FM_TOOLS_HARD
+  HIDDEN_TOOLS=$FM_TOOLS_HIDDEN
 fi
 
 case "$HARNESS" in
@@ -3519,6 +3626,10 @@ abacusai)
     echo "warning: abacusai ${ABACUSAI_VERSION:-of unknown version} is not the verified $FM_ABACUSAI_SCREEN_VERSION; an interrupt of this worker leaves its busy state unknown instead of reading the screen" >&2
   fi
   ;;
+quarscope)
+  [ -z "$EFFORT" ] || [ "$EFFORT" = default ] \
+    || echo "notice: quarscope has no effort setting; effort=$EFFORT is recorded but not passed" >&2
+  ;;
 pi | pi-signed)
   PI_BIN=$(resolve_pi_executable "$HARNESS") || {
     echo "error: $HARNESS executable not found on PATH; install it or select a different verified harness" >&2
@@ -3539,7 +3650,7 @@ pi | pi-signed)
   fi
   LAUNCH=${LAUNCH//__PIAPPROVE__/$PI_APPROVE}
   PI_EXCLUDE=
-  [ -z "$EXCLUDE_TOOLS" ] || PI_EXCLUDE=" --exclude-tools $(shell_quote "$EXCLUDE_TOOLS")"
+  [ -z "$HIDDEN_TOOLS" ] || PI_EXCLUDE=" --exclude-tools $(shell_quote "$HIDDEN_TOOLS")"
   LAUNCH=${LAUNCH//__PIEXCLUDE__/$PI_EXCLUDE}
   LAUNCH="FM_PI_HARNESS=$HARNESS $LAUNCH"
   ;;
@@ -3634,6 +3745,34 @@ if [ "$HARNESS" = omp ]; then
 fi
 if [ "$HARNESS" = agy ]; then
   agy_model_validate "$AGY_BIN" "$MODEL" || exit 1
+fi
+# Worktree wait bound (header above): read before any endpoint, worktree, or
+# record exists, and only on the fresh ship or scout path that runs the
+# treehouse-get wait, so an invalid value refuses before anything is leased.
+# Orca, T3 Code, Herdr, and an hc spawn that keeps its tasks get their worktree
+# without that wait.
+WORKTREE_WAIT=60
+WORKTREE_WAIT_PRESENT=0
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] \
+  && [ "$BACKEND" != t3code ] && [ "$BACKEND" != herdr ] \
+  && ! { [ "$BACKEND" = hc ] && [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; }; then
+  WORKTREE_WAIT_PRESENT=$(fm_config_source_present "$CONFIG/worktree-wait") || exit 1
+fi
+if [ "$WORKTREE_WAIT_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/worktree-wait" ] || [ ! -r "$CONFIG/worktree-wait" ]; then
+    echo "error: config/worktree-wait must be a readable regular file holding a positive integer of seconds" >&2
+    exit 1
+  fi
+  worktree_wait_raw=$(cat "$CONFIG/worktree-wait") || exit 1
+  case "$worktree_wait_raw" in
+  '' | *[!0-9]*) WORKTREE_WAIT=0 ;;
+  ??????????*) WORKTREE_WAIT=0 ;;
+  *) WORKTREE_WAIT=$((10#$worktree_wait_raw)) ;;
+  esac
+  if [ "$WORKTREE_WAIT" -eq 0 ]; then
+    echo "error: config/worktree-wait must be a positive integer of seconds (at most 9 digits), got '$worktree_wait_raw'" >&2
+    exit 1
+  fi
 fi
 # polytoken's model validation composes firstmate's model and effort axes into
 # the launch model reference (bin/fm-polytoken-lib.sh owns the reasoning): the
@@ -3886,6 +4025,46 @@ claude_config_root() {
   fi
 }
 
+# claude_worker_setting <jq-path>: the value, as a string, that the
+# highest-precedence Claude settings file the worker reads itself sets at
+# <jq-path>, or nothing when none sets it. The files are checked in Claude
+# Code's precedence order: the worktree's .claude/settings.json, then the config
+# root's settings.json (the worktree's .claude/settings.local.json is this
+# spawn's own hooks file).
+claude_worker_setting() {
+  local file value
+  for file in "$WT/.claude/settings.json" "$(claude_config_root)/settings.json"; do
+    [ -f "$file" ] || continue
+    value=$(jq -r "$1"'? | select(. != null) | tostring' "$file" 2>/dev/null) || value=
+    [ -z "$value" ] || { printf '%s' "$value"; return 0; }
+  done
+}
+
+# claude_lean_tool_search: the ENABLE_TOOL_SEARCH value a lean Claude launch's
+# inline --settings carries, or nothing. A value other than auto or auto:N in
+# the worker's own Claude settings (claude_worker_setting) carries nothing, so
+# that file stays in force.
+# Otherwise an explicit launch-environment value is carried literally, because a
+# terminal daemon's pane does not inherit the launcher's environment; it rides
+# inside a single-quoted shell word and a JSON string, so only a value of
+# letters, digits, colon, dot, underscore, and hyphen is carried, and any other
+# carries nothing with a notice. Otherwise (unset, auto, or auto:N everywhere)
+# it is true, the pin the lean launch needs.
+claude_lean_tool_search() {
+  local value
+  value=$(claude_worker_setting .env.ENABLE_TOOL_SEARCH)
+  case "$value" in
+  '' | auto | auto:[0-9]*) ;;
+  *) return 0 ;;
+  esac
+  value=${ENABLE_TOOL_SEARCH:-}
+  case "$value" in
+  '' | auto | auto:[0-9]*) printf '%s' true ;;
+  *[!A-Za-z0-9:._-]*) echo "notice: the launch environment's ENABLE_TOOL_SEARCH holds characters a launch cannot carry, so this worker does not receive it; set it in the worker's Claude settings instead" >&2 ;;
+  *) printf '%s' "$value" ;;
+  esac
+}
+
 # relaunch_claude_resume_args: `--resume <session-id> ` for a Claude worker
 # relaunched on Rex, so the replacement keeps its conversation across a Rex
 # Server stop (bin/fm-control-lib.sh's fm_control_claude_resumable_session owns
@@ -3956,7 +4135,7 @@ model_flag_for_harness() {
     [ "$oc_major" = 1 ] || return 0
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
-  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro | abacusai)
+  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro | abacusai | quarscope)
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
   # polytoken encodes reasoning effort inside the model reference, so the
@@ -4591,10 +4770,13 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   SOURCE_BRIEF=$BRIEF
   BRIEF="$DATA/$ID/launch-brief.md"
   BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
+  # The worker-tools section precedes the intent overlay, which must stay last
+  # because it claims everything from its heading to the end of the brief.
   {
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
       cat "$SOURCE_BRIEF" &&
+      fm_worker_tools_brief_section &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
       fi
@@ -6300,6 +6482,44 @@ abacusai_spawn_fail() {  # <detail>
   fi
 }
 
+# QuarScope's launch gate: the TUI receives the brief pointer as its positional
+# prompt, and its first lifecycle turn_start hook must advance the busy record
+# past the fm-spawn seed to source quarscope-hook. A failed gate closes the
+# launched worker; a close that did not land keeps the task record so the still
+# reachable worker can be inspected and stopped through the control plane.
+QUARSCOPE_GATE_DETAIL=
+
+quarscope_turn_started() {
+  local record
+  record=$(fm_busy_record_read "$STATE_REAL" "$ID" 2>/dev/null) || return 1
+  case " $record " in *" quarscope-hook "*) return 0 ;; esac
+  return 1
+}
+
+quarscope_wait_for_launch() {
+  local i=0 max=${FM_QUARSCOPE_READY_POLLS:-120} interval=${FM_QUARSCOPE_POLL_INTERVAL:-0.5}
+  while [ "$i" -lt "$max" ]; do
+    quarscope_turn_started && return 0
+    i=$((i + 1))
+    [ "$i" -ge "$max" ] || sleep "$interval"
+  done
+  QUARSCOPE_GATE_DETAIL="quarscope did not start the brief turn in window $T (no quarscope-hook lifecycle event reached the busy record)"
+  return 1
+}
+
+quarscope_spawn_fail() {  # <detail>
+  local detail=$1
+  printf '%s\n' "$(status_stamp_line "failed: $detail")" >>"$STATE/$ID.status"
+  echo "error: $detail" >&2
+  rovo_endpoint_cleanup
+  if [ "$SPAWN_ENDPOINT_CLOSED" != 1 ]; then
+    SPAWN_FRESH_COMMIT_PENDING=0
+    echo "warning: could not close endpoint $T after the failed quarscope launch of $ID; its task record is kept and the worker stays reachable - stop it with fm-control.sh $ID exit, inspect it, then tear it down" >&2
+  elif [ "$RELAUNCH" -ne 1 ]; then
+    rm -rf "$STATE_REAL/$ID.quarscope-data" 2>/dev/null || true
+  fi
+}
+
 # Rewrite <meta> into <out> without the <owned keys>, placing <line>... ahead
 # of the first pr= line so the PR region stays the record's tail that
 # fm_pr_metadata_identity_parse requires. Preserved PR metadata must remain
@@ -6450,7 +6670,14 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     candidate=""
     last_seen=""
     last_reason="the pane reported no path"
-    for _ in $(seq 1 60); do
+    # Acceptance needs two matching reads, so a 1-second bound still gets its
+    # one confirming read, but no sleep after it: the sleeps never add up to
+    # more than the bound the refusal reports.
+    polls=0
+    max_polls=$WORKTREE_WAIT
+    [ "$max_polls" -ge 2 ] || max_polls=2
+    while [ "$polls" -lt "$max_polls" ]; do
+      polls=$((polls + 1))
       p=$(spawn_current_path "$WT_TARGET" || true)
       [ -z "$p" ] || last_seen="$p"
       if [ -n "$p" ] && spawn_worktree_isolated "$p"; then
@@ -6465,10 +6692,10 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
         candidate=""
         [ -z "$p" ] || last_reason=$SPAWN_WT_REASON
       fi
-      sleep 1
+      [ "$polls" -gt "$WORKTREE_WAIT" ] || sleep 1
     done
     if [ -z "$WT" ]; then
-      echo "error: treehouse get did not enter an isolated worktree within 60s (last seen '${last_seen:-none}': $last_reason; spawning project '$PROJ_ABS'); $(spawn_endpoint_hint)" >&2
+      echo "error: treehouse get did not enter an isolated worktree within ${WORKTREE_WAIT}s (last seen '${last_seen:-none}': $last_reason; spawning project '$PROJ_ABS'); $(spawn_endpoint_hint)" >&2
       exit 1
     fi
 
@@ -6822,7 +7049,7 @@ BUSY_GEN=
     }
     [ "$RELAUNCH" -ne 1 ] || RELAUNCH_REPLACEMENT_BUSY_GEN=$BUSY_GEN
     ;;
-  gemini | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai)
+  gemini | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai | quarscope)
     if [ "$RAW_LAUNCH" -eq 0 ]; then
       BUSY_GEN=$("$FM_ROOT/bin/fm-busy-event.sh" arm "$STATE_REAL" "$ID") || {
         echo "error: failed to arm the busy-state contract for $ID" >&2
@@ -6929,6 +7156,14 @@ BUSY_GEN=
     if [ "$RAW_LAUNCH" -eq 0 ]; then
       fm_abacusai_write_settings "$SCRIPT_DIR" "$STATE_REAL" "$ID" "$BUSY_GEN" || {
         echo "error: failed to write the abacusai hook settings for $ID" >&2
+        exit 1
+      }
+    fi
+    ;;
+  quarscope)
+    if [ "$RAW_LAUNCH" -eq 0 ]; then
+      mkdir -p "$STATE_REAL/$ID.quarscope-data" || {
+        echo "error: failed to create the per-task QuarScope data directory for $ID" >&2
         exit 1
       }
     fi
@@ -7663,7 +7898,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes opt_in_tools forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7689,6 +7924,9 @@ preserve_relaunch_meta() {
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"
+  # The task's lean-tool opt-in (bin/fm-exclude-tools-lib.sh), written only when
+  # one was named, so every other task record stays byte-identical.
+  [ -z "$OPT_IN_TOOLS" ] || echo "opt_in_tools=$OPT_IN_TOOLS"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"
@@ -7904,14 +8142,37 @@ fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
-[ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
+[ -z "$HIDDEN_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$HIDDEN_TOOLS") "
 LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
 case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
   else
-    claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}'"
+    claude_lean_settings=
+    if [ "$FM_TOOLS_CONNECTORS_OFF" = 1 ]; then
+      claude_lean_settings=',"disableClaudeAiConnectors":true'
+    else
+      # An explicit operator disableClaudeAiConnectors=true wins over a
+      # connector opt-in; say so rather than silently starting without it.
+      case ",$FM_TOOLS_OPTED_IN," in
+      *",$FM_TOOLS_CONNECTORS_ENTRY,"* | *",$FM_TOOLS_CONNECTOR_PREFIX"*)
+        [ "$(claude_worker_setting .disableClaudeAiConnectors)" != true ] \
+          || echo "notice: this task opts in to claude.ai connectors, but the worker's Claude settings set disableClaudeAiConnectors to true, which wins over the opt-in, so the worker starts without claude.ai connectors" >&2
+        ;;
+      esac
+    fi
+    # A lean launch keeps tool search on: under ENABLE_TOOL_SEARCH=auto,
+    # Claude Code turns it off once the hidden servers drop the deferrable
+    # schemas below its threshold, and then sends every deferrable built-in
+    # tool's schema eagerly (docs/verification/runtime-backends.md). An
+    # explicit operator value stays in force (claude_lean_tool_search).
+    if [ "$FM_TOOLS_LEAN" = applied ]; then
+      claude_tool_search=$(claude_lean_tool_search)
+      [ -z "$claude_tool_search" ] \
+        || claude_lean_settings="$claude_lean_settings"',"env":{"ENABLE_TOOL_SEARCH":"'"$claude_tool_search"'"}'
+    fi
+    claude_settings="'{\"feedbackDrafts\":\"off\"${claude_lean_settings}__CLAUDEATTRIBUTION__}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
   fi
   ;;
@@ -7988,6 +8249,15 @@ abacusai)
   LAUNCH=${LAUNCH//__ABACUSBIN__/"$(shell_quote "$ABACUSAI_BIN")"}
   LAUNCH=${LAUNCH//__ABACUSSETTINGS__/"$(shell_quote "$(fm_abacusai_settings_path "$STATE_REAL" "$ID")")"}
   ;;
+quarscope)
+  LAUNCH=${LAUNCH//__QUARSCOPEBIN__/"$(shell_quote "$QUARSCOPE_BIN")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEHOOK__/"$(shell_quote "$SCRIPT_DIR/fm-quarscope-hook.sh")"}
+  LAUNCH=${LAUNCH//__QUARSCOPESTATE__/"$(shell_quote "$STATE_REAL")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEID__/"$(shell_quote "$ID")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEGEN__/"$(shell_quote "$BUSY_GEN")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEDATA__/"$(shell_quote "$STATE_REAL/$ID.quarscope-data")"}
+  LAUNCH=${LAUNCH//__QUARSCOPEPROMPT__/"$(shell_quote "Read the brief at $BRIEF_REAL and follow it exactly.")"}
+  ;;
 agy) LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"} ;;
 opencode)
   # The resolved absolute path probed for the version gate above, so the pane
@@ -8051,8 +8321,20 @@ case "$LAUNCH" in
   LAUNCH=${LAUNCH//__ABACUSADDDIRS__/$ABACUS_ADD_DIRS}
   ;;
 esac
+# QuarScope Harness takes the same task-channel grants through its repeatable
+# --add-dir flag, so the worker can read the brief, inbox, and shared skills
+# with its file tools in addition to --allow-shell.
+case "$LAUNCH" in
+*__QUARSCOPEADDDIRS__*)
+  QUARSCOPE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+    echo "error: could not resolve the task-channel directories for $ID's quarscope --add-dir grant" >&2
+    exit 1
+  }
+  LAUNCH=${LAUNCH//__QUARSCOPEADDDIRS__/$QUARSCOPE_ADD_DIRS}
+  ;;
+esac
 case "$HARNESS" in
-claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes | abacusai)
+claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes | abacusai | quarscope)
   LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $LAUNCH"
   ;;
 esac
@@ -8611,6 +8893,14 @@ if [ "$HARNESS" = abacusai ] && [ "$RAW_LAUNCH" -eq 0 ]; then
     exit 1
   fi
 fi
+# QuarScope's launch gate is likewise scoped to the canonical template; a raw
+# launch carries none of the lifecycle-hook wiring.
+if [ "$HARNESS" = quarscope ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  if ! quarscope_wait_for_launch; then
+    quarscope_spawn_fail "$QUARSCOPE_GATE_DETAIL"
+    exit 1
+  fi
+fi
 
 if [ "$KIND" = secondmate ] && [ "${FM_SKIP_SECONDMATE_INHERIT:-0}" != 1 ]; then
   if ! fm_config_reread_discard_pending "$PROJ_ABS" "$ID" "$FM_HOME"; then
@@ -8699,6 +8989,7 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
+[ -z "$OPT_IN_TOOLS" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT opt_in_tools=$OPT_IN_TOOLS"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the

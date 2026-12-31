@@ -80,7 +80,7 @@ refuse 'refusing to adopt or overwrite' bash "$LAB" provision fm-hclab-good
 [ "$(cat "$FM_HC_LAB_DIR/fm-hclab-good/sentinel")" = 'do not overwrite' ] || fail 'existing session overwritten'
 
 for failure in find metadata roots baseline; do
-  refuse 'refusing unverified teardown' env FAIL_READ=$failure bash "$LAB" teardown fm-hclab-good
+  refuse 'refusing unverified teardown' env FAIL_READ="$failure" bash "$LAB" teardown fm-hclab-good
   [ -d "$FM_HC_LAB_DIR/fm-hclab-good" ] || fail 'failed verification removed evidence'
 done
 refuse 'could not record the fleet-state tripwire' env FAIL_READ=find bash "$LAB" provision fm-hclab-incomplete
@@ -170,6 +170,62 @@ printf 'transient\n' > "$STATE/live/terminals.tmp"
 bash "$LAB" teardown fm-hclab-quiet || fail "a live session's own terminals.json rewrite tripped teardown"
 [ ! -e "$FM_HC_LAB_DIR/fm-hclab-quiet" ] || fail 'passing teardown retained session'
 rm "$STATE/live/terminals.tmp"
+
+# Model a btrfs lock table device that differs from stat. A second fixture
+# models a candidate with a colliding inode on another device: the actual
+# holder binary matches but its open-file identity must still refuse it.
+export REAL_AWK REAL_STAT LOCK_TABLE_PID LOCK_TABLE_INODE FD_COLLISION_PID FD_COLLISION_ID FD_COLLISION_INODE
+REAL_AWK=$(command -v awk)
+REAL_STAT=$(command -v stat)
+cat > "$TMP_ROOT/fakebin/awk" <<'SH'
+#!/usr/bin/env bash
+if [ "${*: -1}" != /proc/locks ] || [ -z "${LOCK_TABLE_PID:-}" ]; then
+  exec "$REAL_AWK" "$@"
+fi
+"$REAL_AWK" -v pid="$LOCK_TABLE_PID" -v ino="${LOCK_TABLE_INODE:-}" '
+  $2 == "FLOCK" && $4 == "WRITE" && $5 == pid {
+    split($6, fields, ":")
+    $6 = "ff:ff:" (ino == "" ? fields[3] : ino)
+  }
+  { print }
+' /proc/locks | "$REAL_AWK" "${@:1:$#-1}" -
+SH
+cat > "$TMP_ROOT/fakebin/stat" <<'SH'
+#!/usr/bin/env bash
+result=$("$REAL_STAT" "$@") || exit $?
+case "${*: -1}" in
+  /proc/"${FD_COLLISION_PID:-}"/fd/*)
+    if [ "$result" = "${FD_COLLISION_ID:-}" ]; then
+      # Even if the inode is equal, the foreign device must differ.
+      printf '%s %s\n' "$(( ${result% *} + 1 ))" "$FD_COLLISION_INODE"
+      exit 0
+    fi
+    ;;
+esac
+printf '%s\n' "$result"
+SH
+chmod +x "$TMP_ROOT/fakebin/awk" "$TMP_ROOT/fakebin/stat"
+LOCK_TABLE_PID=${HOLDERS[0]}
+LOCK_TABLE_INODE=
+bash "$LAB" provision fm-hclab-btrfs
+assert_grep "$LOCK_TABLE_PID $STATE/live" "$FM_HC_LAB_DIR/fm-hclab-btrfs/fleet-live.txt" "device-mismatched live core must be recognized"
+rewrite_terminals "$STATE/live"
+bash "$LAB" teardown fm-hclab-btrfs || fail "device mismatch tripped a proven live core's rewrite"
+
+mkdir -p "$STATE/collision"
+touch "$STATE/collision/core.lock"
+printf '{}\n' > "$STATE/collision/terminals.json"
+hold core lock "$TMP_ROOT/foreign-holder"
+FD_COLLISION_PID=${HOLDERS[${#HOLDERS[@]}-1]}
+FD_COLLISION_ID=$("$REAL_STAT" -c '%d %i' "$TMP_ROOT/foreign-holder/core.lock")
+FD_COLLISION_INODE=$("$REAL_STAT" -c '%i' "$STATE/collision/core.lock")
+LOCK_TABLE_PID=$FD_COLLISION_PID LOCK_TABLE_INODE=$FD_COLLISION_INODE
+bash "$LAB" provision fm-hclab-collision
+assert_no_grep "$STATE/collision" "$FM_HC_LAB_DIR/fm-hclab-collision/fleet-live.txt" "foreign fd with same inode must not prove liveness"
+rewrite_terminals "$STATE/collision"
+trips fm-hclab-collision
+unset LOCK_TABLE_PID LOCK_TABLE_INODE FD_COLLISION_PID FD_COLLISION_ID FD_COLLISION_INODE
+rm -f "$TMP_ROOT/fakebin/awk" "$TMP_ROOT/fakebin/stat"
 
 # A lab write into a live session's terminals.json names the lab, so it trips.
 for mark in dir socket scope; do

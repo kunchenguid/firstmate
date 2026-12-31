@@ -146,14 +146,45 @@ fm_backend_hc_env_run() {  # <session> <args...>
   fi
 }
 
+# fm_backend_hc_core_id: the persistent id of the core serving <session>, read
+# with one `hello` straight over its socket. Unlike any hc CLI call, this never
+# starts a missing core. Measured on hc 0.1.14: the id lives in the core's
+# state, so it survives a restart of that core, and the core never reuses a
+# terminal address; a core with other state has another id.
+fm_backend_hc_core_id() {  # <session>
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$(HC_SESSION=$1 fm_backend_detect_hc_core_sock)" "$FM_BACKEND_HC_GENERATION" <<'PY' 2>/dev/null
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(2)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b'{"jsonrpc":"2.0","method":"hello","params":{"generation":%d},"id":1}\n' % int(sys.argv[2]))
+    core = json.loads(s.makefile("rb").readline())["result"]["core"]["id"]
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+if not core or not isinstance(core, str):
+    sys.exit(1)
+print(core)
+PY
+}
+
 # fm_backend_hc_cli: run hc against exactly <session>.
 # An invalid or empty session is refused: an empty HC_SESSION would let hc
 # fall back to whatever core the caller's environment names. stdin is
 # detached so hc never consumes a caller's loop input.
+# A caller bound to one core sets FM_BACKEND_HC_REQUIRE_CORE to its id: the
+# call is refused, without running hc, unless that core is serving <session>
+# now, so a stopped core is not started again and a replacement is not reached.
 fm_backend_hc_cli() {  # <session> <args...>
   local session=$1
   shift
   fm_backend_hc_atom_valid "$session" || { echo "error: refusing hc session '$session'" >&2; return 1; }
+  if [ -n "${FM_BACKEND_HC_REQUIRE_CORE:-}" ] \
+    && [ "$(fm_backend_hc_core_id "$session")" != "$FM_BACKEND_HC_REQUIRE_CORE" ]; then
+    echo "error: hc session '$session' is not served by core $FM_BACKEND_HC_REQUIRE_CORE; refusing the hc call" >&2
+    return 1
+  fi
   fm_backend_hc_env_run "$session" "$@" </dev/null
 }
 
@@ -427,7 +458,9 @@ fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|p
 # proof-carrying submit vocabulary.
 #
 # A started turn or a still-working wait confirms the submit natively, which
-# no composer text can fake. A program that never reports status answers
+# no composer text can fake - unless the terminal already read `working` when
+# the text went in, where hc reports both even if no turn starts, so only the
+# composer counts. A program that never reports status answers
 # started:null once the bounded wait times out; the send still typed and
 # entered, so the verdict falls back to the composer screen, and only a
 # proven pending composer gets Enter retries through the shared loop. A
@@ -436,7 +469,7 @@ fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|p
 # (3 not_found, 11 finished) and any other failure are send-failed.
 fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 expected=${6:-}
-  local wait_secs out rc started wait_status verdict
+  local wait_secs out rc started wait_status prior_status verdict
   case "$retries" in ''|*[!0-9]*) retries=1 ;; esac
   case "$sleep_s" in ''|*[!0-9.]*) sleep_s=0.4 ;; esac
   case "$settle" in ''|*[!0-9.]*) settle=0 ;; esac
@@ -457,7 +490,8 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
   esac
   started=$(printf '%s' "$out" | jq -r '.started // empty' 2>/dev/null)
   wait_status=$(printf '%s' "$out" | jq -r '.wait.status // empty' 2>/dev/null)
-  if [ "$started" = true ] || [ "$wait_status" = working ]; then
+  prior_status=$(printf '%s' "$out" | jq -r '.status // empty' 2>/dev/null)
+  if [ "$prior_status" != working ] && { [ "$started" = true ] || [ "$wait_status" = working ]; }; then
     printf 'empty'
     return 0
   fi
