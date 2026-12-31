@@ -27,7 +27,7 @@
 #   <task>.inbox/handled/      the worker's `mv` here IS the acknowledgement
 #   <task>.inbox/.seq.lock     serializes sequence allocation across writers
 #                              (the session and the away daemon)
-#   <task>.inbox/.ring.lock    serializes every codex ring (and its mouse-noise clear)
+#   <task>.inbox/.ring.lock    serializes codex rings under config/codex-mouse-noise-clear
 #   <task>.inbox/.ring-state   watcher re-ring ladder: "<msg>\t<count>\t<epoch>"
 #   <task>.inbox/.busy-state   consecutive busy deferrals: "<msg>\t<count>\t<since-epoch>"
 #   <task>.inbox/.escalated    oldest-message name already surfaced as stale,
@@ -406,18 +406,19 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # composer before a single Enter retry. "Busy" there needs a native busy verdict
 # that the recorded task's shared classifier does not overrule
 # (fm_task_inbox_ring_busy).
-# A codex composer that holds only mouse reports and an idle agent gets one
-# C-c (never a second: it can exit some harnesses), then a fresh read. One idle
-# check runs right before the key; the residual window is the time between that
-# read and the key. Only an empty read lets the doorbell type; anything else is
-# the ordinary skip.
-# Every ring to a codex target runs under the inbox's .ring.lock, and the
-# locked body re-reads the composer, so overlapping rings send one C-c.
+# With config/codex-mouse-noise-clear (docs/configuration.md), a codex composer
+# that holds only mouse reports and an idle agent gets one C-c (never a second:
+# it can exit some harnesses), then a fresh read. One idle check runs right
+# before the key; the residual window is the time between that read and the key.
+# Only an empty read lets the doorbell type; anything else is the ordinary skip.
+# With the flag, every ring to a codex target runs under the inbox's .ring.lock,
+# and the locked body re-reads the composer, so overlapping rings send one C-c.
 # A lock not taken within its bound skips the ring like pending text.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [harness]
   local backend=$1 target=$2 rec=$3 label=${4:-} harness=${5:-${FM_COMPOSER_HARNESS:-}} dir lock status=0
-  if [ "$harness" != codex ]; then
-    _fm_task_inbox_ring_body "$backend" "$target" "$rec" "$label" "$harness"
+  if [ "$harness" != codex ] \
+     || [ ! -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/codex-mouse-noise-clear" ]; then
+    _fm_task_inbox_ring_body "$backend" "$target" "$rec" "$label" ""
     return
   fi
   dir=$(cd "${rec%/*}" 2>/dev/null && pwd) || dir=${rec%/*}
@@ -428,7 +429,8 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [har
   return "$status"
 }
 
-_fm_task_inbox_ring_body() {  # <backend> <target> <record-path> <expected-label> <harness>
+# <clear-harness> is `codex` only when the mouse-noise clear applies.
+_fm_task_inbox_ring_body() {  # <backend> <target> <record-path> <expected-label> <clear-harness>
   local backend=$1 target=$2 rec=$3 label=$4 harness=$5 line cstate verdict
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;

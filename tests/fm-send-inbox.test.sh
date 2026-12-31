@@ -263,9 +263,15 @@ test_pending_composer_skips_ring_advisorily() {
   pass "fm-send inbox: a visibly pending composer skips the ring, and the steer stays durably sent"
 }
 
+enable_noise_clear() { # <case-dir> -> opts the case's home into the clear
+  mkdir -p "$1/home/config"
+  : >"$1/home/config/codex-mouse-noise-clear"
+}
+
 codex_noise_case() { # <name> <composer-mode> -> runs fm-send, leaves send.log/send.log.keys
   local dir err
   dir=$(setup_case "$1" codex)
+  enable_noise_clear "$dir"
   err="$dir/send.err"
   run_send "$dir" "$err" FM_FAKE_TMUX_COMPOSER="$2" -- t1 "wake up"
   expect_code 0 $? "a codex noise steer should exit 0"
@@ -315,6 +321,7 @@ test_codex_mouse_noise_unreadable_after_clear_is_not_typed_onto() {
 test_codex_turn_starting_between_reads_is_not_interrupted() {
   local dir err from sent=0 held=0
   dir=$(setup_case codexlatebusy codex)
+  enable_noise_clear "$dir"
   err="$dir/send.err"
   for from in 1 2 3 4 5 6 7 8; do
     run_send "$dir" "$err" FM_FAKE_TMUX_COMPOSER=codex-noise-late-busy FM_FAKE_BUSY_FROM_READ=$from -- t1 "wake up"
@@ -352,6 +359,7 @@ test_codex_mouse_noise_before_real_text_without_footer_is_never_cleared() {
 test_watcher_retry_clears_noise_after_a_busy_first_send() {
   local dir rec
   dir=$(setup_case codexretry codex)
+  enable_noise_clear "$dir"
   : >"$dir/send.log"
   : >"$dir/send.log.keys"
   rec="$dir/home/state/t1.inbox/001.msg"
@@ -381,9 +389,38 @@ test_codex_mouse_noise_on_a_busy_agent_is_not_interrupted() {
   pass "fm-send inbox: a busy codex pane is never sent C-c"
 }
 
+# Intent: the clear is opt-in; without config/codex-mouse-noise-clear a codex
+# ring behaves as if the adapter did not exist (PR #7561 default contract).
+test_codex_mouse_noise_without_the_setting_keeps_the_skip() {
+  local dir err
+  dir=$(setup_case codexoff codex)
+  err="$dir/send.err"
+  run_send "$dir" "$err" FM_FAKE_TMUX_COMPOSER=codex-noise -- t1 "wake up"
+  expect_code 0 $? "a skipped ring is still a sent steer"
+  [ "$(count_lines "$dir/send.log.keys" C-c)" = 0 ] ||
+    fail "without the setting no C-c may be sent:"$'\n'"$(cat "$dir/send.log.keys")"
+  [ ! -s "$dir/send.log" ] || fail "without the setting nothing may be typed onto a pending composer"
+  assert_contains "$(cat "$err")" "doorbell skipped (composer visibly holds pending text)" \
+    "without the setting the ordinary skip notice should show"
+  env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_SEND_LOG="$dir/send.log" \
+    FM_FAKE_TMUX_COMPOSER=codex-noise FM_COMPOSER_HARNESS=codex \
+    bash -c '. "$1"; fm_task_inbox_ring tmux sess:fm-t1 "$2" fm-t1' _ \
+    "$ROOT/bin/fm-task-inbox-lib.sh" "$dir/home/state/t1.inbox/001.msg" >/dev/null 2>&1
+  expect_code 1 $? "a watcher-shaped re-ring should also skip without the setting"
+  [ "$(count_lines "$dir/send.log.keys" C-c)" = 0 ] || fail "the watcher-shaped re-ring sent C-c without the setting"
+  local mode
+  for mode in codex-noise codex-noise-late codex-noise-late-busy codex-noise-unreadable \
+    codex-noise-returns codex-noise-text codex-noise-gap codex-noise-nofooter codex-noise-busy; do
+    run_send "$dir" "$err" FM_FAKE_TMUX_COMPOSER=$mode FM_FAKE_BUSY_FROM_READ=1 -- t1 "wake up"
+    [ "$(count_lines "$dir/send.log.keys" C-c)" = 0 ] || fail "C-c was sent without the setting ($mode)"
+  done
+  pass "fm-send inbox: without config/codex-mouse-noise-clear codex mouse noise keeps the skip"
+}
+
 test_other_harness_mouse_noise_keeps_current_behavior() {
   local dir err
   dir=$(setup_case claudenoise claude)
+  enable_noise_clear "$dir"
   err="$dir/send.err"
   run_send "$dir" "$err" FM_FAKE_TMUX_COMPOSER=codex-noise -- t1 "wake up"
   [ "$(count_lines "$dir/send.log.keys" C-c)" = 0 ] || fail "only a verified harness may be cleared"
@@ -707,6 +744,7 @@ test_empty_message_refused() {
 test_noise_appearing_after_first_read_sends_one_c_c() {
   local dir err
   dir=$(setup_case codexlate codex)
+  enable_noise_clear "$dir"
   err="$dir/send.err"
   : >"$dir/send.log"
   : >"$dir/send.log.keys"
@@ -730,6 +768,7 @@ test_noise_appearing_after_first_read_sends_one_c_c() {
 test_overlapping_rings_on_one_noise_composer_send_one_c_c() {
   local dir err
   dir=$(setup_case codexoverlap codex)
+  enable_noise_clear "$dir"
   err="$dir/send.err"
   : >"$dir/send.log"
   : >"$dir/send.log.keys"
@@ -765,6 +804,7 @@ test_codex_mouse_noise_before_real_text_after_blank_row_is_never_cleared
 test_codex_mouse_noise_before_real_text_without_footer_is_never_cleared
 test_watcher_retry_clears_noise_after_a_busy_first_send
 test_codex_mouse_noise_on_a_busy_agent_is_not_interrupted
+test_codex_mouse_noise_without_the_setting_keeps_the_skip
 test_other_harness_mouse_noise_keeps_current_behavior
 test_failed_ring_is_still_sent
 test_fire_and_forget_unlanded_ring_owes_one_retry

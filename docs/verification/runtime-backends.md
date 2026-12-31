@@ -1304,7 +1304,7 @@ The cursorless backends still defer: on a cursorless read (Herdr and Zellij) a f
 
 ## Codex mouse-report noise adapter
 
-The named adapter is `fm_composer_codex_mouse_noise_only` in `bin/fm-composer-lib.sh`, used by `fm_task_inbox_ring` for a `codex` target only.
+The named adapter is `fm_composer_codex_mouse_noise_only` in `bin/fm-composer-lib.sh`, used by `fm_task_inbox_ring` for a `codex` target only, and only with [`config/codex-mouse-noise-clear`](../configuration.md#codex-mouse-noise-clear-configcodex-mouse-noise-clear) present.
 It is pinned to the state recorded in issue #7296: codex-cli 0.162.1 under herdr 0.9.4 on macOS arm64, where an idle Codex composer held repeated SGR mouse wheel reports such as `[<65;192;52M`.
 In that state one `C-c` cleared the composer and the next doorbell reached the worker; `Escape` did not clear it.
 The clear was reproduced live on a real Codex pane in Herdr (codex-cli 0.166.0, herdr 0.9.5, macOS arm64, 2026-11-05), and all 3 scenarios passed: noise alone gets one `C-c` then the doorbell, mixed text or a busy agent gets no `C-c`, and a wrapped report is detected.
