@@ -478,6 +478,13 @@ The count is read before the section marks any outcome read, reads `unknown` whe
 The drain reads the file at every run, so enabling it needs no session restart.
 [Supervision host](supervision-host.md#captain-outcomes) owns the section.
 
+### Prompt refresh (config/supervision-host-prompt-refresh)
+
+Create the empty, home-local `config/supervision-host-prompt-refresh` file to make the supervision host open a new engine conversation when the branch prompt changes.
+The flag is off when absent, is not inherited, and has no effect on a home that does not run the supervision host.
+The host reads its presence at each wake, so enabling it needs no session restart.
+[Supervision host](supervision-host.md#engine-conversations) owns the behavior.
+
 ## Codex native Stop park (config/codex-stop-park)
 
 Create the empty, home-local `config/codex-stop-park` file to let a Codex primary wait for watcher wakes outside the model between turns.

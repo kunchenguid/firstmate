@@ -1126,9 +1126,36 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
   pass "host: an engine turn whose result is incomplete hands its wake to main"
 }
 
+# Without config/supervision-host-prompt-refresh a changed prompt must not
+# replace the conversation: the host behaves as it did before the setting.
+test_changed_branch_prompt_resumes_the_conversation_by_default() {
+  local home session second saved
+  home=$(make_home prompt-default away)
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "prompt-default: the host never started a watcher cycle"
+  append_status "$home" 'step one'
+  wait_until 250 handled_at_least "$home" 1 || fail "prompt-default: the first wake was not handled"
+  saved=$(cksum < "$home/state/.supervision-host-prompt")
+  printf 'Prefer the low-effort workers for routine checks.\n' > "$home/config/branch-prompt-include.md"
+  append_status "$home" 'step two'
+  wait_until 250 handled_at_least "$home" 2 || fail "prompt-default: the second wake was not handled"
+  session=$(sed -n '/^arg=--session-id$/{n;s/^arg=//p;}' "$home/engine-call.1")
+  second="$home/engine-call.2"
+  assert_re '^arg=--resume$' "$second" "without the setting a changed branch prompt must resume the conversation"
+  assert_re "^arg=$session\$" "$second" "without the setting the same conversation must be resumed"
+  [ "$(cksum < "$home/state/.supervision-host-prompt")" = "$saved" ] \
+    || fail "without the setting the saved prompt must not be regenerated"
+  assert_no_re '^prompt_digest=' "$home/state/.supervision-host-engine" \
+    "without the setting the engine record must not gain a field"
+  kill -TERM "$(awk -F '\t' '$1 == "host" { print $2 }' "$home/state/.supervision-host")"
+  wait_until_deadline 60 host_exited "$home" || fail "prompt-default: the host did not stop on TERM"
+  pass "host: without the prompt-refresh setting a changed branch prompt keeps the saved conversation and prompt"
+}
+
 test_changed_branch_prompt_opens_a_new_conversation() {
   local home first second session
   home=$(make_home prompt-changed away)
+  : > "$home/config/supervision-host-prompt-refresh"
   start_host "$home"
   wait_until 150 watcher_live "$home" || fail "prompt-changed: the host never started a watcher cycle"
   append_status "$home" 'step one'
@@ -1152,6 +1179,7 @@ test_changed_branch_prompt_opens_a_new_conversation() {
 test_unchanged_branch_prompt_resumes_the_conversation() {
   local home session second
   home=$(make_home prompt-same away)
+  : > "$home/config/supervision-host-prompt-refresh"
   printf 'Prefer the low-effort workers for routine checks.\n' > "$home/config/branch-prompt-include.md"
   start_host "$home"
   wait_until 150 watcher_live "$home" || fail "prompt-same: the host never started a watcher cycle"
@@ -1171,6 +1199,7 @@ test_unchanged_branch_prompt_resumes_the_conversation() {
 test_branch_prompt_failure_is_reported_and_does_not_resume() {
   local home
   home=$(make_home prompt-failure away)
+  : > "$home/config/supervision-host-prompt-refresh"
   start_host "$home"
   wait_until 150 watcher_live "$home" || fail "prompt-failure: the host never started a watcher cycle"
   append_status "$home" 'step one'
@@ -1233,6 +1262,7 @@ fm_test_run \
   test_report_without_acknowledgement_hands_the_wake_to_main \
   test_return_during_a_failed_turn_still_hands_its_outcomes_to_main \
   test_incomplete_engine_result_hands_the_wake_to_main \
+  test_changed_branch_prompt_resumes_the_conversation_by_default \
   test_changed_branch_prompt_opens_a_new_conversation \
   test_unchanged_branch_prompt_resumes_the_conversation \
   test_branch_prompt_failure_is_reported_and_does_not_resume
