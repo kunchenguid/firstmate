@@ -170,6 +170,9 @@ fm_backend_herdr_cli() {
       ;;
     "api snapshot")
       : > "$FIXTURE_DIR/snapshotted"
+      if [ -e "$FIXTURE_DIR/journal-race" ]; then
+        write_v1 fm-task
+      fi
       printf '{"result":{"snapshot":{"focused_workspace_id":"w1","focused_tab_id":"%s","focused_pane_id":"w1:p1","workspaces":' "$(cat "$FIXTURE_DIR/active-tab")"
       fixture_workspaces
       printf ',"tabs":'; fixture_tabs
@@ -260,7 +263,22 @@ reset_fixture; : > "$FIXTURE_DIR/duplicate-token"; assert_preserved "duplicate t
 reset_fixture; printf '%s\n' "└ task · p:$TOKEN p:$TOKEN" > "$FIXTURE_DIR/title"; assert_preserved "duplicate title token"
 reset_fixture; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; assert_preserved "zero journal match"
 reset_fixture; write_v1 fm-task; assert_preserved "multiple journal matches"
+reset_fixture; : > "$FIXTURE_DIR/journal-race"; assert_preserved "second matching journal appearing during locked snapshot"
+reset_fixture; write_v1 "$ID" ZbCdEfGhIjKlMnOpQrStUv; assert_preserved "exact concise label with a different journal token"
 reset_fixture; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; write_cross_home_v2; assert_preserved "cross-home journal"
+
+# Both task and fm-task have the same concise label. Only the exact token and
+# validated journal can match; unrelated journal files must remain untouched.
+reset_fixture
+rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"
+write_v1 fm-task
+write_v1 "$ID" ZbCdEfGhIjKlMnOpQrStUv
+write_v1 other-task
+fm_herdr_session_cleanup >/dev/null 2>&1
+[ ! -e "$FM_STATE_OVERRIDE/fm-task.herdr-presentation" ] || fail "prefixed task journal survived exact match"
+[ -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation" ] && [ -f "$FM_STATE_OVERRIDE/other-task.herdr-presentation" ] || fail "unrelated journals were retired"
+[ "$(wc -l < "$CLOSE_LOG" | tr -d ' ')" = 1 ] || fail "prefixed task cleanup did not close exactly once"
+pass "prefixed task matches despite another concise alias with a different token and another title with the same token"
 reset_fixture; write_v2 "$FM_HOME" w9 "$TAB" "$PANE"; assert_preserved "v2 workspace binding mismatch"
 reset_fixture; write_v2 "$FM_HOME" "$WS" w9:t1 "$PANE"; assert_preserved "v2 tab binding mismatch"
 reset_fixture; write_v2 "$FM_HOME" "$WS" "$TAB" w9:p1; assert_preserved "v2 pane binding mismatch"

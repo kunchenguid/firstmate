@@ -29,6 +29,14 @@ owner_matches() { # [<pid>] [<generation>]
   fm_wake_branch_owner_matches "$BRANCH_OWNER" "${1:-}" "${2:-}"
 }
 
+acquire_release_lock() { # [--cleanup]
+  if [ "${1:-}" = --cleanup ]; then
+    fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" 2
+  else
+    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+  fi
+}
+
 case "${1:-}" in
   activate)
     pid=${2:-}
@@ -85,8 +93,8 @@ case "${1:-}" in
     ;;
   release)
     generation=${2:-}
-    [ "$#" -eq 2 ] || exit 2
-    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || exit 1
+    { [ "$#" -eq 2 ] || { [ "$#" -eq 3 ] && [ "$3" = --cleanup ]; }; } || exit 2
+    acquire_release_lock "${3:-}" || exit 1
     LOCK_HELD=true
     owner_matches '' "$generation" || exit 1
     rm -f -- "$BRANCH_ROWS" || exit 1
@@ -94,14 +102,14 @@ case "${1:-}" in
   deactivate)
     pid=${2:-}
     generation=${3:-}
-    [ "$#" -eq 3 ] || exit 2
-    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || exit 1
+    { [ "$#" -eq 3 ] || { [ "$#" -eq 4 ] && [ "$4" = --cleanup ]; }; } || exit 2
+    acquire_release_lock "${4:-}" || exit 1
     LOCK_HELD=true
     owner_matches "$pid" "$generation" || exit 1
     rm -f -- "$BRANCH_ROWS" "$BRANCH_OWNER" || exit 1
     ;;
   *)
-    echo "usage: fm-wake-grant.sh activate PID GENERATION | publish GENERATION SEQUENCE... | release GENERATION | deactivate PID GENERATION" >&2
+    echo "usage: fm-wake-grant.sh activate PID GENERATION | publish GENERATION SEQUENCE... | release GENERATION [--cleanup] | deactivate PID GENERATION [--cleanup]" >&2
     exit 2
     ;;
 esac
