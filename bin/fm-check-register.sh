@@ -87,12 +87,13 @@ LEADER='
 # one-second wait must stay below the grace given to fm_exec_timed.
 # shellcheck disable=SC2016 # The supervisor expands its own variables.
 SUPERVISOR='
+  owned() { [ -n "$(jobs -pr)$(jobs -ps)" ]; }
   stop() {
     trap "" HUP INT TERM
-    [ -z "$(jobs -pr)" ] || kill -TERM %1
+    ! owned || kill -TERM %1
     i=0
-    while [ -n "$(jobs -pr)" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i + 1)); done
-    [ -z "$(jobs -pr)" ] || kill -KILL %1
+    while owned && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i + 1)); done
+    ! owned || kill -KILL %1
     exit "$1"
   }
   trap "stop 129" HUP
@@ -103,6 +104,8 @@ SUPERVISOR='
   set +m
   # Bash would announce the leader ending itself.
   wait "$!" 2>/dev/null
+  # A leader that stopped before set +m also ends the wait, and is still alive.
+  stop "$?"
 '
 STATUS=0
 # </dev/null: reading a terminal from a background group would stop the check.

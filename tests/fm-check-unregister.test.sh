@@ -137,7 +137,7 @@ printf '%s\n' "$!" >> "$FM_HOME/owned"
 while [ ! -e "$FM_HOME/stubborn" ]; do sleep 0.01; done
 printf 'children up\n'
 SH
-  sleep 60 &
+  sleep 120 &
   bystander=$!
   status=0
   # The outer bound turns a hung --run-once into a failure instead of a hung suite.
@@ -156,7 +156,7 @@ SH
   expect_code "$expected" "$status" "$label"
   [ "$(cat "$home/out")" = $'registered: state/forks.check.sh\nchildren up\n\nexit code: '"$expected" ] \
     || fail "$label: run-once printed: $(cat "$home/out")"
-  [ "$bound" -le 3 ] || [ ! -s "$home/err" ] || fail "$label: run-once wrote to stderr: $(cat "$home/err")"
+  [ "$expected" -ge 124 ] || [ ! -s "$home/err" ] || fail "$label: run-once wrote to stderr: $(cat "$home/err")"
   assert_no_snapshot_left "$home"
 }
 
@@ -206,6 +206,33 @@ test_run_once_ends_only_the_checks_children() {
     run_once_with_children "stopped-busybox-$n" "$path" 3 143 'kill -STOP 0'
   done
   pass "run-once ends the check's children, and nothing else, on every timeout backend"
+}
+
+test_run_once_ends_a_check_that_stops_before_the_supervisor_waits() {
+  local path hook=$TMP_ROOT/hold-supervisor.sh n=0 stopped
+  # shellcheck disable=SC2016 # The check expands its own variables.
+  local stop_group='trap "" HUP TERM; kill -STOP 0; while :; do sleep 1; done'
+  stopped=$((128 + $(kill -l STOP)))
+  # Holds the supervisor, the only "bash -c" that turns job control off, until the
+  # check has stopped, so Bash records the stop. TERM at the bound ends the hold.
+  cat > "$hook" <<'SH'
+if [ -n "${BASH_EXECUTION_STRING:-}" ]; then
+  set() {
+    [ "$*" != +m ] || : "$(
+      until case "$(ps -o stat= -p "$(sed -n 1p "$FM_HOME/owned" 2>/dev/null)" 2>/dev/null)" in T*) ;; *) false ;; esac
+      do sleep 0.05; done
+      sleep "$HOLD_SUPERVISOR"
+    )"
+    builtin set "$@"
+  }
+fi
+SH
+  for path in "$PATH" "$NOPERL"; do
+    n=$((n + 1))
+    BASH_ENV="$hook" HOLD_SUPERVISOR=0.2 run_once_with_children "early-stop-$n" "$path" 20 "$stopped" "$stop_group"
+    BASH_ENV="$hook" HOLD_SUPERVISOR=30 run_once_with_children "early-stop-timed-out-$n" "$path" 3 124 "$stop_group"
+  done
+  pass "run-once ends a check that ignores HUP and TERM and stops its group before the supervisor waits"
 }
 
 test_run_once_keeps_143_apart_from_a_timeout() {
@@ -503,6 +530,7 @@ test_run_once_shows_output_and_exit_code
 test_run_once_stops_at_the_check_timeout
 make_run_once_paths
 test_run_once_ends_only_the_checks_children
+test_run_once_ends_a_check_that_stops_before_the_supervisor_waits
 test_run_once_keeps_143_apart_from_a_timeout
 test_run_once_reports_a_check_that_kills_its_runner
 test_run_once_refuses_without_proof_of_its_own_group
