@@ -382,16 +382,16 @@ fm_backend_herdr_workspace_label() {
 # fm_backend_herdr_version_check, which is intentionally session-independent
 # (reads only .client.* fields).
 fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
-  local session=$1 rc=0 err failed_bin selected_bin client_bin=herdr
+  local session=$1 rc=0 err failed_bin selected_bin client_bin
   shift
-  if [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" = "$session" ]; then
-    client_bin=$(fm_backend_herdr_bin)
-  fi
+  client_bin=$(fm_backend_herdr_cli_client "$session")
   # stderr is buffered (stdout streams untouched) so a protocol_mismatch
   # refusal can be recognized and retried once on a compatible client; see
   # "client selection" below. A failed command's stderr is replayed verbatim.
-  # The long-lived `server` launch is exec'd straight through: buffering its
-  # stderr would hold this call open for the server's whole lifetime.
+  # `server` subcommands run unbuffered as a child of this call, because
+  # buffering a foreground server's stderr would hold this call open for the
+  # server's whole lifetime. fm_backend_herdr_server_ensure does not start the
+  # long-lived server through here; it starts it as a session leader.
   if [ "${1:-}" = server ]; then
     HERDR_SESSION="$session" "$client_bin" "$@" --session "$session"
     return $?
@@ -442,6 +442,17 @@ fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
 # PATH-first client.
 fm_backend_herdr_bin() {
   printf '%s' "${FM_BACKEND_HERDR_BIN:-herdr}"
+}
+
+# fm_backend_herdr_cli_client: the client fm_backend_herdr_cli starts with for
+# <session>: the selected client when that exact session has one, else the
+# first `herdr` on PATH.
+fm_backend_herdr_cli_client() {  # <session>
+  if [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" = "$1" ]; then
+    fm_backend_herdr_bin
+  else
+    printf 'herdr'
+  fi
 }
 
 # fm_backend_herdr_client_candidates: every distinct executable named herdr on
@@ -1707,14 +1718,39 @@ fm_backend_herdr_server_owner_name() {  # <owner-marker>
   printf '%s' "${name:-an external service manager}"
 }
 
+# fm_backend_herdr_session_leader: run <command...> as the leader of a new
+# session, the way herdr's own server launchers do. herdr reports
+# capabilities.detached_server_daemon from getsid(0) == getpid() at server
+# start, and `herdr machine add` refuses to save a machine whose server reports
+# false. setsid(1) is used where it exists (Linux); macOS has none, so perl's
+# POSIX::setsid stands in. Either forks first only when the caller leads its
+# process group, because setsid() refuses a group leader. With neither tool the
+# command still runs, in the caller's session, so the server works but saved
+# SSH machines refuse it; bin/fm-remote-doctor.sh reports that server.
+fm_backend_herdr_session_leader() {  # <command...>
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@"
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MPOSIX -e '
+      if (getpgrp() == $$) { my $pid = fork(); defined $pid or die "fork: $!\n"; exit 0 if $pid; }
+      defined(POSIX::setsid()) or die "setsid: $!\n";
+      exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n";
+    ' -- "$@"
+  else
+    "$@"
+  fi
+}
+
 # fm_backend_herdr_server_ensure: start the herdr server for <session>
 # headless (no TUI client) if not already running, mirroring tmux's `tmux
 # has-session || tmux new-session -d`. Verified: a bare socket CLI call does
 # NOT auto-start the server, so this must run before any workspace/tab/pane
 # call. The server outlives its launcher and passes its startup environment to
 # every later pane, so remove home, harness identity, and supervision selection
-# inherited from whichever agent happened to start it. Bounded poll for the
-# server to report running.
+# inherited from whichever agent happened to start it. The server starts as a
+# session leader (fm_backend_herdr_session_leader) with the client
+# fm_backend_herdr_cli would use for <session>. Bounded poll for the server to
+# report running.
 #
 # A running server returns after one marker check in the session directory,
 # unless that directory holds a replacement marker. While the session directory
@@ -1755,7 +1791,8 @@ fm_backend_herdr_server_ensure() {  # <session>
   (
     unset FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE \
       CURSOR_AGENT CURSOR_INVOKED_AS CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT FM_SUPERVISION_MODEL
-    fm_backend_herdr_cli "$session" server </dev/null >/dev/null 2>&1 &
+    HERDR_SESSION="$session" fm_backend_herdr_session_leader \
+      "$(fm_backend_herdr_cli_client "$session")" server --session "$session" </dev/null >/dev/null 2>&1 &
   ) || return 1
   for i in $(seq 1 20); do
     running=$(fm_backend_herdr_cli "$session" status --json 2>/dev/null | jq -r '.server.running // false' 2>/dev/null)
@@ -2355,8 +2392,8 @@ fm_backend_herdr_pane_owns_session() {  # <session> <pane_id> <pid>
 
 # fm_backend_herdr_pane_agent_state: classify <pane_id> in <session> as one of
 # dead|no-agent|stale-agent|live|unknown, from the JSON body of two read-only
-# calls plus, for a registered or `agent_not_found` pane, the pane's
-# process-level view - never
+# calls plus, for a registered agent (and, opted in, an `agent_not_found`
+# pane), the pane's process-level view - never
 # from process exit status, since a business-logic "not found" response is a
 # normal, expected outcome here, not a call failure (real herdr 0.7.1 exits 1
 # for it; the canned-response test fakes exit 0; parsing only the JSON keeps
@@ -2376,12 +2413,13 @@ fm_backend_herdr_pane_owns_session() {  # <session> <pane_id> <pid>
 #                 stability across a server restart"), and what a future
 #                 `resume_agents_on_restore = false` restore would produce too
 #                 (a plain shell, never an agent).
-#                 The pane process view must also hold no harness process: a
-#                 pane whose registration dropped while its harness keeps
-#                 running (a vendor auto-update can do this) reads `live`, and
-#                 one holding some other non-shell foreground process reads
-#                 `unknown`, never `no-agent`. An unreadable process view keeps
-#                 `no-agent`, as before.
+#                 With the home-local config/herdr-unregistered-live presence
+#                 flag (default off), the pane process view must also hold no
+#                 harness process: a registration can drop while its harness
+#                 keeps running (a vendor auto-update can do this), so a
+#                 harness process reads `live` with no registered status and
+#                 another non-shell foreground process reads `unknown`. A
+#                 shell-only or unreadable view stays `no-agent`.
 #   stale-agent - `agent get` reports a registered agent_status (working, idle,
 #                 done, or blocked) but fm_backend_herdr_pane_process_state
 #                 proves the pane is shell-only: the registered agent's process
@@ -2398,20 +2436,16 @@ fm_backend_herdr_pane_owns_session() {  # <session> <pane_id> <pid>
 #                 is running, or something that is not a bare shell is, so the
 #                 registration keeps its authority. An idle or blocked agent
 #                 is still a genuine, still-registered agent, not a restored
-#                 husk, so it is never a close-and-replace candidate. An
-#                 unregistered pane (`agent_not_found`) whose process view
-#                 is `agent` also reads `live`, with no registered status.
+#                 husk, so it is never a close-and-replace candidate.
 #   unknown     - anything else: an unparseable/unexpected response from
 #                 either call, a `pane get` success whose own echoed pane_id
 #                 does not round-trip (guards against misreading a herdr
 #                 response shape change as "the pane exists"), or a registered
 #                 agent whose process-level view is unreadable - the
 #                 registration alone is no longer trusted, and its absence is
-#                 not claimed either - or an unregistered pane whose process
-#                 view holds a non-shell, non-harness foreground process. The
-#                 caller must fail safe toward refusal here, never toward
-#                 closing - this is the conservative backstop the husk check
-#                 depends on.
+#                 not claimed either. The caller must fail safe toward refusal
+#                 here, never toward closing - this is the conservative
+#                 backstop the husk check depends on.
 fm_backend_herdr_pane_agent_state() {  # <session> <pane_id>
   local session=$1 pane_id=$2 out code presence status
   presence=$(fm_backend_herdr_pane_presence_state "$session" "$pane_id")
@@ -2427,6 +2461,10 @@ fm_backend_herdr_pane_agent_state() {  # <session> <pane_id>
   if [ -n "$code" ]; then
     if [ "$code" != "agent_not_found" ]; then
       printf 'unknown'
+      return 0
+    fi
+    if [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/herdr-unregistered-live" ]; then
+      printf 'no-agent'
       return 0
     fi
     case "$(fm_backend_herdr_pane_process_state "$session" "$pane_id")" in
@@ -3288,28 +3326,44 @@ fm_backend_herdr_send_key() {  # <target> <key>
   fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane send-keys "$FM_BACKEND_HERDR_PANE" "$key" >/dev/null 2>&1
 }
 
+fm_backend_herdr_viewport_rows() {  # <session> <pane_id>
+  local out rows
+  out=$(fm_backend_herdr_cli "$1" pane get "$2" 2>/dev/null) || return 1
+  rows=$(printf '%s' "$out" | jq -r '.result.pane.scroll.viewport_rows // empty' 2>/dev/null) || return 1
+  case "$rows" in
+    ''|*[!0-9]*) return 1 ;;
+    *) [ "$rows" -gt 0 ] || return 1 ;;
+  esac
+  printf '%s' "$rows"
+}
+
 # fm_backend_herdr_capture: bounded plain-text pane capture. Mirrors
-# fm-peek.sh's/fm-watch.sh's `tmux capture-pane -p -t T -S -N`. --source recent
-# is the closest herdr analogue to tmux's scrollback-bounded capture.
+# fm-peek.sh's/fm-watch.sh's `tmux capture-pane -p -t T -S -N`. Herdr's
+# `--source recent` stays passive on alternate-screen panes only while the read
+# asks for no more rows than the CURRENT viewport height, so this caps the
+# request there and trims to the caller's requested bound with `tail`.
 #
 # Verified CLI quirk (herdr-verification-p2.md "pane read --lines bug", v0.7.1):
-# `pane read --source recent --lines N` returns COMPLETELY EMPTY output when N
-# is smaller than the pane's current viewport height (observed threshold ~23
-# rows for a default-sized pane), instead of clamping to the last N lines - it
-# does not merely ignore the bound, it drops the read entirely. This silently
-# broke exactly the small bounded reads this adapter relies on most (the peek
-# and watch tails, the rendered busy-footer read, and the shared inbox
-# pending-line read; the adapter's own composer reads now take the viewport
-# instead, so they need no line count at all). Workaround:
-# always request a generous fetch far above any realistic viewport height, then
-# trim to the caller's requested bound ourselves with `tail`.
+# a small `--source recent --lines N` read could return COMPLETELY EMPTY output
+# instead of clamping to the last N lines. On current Herdr the small passive
+# read works again, but keep the old-release guard by falling back to
+# `--source visible` when the bounded recent read comes back empty. When the
+# viewport height itself cannot be read, go straight to `--source visible`, the
+# other passive primitive this adapter already trusts for composer reads.
 fm_backend_herdr_capture() {  # <target> <lines>
   fm_backend_herdr_target_ready "$1" || return 1
   local lines=${2:-200} fetch out
   case "$lines" in ''|*[!0-9]*) lines=200 ;; esac
-  fetch=$lines
-  case "$fetch" in ''|*[!0-9]*) fetch=200 ;; *) [ "$fetch" -ge 200 ] || fetch=200 ;; esac
-  out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source recent --lines "$fetch" 2>/dev/null) || return 1
+  fetch=$(fm_backend_herdr_viewport_rows "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE" 2>/dev/null || true)
+  if [ -n "$fetch" ]; then
+    [ "$fetch" -le "$lines" ] || fetch=$lines
+    out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source recent --lines "$fetch" 2>/dev/null) || return 1
+  else
+    out=
+  fi
+  if [ -z "$out" ]; then
+    out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source visible 2>/dev/null) || return 1
+  fi
   printf '%s' "$out" | tail -n "$lines"
 }
 
@@ -3909,8 +3963,12 @@ fm_backend_herdr_busy_state() {  # <target>
 FM_BACKEND_HERDR_SUBMIT_POLLS=${FM_BACKEND_HERDR_SUBMIT_POLLS:-6}
 FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP=${FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP:-0.6}
 
+# Both budget computations run awk under LC_ALL=C: under a comma-decimal
+# locale such as ar_EG.UTF-8, macOS awk parses 0.5 as 0 and prints its own
+# decimal separator, so the poll interval collapsed to an unsleepable value
+# and every confirmation window shrank to back-to-back samples.
 fm_backend_herdr_submit_confirm_budget() {  # <caller-budget-seconds>
-  awk -v b="${1:-0}" -v m="$FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP" 'BEGIN {
+  LC_ALL=C awk -v b="${1:-0}" -v m="$FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP" 'BEGIN {
     b += 0
     m += 0
     if (b < 0) b = 0
@@ -3923,7 +3981,7 @@ fm_backend_herdr_submit_confirm_budget() {  # <caller-budget-seconds>
 fm_backend_herdr_wait_for_working() {  # <session> <pane_id> <budget-seconds> <polls>
   local session=$1 pane_id=$2 budget=$3 polls=${4:-1} i interval raw bs saw_idle=0
   case "$polls" in ''|*[!0-9]*|0) polls=1 ;; esac
-  interval=$(awk -v b="$budget" -v p="$polls" 'BEGIN { d = p - 1; if (d < 1) d = 1; v = b / d; if (v < 0) v = 0; printf "%.4f", v }' 2>/dev/null)
+  interval=$(LC_ALL=C awk -v b="$budget" -v p="$polls" 'BEGIN { d = p - 1; if (d < 1) d = 1; v = b / d; if (v < 0) v = 0; printf "%.4f", v }' 2>/dev/null)
   case "$interval" in ''|*[!0-9.]*) interval=0 ;; esac
   for ((i = 0; i < polls; i++)); do
     if [ "$polls" -eq 1 ] || [ "$i" -gt 0 ]; then
@@ -4203,11 +4261,18 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
       rc=0
       break
     fi
+    if [ "${FM_WAIT_ALLOW_DOORBELL:-0}" = 1 ]; then
+      case "$status" in
+        idle|done)
+          if command -v scan_signals >/dev/null 2>&1 && [ -n "$(scan_signals)" ]; then
+            rc=3
+            break
+          fi
+          ;;
+      esac
+    fi
   done
-  if [ "$rc" -eq 0 ]; then
-    kill "$reader_pid" 2>/dev/null || true
-  fi
-  if [ "$rc" -eq 2 ]; then
+  if [ "$rc" -ne 1 ]; then
     kill "$reader_pid" 2>/dev/null || true
   fi
   # No actionable edge: distinguish a clean full-budget wait (reader exit 0 ->
@@ -4219,6 +4284,7 @@ fm_backend_herdr_wait_transition() {  # <session> <timeout_secs> <state_dir> <pa
   rm -rf "$fifo_dir" 2>/dev/null || true
   [ "$rc" -eq 0 ] && return 0
   [ "$rc" -eq 2 ] && return 2
+  [ "$rc" -eq 3 ] && return 1
   [ "$reader_rc" -eq 0 ] && return 1
   return 2
 }

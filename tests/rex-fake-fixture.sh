@@ -13,7 +13,12 @@
 # Marker files under <dir>/fake steer failure modes: `unreachable` (every
 # call exits 4), `down` (a stopped server: --autostart=false reads exit 4, any
 # other call starts a fresh exit-empty server with no sessions, as Rex's
-# automatic start does), `ls-fail`, `close-noop`
+# automatic start does), `ls-fail`, `block-target-ok` (session.view accepts a
+# block id as its session target, as early Rex 0.1.0 previews and build 2181
+# (0.1.0-preview.25, commit b070aae) do; without it the fake rejects one the
+# way Rex build 1758, commit d018d2d, does),
+# `view-no-session-id` (session.view omits session_id), `view-garbled`
+# (holding a session id: that session's view exits 0 with truncated JSON), `close-noop`
 # (a close that leaves the block alive), and `do-fail` (`do` exits 3 before
 # subscribing). Per-block canned reads live in fake/process/<uuid>.json,
 # fake/status/<uuid>.json, fake/capture/<uuid>.txt and fake/capture/<uuid>.vt.
@@ -135,15 +140,23 @@ case "$cmd:$sub" in
       session.view)
         case "$sid" in
           block:*)
+            [ -f "$D/block-target-ok" ] \
+              || { echo "Error: session target \"$sid\" not found: \"$sid\" is a block ID, not a session" >&2; exit 3; }
             sid=$(jq -r --arg b "$sid" '.sessions[]
               | select(any(.windows[].blocks[]; .block_id == $b)) | .session_id' "$S")
             ;;
         esac
         has_session "$sid" || notfound "session"
-        jq -c --arg s "$sid" '.sessions[] | select(.session_id == $s)
+        if [ "$(cat "$D/view-garbled" 2>/dev/null)" = "$sid" ]; then
+          printf '{"session_id":"%s","windows":[' "$sid"
+          exit 0
+        fi
+        jq -c --arg s "$sid" --argjson omit "$([ -f "$D/view-no-session-id" ] && echo true || echo false)" \
+          '.sessions[] | select(.session_id == $s)
           | if ((.windows // []) | length) == 0 then {session_id, label}
             else {session_id, label, windows: [.windows[] | {window_id, label,
-              layers: [{blocks: [.blocks[] | {block_id, label}]}]}]} end' "$S" ;;
+              layers: [{blocks: [.blocks[] | {block_id, label}]}]}]} end
+          | if $omit then del(.session_id) else . end' "$S" ;;
       *) exit 2 ;;
     esac ;;
   new:)

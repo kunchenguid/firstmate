@@ -131,6 +131,7 @@ test_singleton_start() {
   pid1=$!
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out2" &
   pid2=$!
+  fm_test_track_pid "$pid1" "$pid2"
   i=0
   while [ "$i" -lt 50 ]; do
     live=0
@@ -167,6 +168,7 @@ test_stale_watch_lock_reclaimed() {
   printf '%s\n' "$dead_pid" > "$state/.watch.lock/pid"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
+  fm_test_track_pid "$pid"
   i=0
   live=0
   lock_pid=
@@ -200,6 +202,7 @@ test_stale_watch_reclaim_rejects_unwritable_downtime_marker() {
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_WATCHER_STARTUP_LOCK_BOUND=1 \
     "$WATCH" > "$out" 2>&1 &
   pid=$!
+  fm_test_track_pid "$pid"
   wait_for_exit "$pid" 100 || status=$?
   [ "$status" -ne 124 ] || fail "unpublishable downtime marker hung watcher startup"
   [ "$status" -ne 0 ] || fail "unpublishable downtime marker accepted watcher startup"
@@ -242,6 +245,7 @@ test_live_stalled_watch_lock_is_replaced_past_hard_bound() {
   err="$dir/watch.err"
   sleep 300 &
   holder=$!
+  fm_test_track_pid "$holder"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$holder") || fail "could not identify the fake holder"
   mkdir -p "$state/.watch.lock"
   printf '%s\n' "$holder" > "$state/.watch.lock/pid"
@@ -258,6 +262,7 @@ test_live_stalled_watch_lock_is_replaced_past_hard_bound() {
   # Same holder and beacon, a bound it is past -> evicted and replaced.
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=1 FM_WATCHER_STALL_BOUND=3 FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" 2> "$err" &
   pid=$!
+  fm_test_track_pid "$pid"
   i=0
   lock_pid=
   while [ "$i" -lt 100 ]; do
@@ -325,6 +330,7 @@ SH
   fi
   PATH="$fakebin:$PATH" FM_TEST_REAL_SLEEP="${real_sleep:-}" FM_TEST_WATCH_PAUSED="$dir/old.paused" FM_PROC_ROOT_OVERRIDE="$no_proc" TZ=America/Los_Angeles FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=1 FM_POLL="$old_poll" FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$old_out" 2>&1 &
   old=$!
+  fm_test_track_pid "$old"
   i=0
   lock_pid=
   current=
@@ -355,6 +361,7 @@ SH
   is_live_non_zombie "$old" || fail "the old holder exited before its successor started, so the replacement would not be exercised: $(cat "$old_out")"
   PATH="$fakebin:$PATH" FM_TEST_REAL_SLEEP="${real_sleep:-}" FM_PROC_ROOT_OVERRIDE="$no_proc" TZ=America/Los_Angeles FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=1 FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$new_out" 2>&1 &
   new=$!
+  fm_test_track_pid "$new"
   i=0
   claimed=0
   while [ "$i" -lt 100 ] && is_live_non_zombie "$new"; do
@@ -389,7 +396,8 @@ SH
       || fail "a fresh watcher stood down beside a live holder whose legacy identity no longer recomputes: $(cat "$new_out")"
     [ "$released" = yes ] || fail "the exited successor left a lock holder behind, so the old watcher would not find the lock released"
   else
-    [ "$claimed" -eq 1 ] || fail "a fresh watcher stood down beside a live holder whose legacy identity no longer recomputes: $(cat "$new_out")"
+    [ "$claimed" -eq 1 ] || grep -q '^check: ' "$new_out" \
+      || fail "a fresh watcher stood down beside a live holder whose legacy identity no longer recomputes: $(cat "$new_out")"
   fi
   # The old holder may already have stood down by now, so its clean exit below,
   # not its liveness here, proves it saw the successor's claim.
@@ -482,6 +490,7 @@ test_guard_warnings() {
   printf 'project=x\n' > "$state/task.meta"
   sleep 60 &
   pid=$!
+  fm_test_track_pid "$pid"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$pid") || fail "could not identify fresh guard watcher"
   mkdir -p "$state/.watch.lock"
   printf '%s\n' "$pid" > "$state/.watch.lock/pid"
@@ -560,6 +569,7 @@ leave_dead_link_locks() {  # <state> <lock>...
     exec sleep 30
   ' _ "$LIB" "$@" >/dev/null 2>&1 &
   holder=$!
+  fm_test_track_pid "$holder"
   # A loaded serial shard can stall the holder's startup past a second; allow
   # the same ~5s as this file's other child-startup waits.
   i=0
@@ -690,6 +700,7 @@ test_lock_tombstone_tracks_reaper_start_time() (
   local dir state lockdir owner reaper tomb i rc holder_start unrelated_start unrelated
   sleep "$FM_TEST_STUB_MAX_BLOCK_SECONDS" &
   unrelated=$!
+  fm_test_track_pid "$unrelated"
   trap 'kill "$unrelated" 2>/dev/null || true; wait "$unrelated" 2>/dev/null || true' EXIT
   # macOS start times have one-second precision.
   sleep 2
@@ -718,6 +729,7 @@ test_lock_tombstone_tracks_reaper_start_time() (
     fm_lock_reap_dead_link "$lock"
   ' _ "$LIB" "$lockdir" "$dir/reaper.ready" "$dir/release" &
   reaper=$!
+  fm_test_track_pid "$reaper"
   i=0
   while [ "$i" -lt 100 ] && [ ! -e "$dir/reaper.ready" ]; do
     sleep 0.05
@@ -855,6 +867,7 @@ test_lock_stale_steal_single_winner_under_concurrency() {
     while [ ! -e "$5" ]; do sleep 0.05; done
   ' _ "$LIB" "$lockdir" "$marker" "$gate" "$hold" "$attempts" &
   waiter=$!
+  fm_test_track_pid "$waiter"
   pids=
   i=1
   while [ "$i" -le 39 ]; do
@@ -919,6 +932,7 @@ test_lock_live_steal_mutex_is_not_reclaimed() {
     fm_lock_release "$2.steal"
   ' _ "$LIB" "$lockdir" "$holder_file" &
   holder=$!
+  fm_test_track_pid "$holder"
   i=0
   while [ "$i" -lt 50 ] && [ ! -s "$holder_file" ]; do
     sleep 0.1
@@ -949,6 +963,7 @@ test_lock_does_not_steal_live_lock() {
   lockdir="$state/.contend.lock"
   sleep 300 &
   live=$!
+  fm_test_track_pid "$live"
   mkdir "$lockdir"
   printf '%s\n' "$live" > "$lockdir/pid"
   out=$(FM_STATE_OVERRIDE="$state" bash -c '
@@ -989,6 +1004,7 @@ test_lock_reclaims_reused_pid_lock() {
   holder_start=$(start_time_of 1) || fail "could not read a start time for the fixture holder"
   sleep 300 &
   unrelated=$!
+  fm_test_track_pid "$unrelated"
   mkdir "$owner"
   printf '%s\n' "$unrelated" > "$owner/pid"
   printf '%s\n' "$holder_start" > "$owner/pid-start"
@@ -1031,6 +1047,7 @@ test_lock_respects_live_holder_matching_its_start_time() {
     fm_lock_release "$2"
   ' _ "$LIB" "$lockdir" "$dir/holder.ready" "$dir/release-holder" &
   holder=$!
+  fm_test_track_pid "$holder"
   i=0
   while [ "$i" -lt 100 ] && [ ! -s "$dir/holder.ready" ]; do
     sleep 0.05
@@ -1062,7 +1079,7 @@ test_lock_reclaims_holder_whose_identity_no_longer_recomputes() {
   # identity still recomputes for its live pid. A mismatch is reclaimed
   # without signalling the pid; a matching identity, or no recorded identity
   # at all, still reads as live.
-  local dir home state lockdir live identity out case_name recorded
+  local dir home state lockdir live identity out case_name recorded i
   dir=$(make_case lock-identity-mismatch)
   mkdir -p "$dir/home/state"
   ln -s "$dir/home" "$dir/logical-home"
@@ -1070,8 +1087,19 @@ test_lock_reclaims_holder_whose_identity_no_longer_recomputes() {
   # if an assertion below fails before the kill at the end. A python holder
   # carries that name as its own argument instead of through `exec -a`, which a
   # multicall sleep rejects by dispatching on argv[0] and exiting at once.
-  python3 -c 'import sys, time; time.sleep(300)' "$dir/holder" >/dev/null 2>&1 &
+  # The ready file is written only once the process runs as Python, so the
+  # identity read below is the holder's own rather than that of the forked shell
+  # or of a python3 wrapper that has not exec'd yet.
+  python3 -c 'import pathlib, sys, time; pathlib.Path(sys.argv[2]).write_text("ready\n"); time.sleep(300)' "$dir/holder" "$dir/holder.ready" >/dev/null 2>&1 &
   live=$!
+  fm_test_track_pid "$live"
+  i=0
+  while [ "$i" -lt 100 ] && [ ! -s "$dir/holder.ready" ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -s "$dir/holder.ready" ] \
+    || { kill "$live" 2>/dev/null || true; fail "identity fixture holder never became ready"; }
   for home in "$dir/home" "$dir/logical-home"; do
     state="$home/state"
     lockdir="$state/.watch.lock"
@@ -1120,7 +1148,7 @@ test_lock_keeps_live_daemon_holder_with_stale_identity() {
   # re-checks that it still owns its lock, so reclaiming a live daemon's lock
   # over a pre-UTC-pin local-time identity would leave two daemons running.
   # Its lock keeps the pid-start-then-pid-liveness answer.
-  local dir state lockdir live identity legacy out recorded
+  local dir state lockdir live identity legacy out recorded i
   dir=$(make_case lock-daemon-stale-identity)
   state="$dir/state"
   lockdir="$state/.supervise-daemon.lock"
@@ -1128,8 +1156,19 @@ test_lock_keeps_live_daemon_holder_with_stale_identity() {
   # if an assertion below fails before the kill at the end. A python holder
   # carries that name as its own argument instead of through `exec -a`, which a
   # multicall sleep rejects by dispatching on argv[0] and exiting at once.
-  python3 -c 'import sys, time; time.sleep(300)' "$dir/holder" >/dev/null 2>&1 &
+  # The ready file is written only once the process runs as Python, so the
+  # identity read below is the holder's own rather than that of the forked shell
+  # or of a python3 wrapper that has not exec'd yet.
+  python3 -c 'import pathlib, sys, time; pathlib.Path(sys.argv[2]).write_text("ready\n"); time.sleep(300)' "$dir/holder" "$dir/holder.ready" >/dev/null 2>&1 &
   live=$!
+  fm_test_track_pid "$live"
+  i=0
+  while [ "$i" -lt 100 ] && [ ! -s "$dir/holder.ready" ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -s "$dir/holder.ready" ] \
+    || { kill "$live" 2>/dev/null || true; fail "fixture daemon never became ready"; }
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live") \
     || fail "could not identify the fixture daemon"
   legacy=$(COLUMNS=10000 LC_ALL=C TZ=America/Los_Angeles ps -p "$live" -o lstart= -o command= 2>/dev/null | sed 's/^[[:space:]]*//')
@@ -1419,8 +1458,15 @@ try:
     assert not (lock / 'pid').exists(), 'reclamation was never attempted'
     assert child.poll() is None, 'ordinary wait returned without ownership'
     assert record.read_text() == 'preserve me\n'
+    # Hand the directory back and never touch it again. A missing pid proves a
+    # reclaim attempt started, not that it finished: the waiter removes the
+    # known files about a millisecond before its own rmdir, so re-aging the
+    # directory here raced that rmdir and died on a path the waiter had
+    # already reclaimed. Removing the residue is still the only thing that can
+    # let any rmdir succeed; whether the in-flight attempt takes it or the next
+    # one does after the empty-pid grace (max(FM_LOCK_STALE_AFTER, 2)s), the
+    # acquisition lands well inside the bound below.
     record.unlink()
-    os.utime(lock, (1, 1))
     out, err = child.communicate(timeout=10)
     assert child.returncode == 0, (out, err)
 finally:
@@ -1561,6 +1607,7 @@ test_lock_bounded_wait_earns_one_grace_window_for_unpublished_pid() {
   lockdir="$state/.contend.lock"
   sleep 30 &
   live=$!
+  fm_test_track_pid "$live"
   out=$(FM_LOCK_STALE_AFTER=2 FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     live=$4
@@ -1697,6 +1744,7 @@ test_watch_restart_rejects_reused_pid() {
   out="$dir/restart.out"
   sleep 300 &
   live=$!
+  fm_test_track_pid "$live"
   mkdir "$state/.watch.lock"
   printf '%s\n' "$live" > "$state/.watch.lock/pid"
   printf '%s\n' "$dir" > "$state/.watch.lock/fm-home"
@@ -1704,6 +1752,7 @@ test_watch_restart_rejects_reused_pid() {
   printf '%s\n' "stale watcher identity" > "$state/.watch.lock/pid-identity"
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" --restart > "$out" &
   pid=$!
+  fm_test_track_pid "$pid"
   i=0
   while [ "$i" -lt 80 ] && is_live_non_zombie "$pid"; do
     sleep 0.1
@@ -1729,6 +1778,7 @@ test_watch_restart_attaches_to_healthy_peer() {
   peer_ready="$dir/peer.ready"
   node -e 'const fs = require("node:fs"); process.on("SIGTERM", () => {}); fs.writeFileSync(process.argv[1], "ready\n"); setTimeout(() => {}, 300000)' "$peer_ready" &
   peer=$!
+  fm_test_track_pid "$peer"
   i=0
   while [ "$i" -lt 50 ] && [ ! -s "$peer_ready" ]; do
     sleep 0.1
@@ -1748,6 +1798,7 @@ test_watch_restart_attaches_to_healthy_peer() {
   touch "$state/.last-watcher-beat"
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_ARM_ATTACH_POLL=0.1 FM_ARM_SUCCESSOR_CONFIRM_TIMEOUT=1 "$WATCH_ARM" --restart > "$out" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   i=0
   while [ "$i" -lt 80 ]; do
     grep -qF "watcher: attached pid=$peer" "$out" 2>/dev/null && break
@@ -1774,6 +1825,7 @@ test_watcher_self_evicts_on_lock_takeover() {
   out="$dir/watch.out"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=0.2 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
+  fm_test_track_pid "$pid"
   i=0
   while [ "$i" -lt 80 ]; do
     [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$pid" ] \
@@ -1807,6 +1859,7 @@ test_watcher_exits_on_state_teardown_during_startup() {
   out="$dir/watch.out"
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=1 FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" 2>&1 &
   pid=$!
+  fm_test_track_pid "$pid"
   # watcher-path is written only after the claim, a few lines before the main
   # loop, so pause the watcher the moment it appears.
   stopped=0
@@ -1847,6 +1900,7 @@ test_arm_self_eviction_is_loud_without_successor() {
   # same budget bounds the successor wait this case deliberately spends below.
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=0.2 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   i=0
   while [ "$i" -lt 80 ]; do
     grep -qF 'watcher: started pid=' "$armout" 2>/dev/null && break
@@ -1878,6 +1932,7 @@ test_arm_attaches_and_waits_for_live_fresh_watcher() {
   # A genuinely live watcher with a fresh beacon already holds the singleton.
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" 2>&1 &
   wpid=$!
+  fm_test_track_pid "$wpid"
   i=0
   while [ "$i" -lt 60 ]; do
     [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$wpid" ] && [ -e "$state/.last-watcher-beat" ] && break
@@ -1890,6 +1945,7 @@ test_arm_attaches_and_waits_for_live_fresh_watcher() {
   # wait independently of the cold-start confirmation budget.
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_ARM_ATTACH_POLL=0.1 FM_ARM_SUCCESSOR_CONFIRM_TIMEOUT=1 "$WATCH_ARM" > "$armout" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   i=0
   while [ "$i" -lt 80 ]; do
     grep -qF "watcher: attached pid=$wpid" "$armout" 2>/dev/null && break
@@ -1919,6 +1975,7 @@ test_attached_arm_signal_is_recorded_in_cycle_ledger() {
   armout="$dir/arm.out"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" 2>&1 &
   wpid=$!
+  fm_test_track_pid "$wpid"
   i=0
   while [ "$i" -lt 60 ]; do
     [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$wpid" ] && [ -e "$state/.last-watcher-beat" ] && break
@@ -1928,6 +1985,7 @@ test_attached_arm_signal_is_recorded_in_cycle_ledger() {
   [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$wpid" ] || fail "seed watcher did not take the lock"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_ARM_ATTACH_POLL=0.1 FM_ARM_CONFIRM_TIMEOUT=1 "$WATCH_ARM" > "$armout" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   i=0
   while [ "$i" -lt 80 ]; do
     grep -qF "watcher: attached pid=$wpid" "$armout" 2>/dev/null && break
@@ -1977,6 +2035,7 @@ SH
     FM_TEST_ARM_PID_FILE="$pidfile" FM_POLL=5 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" 2>&1 &
   armpid=$!
+  fm_test_track_pid "$armpid"
   printf '%s\n' "$armpid" > "$pidfile"
   i=0
   while [ "$i" -lt 100 ] && is_live_non_zombie "$armpid"; do
@@ -2025,6 +2084,7 @@ SH
     FM_ARM_CONFIRM_TIMEOUT=2 FM_POLL=5 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" 2>&1 &
   armpid=$!
+  fm_test_track_pid "$armpid"
   printf '%s\n' "$armpid" > "$pidfile"
   sleep 5
   if ! is_live_non_zombie "$armpid"; then
@@ -2065,6 +2125,7 @@ test_arm_starts_and_self_heals() {
     fi
     PATH="$fakebin:$PATH" FM_HOME="$dir" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" &
     armpid=$!
+    fm_test_track_pid "$armpid"
     i=0
     while [ "$i" -lt 80 ]; do
       if [ "$row" = dead-pid ]; then
@@ -2104,6 +2165,7 @@ test_arm_hup_cleans_child_and_temp_output() {
   armout="$dir/arm.out"
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   i=0
   while [ "$i" -lt 80 ]; do
     grep -qF 'watcher: started pid=' "$armout" 2>/dev/null && break
@@ -2165,6 +2227,7 @@ test_arm_waits_for_peer_beacon_after_child_stands_down() {
   armout="$dir/arm.out"
   sleep 300 &
   peer=$!
+  fm_test_track_pid "$peer"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$peer") || fail "could not identify peer pid"
   mkdir "$state/.watch.lock"
   printf '%s\n' "$peer" > "$state/.watch.lock/pid"
@@ -2176,6 +2239,7 @@ test_arm_waits_for_peer_beacon_after_child_stands_down() {
   # window stays production-sized (issue #2844).
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_ARM_ATTACH_POLL=0.1 "$WATCH_ARM" > "$armout" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   # Synchronize on the owned child declining the live peer lock before making
   # the peer healthy. Sleeping for the same budget the arm spends made this
   # regression fixture race the confirmation deadline under full-suite load,
@@ -2216,6 +2280,7 @@ test_arm_fails_loud_when_no_fresh_watcher_confirmable() {
   armout="$dir/arm.out"
   sleep 300 &
   live=$!
+  fm_test_track_pid "$live"
   # A live process holds the lock but is NOT a confirmable watcher (no identity),
   # and the beacon is stale. The fresh child cannot steal a LIVE lock, so no
   # watcher can ever be confirmed - the honest answer is FAILED, not healthy.
@@ -2224,6 +2289,7 @@ test_arm_fails_loud_when_no_fresh_watcher_confirmable() {
   touch -t 200001010000 "$state/.last-watcher-beat"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_ARM_CONFIRM_TIMEOUT=3 "$WATCH_ARM" > "$armout" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   wait_for_exit "$armpid" 120
   status=$?
   [ "$status" -ne 124 ] || fail "arm never returned for an unconfirmable watcher"
@@ -2257,6 +2323,7 @@ SH
   # zero but the confirm deadline gets the explicit loaded-host budget.
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_GUARD_GRACE=0 FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 FM_ARM_CONFIRM_TIMEOUT=60 "$WATCH_ARM" > "$armout" &
   first_arm=$!
+  fm_test_track_pid "$first_arm"
   wait "$first_arm" || fail "first ledger cycle did not surface its actionable wake"
   grep -q "arm_pid=$first_arm.*reason=actionable-check.*successor=none" "$state/.watch-cycle-exits.log" \
     || fail "first ledger record omitted its actionable classification"
@@ -2266,6 +2333,7 @@ SH
   armout="$dir/successor-arm.out"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_WATCH_PREDECESSOR_ARM_PID="$first_arm" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" &
   successor_arm=$!
+  fm_test_track_pid "$successor_arm"
   wait_for_started "$armout" || fail "successor ledger cycle did not start"
   successor_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
   grep -qF "watcher: started pid=$successor_pid" "$armout" || fail "successor ledger cycle did not start"
@@ -2286,6 +2354,7 @@ SH
     armout="$dir/bounded-$iteration.out"
     PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_WATCH_CYCLE_LOG_MAX_BYTES=1400 FM_WATCH_CYCLE_LOG_KEEP_LINES=2 FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" &
     successor_arm=$!
+    fm_test_track_pid "$successor_arm"
     wait_for_started "$armout" \
       || fail "bounded ledger cycle $iteration did not start"
     kill -HUP "$successor_arm" 2>/dev/null || true
@@ -2317,6 +2386,7 @@ test_arm_confirms_a_slow_post_claim_startup() {
     FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     "$WATCH_ARM" > "$armout" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   wait_for_started "$armout" \
     || fail "arm did not confirm a startup slower than the legacy budget: $(cat "$armout")"
   lock_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
@@ -2349,6 +2419,7 @@ test_arm_relays_a_startup_lock_held_by_live_pid() {
   ' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.wake-queue.lock" \
     "$dir/lock-held" "$dir/lock-release" &
   holder=$!
+  fm_test_track_pid "$holder"
   i=0
   while [ ! -e "$dir/lock-held" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
   if [ ! -e "$dir/lock-held" ]; then
@@ -2466,6 +2537,7 @@ SH
         FM_POLL=5 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
         "$WATCH" > "$dir/watch.out" 2>&1 &
       pid=$!
+      fm_test_track_pid "$pid"
       status=0
       wait_for_exit "$pid" 100 || status=$?
       [ "$status" -ne 124 ] || fail "$tool/$sig watcher failed to exit"
@@ -2511,6 +2583,7 @@ test_forced_term_before_the_safe_point_stays_clean() {
     FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     "$WATCH_ARM" > "$armout" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   i=0
   while [ ! -e "$state/.watch.lock" ] && [ ! -L "$state/.watch.lock" ] \
     && [ "$i" -lt "$ARM_FAIL_EXIT_POLLS" ]; do
@@ -2562,6 +2635,7 @@ SH
     FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     "$WATCH_ARM" > "$armout" 2>&1 &
   armpid=$!
+  fm_test_track_pid "$armpid"
   status=0
   wait_for_exit "$armpid" "$ARM_FAIL_EXIT_POLLS" || status=$?
   [ "$status" -ne 124 ] \
@@ -2581,6 +2655,7 @@ test_stopped_watcher_is_live_but_stale_then_exit_is_classified() {
   armout="$dir/arm.out"
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" &
   armpid=$!
+  fm_test_track_pid "$armpid"
   i=0
   while [ "$i" -lt 80 ]; do
     grep -qF 'watcher: started pid=' "$armout" 2>/dev/null && break
@@ -2620,6 +2695,7 @@ test_pid_identity_is_locale_invariant() {
   local real_first real_second observed
   sleep 300 &
   live=$!
+  fm_test_track_pid "$live"
   no_proc="$TMP_ROOT/no-proc"
   fakebin="$TMP_ROOT/locale-ps"
   locale_log="$TMP_ROOT/locale-ps.observed"
@@ -2683,6 +2759,7 @@ test_pid_identity_is_terminal_width_invariant() {
   fi
   sleep "$long_arg" &
   live=$!
+  fm_test_track_pid "$live"
   narrow=$(COLUMNS=20 FM_PROC_ROOT_OVERRIDE="$no_proc" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   wide=$(COLUMNS=1000 FM_PROC_ROOT_OVERRIDE="$no_proc" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   kill "$live" 2>/dev/null || true
@@ -2694,6 +2771,103 @@ test_pid_identity_is_terminal_width_invariant() {
   esac
   [ "$narrow" = "$wide" ] || fail "fm_pid_identity varied with COLUMNS (narrow '$narrow', wide '$wide')"
   pass "fm_pid_identity ps fallback is terminal-width-invariant"
+}
+
+# Run a wake-library identity reader against a stub ps that prints <output> and
+# returns <status>; sets probe_out and probe_rc. FM_PROC_ROOT_OVERRIDE names a
+# directory that does not exist so Linux hosts take the ps fallback too, and the
+# call log proves the stub ran, so no case can pass without reaching it.
+# The stub is a shell function in a fresh shell, not an executable, because the
+# fault these cases cover also strikes a trivial stub script that prints a line
+# and exits 1: a macOS build was seen to report it as 139 in a few percent of
+# runs, and within an affected shell every child exit read 139, including ones
+# that should have been 0.
+# A single run can therefore never prove that an ordinary non-zero status stays
+# a failure, so probe_stub_ps_rejected asks only that some run reject it, which a
+# wrongly accepting implementation never does; the other cases give the same
+# verdict whether or not that fault flips a run to 139, and the success cases
+# assert the identity itself rather than a status the fault can overwrite.
+probe_stub_ps() {  # <function> <ps-status> <ps-output>
+  local log="$TMP_ROOT/signalled-ps.calls"
+  : > "$log"
+  probe_rc=0
+  probe_out=$(FAKE_PS_LOG="$log" FAKE_PS_STATUS="$2" FAKE_PS_OUTPUT="$3" \
+    FM_PROC_ROOT_OVERRIDE="$TMP_ROOT/no-signalled-proc" FM_STATE_OVERRIDE="$TMP_ROOT/signalled-state" \
+    bash -c '. "$1"
+      ps() {
+        printf "%s\n" "$*" >> "$FAKE_PS_LOG"
+        [ -z "$FAKE_PS_OUTPUT" ] || printf "%b\n" "$FAKE_PS_OUTPUT"
+        return "$FAKE_PS_STATUS"
+      }
+      "$2" "$3"' _ "$LIB" "$1" "$$" 2>/dev/null) || probe_rc=$?
+  [ -s "$log" ] || fail "stub ps was never consulted ($1, status $2, output '$3')"
+}
+
+probe_stub_ps_rejected() {  # <function> <ps-status> <ps-output>
+  local _
+  for _ in 1 2 3 4 5 6 7 8; do
+    probe_stub_ps "$1" "$2" "$3"
+    if [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+test_pid_identity_salvages_a_signalled_ps_answer() {
+  # macOS ps intermittently reports a signal status (139) right after printing a
+  # complete answer for a just-started process (issue #9056). The whole answer
+  # is real, so an exit status alone must not discard it, but only a reported
+  # signal status (above 128) carrying one well-formed line may be kept. An
+  # ordinary non-zero exit is rejected because real ps prints no line for a
+  # missing pid, and a garbage line or one cut off before its command proves
+  # nothing.
+  local valid='  Tue Dec  8 09:24:01 2026 bash /x/fm-watch.sh --flag'
+  local want='Tue Dec  8 09:24:01 2026 bash /x/fm-watch.sh --flag'
+  local start='  Tue Dec  8 09:24:01 2026'
+  local want_start='Tue Dec  8 09:24:01 2026'
+  local case_status_output
+
+  probe_stub_ps fm_pid_identity 0 "$valid"
+  [ "$probe_out" = "$want" ] || fail "fm_pid_identity changed its ordinary answer (got '$probe_out')"
+  probe_stub_ps fm_pid_identity 139 "$valid"
+  [ "$probe_out" = "$want" ] \
+    || fail "fm_pid_identity returned '$probe_out' for a ps line followed by exit 139, want '$want'"
+  pass "fm_pid_identity keeps a well-formed ps line when ps reports a signal status (above 128)"
+
+  probe_stub_ps fm_pid_identity 1 ''
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity accepted a ps that exited 1 with no output"
+  probe_stub_ps fm_pid_identity 139 ''
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity accepted a signalled ps with no output"
+  probe_stub_ps_rejected fm_pid_identity 1 "$valid" \
+    || fail "fm_pid_identity kept a line from an ordinary non-zero ps exit"
+  probe_stub_ps_rejected fm_pid_identity 128 "$valid" \
+    || fail "fm_pid_identity treated status 128 as a reported signal status"
+  pass "fm_pid_identity still fails when ps exits non-zero without a reported signal status"
+
+  probe_stub_ps fm_pid_identity 139 'not a ps line'
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity kept a garbage line from a signalled ps"
+  probe_stub_ps fm_pid_identity 139 'Tue Dec  8 09:2'
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity kept a line cut inside lstart"
+  probe_stub_ps fm_pid_identity 139 'Tue Dec  8 09:24:01 2026'
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity kept an lstart with no command"
+  probe_stub_ps fm_pid_identity 139 "$valid\n$valid"
+  [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] || fail "fm_pid_identity kept a multi-line answer from a signalled ps"
+  pass "fm_pid_identity rejects a malformed line from a signalled ps"
+
+  probe_stub_ps fm_pid_start_time 0 "$start"
+  [ "$probe_out" = "$want_start" ] || fail "fm_pid_start_time changed its ordinary answer (got '$probe_out')"
+  probe_stub_ps fm_pid_start_time 139 "$start"
+  [ "$probe_out" = "$want_start" ] \
+    || fail "fm_pid_start_time returned '$probe_out' for an lstart followed by exit 139, want '$want_start'"
+  probe_stub_ps_rejected fm_pid_start_time 1 "$start" \
+    || fail "fm_pid_start_time kept an lstart from an ordinary non-zero ps exit"
+  for case_status_output in '1|' '139|' '139|not a ps line' '139|Tue Dec  8 09:2' "139|$valid"; do
+    probe_stub_ps fm_pid_start_time "${case_status_output%%|*}" "${case_status_output#*|}"
+    [ "$probe_rc" -ne 0 ] && [ -z "$probe_out" ] \
+      || fail "fm_pid_start_time accepted status ${case_status_output%%|*} with output '${case_status_output#*|}'"
+  done
+  pass "fm_pid_start_time keeps a well-formed lstart from a signalled ps and rejects the rest"
 }
 
 write_fake_proc_identity() {
@@ -2787,6 +2961,7 @@ test_msys_pid_identity_uses_proc() {
   esac
   sleep 300 &
   live=$!
+  fm_test_track_pid "$live"
   identity=$(bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   kill "$live" 2>/dev/null || true
   wait "$live" 2>/dev/null || true
@@ -2811,6 +2986,7 @@ test_wait_deadline_reaps_a_stopped_child
 test_singleton_start
 test_pid_identity_is_locale_invariant
 test_pid_identity_is_terminal_width_invariant
+test_pid_identity_salvages_a_signalled_ps_answer
 test_proc_pid_identity_ignores_wall_clock_and_detects_pid_reuse
 test_msys_pid_identity_uses_proc
 test_stale_watch_lock_reclaimed

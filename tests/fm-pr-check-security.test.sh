@@ -42,7 +42,7 @@ ack_watcher_cycle() {  # <state>
 
 file_mode() {
   if [ "$(uname)" = Darwin ]; then
-    stat -f %Lp "$1"
+    /usr/bin/stat -f %Lp "$1"
   else
     stat -c %a "$1"
   fi
@@ -5182,7 +5182,7 @@ SH
 }
 
 test_teardown_cannot_race_authority_consumption() {
-  local dir state url watcher_pid rc i
+  local dir state url watcher_pid rc
   url=https://github.com/o/r/pull/1
   dir=$(make_case merge-authority-teardown-race)
   state="$dir/home/state"
@@ -5204,15 +5204,16 @@ test_teardown_cannot_race_authority_consumption() {
     run_watcher_bounded "$dir/home" "$dir/fakebin" \
       > "$dir/watch.out" 2> "$dir/watch.err" &
   watcher_pid=$!
-  i=0
+  # Readiness waits on the watcher, not a sleep count: run_watcher_bounded's
+  # wall-clock bound ends a watcher that never reaches the poll, so a slow start
+  # passes and a stuck or dead watcher still fails in bounded time.
   while [ ! -e "$dir/poll-started" ]; do
-    sleep 0.01
-    i=$((i + 1))
-    if [ "$i" -ge 500 ]; then
-      kill "$watcher_pid" 2>/dev/null || true
-      wait "$watcher_pid" 2>/dev/null || true
-      fail "teardown race: watcher did not begin its validated poll"
+    if ! kill -0 "$watcher_pid" 2>/dev/null; then
+      [ -e "$dir/poll-started" ] \
+        || fail "teardown race: watcher did not begin its validated poll: $(cat "$dir/watch.out" "$dir/watch.err")"
+      break
     fi
+    sleep 0.01
   done
   set +e
   FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" PATH="$dir/fakebin:$BASE_PATH" \
@@ -5373,7 +5374,7 @@ SH
     FM_TEST_GH_LOG="$dir/gh.log" FM_TEST_GH_STATE=OPEN \
       run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch-open.out" 2> "$dir/watch-open.err" || rc=$?
     [ "$rc" -eq 0 ] || fail "$scenario open watcher failed: $(cat "$dir/watch-open.err")"
-    ! grep -F 'rejected unauthenticated state checks' "$dir/watch-open.out" >/dev/null \
+    ! grep -F 'rejected untrusted state checks' "$dir/watch-open.out" >/dev/null \
       || fail "$scenario revoked an intact generation before its merge: $(cat "$dir/watch-open.out")"
     case "$(cat "$dir/watch-open.out")" in
       check:*z-stop.check.sh:*stop-cycle) ;;
@@ -5442,7 +5443,7 @@ test_device_renumbered_poll_stays_armed() {
   [ "$rc" -eq 0 ] || fail "renumbered poll watcher failed: $(cat "$dir/watch.err")"
   out=$(cat "$dir/watch.out")
   case "$out" in
-    *'rejected unauthenticated state checks'*) fail "watcher refused a poll whose only change was a renumbered volume: $out" ;;
+    *'rejected untrusted state checks'*) fail "watcher refused a poll whose only change was a renumbered volume: $out" ;;
   esac
   [ "$(grep -c '^check: .*task-a\.check\.sh: merged$' "$dir/watch.out")" -eq 1 ] \
     || fail "renumbered poll did not surface its merge exactly once: $out"
@@ -5563,7 +5564,7 @@ SH
     [ "$rc" -eq 0 ] || fail "$mutation watcher failed: $(cat "$dir/watch.err")"
     out=$(cat "$dir/watch.out")
     case "$out" in
-      "check: rejected unauthenticated state checks:"*"task-a.check.sh"*) ;;
+      "check: rejected untrusted state checks:"*"task-a.check.sh"*) ;;
       *) fail "$mutation on a renumbered registration was not refused: $out" ;;
     esac
     [ "$(fm_pr_sha256 "$state/task-a.pr-poll-registration")" = "$registration_sha" ] \

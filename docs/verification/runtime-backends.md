@@ -199,6 +199,14 @@ The crewmate/scout-only Command Code 1.74.1 adapter was verified on 2026-10-05 a
 Its node process sets its title to `command-code`, the anchored foreground identity that classified `alive` on both backends, while `command-code-helper` remained ambiguous in the portable regression.
 [`commandcode.md`](commandcode.md) owns that evidence, and `FM_COMMANDCODE_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-commandcode-signals-live-e2e.test.sh` refreshes it.
 
+The crewmate/scout-only Abacus AI CLI 2.10.23 adapter was verified on 2026-11-30 against tmux 3.8 and a Herdr 0.9.5 lab session on macOS arm64.
+Its native binary runs as `abacusai`, the anchored foreground identity that classified `alive` on both backends while a turn ran and `dead` after `/exit`, while `abacusai-helper` remained ambiguous in the portable regression.
+abacusai is not in Herdr's detection manifest, so its per-task hooks register the pane with Herdr; [`abacusai.md`](abacusai.md) owns that evidence, and `FM_ABACUSAI_SIGNALS_LIVE=1 FM_ABACUSAI_MODEL='<display name>' bin/fm-test-run.sh tests/fm-abacusai-signals-live-e2e.test.sh` refreshes it on tmux, with `FM_ABACUSAI_BACKEND=herdr` for Herdr.
+
+The crewmate/scout-only QuarScope Harness 1.1.0-beta.23 adapter was verified on 2026-12-18 against tmux 3.5a on Linux x86_64 using a deterministic loopback OpenAI-compatible backend.
+Its Node process sets `process.title` to `quarscope` and exports `QUARSCOPE_HARNESS=1`; the tmux liveness probe classified the live worker `alive`, the composer read `empty` at idle and `pending` with a typed draft, and `/exit` returned the pane to its shell.
+[`quarscope.md`](quarscope.md) owns that evidence, and `FM_QUARSCOPE_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-quarscope-signals-live-e2e.test.sh` refreshes it.
+
 The crewmate/scout-only Rovo CLI 202609.1.2 adapter added `*rovo*` to the same glob family as `*grok*`/`*kimi*` in the shared process-name classifier (now `fm_agent_process_classify_name` in `bin/fm-agent-process-lib.sh`), and was relaunched live under tmux 3.6a in an isolated private socket.
 `#{pane_current_command}` reported the truncated on-disk binary name `atlassian_cli_r` - macOS's 15-char `comm` truncation cuts `atlassian_cli_rovodev` off just before the `rovo` substring begins, the same truncation-volatility class codex/kimi's own patch-release name drift shows above - while the foreground ps-based `comm` correctly reported `rovo`, so `fm_backend_tmux_agent_state` returned `alive` through that primary source; the two-independent-name-sources design is exactly why the truncated title does not break the verdict.
 [`rovo.md`](rovo.md#backend-liveness-tmux-verified-live-herdr-placement-verified-live-with-a-herdr-side-agent-detection-gap) owns the fuller record, including the busy/interrupt/exit facts captured in that same live tmux session and the herdr agent-detection gap found when herdr placement was verified live in an isolated lab session.
@@ -410,8 +418,7 @@ Any other read failure - a momentarily unresponsive server, or a teardown PATH w
 
 Two bounds of the refusal are known and deliberately not closed here.
 
-`--force` overrides it at exactly one site, the generic close for backends other than Herdr, Orca, and T3 Code.
-That is the only close where continuing is actually reachable: the worktree is already returned by then and nothing after it needs the backend that could not close, so `--force` - the operator's existing authority to discard a task's records - can mean something there.
+A failed late close can continue under `--force` as described by `endpoint_close_refusal` in [`bin/fm-teardown.sh`](../../bin/fm-teardown.sh).
 A forced run still prints the full diagnosis naming the backend, the target, and that the close failed, so what may survive is never silent.
 It states what `--force` authorizes rather than what will have happened, because the later inactive-reconcile delivery gate can still stop it with every record retained.
 T3 Code uses the [native cleanup path](../t3code-backend.md#current-lifecycle-and-safety) instead.
@@ -419,6 +426,7 @@ T3 Code uses the [native cleanup path](../t3code-backend.md#current-lifecycle-an
 The Orca close refuses under `--force` too.
 The step immediately after it removes the Orca worktree through the same CLI whose absence is the only thing that arm ever reports, so a forced continue would die there having removed nothing while claiming the records were already gone.
 The two child close sites inside forced secondmate cleanup also keep refusing: that path is only ever reached under `--force`, so honoring force there would delete the refusal rather than override it, and would contradict the adjacent Herdr child gate that stops forced cleanup for the same hazard.
+`tests/fm-teardown-endpoint-safety.test.sh` exercises a mismatched task label for a [kept hc terminal](../hc-backend.md#keep-task-terminals-across-a-restart) and checks that forced teardown preserves the worktree process, task record, and slot claim.
 
 [`bin/fm-teardown.sh`](../../bin/fm-teardown.sh)'s header and `endpoint_close_refusal` comment own cleanup ordering and the limits of record retention after a close refusal.
 Reconcile the surviving endpoint rather than assuming the retained record guarantees a later retry.
@@ -686,6 +694,17 @@ The real pane renders this inside a bordered box, omitted here for readability; 
 That capture demonstrated why each signature function matches the FULL captured tail rather than the Grok/Rovo/AGY busy-footer convention of the last 12 non-blank lines: a bordered dialog box renders many short lines of pure border and padding (`│  ...  │`) that are NOT whitespace-only, so the 12-line reduction pushed this exact heading text out of the window and silently defeated the match on the first attempt.
 None of these three runs ever answered its dialog (Escape only, never Enter), so no credential store was written to and no model tokens were spent.
 
+Pi's separate credential-less initial-prompt rejection is classified as `unknown launch-auth` only while the record is still the untouched `fm-spawn` seed.
+The signature requires both Pi's credential error (`Error: No API key found for ...` or `Authentication failed for ...`) and its `/login` guidance, so an error rendered during a real turn does not change the semantic hook verdict.
+The portable regression covers both `pi` and `pi-signed`; the live guard submits only an offline, credential-less local-provider prompt and checks that no session is recorded.
+
+Verified 2026-11-27 on Pi 1.6.0:
+
+```text
+ok - pi 1.6.0: a real rejected first prompt never records a session or reads busy
+# pi-signed not installed - launch-auth signature not checked
+```
+
 ## Worker account pin sign-in check
 
 `bin/fm-worker-account-lib.sh` decides whether a pinned or declared account is signed in from vendor output: the exit status of `claude auth status` and `codex login status`, the JSON of `pi auth check`, and the provider column of `pi --list-models`.
@@ -741,6 +760,50 @@ Findings that shape the contract:
 - A server-level entry `mcp__<server>` hides every tool of that server, and with the artifacts server hidden Claude Code supplies a 37098-byte built-in `Artifact` tool, so both names are needed to drop every artifact schema.
 
 The token-free live guard refreshes the per-version evidence and fails naming the Claude Code version if a release stops honoring the flag:
+
+```sh
+bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
+```
+
+## Lean worker tools
+
+[Lean worker tools](../configuration.md#lean-worker-tools-configcrew-opt-in-tools) owns the contract; this record owns the measurements behind its Claude launch shape.
+Verified on 2026-12-13 with Claude Code 2.1.332 on macOS, model `claude-opus-5-5` (1M context), in a home whose user settings set `ENABLE_TOOL_SEARCH=auto` and whose sessions connect four local MCP servers, the Claude in Chrome tools, and claude.ai connectors.
+Every arm used the worker's inline `--settings` keys (`feedbackDrafts`, `attribution`) and differed only in the lean additions; the lean arms passed `--disallowedTools 'mcp__claude-in-chrome,mcp__meta-ads,mcp__google-ads-ro,mcp__caveman,mcp__caveman-cloud,Artifact'` and added `"disableClaudeAiConnectors":true` to `--settings`.
+
+Token-free print-mode capture (`claude -p 'Reply with the single word OK.' --max-turns 1` against the capture-only server of `tests/fixtures/fm-claude-request-capture.py`), main-agent request:
+
+| Launch | Tools sent | Tool schema bytes | Request bytes | Tool search |
+| --- | --- | --- | --- | --- |
+| no lean additions | 12 | 25139 | 97029 | on |
+| `disableClaudeAiConnectors` only | 12 | 25139 | 92468 | on |
+| lean list, without the tool-search pin | 27 | 74436 | 136193 | off |
+| lean list, with `"env":{"ENABLE_TOOL_SEARCH":"true"}` | 12 | 25139 | 86896 | on |
+
+The unpinned lean arm's debug log (`--debug-file`) explains the regression:
+
+```text
+[DEBUG] Auto tool search disabled: 47973 chars (threshold: 250000, 10% of context) (char fallback) [source: query]
+```
+
+Real model calls, reading the first main-agent call's usage (`input_tokens` plus `cache_creation_input_tokens` plus `cache_read_input_tokens`):
+
+| Launch | Mode | First-call context tokens |
+| --- | --- | --- |
+| no lean additions | print | 34081 |
+| lean list, without the tool-search pin | print | 46885 |
+| no lean additions | interactive | 105361 |
+| tool-search pin only | interactive | 64016 |
+| lean list, with the tool-search pin | interactive | 52633 |
+
+The interactive arms ran `claude 'Reply with the single word OK.' --settings '<json>' [--disallowedTools '<list>']` in a PTY in a Firstmate worktree, the shape a worker launch takes, and read usage from the session transcript.
+Findings that shape the contract:
+
+- Hiding every large MCP server under `ENABLE_TOOL_SEARCH=auto` drops the deferrable schemas below Claude Code's threshold, so tool search turns off and every deferrable built-in tool is sent eagerly; without the pin the lean launch costs more than the full one.
+- An inline `--settings` `env` value overrides the user-settings `ENABLE_TOOL_SEARCH`, so the pin needs no inherited environment.
+- With the pin, the lean launch cut the interactive first call from 105361 to 52633 tokens; hiding the listed tools and connectors accounted for 11383 of that, and keeping tool search on for the first call accounted for the rest.
+
+The token-free live guard also proves the pin, failing naming the Claude Code version if a release stops honoring it:
 
 ```sh
 bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
@@ -857,10 +920,28 @@ $ ls "$TURNEND"
 <turn-end file present>
 ```
 
-`tests/fm-codex-hook-layer-live-e2e.test.sh` checks current flag acceptance; it does not repeat the composer and notification probe above.
-It captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
-It does not claim that a managed policy cannot re-enable hooks after launch.
+`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
+It does not repeat the notification probe or claim that a managed policy cannot re-enable hooks after launch.
 The portable half, `tests/fm-spawn-dispatch-profile.test.sh`, pins the requested hook-disablement flag for crewmates and its omission for secondmates, which run primary sessions on this repository's own project hooks.
+
+### Hook review and browser composer classification
+
+Verified 2026-12-01 UTC on macOS arm64 with codex-cli 0.172.0 and tmux 3.8.
+The live guard captures ANSI from an isolated Codex pane and replays it through the shared styled cursorless classifier used by Herdr.
+It visits the startup picker, hook browser and event review with a disposable hook config, without selecting any consent option or submitting a prompt.
+
+```sh
+bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+```text
+ok - codex codex-cli 0.172.0: real picker classifies as unknown (Codex hook review picker)
+ok - codex codex-cli 0.172.0: real browser classifies as unknown (Codex hook browser)
+ok - codex codex-cli 0.172.0: real event classifies as unknown (Codex hook browser)
+```
+
+`tests/fm-composer-lib.test.sh` covers the captured rows, ordinary composers, and the case where a draft may remain behind the overlay.
+`tests/fm-control-relaunch.test.sh` verifies the operator-facing refusal and absence of terminal input through a simulated Herdr endpoint, not a live Herdr lifecycle action.
 
 ### Stop response parsing
 
@@ -950,7 +1031,7 @@ Every message the fleet tried to send and every worker restart or shutdown was r
 Opencode's left-bar composer draws its mode/model/branch line INSIDE the box as its last row, and that row's identifying cells are DE-EMPHASISED: the mode word is `ESC[38;2;67;133;190m` (luminance 119.8) and the middle-dot separators are `ESC[38;2;111;110;105m` (luminance 109.7), both under `FM_COMPOSER_GHOST_LUMA_MAX`'s 128, while the model, effort, and branch cells beside them are bright.
 `fm_composer_strip_ghost` exists to answer "what did the human type?", so it deleted precisely the cells that identify the footer, and the row reached `_fm_composer_classify_leftbar` opening at the bright model cell (`Space Bunny max fm-composer-footer` on the pane above, `Grok 4.7 ... tt-record-refresh` on the pane the incident was recorded from) instead of at `Build`.
 `FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT`'s `^(Build|Plan)` anchor therefore could not match on ANY styled backend - tmux, Herdr, and Zellij all pass `styled=1`, which is every backend except cmux, orca, and Paseo - so the exemption was unreachable and a real idle composer read `pending`.
-`pending` is the one verdict that blocks a steer: `fm_task_inbox_ring` defers on it and `bin/fm-watch.sh`'s re-ring calls the same function, and `bin/fm-send.sh` and `bin/fm-control.sh` refuse it, so the measured cost was three manual interventions into worker panes in one day.
+On those panes, `fm_task_inbox_ring` skipped both the initial doorbell and the watcher's re-rings, and `fm-control.sh` refused restart and shutdown, costing three manual interventions in one day.
 The geometry was never at fault: the pane's floor row is still `╹` + `▀` and `_fm_composer_leftbar_floor_row` still recognizes it, and the run's LAST row was correctly the footer row.
 
 `_fm_composer_row_is_leftbar_footer` now proves the footer from BOTH forms of that row, the ghost-stripped content and the ANSI-stripped plain row, because the second is the only form that still carries opencode's own de-emphasised mode cell.
@@ -1018,7 +1099,7 @@ After a Grok upgrade, rerun that live guard and refresh both this record and the
 Verified on 2026-09-20 on macOS arm64 (Darwin 25.6.0) against Claude Code 2.1.236 running as Firstmate workers in Herdr 0.8.0 panes, read through Herdr's ANSI capture with its exact capability descriptor (`styled=1`, `cursor=0`, `identity=1`, `rows=20`).
 Claude 2.x draws its composer as a bare `❯` + U+00A0 row between two solid `─` rules, and this home's configured statusLine plus Claude's permission-mode hint render on the two rows directly below the closing rule.
 The statusLine's first glyph is `→` (U+2192), which is Cursor's own prompt glyph, so the cursorless "bottom-most shape wins" rule selected the statusLine as a bare composer at `kind=bare first=18 last=19` within the 20-row tail, read the statusLine and the hint row as wrapped typed input, and answered `pending` on a composer holding nothing.
-`fm_task_inbox_ring` (`bin/fm-task-inbox-lib.sh`) defers on exactly that verdict, and `bin/fm-watch.sh`'s re-ring calls the same function, so both the first doorbell and every retry were skipped and the worker never saw the steer.
+On the affected Claude panes, `fm_task_inbox_ring` skipped the first doorbell and each watcher re-ring, so the workers never saw the steer.
 
 The capture is a read-only `herdr pane read <pane> --source recent --format ansi` of five live worker panes; each 20-row tail is fed to the shared classifier with the descriptor above, resolving the lazy identity sentinel with the pane's real `claude<TAB>idle` identity:
 
@@ -1053,7 +1134,7 @@ A run containing unclaimed activity (`Working on request...`, `→ ran npm test 
 The one exception, the selected row of Claude 2.1.291's slash-command popup, which leads with that same `❯`, is recorded in [Claude Code 2.1.291 marks the popup's selected row](#claude-code-21291-marks-the-popups-selected-row).
 `test_composer_footer_zone_refuses_rather_than_allows` pins both directions on the bordered-box and separator-pair shapes.
 
-Coverage is the bordered box and the separator pair, the two shapes claude 2.x renders. The opencode left bar is wired into the same rule but is **unexercised**: every left-bar row this repo records leads with plain text, and opencode's own prompt character is `>`, a shell glyph deliberately outside the agent set, so no opencode shape recorded here can prove a left-bar envelope or open a footer zone beneath one.
+The [classifier header](../../bin/fm-composer-lib.sh) owns current footer-zone coverage and the unexercised left-bar boundary.
 
 The live refresh for this entry is the cursorless arm added to the composer-matrix guard, which re-reads each harness's already-proven-idle pane the way every non-tmux backend reads it and fails naming the harness and version when that read is `pending`:
 
@@ -1062,7 +1143,7 @@ FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh
 ```
 
 On 2026-09-20 that guard could not reach its new arm for either installed harness, and the same failures reproduce on the unmodified library: bare `claude` 2.1.236 opens the session picker rather than a session, and the guard's mid-budget Escape then quits it, while codex-cli 0.147.0 parks on a hooks-trust modal the guard correctly refuses to confirm.
-The Herdr captures above are therefore this entry's live evidence, and the guard's claude arm owes a separate repair before it can refresh it.
+The Herdr captures above are this entry's live evidence; newer Claude guard results are recorded in [the fast-mode badge verification](#2026-11-20-claude-fast-mode-badge-top-rule-through-herdr).
 
 ### 2026-09-29 claude 2.1.284 named session through Herdr
 
@@ -1095,6 +1176,43 @@ ok - claude-named (2.1.284 (Claude Code)): real idle composer classifies empty
 ok - claude-named (2.1.284 (Claude Code)): the same idle pane read cursorless is not pending (verdict: empty)
 ```
 
+### 2026-11-20 claude fast-mode badge top rule through Herdr
+
+Verified on 2026-11-20 on Linux x86_64 against Claude Code 2.1.327, 2.1.328 and 2.1.329 in Herdr 0.9.0 panes of an isolated lab session and in an isolated tmux server.
+With fast mode enabled (`"fastMode": true` in Claude Code settings, or `claude --settings '{"fastMode":true}'`), freshly started sessions on all three versions burn a fast-mode badge into an unnamed composer's top rule: `───…─── ↯ /fast ─` while idle and `───…─── ↯ ─` once text is typed, with `↯` as U+21AF.
+With fast mode off the top rule stays solid, checked live on 2.1.329 by launching `claude --settings '{"fastMode":false}'` and `claude --settings '{"fastMode":true}'` side by side, so the CLI version alone does not predict the shape.
+The titled-rule predicate accepted ASCII titles only, so the badge rule never matched, the closing rule read as an unmatched separator, and the cursorless read was `unknown` unless an unrelated solid rule elsewhere in the viewport happened to pair with the closing rule.
+Herdr's Claude payload proof requires a readable empty composer before typing, so every doorbell to such a worker reported `send-failed`; tmux, which anchors on the cursor row and runs no payload proof, delivered normally.
+A typed doorbell also wraps onto a second composer row at the lab's 119-column panes; the existing [named-session wrap support](#2026-09-29-claude-21284-named-session-through-herdr) (#8501) handles those continuation rows once the badge rule is recognized.
+
+The badge is read on a **claude pane only**, and claude is the only harness with that exception: a caller that knows the target's recorded harness names it through `FM_COMPOSER_HARNESS` (the same boundary [`kiro.md`](kiro.md) and the [abacusai status-line title](abacusai.md) sit behind), and `_fm_composer_titled_rule_row` in `bin/fm-composer-lib.sh` maps `↯` to a column only for `claude`.
+Every other named harness, and a read with no harness named, still read residue in that rule and refuse the shape.
+`bin/fm-send.sh`, `bin/fm-watch.sh`, `bin/fm-procevent.sh` and `bin/fm-control.sh` each name the task's recorded harness, so the doorbell, the steering-inbox ladder, and guarded exit/relaunch all get the mapping; a reader that names no harness does not.
+
+The [classifier's titled-rule and sandwich comments](../../bin/fm-composer-lib.sh) own the accepted title, width, continuation, and envelope-selection constraints.
+`test_matrix_claude_fast_badge_top_rule` in `tests/fm-composer-lib.test.sh` pins the idle, wrapped-draft, extraction, broken-wrap-region, width, and foreign-glyph cases on every capability profile, and both harness directions: the badge rule classifies `empty` on a pane named `claude` and `unknown` both on another named harness and with no harness named.
+`test_matrix_claude_titled_envelope_lower_candidates` covers titled and badge composers with a `→ repo git:(main)` footer or marked slash popup, both with and without an earlier transcript separator and prompt, plus lower live drafts and stale-envelope refusals; its badge arm names `claude` while its plain ASCII title needs no harness.
+The composer-matrix guard's plain `claude` arm now also requires a cursorless `empty`, and its `claude-fast` arm forces fast mode on so the badge shape is proven whatever the operator's settings say.
+Each arm of that guard names its own launch binary as the pane's harness, and the Herdr submit-confirm guard names `claude`, so both read their panes the way the real steering paths do.
+The `claude-fast` arm additionally requires the `↯` badge in the real pane's top rule before it counts as verified: a login that cannot run fast mode falls back to the solid rule the plain arm already covers, so that arm reports `fast mode unavailable` and is **not** counted rather than passing on a shape it never exercised.
+
+```sh
+FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh
+FM_HERDR_SUBMIT_CONFIRM_LIVE=1 tests/fm-herdr-submit-confirm-live-e2e.test.sh
+```
+
+```text
+ok - claude (2.1.329 (Claude Code)): the same idle pane read cursorless is not pending (verdict: empty)
+ok - claude-named (2.1.329 (Claude Code)): the same idle pane read cursorless is not pending (verdict: empty)
+ok - claude-fast (2.1.329 (Claude Code)): the same idle pane read cursorless is not pending (verdict: empty)
+ok - live Herdr submit confirm: Claude Code (2.1.329 (Claude Code)) on herdr 0.9.0 reports empty and renders the requested reply in isolated session <lab-session>
+ok - live Herdr submit confirm: Claude Code (2.1.329 (Claude Code)) on herdr 0.9.0 proves and submits a typed /context behind its command popup and renders its report
+```
+
+Against the classifier without the `↯` mapping, the `claude-fast` arm fails with `read cursorless as unknown, expected empty`, as do the plain and named arms when the operator's settings enable fast mode.
+
+Claude Code 2.1.329 also retitled the `/context` report heading from `Context Usage` to `Context usage`; the Herdr guard accepts both.
+
 ### 2026-09-15 codex-cli 0.154.0 idle starfield and status footer through Herdr
 
 Verified on 2026-09-15 on macOS arm64 (Darwin 25.5.0) against codex-cli 0.154.0 (model gpt-6-astra, fast mode) running as a Codex second mate inside a Herdr pane, read through Herdr's ANSI capture with its exact capability descriptor (`styled=1`, `cursor=0`, `identity=1`, `rows=20`).
@@ -1118,7 +1236,7 @@ empty
 ```
 
 Before the fix the bare `›` shape extended its wrap region over the two rows beneath the glyph (`kind=bare first=17 last=19` within the 20-row tail), read the surviving starfield cells and the footer as wrapped typed input, and answered `pending`.
-The steering doorbell (`fm_task_inbox_ring` in `bin/fm-task-inbox-lib.sh`) defers on exactly that verdict, so every ring for the pane was recorded as skipped and the marked request was reported as a missed delivery.
+Every ring for that pane was recorded as skipped, and the marked request was reported as a missed delivery.
 After the fix, braille-only rows bound the wrap region (the status footer sits beneath the starfield row, so the region never reaches it), starfield cells behind the placeholder are stripped from the glyph row, and the same capture reads `empty` under the Herdr and Zellij styled profiles and with a tmux cursor on the glyph row, while a plain (`styled=0`) capture still reads `unknown`, never `pending`.
 A second read-only capture of the same pane, taken during the fix with a bright starfield cell drawn between the `›` and the placeholder, read `pending` before and `empty` after as well.
 `test_matrix_codex_idle_starfield_furniture` in `tests/fm-composer-lib.test.sh` carries both samples byte-for-byte, the divergence (the same screen with letters in place of the starfield reads `pending`), and the over-stripping negatives (wrapped typed input, braille mixed with text, a typed row with a middle dot, and the footer or a starfield row alone).
@@ -2572,6 +2690,58 @@ ok - real rex: relaunch reclaim opens a tab in the exact session, and a gone ses
 ok - real rex: no state-changing call left the test sessions and every other session is byte-identical
 ```
 
+Launcher session resolution was re-verified on 2026-11-28 on macOS 26.2 against a private server (the [`tests/rex-test-safety.sh`](../../tests/rex-test-safety.sh) contract), using the CLI the Rex 0.1.0 server bundle (build 1758) ships:
+
+```text
+$ rex version
+rex 0.0.1793645657-gd018d2
+commit: d018d2de8cc31281265906a4648ec9cae8d2f4c5
+built: 2026-11-02T18:54:17Z
+api: revision 10 (supports 0 to 10)
+$ rex --autostart=false -S <private> api call -s <block id> session.view
+Error: session target "block:<uuid>" not found: "block:<uuid>" is a block ID, not a session
+$ rex --autostart=false -S <private> api call -s <session id> session.view | jq -c '[.session_id, [.windows[].layers[].blocks[].block_id]]'
+["session:<uuid>",["block:<uuid>"]]
+$ env | grep -E '^(TERM_PROGRAM|REX_)'   # typed into that private server's block
+TERM_PROGRAM=rex
+TERM_PROGRAM_VERSION=0.0.1793645657-gd018d2
+REX_SESSION=session:<uuid>
+REX_BIN_DIR=<server bundle>/Contents/MacOS
+REX_BLOCK=block:<uuid>
+REX_SERVER=unix://<private>/rex.sock
+```
+
+The block-target call exits 3, so the launcher session is resolved from `REX_SESSION` or a walk of `ls --json`, each confirmed against a session view (`docs/rex-backend.md` "Task shape and metadata"); `tests/fm-backend-rex-smoke.test.sh` exercises both paths and the refusal on that build:
+
+```text
+ok - real rex: supervisor target resolves from the launcher block
+ok - real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses
+ok - real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused
+```
+
+The same resolution was re-verified on 2026-11-28 against Rex build 2181, after Rex auto-updated, again on a private server.
+That build accepts a block ID as a `session.view` target again and does not export `REX_SESSION`, so the launcher session resolves through the `ls --json` walk, and the block-target fallback (reached only when `ls --json` cannot be read) resolves and is still confirmed against the session view:
+
+```text
+$ rex version
+rex 0.1.0-preview.25
+commit: b070aae645f5cbfac65d65d031a8b712b2ebca36
+built: 2026-11-25T21:59:11Z
+api: revision 24 (supports 0 to 24)
+$ rex --autostart=false -S <private> api call -s <block id> session.view | jq -r .session_id
+session:<uuid>
+$ env | grep -E '^(TERM_PROGRAM|REX_)'   # typed into that private server's block
+REX_BIN_DIR=<server bundle>/Contents/MacOS
+REX_BLOCK=block:<uuid>
+REX_SERVER=unix://<private>/rex.sock
+TERM_PROGRAM_VERSION=0.1.0-preview.25
+TERM_PROGRAM=rex
+$ bash tests/fm-backend-rex-smoke.test.sh
+ok - real rex: supervisor target resolves from the launcher block
+ok - real rex: the launcher session resolves from REX_SESSION or the inventory walk, and a REX_SESSION without the block refuses
+ok - real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused
+```
+
 The away launcher's Rex end-to-end case in `tests/fm-afk-launch.test.sh` printed:
 
 ```text
@@ -3759,8 +3929,47 @@ FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 duration_ms=46017
 ```
 
 The portable park suite exercises registration and capability through a compiled harness ancestor, including below-minimum, intermediate, patch, future-major, malformed, prerelease, and failed-probe cases.
-The real installed CLI guard checks hook flags and native Stop response parsing in isolated app-server fixtures; it does not prove a resumed TUI's watcher cycle.
+It also re-registers a session resumed under a replacement Codex process and refuses that re-registration for a live foreign lock owner, an unsupported release, a latched fallback, a non-TUI session, another session's Stop, and a lock taken elsewhere.
+A resumed registration holds the lock's acquisition claim, so a session that takes the lock meanwhile keeps its own registration, and a claim held beyond the bounded wait leaves the resumed session unregistered on the foreground checkpoint.
+With the real checkpoint, park, arm, watcher and drain, it writes a worker `needs-decision` after a bounded foreground checkpoint has expired and while no watcher runs, and requires the resumed session's first park to queue it durably, re-enter the owning session exactly once, present it once as an open captain decision, and then re-arm quietly.
+The real installed CLI guard checks hook flags and native Stop response parsing in isolated app-server fixtures.
 The CLI emitted a nonfatal stale arg0 cleanup warning (`Cross-device link`) during the guard.
+
+On 2026-12-02, on Linux x86_64, the guard's resumed-session park case passed with installed `codex-cli 0.172.0` and with the managed app-server release `codex-cli 0.173.0` first on `PATH`:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+PATH="$HOME/.codex/packages/app-server-daemon/releases/0.173.0-x86_64-unknown-linux-musl/bin:$PATH" \
+  bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+Selected exact output:
+
+```text
+ok - codex codex-cli 0.172.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=123513
+ok - codex codex-cli 0.173.0: a session resumed in a replaced app-server re-registers its park, receives a decision written while no watcher ran exactly once, polls 15s with no model call, and receives one real wake
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=121342
+```
+
+The case parks a native session, replaces its app-server process as an upgrade or restart does, and resumes the thread in the new process with the tracked SessionStart and Stop hooks.
+The resumed session start only nudges, the nudged digest retakes the lock under the new process, and the park re-registers there after reporting the dead owner once.
+A worker `needs-decision` written while the replaced process is down reaches the session exactly once through `codex queue`, and the drain presents it once as an actionable wake before the park re-arms.
+The re-registered park then polls for 15 seconds with no model request while the watcher beacon advances, and one registered check reaches the session exactly once through `codex queue`.
+It drives the app-server protocol the TUI uses, with a loopback model that runs only the commands the protocol asks for; it does not drive the interactive TUI itself.
+
+On 2026-12-11, the Linux app-server guard also exercised the transcript receipt with `codex-cli 0.177.1`.
+It suspended the isolated app-server while leaving its Stop hook and queue CLI running, and verified that the unconsumed wake remained pending with foreground fallback selected.
+
+```sh
+bash tests/fm-codex-hook-layer-live-e2e.test.sh
+```
+
+Selected exact output:
+
+```text
+ok - codex codex-cli 0.177.1: suspended consumer left the wake pending (unconfirmed)
+```
 
 ## hc
 
@@ -3774,11 +3983,12 @@ The default socket path under the scratchpad temp directory exceeded the 103-byt
 | `HC_SESSION=<private>` with an inherited `HC_TERMINAL_SOCKET` naming another core | `hc ls` listed only the private core's terminals. |
 | `HC_SOCKET=<core a socket> HC_SESSION=<core b> hc ls` (hc 0.1.14, 2026-10-30) | Listed core a's terminals: an exported `HC_SOCKET` wins over `HC_SESSION`. With `env -u HC_SOCKET` it listed core b's, so `fm_backend_hc_cli` drops `HC_SOCKET`. |
 | `hc run --bg --json --no-parent --outlive-parent --no-notify --cwd /tmp --label firstmate.task=x` with no argv | Started the user's login shell; printed `{"address":"t2","agent":"zsh",...}`. |
+| `hc run ... --cwd <project> ... <cygpath -w /usr/bin/bash> -l` on native Windows (hc 0.1.22, 2026-11-30, `uname -s` `MINGW64_NT-10.0-26300`, Git for Windows 2.56.1.windows.1) | Read with `hc get <terminal>` on three already-running terminals, starting or stopping nothing. A local build of this adapter created them with the same trailing program arguments, plus `--name` and `--parent`; this was not observed through the repository's smoke suite. `argv` was `["C:\\Program Files\\Git\\usr\\bin\\bash.exe","-l"]` on all three: hc passed the trailing `-l` to the program and started the Windows path as the terminal program. `cwd` was the `--cwd` project directory on all three, and an inspected first prompt showed that directory, so the login shell stayed there. `foreground.cwd` later followed each shell into the directory it moved to. |
 | `hc get <missing>` | Exit 3, `{"error":{"kind":"not_found",...}}` on stderr. |
 | `hc kill <t>` on a live shell | Exit 0; `hc get` then reports `state: finished`, `reason: killed`. |
 | `hc rm <t>` after kill | Exit 0; `hc get` then exits 3. |
 | `hc send <t> 'cd /usr'` | Pasted and submitted; `foreground.cwd` became `/usr`. |
-| `hc --version` (0.1.14, 2026-10-30) | Prints `hc 0.1.14`; the adapter's binary gate requires this `hc x.y.z` shape at or above 0.1.14. |
+| `hc --version` (0.1.14, 2026-10-30) | Prints `hc 0.1.14`. See [Setup](../hc-backend.md#setup) for current version requirements. |
 | `hello` over `hc connect --session <s>` (0.1.14, 2026-10-30) | Answered `{"result":{"generation":1,...}}`; the adapter refuses any other generation. |
 | `hc send <t> --wait --timeout <n> -- <text>` (0.1.14, 2026-10-30) | Returns `{"started":<bool|null>,"wait":{"status",...}}`; `started:true` or `wait.status:working` natively confirms the submit. Exit 9 is `blocked` (never forced), 3 `not_found`, 11 `finished`; text after `--` survives leading dashes. |
 | `hc keys <t> -- <key>` (0.1.14, 2026-10-30) | Accepts the `--` delimiter before key names. |
@@ -3802,6 +4012,14 @@ FM_TEST_COMPLETE
 
 A real Claude Code launch through the user's `claude` wrapper, typed into a task terminal with `fm_backend_hc_send_text_line` and never given a prompt, read `alive` from `fm_backend_agent_state` within three polls, and `fm_backend_kill` returned 0 with no surviving member of its process group.
 Before reading the process group, the same launch read `ambiguous`.
+
+On 2026-12-07, Linux aarch64 with hc 0.1.15 and Treehouse 3.1.8 passed `FM_HC_BIN=/path/to/hc-0.1.15 bash bin/fm-test-run.sh tests/fm-backend-hc-appdetect-smoke.test.sh`.
+The test stopped and restarted only its isolated `fm-hclab-*` core.
+It compared the kept terminal's address, task labels, worktree cwd, and PID across the restart and verified that teardown removed the terminal.
+
+```text
+ok - keep: the lab core restores only the opted-in terminal in its leased worktree, and teardown removes it
+```
 
 ### Spawn, steer, peek, and teardown
 
@@ -3880,10 +4098,45 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 | Marker-less process with no `herdr-app.sock` at all | Undetected, resolving `tmux`. |
 | Real `default` core file-meta before/after | Byte-identical - the lab never drove the shared core. |
 
-`bin/fm-supervisor-target-lib.sh` now resolves `$HC_TERMINAL_ID`+`$HC_TERMINAL_SOCKET` to `<session>:<address>`/`hc`; `bin/fm-supervise-daemon.sh` still supports only `tmux herdr rex t3code` and refuses the resolved backend loudly.
+### Away-mode supervisor
+
+[`tests/fm-daemon.test.sh`](../../tests/fm-daemon.test.sh) covers hc target identity, core liveness, busy and composer deferral, and submit confirmation with a fake core.
+The live smoke below requires `python3` for the socket probe in addition to the [hc smoke prerequisites](../hc-backend.md#tests).
+
+Measured on 2026-11-15 with `hc 0.1.14` (installed by `bin/fm-install-hc.sh`) on Linux aarch64, inside `bin/fm-hc-lab.sh` sessions whose fleet-state tripwire passed at teardown.
+See [Away-mode supervisor backend](../configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target) for the configuration contract.
+
+```sh
+FM_HC_BIN=/path/to/herdr-core tests/fm-afk-inject-hc-smoke.test.sh
+```
+
+```text
+ok - real hc: the plain-screen composer reader proves the idle supervisor composer empty
+ok - real hc: a terminal's own markers resolve <session>:<address> + hc and pass identity; another core's address is refused
+ok - real hc: the daemon accepts backend=hc and delivers exactly one clean envelope-first digest through send --wait
+ok - real hc: a composer holding a draft defers the digest; it arrives clean once the draft is submitted
+ok - real hc: the rendered busy line defers injection, and a gone core reads as gone without being started
+ok - real hc: a replacement core on the same socket path and address is refused; the original core still takes a digest and keeps its id across a restart
+FM_TEST_COMPLETE
+```
+
+The replacement-core line was measured on 2026-12-30 with the same version and host type.
+
+The supervisor terminal in that test is a scripted composer that reports no native status, so `send --wait` returned `started:null` and the verdict fell back to the composer screen.
+A real Claude Code 2.1.325 primary started directly as a lab terminal's program, then driven by `inject_msg` with `FM_SUPERVISOR_BACKEND=hc`, gave:
+
+| Probe | Result |
+| --- | --- |
+| `hc get` of the idle primary | `status` was `{"app":"claude-code","state":"idle"}`, so `fm_backend_hc_busy_state` read `idle` natively. |
+| `fm_backend_composer_state hc` of the idle primary | `empty` from the plain screen, a `❯` row between two rules with the auto-mode footer below. |
+| `inject_msg` into the idle primary | Returned 0 with verdict `empty`; the screen showed the record-backed doorbell submitted as one prompt. |
+| A second `inject_msg` while the primary showed a login prompt | `hc send` refused with exit 9 (`t1 is blocked (auth)`); the daemon kept the digest and never forced the send. Native status read neither working nor idle there, so the busy guard fell through to that refusal. |
+
+The lab terminal could not reach the primary's login, so the submitted turn ended at a login prompt rather than doing model work.
 
 ### Not verified
 
 - A spawn with a real harness rather than the stand-in.
-- `send --wait`'s `started`/`working` proof against a real status-reporting harness; the lab run covered a non-reporting shell, whose verdict falls to the composer screen.
+- `send --wait`'s `started`/`working` proof against a real status-reporting harness doing model work; the lab runs covered a non-reporting script and a Claude primary whose turn stopped at a login prompt.
 - Native `status.state` reported by a real harness launched through `bin/fm-spawn.sh`.
+- The away daemon on hc for a primary harness other than Claude, and an hc primary inside a real Herdr app window.

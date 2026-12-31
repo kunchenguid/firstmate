@@ -152,10 +152,17 @@ fm_lint_worker_stop() {
   FM_LINT_WORKER_RUN_PID=
 }
 
+# EPOCHREALTIME's decimal separator follows the locale - ".", ",", or the
+# Arabic "٫" - so the two digit runs are split on whatever separates them. An
+# arithmetic error here would abort a private worker mode and fall through into
+# a full owner run that spawns workers again.
 fm_lint_now_ms() {
-  if [ -n "${EPOCHREALTIME:-}" ]; then
-    local seconds=${EPOCHREALTIME%.*} micros=${EPOCHREALTIME#*.}
-    printf '%s\n' "$((seconds * 1000 + 10#${micros:0:3}))"
+  local raw=${EPOCHREALTIME:-} seconds micros
+  seconds=${raw%%[!0-9]*}
+  micros=${raw##*[!0-9]}
+  if [ -n "$seconds" ] && [ -n "$micros" ] && [ "$seconds" != "$raw" ]; then
+    micros="${micros}000"
+    printf '%s\n' "$((10#$seconds * 1000 + 10#${micros:0:3}))"
   else
     printf '%s\n' "$(($(date +%s) * 1000))"
   fi
@@ -466,6 +473,18 @@ if [ "${1:-}" = "--internal-timed" ]; then
   }
   fm_exec_timed "$2" "$3" "${@:4}"
 fi
+
+# A private mode must never reach the owner body below. Bash answers an
+# expansion error inside a top-level compound command by discarding that whole
+# command, its trailing `exit` included, and resuming at the next one, so a
+# worker that hit one would run as a fresh owner, launch workers of its own,
+# and fork without bound. This separate top-level command stops that.
+case "${1:-}" in
+  --internal-*)
+    printf 'fm-lint.sh: private mode %s did not exit; refusing to continue as the lint owner\n' "$1" >&2
+    exit 70
+    ;;
+esac
 
 if [ "${1:-}" = "--required-version" ]; then
   printf '%s\n' "$REQUIRED_SHELLCHECK"
@@ -1311,7 +1330,7 @@ fm_lint_load_average() {
 }
 
 fm_lint_aggregate_cpu() {
-  ps -A -o %cpu= 2>/dev/null | awk '{sum += $1} END {printf "%.2f", sum + 0}'
+  LC_ALL=C ps -A -o %cpu= 2>/dev/null | LC_ALL=C awk '{sum += $1} END {printf "%.2f", sum + 0}'
 }
 
 TELEMETRY_START_EPOCH=0
@@ -1324,6 +1343,36 @@ if [ -n "$TELEMETRY" ]; then
   TELEMETRY_LOAD_START=$(fm_lint_load_average)
   TELEMETRY_CPU_START=$(fm_lint_aggregate_cpu)
 fi
+
+# /usr/bin/time writes its decimal separator in the caller's locale, and on
+# macOS truncates a multibyte one such as the Arabic "٫" to its first byte,
+# so the summaries read bytes in the C locale and treat any non-digit run
+# between the digits as the decimal point.
+fm_lint_timing_summary() {  # <timing-file>...
+  if [ "$(uname)" = Darwin ]; then
+    LC_ALL=C awk '
+      function num(s) { gsub(/[^0-9]+/, ".", s); return s + 0 }
+      /^real / {v = num($2); wall += v; if (v > max_wall) max_wall=v}
+      /^user / {user += num($2)}
+      /^sys / {sys_cpu += num($2)}
+      /maximum resident set size/ {
+        rss=$1 / 1024
+        rss_sum += rss
+        if (rss > max_rss) max_rss=rss
+      }
+      END {printf "%.2f %.2f %.2f %.0f %.0f %.2f", user, sys_cpu, wall, max_rss, rss_sum, max_wall}
+    ' "$@"
+  else
+    LC_ALL=C awk -F= '
+      function num(s) { gsub(/[^0-9]+/, ".", s); return s + 0 }
+      $1 == "wall_seconds" {v = num($2); wall += v; if (v > max_wall) max_wall=v}
+      $1 == "user_seconds" {user += num($2)}
+      $1 == "system_seconds" {sys_cpu += num($2)}
+      $1 == "max_rss_kib" {rss_sum += $2; if ($2 > max_rss) max_rss=$2}
+      END {printf "%.2f %.2f %.2f %.0f %.0f %.2f", user, sys_cpu, wall, max_rss, rss_sum, max_wall}
+    ' "$@"
+  fi
+}
 
 fm_lint_run_worker() {  # <worker-index>
   local worker_index=$1 manifest timing
@@ -1499,27 +1548,7 @@ if [ -n "$TELEMETRY" ]; then
   git_head=$(git rev-parse HEAD 2>/dev/null || printf 'unavailable')
 
   if [ -x /usr/bin/time ]; then
-    if [ "$(uname)" = Darwin ]; then
-      timing_summary=$(awk '
-        /^real / {wall += $2; if ($2 > max_wall) max_wall=$2}
-        /^user / {user += $2}
-        /^sys / {sys_cpu += $2}
-        /maximum resident set size/ {
-          rss=$1 / 1024
-          rss_sum += rss
-          if (rss > max_rss) max_rss=rss
-        }
-        END {printf "%.2f %.2f %.2f %.0f %.0f %.2f", user, sys_cpu, wall, max_rss, rss_sum, max_wall}
-      ' "$TMP_ROOT"/timing.*)
-    else
-      timing_summary=$(awk -F= '
-        $1 == "wall_seconds" {wall += $2; if ($2 > max_wall) max_wall=$2}
-        $1 == "user_seconds" {user += $2}
-        $1 == "system_seconds" {sys_cpu += $2}
-        $1 == "max_rss_kib" {rss_sum += $2; if ($2 > max_rss) max_rss=$2}
-        END {printf "%.2f %.2f %.2f %.0f %.0f %.2f", user, sys_cpu, wall, max_rss, rss_sum, max_wall}
-      ' "$TMP_ROOT"/timing.*)
-    fi
+    timing_summary=$(fm_lint_timing_summary "$TMP_ROOT"/timing.*)
     read -r timing_user timing_system timing_worker_wall max_worker_rss worker_rss_sum max_worker_wall <<EOF
 $timing_summary
 EOF
