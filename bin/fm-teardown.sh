@@ -15,9 +15,9 @@
 # Removing state/<id>.meta and landing the backlog transition are one step, not
 # two: bin/fm-backlog-transition-lib.sh owns that invariant, and both halves run
 # under the task's own meta lock before this script reports success. Because the
-# completion links (a proven PR, an open-PR note, the report path, a local-main
-# or discarded note) live only in the record being removed, the intended
-# transition is recorded in
+# completion links (the PR or its unconfirmed-PR note, the report path, a
+# local-main or discarded note) live only in the record being removed, the
+# intended transition is recorded in
 # state/<id>.backlog-close first, so a process killed between the halves leaves
 # the next session start enough to finish it; a landed close removes that record.
 # A close that fails is fatal and loud, preserves its pending-close record, and
@@ -1874,13 +1874,13 @@ work_is_landed() {
 # keeps its report as the held deliverable, while a force-closed scout is
 # recorded as discarded with no report. A local-only ship lands on its local
 # base branch (the recorded completion note keeps its fixed "local main" token),
-# A ship carries its PR as a merged link when a local merge record matches that
-# URL, or when pr_is_merged already confirmed this PR. The local-record check
-# runs here, while those records still exist: cleanup removes them before the
-# close runs. An unproven GitHub or Forgejo PR is the open-PR note.
+# and every other ship carries the PR recorded on its own record. With
+# config/pr-unconfirmed-close, a GitHub or Forgejo PR that neither pr_is_merged
+# nor a local merge notification confirms is the unconfirmed-PR note instead.
+# The notification is read here because cleanup removes it before the close runs.
 BACKLOG_DONE_ARGS=()
 backlog_done_args() {
-  local data_relative close_mode
+  local data_relative
   BACKLOG_DONE_ARGS=()
   case "$KIND" in
     scout)
@@ -1900,15 +1900,10 @@ backlog_done_args() {
       if [ "$MODE" = local-only ]; then
         BACKLOG_DONE_ARGS=(--note "local main")
       elif [ -n "$PR_URL" ]; then
-        if [ "$PR_MERGE_PROVEN" = 1 ]; then
-          BACKLOG_DONE_ARGS=(--pr "$PR_URL")
-        else
-          close_mode=$(fm_backlog_ship_pr_close_mode "$STATE" "$ID" "$PR_URL")
-          case "$close_mode" in
-            proven) BACKLOG_DONE_ARGS=(--pr "$PR_URL") ;;
-            open) BACKLOG_DONE_ARGS=(--note "$(fm_backlog_open_pr_note "$PR_URL")") ;;
-            *) BACKLOG_DONE_ARGS=(--pr "$PR_URL") ;;
-          esac
+        BACKLOG_DONE_ARGS=(--pr "$PR_URL")
+        if [ -e "$CONFIG/pr-unconfirmed-close" ] && [ "$PR_MERGE_PROVEN" != 1 ] \
+           && fm_backlog_ship_pr_unconfirmed "$STATE" "$ID" "$PR_URL"; then
+          BACKLOG_DONE_ARGS=(--note "$(fm_backlog_open_pr_note "$PR_URL")")
         fi
       fi
       ;;

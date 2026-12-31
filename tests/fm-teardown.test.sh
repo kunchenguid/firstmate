@@ -818,7 +818,6 @@ SH
   write_meta "$case_dir" no-mistakes ship
   printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
-  write_merge_notified "$case_dir/state" task-x1 github github.com example/repo 7
   cp "$TMP_ROOT/tasks-axi-close-gerrit/fakebin/tasks-axi" "$case_dir/fakebin/tasks-axi"
   out=$(run_teardown "$case_dir" 2>&1) || fail "teardown of a landed GitHub task failed: $out"
   tasks-axi show task-x1 --file "$case_dir/data/backlog.md" \
@@ -867,14 +866,6 @@ SH
     write_meta "$case_dir" no-mistakes ship
     printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
     seed_backlog_in_flight "$case_dir"
-    case "$url" in
-      https://github.com/*)
-        write_merge_notified "$case_dir/state" task-x1 github github.com example/repo 7
-        ;;
-      *)
-        write_merge_notified "$case_dir/state" task-x1 forgejo forgejo.example.com example/repo 7
-        ;;
-    esac
     cp "$TMP_ROOT/tasks-axi-close-gitlab/fakebin/tasks-axi" "$case_dir/fakebin/tasks-axi"
     out=$(run_teardown "$case_dir" 2>&1) || fail "teardown of a landed task with $url failed: $out"
     tasks-axi show task-x1 --file "$case_dir/data/backlog.md" \
@@ -884,9 +875,30 @@ SH
   pass "teardown closes a landed GitLab task with its merge request URL as a note and GitHub and Forgejo tasks with --pr"
 }
 
-# An allowed cleanup of a ship whose pull request is still open must not archive
-# that row as merged. A matching merge notification is what makes the same URL
-# a merged close.
+# Stated intent: the setting is off by default, and without it cleanup records an
+# unconfirmed pull request as main does.
+test_teardown_without_the_setting_records_an_unconfirmed_pr_as_a_pr_link() {
+  local case_dir out url n=0
+  for url in https://github.com/example/repo/pull/7 https://forgejo.example.com/example/repo/pulls/7; do
+    n=$((n + 1))
+    case_dir=$(make_case "unconfirmed-default-$n")
+    write_meta "$case_dir" no-mistakes ship
+    printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
+    seed_backlog_in_flight "$case_dir"
+    out=$(run_teardown "$case_dir" 2>&1) || fail "default teardown with $url failed: $out"
+    tasks-axi show task-x1 --file "$case_dir/data/backlog.md" \
+      | grep -F "links: \"pr:$url\"" >/dev/null \
+      || fail "default teardown did not close $url as the item's pr link"
+    if grep -F 'PR not confirmed merged' "$case_dir/data/backlog.md" >/dev/null; then
+      fail "default teardown wrote the unconfirmed-PR note for $url"
+    fi
+  done
+  pass "without config/pr-unconfirmed-close cleanup records an unconfirmed pull request as a pr link"
+}
+
+# Stated intent: with config/pr-unconfirmed-close, an allowed cleanup of a ship
+# whose pull request nothing confirms as merged must not archive the row as
+# merged. A matching merge notification makes the same URL a merged close.
 test_teardown_does_not_archive_an_open_pr_as_merged() {
   local case_dir out show url
   url=https://github.com/example/repo/pull/7
@@ -895,6 +907,7 @@ test_teardown_does_not_archive_an_open_pr_as_merged() {
   write_meta "$case_dir" no-mistakes ship
   printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
+  : > "$case_dir/config/pr-unconfirmed-close"
   out=$(run_teardown "$case_dir" 2>&1) || fail "teardown of an unproven GitHub pull request failed: $out"
   [ "$(backlog_row_state "$case_dir")" = "done" ] \
     || fail "unproven GitHub cleanup left the item $(backlog_row_state "$case_dir")"
@@ -914,6 +927,7 @@ test_teardown_does_not_archive_an_open_pr_as_merged() {
   write_meta "$case_dir" no-mistakes ship
   printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
+  : > "$case_dir/config/pr-unconfirmed-close"
   write_merge_notified "$case_dir/state" task-x1 github github.com example/repo 8
   out=$(run_teardown "$case_dir" 2>&1) || fail "teardown with a mismatched merge record failed: $out"
   if grep -F '(merged' "$case_dir/data/backlog.md" >/dev/null; then
@@ -926,6 +940,7 @@ test_teardown_does_not_archive_an_open_pr_as_merged() {
   write_meta "$case_dir" no-mistakes ship
   printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
+  : > "$case_dir/config/pr-unconfirmed-close"
   write_merge_notified "$case_dir/state" task-x1 github github.com example/repo 7
   out=$(run_teardown "$case_dir" 2>&1) || fail "teardown of a notified merge failed: $out"
   grep -F '(merged' "$case_dir/data/backlog.md" >/dev/null \
@@ -941,6 +956,7 @@ test_teardown_does_not_archive_an_open_pr_as_merged() {
   write_meta "$case_dir" no-mistakes ship
   printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
+  : > "$case_dir/config/pr-unconfirmed-close"
   write_merge_authority "$case_dir/state" task-x1 github github.com example/repo 7 attended
   out=$(run_teardown "$case_dir" 2>&1) || fail "teardown of an accepted merge failed: $out"
   if grep -F '(merged' "$case_dir/data/backlog.md" >/dev/null; then
@@ -954,6 +970,7 @@ test_teardown_does_not_archive_an_open_pr_as_merged() {
   write_meta "$case_dir" no-mistakes ship
   printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
+  : > "$case_dir/config/pr-unconfirmed-close"
   out=$(run_teardown "$case_dir" 2>&1) || fail "teardown of an unproven Forgejo pull request failed: $out"
   if grep -F '(merged' "$case_dir/data/backlog.md" >/dev/null; then
     fail "unproven Forgejo cleanup archived an open pull request as merged"
@@ -965,6 +982,7 @@ test_teardown_does_not_archive_an_open_pr_as_merged() {
   write_meta "$case_dir" no-mistakes ship
   printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
+  : > "$case_dir/config/pr-unconfirmed-close"
   write_merge_notified "$case_dir/state" task-x1 forgejo forgejo.example.com example/repo 7
   out=$(run_teardown "$case_dir" 2>&1) || fail "teardown of a notified Forgejo merge failed: $out"
   tasks-axi show task-x1 --file "$case_dir/data/backlog.md" \
@@ -984,6 +1002,7 @@ test_teardown_archives_a_forge_confirmed_merge_without_a_local_marker() {
   pr_head=$(git -C "$case_dir/wt" rev-parse HEAD)
   add_gh_pr_merged_for_head "$case_dir" "$pr_head"
   seed_backlog_in_flight "$case_dir"
+  : > "$case_dir/config/pr-unconfirmed-close"
   [ ! -e "$case_dir/state/task-x1.pr-poll-merge-notified" ] \
     || fail "forge-confirmed-merge: fixture planted a merge notification"
 
@@ -1510,10 +1529,6 @@ test_no_pr_recorded_discovers_merged_pr_by_branch_allows() {
   ! grep -q REFUSED "$case_dir/stderr" || fail "no-pr-branch-discovery: teardown printed a REFUSED line"
   assert_grep 'https://github.com/example/repo/pull/7' "$case_dir/data/backlog.md" \
     "no-pr-branch-discovery: resolved PR URL was not recorded on completion"
-  assert_grep '(merged' "$case_dir/data/backlog.md" \
-    "no-pr-branch-discovery: forge-confirmed merge was not archived as merged"
-  assert_no_grep 'PR not confirmed merged' "$case_dir/data/backlog.md" \
-    "no-pr-branch-discovery: forge-confirmed merge was recorded as unconfirmed"
   pass "teardown discovers a merged PR by branch name and tears down when no pr= was ever recorded"
 }
 
@@ -7028,6 +7043,7 @@ test_local_only_fork_remote_allows
 test_teardown_closes_the_backlog_item_itself
 test_teardown_closes_a_gerrit_task_with_its_change_url_as_a_note
 test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note
+test_teardown_without_the_setting_records_an_unconfirmed_pr_as_a_pr_link
 test_teardown_does_not_archive_an_open_pr_as_merged
 test_teardown_archives_a_forge_confirmed_merge_without_a_local_marker
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator

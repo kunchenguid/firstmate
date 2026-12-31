@@ -2245,6 +2245,8 @@ SH
   pass "session start replays a recorded Gerrit close with its change URL as a note"
 }
 
+# Stated intent: a close recorded with config/pr-unconfirmed-close still replays
+# after the setting is off. This home has no such file.
 test_recovery_replays_an_open_pr_close_without_calling_it_merged() {
   local case_dir id out url=https://github.com/example/repo/pull/11
   id=atomic-heal-open-pr-b9
