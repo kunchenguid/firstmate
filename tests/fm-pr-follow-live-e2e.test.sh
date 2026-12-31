@@ -77,6 +77,9 @@ for harness in pi pi-signed claude; do
   home="$TMP_ROOT/$harness"
   mkdir -p "$home/config" "$home/state" "$home/data" "$home/project" "$home/agent"
   touch "$home/config/pr-follow"
+  # Pi 1.9 opens a one-time full-screen Radius sign-up intro on a fresh agent
+  # directory and holds the TUI until escape; marking it shown skips it.
+  printf '{"radiusIntroShown":true}\n' > "$home/agent/settings.json"
   export FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" FM_ROOT_OVERRIDE="$ROOT"
   export FM_FOLLOW_FIXTURE="$home/forge.json"
   export PATH="$TMP_ROOT/tools:$PATH"
