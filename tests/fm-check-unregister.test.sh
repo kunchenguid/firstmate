@@ -156,19 +156,75 @@ SH
   assert_no_snapshot_left "$home"
 }
 
-test_run_once_ends_only_the_checks_children() {
-  local noperl=$TMP_ROOT/noperl dir
-  mkdir -p "$noperl"
+make_run_once_paths() {  # sets NOPERL and BUSYBOX_PATHS
+  local dir real
+  NOPERL=$TMP_ROOT/noperl
+  mkdir -p "$NOPERL" "$TMP_ROOT/busybox-like"
   while IFS= read -r dir; do
-    [ ! -d "$dir" ] || find "$dir" -maxdepth 1 ! -type d ! -name perl -exec ln -s {} "$noperl/" \; 2>/dev/null
+    [ ! -d "$dir" ] || find "$dir" -maxdepth 1 ! -type d ! -name perl -exec ln -s {} "$NOPERL/" \; 2>/dev/null
   done <<<"${PATH//:/$'\n'}"
-  ! PATH="$noperl" command -v perl >/dev/null 2>&1 || fail "perl is still reachable on the no-perl PATH"
+  ! PATH="$NOPERL" command -v perl >/dev/null 2>&1 || fail "perl is still reachable on the no-perl PATH"
 
+  # BusyBox timeout becomes the command and signals it from a helper process, so
+  # its caller sees the command's own status at the bound, never a 124 of its own.
+  cat > "$TMP_ROOT/busybox-like/timeout" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = -k ] || exit 125
+seconds=$3 pid=$$
+shift 3
+( SECONDS=0
+  while kill -0 "$pid"; do
+    [ "$SECONDS" -le "$seconds" ] || { kill -TERM "$pid"; exit; }
+    sleep 0.1
+  done ) </dev/null >/dev/null 2>&1 3>&- 4>&- &
+exec "$@"
+SH
+  chmod 0755 "$TMP_ROOT/busybox-like/timeout"
+  BUSYBOX_PATHS=("$TMP_ROOT/busybox-like:$NOPERL")
+  if real=$(type -P busybox) && "$real" timeout 1 true 2>/dev/null; then
+    mkdir "$TMP_ROOT/busybox-real"
+    ln -s "$real" "$TMP_ROOT/busybox-real/timeout"
+    BUSYBOX_PATHS+=("$TMP_ROOT/busybox-real:$NOPERL")
+  fi
+}
+
+test_run_once_ends_only_the_checks_children() {
+  local path n=0 ignore_term='trap "" TERM; while :; do sleep 1; done'
   run_once_with_children returned "$PATH" 30 4 'exit 4'
-  run_once_with_children timed-out "$PATH" 3 124 'trap "" TERM; while :; do sleep 1; done'
-  run_once_with_children returned-without-perl "$noperl" 30 4 'exit 4'
-  run_once_with_children timed-out-without-perl "$noperl" 3 124 'trap "" TERM; while :; do sleep 1; done'
-  pass "run-once ends the check's children, and nothing else, with and without perl"
+  run_once_with_children timed-out "$PATH" 3 124 "$ignore_term"
+  run_once_with_children returned-without-perl "$NOPERL" 30 4 'exit 4'
+  run_once_with_children timed-out-without-perl "$NOPERL" 3 124 "$ignore_term"
+  for path in "${BUSYBOX_PATHS[@]}"; do
+    n=$((n + 1))
+    run_once_with_children "timed-out-busybox-$n" "$path" 3 143 "$ignore_term"
+  done
+  pass "run-once ends the check's children, and nothing else, on every timeout backend"
+}
+
+test_run_once_keeps_143_apart_from_a_timeout() {
+  local path n=0 home status id
+  for path in "$PATH" "$NOPERL" "${BUSYBOX_PATHS[@]}"; do
+    n=$((n + 1))
+    home=$(make_home "run-once-143-$n")
+    write_check "$home" returns <<'SH'
+#!/usr/bin/env bash
+exit 143
+SH
+    # The runner's parent is the process every backend signals at the bound.
+    write_check "$home" stopped-early <<'SH'
+#!/usr/bin/env bash
+kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d '[:space:]')"
+sleep 60
+SH
+    for id in returns stopped-early; do
+      status=0
+      PATH="$path" FM_HOME="$home" FM_CHECK_TIMEOUT=30 "$REGISTER" "$id" --run-once >"$home/out" 2>/dev/null || status=$?
+      expect_code 143 "$status" "run-once $id on PATH $n"
+      assert_contains "$(cat "$home/out")" "exit code: 143" "run-once $id on PATH $n was reported as something else"
+      assert_no_snapshot_left "$home"
+    done
+  done
+  pass "run-once reports 143 for a check that exits 143 or is stopped before the bound"
 }
 
 test_run_once_reports_a_check_that_kills_its_runner() {
@@ -399,7 +455,9 @@ test_unsafe_hardlink_or_symlink_is_refused() {
 
 test_run_once_shows_output_and_exit_code
 test_run_once_stops_at_the_check_timeout
+make_run_once_paths
 test_run_once_ends_only_the_checks_children
+test_run_once_keeps_143_apart_from_a_timeout
 test_run_once_reports_a_check_that_kills_its_runner
 test_run_once_refuses_without_proof_of_its_own_group
 test_run_once_refusals_and_default_never_run_the_check

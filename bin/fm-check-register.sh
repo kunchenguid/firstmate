@@ -3,9 +3,13 @@
 # Usage: fm-check-register.sh <id> [--run-once]
 # --run-once then runs the registered check once from the same verified private
 # snapshot the watcher executes, bounded by FM_CHECK_TIMEOUT (default 30 seconds).
-# It shows the check's output, prints "exit code: <n>", and exits with that code
-# (124 when the bound was hit). The check stays registered whatever it returns.
-# Children the check leaves in its process group are ended, on return or timeout.
+# It shows the check's output, prints "exit code: <n>", and exits with that code.
+# The code is 124 when the bound was hit, except with BusyBox timeout, used only
+# without perl: it gives 143, which a check ended by TERM or exiting 143 also gives.
+# The check stays registered whatever it returns.
+# On return or timeout it ends children still in the check's process group. A child
+# that moved to another group is left running, and so is every child if the check
+# kills the process leading its group, since ownership can then not be proved.
 # Retire with fm-check-unregister.sh <id>; do not hand-compose an rm.
 set -u
 
