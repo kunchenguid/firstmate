@@ -691,6 +691,46 @@ test_self_update_source_rewrite_is_skipped() {
   pass "T15 a non-fast-forward self-update source is skipped, never forced"
 }
 
+# --- T16: a mate the pass cannot reach is recorded, not dropped --------------
+test_unreachable_mates_are_recorded_as_skipped() {
+  local w out rc
+  w=$(new_world t16)
+  printf '#!/usr/bin/env bash\necho "ssh: no route to host" >&2\nexit 255\n' > "$w/fakebin/fake-ssh"
+  chmod +x "$w/fakebin/fake-ssh"
+  {
+    printf -- '- far - remote domain (host: remote-mac; root: /srv/fm; home: /srv/far; scope: x; projects: p; added 2026-09-03)\n'
+    printf -- '- broken - no home recorded\n'
+    printf -- '- selfish - self (home: %s/main; scope: x; projects: p; added 2026-06-23)\n' "$w"
+  } > "$w/home/data/secondmates.md"
+
+  out=$(FM_TEST_SSH_BIN="$w/fakebin/fake-ssh" run_update "$w"); rc=$?
+  expect_code 0 "$rc" "an update whose every mate was skipped has nothing left to wait for"$'\n'"$out"
+  assert_contains "$out" "update: finished" "the update must say it is finished"
+  out=$(run_update_status "$w")
+  assert_contains "$out" "skipped: far: on remote-mac: " "an unreachable host must be recorded with its reason"
+  assert_contains "$out" "skipped: broken: malformed registry entry" "a malformed entry must be recorded"
+  assert_not_contains "$out" "selfish" "this repository is not a second mate"
+  pass "T16 unreachable and malformed mates are recorded as skipped with a reason"
+}
+
+run_update_status() {
+  FM_ROOT_OVERRIDE="$1/main" FM_HOME="$1/home" "$UPDATE" --status 2>/dev/null
+}
+
+# --- T17: no record, no update ----------------------------------------------
+test_unwritable_record_stops_before_anything_moves() {
+  local w before rc
+  w=$(new_world t17)
+  bump_origin "$w" instr
+  before=$(git -C "$w/main" rev-parse HEAD)
+  : > "$w/home/state/.update-runs"
+
+  run_update "$w" >/dev/null; rc=$?
+  expect_code 1 "$rc" "an update that cannot keep its record must refuse"
+  assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$before" "the primary moved without an outcome record"
+  pass "T17 an unwritable outcome record stops the update before anything moves"
+}
+
 test_updates_main_and_secondmate
 test_reread_gate_is_instruction_only
 test_bin_only_advance_restarts
@@ -710,5 +750,7 @@ test_primary_update_rebinds_local_watch
 test_self_update_source_follows_branch
 test_self_update_source_refuses_unusable_config
 test_self_update_source_rewrite_is_skipped
+test_unreachable_mates_are_recorded_as_skipped
+test_unwritable_record_stops_before_anything_moves
 
 echo "# all fm-update tests passed"

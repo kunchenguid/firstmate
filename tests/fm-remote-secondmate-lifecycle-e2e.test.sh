@@ -1275,7 +1275,19 @@ printf 'remote update probe\n' > "$REMOTE_SEED/REMOTE_UPDATE_PROBE"
 git -C "$REMOTE_SEED" add REMOTE_UPDATE_PROBE
 git -C "$REMOTE_SEED" commit -qm 'advance remote code root'
 git -C "$REMOTE_SEED" push -q origin main
+# The code root is itself a firstmate home here, with its own mate still owed an
+# outcome. That leaves its own update unfinished but must not fail this one.
+git -C "$REMOTE_ROOT" worktree add -q --detach "$TMP_ROOT/root-mate" main
+printf 'rootmate\n' > "$TMP_ROOT/root-mate/.fm-secondmate-home"
+mkdir -p "$REMOTE_ROOT/state"
+printf '%s\n' 'window=fmses:fm-rootmate' 'endpoint_task_id=rootmate' "worktree=$TMP_ROOT/root-mate" \
+  "project=$TMP_ROOT/root-mate" 'harness=claude' 'kind=secondmate' 'backend=zellij' \
+  "home=$TMP_ROOT/root-mate" > "$REMOTE_ROOT/state/rootmate.meta"
 UPDATE_OUT=$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh update ios)
+assert_contains "$(FM_HOME="$REMOTE_ROOT" "$REMOTE_ROOT/bin/fm-update.sh" --status 2>/dev/null)" \
+  'update: unfinished, no outcome recorded for: rootmate' "the code root's own mate was not left waiting"
+rm -f "$REMOTE_ROOT/state/rootmate.meta"
+git -C "$REMOTE_ROOT" worktree remove --force "$TMP_ROOT/root-mate"
 assert_contains "$UPDATE_OUT" 'synced:' "remote update did not report a host-local fast-forward"
 [ "$(git -C "$REMOTE_HOME" rev-parse HEAD)" = "$(git -C "$REMOTE_ROOT" rev-parse HEAD)" ] \
   || fail "remote persistent home did not fast-forward to its code-root commit"

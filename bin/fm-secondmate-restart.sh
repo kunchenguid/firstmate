@@ -36,10 +36,16 @@
 #      open loop owned by the ordinary pending-reply recovery ladder, not state
 #      this restart pass may close.
 #
-# A mate whose persist answer did not arrive or whose runtime cannot prove a
-# restart gets the ordinary re-read nudge and is reported as a nudge, never as a
-# clean reload. Once a relaunch is attempted, any failed or ambiguous result is
+# A mate whose runtime cannot prove a restart gets the ordinary re-read nudge and
+# is reported as a nudge, never as a clean reload. A mate whose persist answer did
+# not arrive gets the same message, but is reported as unreached: it left the
+# request unanswered, so a second unanswered message is no evidence it was
+# reached. Once a relaunch is attempted, any failed or ambiguous result is
 # reported as unknown rather than attributing it to either incarnation.
+#
+# Each outcome is also recorded in the update run that was the latest one when
+# this pass started (bin/fm-update.sh owns that record), and the closing
+# `update:` line names any covered mate that still has none.
 #
 # Placement changes the transport and nothing else. A local mate is restarted
 # with bin/fm-control.sh <id> relaunch, which republishes this home's own
@@ -64,15 +70,16 @@
 #   FM_SECONDMATE_PERSIST_POLL  seconds between checks of that answer (5)
 #
 # Exit status: 0 every named mate restarted; 3 at least one was nudged or left
-# unreached and every mate was still accounted for; 1 the input itself is
-# unusable; 2 invalid use.
+# unreached and every mate was still accounted for; 4 the update run still has a
+# covered mate with no recorded outcome, whatever happened to the named ones;
+# 1 the input itself is unusable; 2 invalid use.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 usage() {
-  sed -n '2,65{s/^# \{0,1\}//;p;}' "$0"
+  sed -n '2,76{s/^# \{0,1\}//;p;}' "$0"
 }
 
 case "${1:-}" in
@@ -142,18 +149,35 @@ first_reported_line() {  # <text>
   printf '%s\n' "$1" | sed -n '/./{s/^error: //;s/[[:space:]]\{1,\}/ /g;p;q;}'
 }
 
+# Read once: a newer update that starts during this pass has its own bytes to
+# reload, so an outcome reached here must not count for it.
+UPDATE_RUN=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+  "$SCRIPT_DIR/fm-update.sh" --status 2>/dev/null | sed -n 's/^update-run: //p')
+
+publish_outcome() {  # <id> <line>
+  printf '%s\n' "$2"
+  [ -n "$UPDATE_RUN" ] || return 0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-update.sh" --record "$UPDATE_RUN" "$1" "$2" \
+    || echo "error: could not record the outcome for $1" >&2
+}
+
 # Send the ordinary re-read steer to a mate this pass will not restart, and say
 # plainly which it was. A nudge is a partial reload and is never reported as more.
-fall_back_to_nudge() {  # <id> <reason>
-  local id=$1 reason=$2 out
+fall_back_to_nudge() {  # <id> <reason> [unanswered]
+  local id=$1 reason=$2 unanswered=${3:-} out
   if out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     "$SCRIPT_DIR/fm-send.sh" "$id" "$FM_SECOND_MATE_NUDGE_MESSAGE" 2>&1); then
-    nudged_count=$((nudged_count + 1))
-    printf 'nudged: %s: %s\n' "$id" "$reason"
+    if [ -n "$unanswered" ]; then
+      unreached_count=$((unreached_count + 1))
+      publish_outcome "$id" "unreached: $id: $reason; it was sent the re-read message instead"
+    else
+      nudged_count=$((nudged_count + 1))
+      publish_outcome "$id" "nudged: $id: $reason"
+    fi
   else
     unreached_count=$((unreached_count + 1))
-    printf 'unreached: %s: %s; the re-read message could not be delivered either: %s\n' \
-      "$id" "$reason" "$(first_reported_line "$out")"
+    publish_outcome "$id" "unreached: $id: $reason; the re-read message could not be delivered either: $(first_reported_line "$out")"
   fi
 }
 
@@ -231,7 +255,7 @@ harvest_restarts() {
         out="unreached: ${IDS[$i]}: the restart worker exited before publishing an outcome"
       fi
     fi
-    printf '%s\n' "$out"
+    publish_outcome "${IDS[$i]}" "$out"
     case "$out" in
       restarted:*) restarted_count=$((restarted_count + 1)) ;;
       nudged:*) nudged_count=$((nudged_count + 1)) ;;
@@ -374,7 +398,8 @@ while [ "$((pending_count + restart_active_count))" -gt 0 ]; do
         launch_restart "$i"
       else
         fall_back_to_nudge "${IDS[$i]}" \
-          "it did not confirm within ${PERSIST_WAIT}s that its open work is written down, so its conversation was not spent"
+          "it did not confirm within ${PERSIST_WAIT}s that its open work is written down, so its conversation was not spent" \
+          unanswered
         PLAN[i]="done"
         pending_count=$((pending_count - 1))
       fi
@@ -392,5 +417,12 @@ done
 
 printf 'summary: %d of %d restarted, %d nudged, %d unreached\n' \
   "$restarted_count" "${#IDS[@]}" "$nudged_count" "$unreached_count"
+if [ -n "$UPDATE_RUN" ]; then
+  update_rc=0
+  run_report=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-update.sh" --status "$UPDATE_RUN") || update_rc=$?
+  printf '%s\n' "${run_report##*$'\n'}"
+  [ "$update_rc" -eq 0 ] || exit 4
+fi
 [ "$((nudged_count + unreached_count))" -eq 0 ] || exit 3
 exit 0
