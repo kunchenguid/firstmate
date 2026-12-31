@@ -237,14 +237,15 @@
 # override flag: relaying the captain's words means recording them with that
 # answer first. A --resolve-key send that answers the target's own hold is the
 # only exempt text steer, since it is the captain's answer. --key sends,
-# bin/fm-control.sh lifecycle verbs, and explicit backend targets are not
-# steers to a held task and are never refused. The exemption does not extend to
-# the supervision branch (main or away posture): its --resolve-key on the
+# bin/fm-control.sh lifecycle verbs, and explicit backend targets that match no
+# recorded task meta are not steers to a held task and are never refused. The
+# exemption does not extend to the supervision branch (main or away posture): its --resolve-key on the
 # target's own hold is refused too. Both refusals tell the branch only that the
 # owner must release the hold; they do not name the release command.
 # Any target that resolves to a recorded task meta is checked, including a
 # window/terminal target. A backlog that exists but cannot be read refuses; a
 # home with no backlog sends.
+#
 # After a successful TYPED-plane submit fm-send pauses FM_SEND_SETTLE seconds
 # (default 1, 0 disables) before returning: submit confirmation only proves the
 # text was accepted, but the harness needs a beat to spin up the turn before its
