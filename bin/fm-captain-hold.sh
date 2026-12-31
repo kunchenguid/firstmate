@@ -63,7 +63,7 @@
 # records `Captain hold separate gate: yes` below the origin line, with or
 # without the config file. The record outlives a release: re-holding that task
 # for that origin needs no flag, while moving it to another origin drops it.
-# If the open holds cannot be read, `hold` refuses.
+# If the same-origin check cannot read the open holds, `hold` refuses.
 # The reason may hold parentheses and line breaks:
 # tasks-axi refuses them, so `hold` escapes them where it writes the reason and
 # readers decode them (bin/fm-hold-reason-lib.sh owns the encoding).
