@@ -37,7 +37,7 @@ Passing an unknown `--model` alias is also refused upfront without accepting Vib
 The [validator's header](../../bin/fm-vibe-config.py) owns the shared home, trusted worker-directory, and omitted-model invariants.
 For a fresh spawn, explicit pin validation follows worktree allocation; the [spawn abort contract](../../bin/fm-spawn.sh) owns cleanup when validation refuses before launch.
 Replacement preflight validates against the recorded worker directory before stopping the old agent.
-The portable guard covers project-default versus user-default models, explicit overrides, model-scoped `off`, incompatible loaders, native agent/policy pin overrides, launch allowlist forwarding, and retry after a refused fresh spawn.
+The portable guard covers project-default versus user-default models, explicit overrides, model-scoped `off`, incompatible loaders, native agent/policy pin overrides, launch allowlist filtering in preflight and forwarding at launch, and retry after a refused fresh spawn.
 When Vibe 3.2.4 is installed, it also checks model and thinking overrides against the real config loader and `AgentManager` without submitting model requests.
 
 Vibe 3.2.4 checks `$VIBE_HOME/cache.toml`'s `[update_cache]` on interactive startup and renders a blocking modal (`A new Vibe release is available`) whenever `latest_version > installed` and `dismissed_version != latest_version`, even when `VIBE_ENABLE_UPDATE_CHECKS=false` is set.
@@ -57,6 +57,7 @@ Semantic state comes from the task's launch-generation journal directory (`VIBE_
 The checkpoint alone can remain at `latestTurn: null` while a turn runs.
 Committed journal `set_envelope` deltas supply `latestTurn.status=in_progress` while busy and `completed` after the reply.
 Malformed, missing, ambiguous, or partial data returns unknown rather than idle.
+A journal record is committed only after its terminating newline; an unterminated tail returns unknown before segment skipping or replay.
 
 ## Workflow compatibility
 

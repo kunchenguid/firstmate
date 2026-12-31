@@ -19,13 +19,16 @@ def _last_nonempty_line(path):
         pos = stream.tell()
         if pos == 0:
             return None
+        stream.seek(pos - 1)
+        if stream.read(1) != b"\n":
+            raise ValueError("unterminated journal record")
         buf = b""
         while pos > 0:
             step = min(4096, pos)
             pos -= step
             stream.seek(pos)
             buf = stream.read(step) + buf
-            lines = [line for line in buf.splitlines() if line.strip()]
+            lines = [line for line in buf.split(b"\n") if line.strip()]
             if len(lines) > 1 or (pos == 0 and lines):
                 return lines[-1].decode("utf-8")
     return None
@@ -64,8 +67,10 @@ def classify(root, work):
                 tail_seq = None
             if type(tail_seq) is int and tail_seq <= sequence:
                 continue
-            with journal.open("r", encoding="utf-8") as stream:
+            with journal.open("r", encoding="utf-8", newline="") as stream:
                 for raw_line in stream:
+                    if not raw_line.endswith("\n"):
+                        return "unknown"
                     line = raw_line.rstrip("\r\n")
                     if not line:
                         continue

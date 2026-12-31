@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate a Vibe 3.2.4 model and thinking-level pin using its config loader.
 
-Usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default]
+Usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default] [launch-env-allowlist]
        fm-vibe-config.py --check-update-modal <installed-version>
        fm-vibe-config.py --home
        fm-vibe-config.py --launch <home> <sessions-dir> <vibe-executable> [args...]
@@ -60,9 +60,20 @@ def vibe_home():
     return Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe")).expanduser().resolve()
 
 
-def vibe_environment(home, sessions_dir=""):
+def vibe_environment(home, sessions_dir="", allowlist=None):
+    env = dict(os.environ)
+    if allowlist:
+        path = Path(allowlist)
+        if not path.is_file():
+            raise ValidationError("error: config/launch-env-allowlist must be a readable regular file")
+        with path.open(encoding="utf-8", newline="") as stream:
+            names = [name for name in stream.read().split("\n") if name and not name.startswith("#")]
+        if any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None for name in names):
+            raise ValidationError("error: config/launch-env-allowlist must contain one environment name per line, blank lines, or # comments")
+        retained = {"HOME", "PATH", *names}
+        env = {key: value for key, value in env.items() if key in retained}
     owned = {"VIBE_HOME", "VIBE_ACTIVE_MODEL", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR"}
-    env = {key: value for key, value in os.environ.items() if key.upper() not in owned}
+    env = {key: value for key, value in env.items() if key.upper() not in owned}
     env["VIBE_HOME"] = str(home)
     env["VIBE_ENABLE_UPDATE_CHECKS"] = "false"
     if sessions_dir:
@@ -165,7 +176,7 @@ def main():
         os.execve(executable, sys.argv[4:], vibe_environment(home, sessions_dir=sessions_dir))
     if len(sys.argv) < 3 or (sys.argv[1] not in ("--installed", "--check-update-modal") and len(sys.argv) < 4):
         print(
-            "usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default]",
+            "usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default] [launch-env-allowlist]",
             file=sys.stderr,
         )
         return 2
@@ -194,13 +205,14 @@ def main():
     worktree = sys.argv[2]
     alias = sys.argv[3]
     effort = sys.argv[4] if len(sys.argv) > 4 else ""
+    allowlist = sys.argv[5] if len(sys.argv) > 5 else None
     try:
         with Path(executable).resolve().open() as entry:
             shebang = entry.readline().strip()
         interpreter = shebang.removeprefix("#!")
         if not shebang.startswith("#!/") or not Path(interpreter).is_file():
             raise ValueError("not a packaged Python entrypoint")
-        env = vibe_environment(vibe_home())
+        env = vibe_environment(vibe_home(), allowlist=allowlist)
         result = subprocess.run(
             [interpreter, str(Path(__file__).resolve()), "--installed", alias or "default", effort or "default"],
             cwd=worktree,
@@ -220,6 +232,9 @@ def main():
             raise ValueError("unexpected loader output")
         print(lines[0].strip())
         return 0
+    except ValidationError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except (OSError, ValueError, subprocess.SubprocessError):
         print(
             "error: Vibe model pin could not be verified with its installed Python config loader; refusing fallback",

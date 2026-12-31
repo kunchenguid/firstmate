@@ -24,7 +24,7 @@ class VibeStateTest(unittest.TestCase):
 
     def write(self, path, value):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(value))
+        path.write_text(json.dumps(value) + "\n")
 
     def checkpoint(self, status):
         self.write(self.projection, {"snapshot_sequence": 1, "snapshot": {"latestTurn": {"status": status}}})
@@ -43,7 +43,7 @@ class VibeStateTest(unittest.TestCase):
         self.write(journal, {"sequence": 2, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "in_progress"}}}]}})
         self.assertEqual(self.verdict(), "busy")
         with journal.open("a") as stream:
-            stream.write('\n' + json.dumps({"sequence": 3, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "interrupted"}}}]}}))
+            stream.write(json.dumps({"sequence": 3, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "interrupted"}}}]}}) + '\n')
         self.assertEqual(self.verdict(), "idle")
 
     def test_ambiguous_missing_and_corrupt_are_unknown(self):
@@ -67,6 +67,30 @@ class VibeStateTest(unittest.TestCase):
         journal.parent.mkdir()
         journal.write_text('{"sequence":2')
         self.assertEqual(self.verdict(), "unknown")
+
+    def test_unterminated_envelope_is_unknown_until_committed(self):
+        self.checkpoint("in_progress")
+        journal = self.session / "journal/0002.jsonl"
+        journal.parent.mkdir()
+        for sequence in (1, 2):
+            with self.subTest(sequence=sequence):
+                record = {"sequence": sequence, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "completed"}}}]}}
+                journal.write_text(json.dumps(record))
+                self.assertEqual(self.verdict(), "unknown")
+                with journal.open("a") as stream:
+                    stream.write("\n")
+                self.assertEqual(self.verdict(), "busy" if sequence == 1 else "idle")
+
+    def test_torn_tail_after_committed_envelope_is_unknown(self):
+        journal = self.session / "journal/0002.jsonl"
+        self.write(journal, {"sequence": 2, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "in_progress"}}}]}})
+        record = {"sequence": 3, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "completed"}}}]}}
+        with journal.open("a") as stream:
+            stream.write(json.dumps(record) + "\r")
+        self.assertEqual(self.verdict(), "unknown")
+        with journal.open("a") as stream:
+            stream.write("\n")
+        self.assertEqual(self.verdict(), "idle")
 
     def test_replacement_directory_ignores_previous_session(self):
         previous = self.root / "previous/session/meta.json"

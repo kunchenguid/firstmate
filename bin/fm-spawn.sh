@@ -6774,7 +6774,9 @@ spawn_enter_recorded_worktree
 spawn_assert_agent_worktree
 
 if [ "$HARNESS" = vibe ] && { { [ -n "$MODEL" ] && [ "$MODEL" != default ]; } || { [ -n "$EFFORT" ] && [ "$EFFORT" != default ]; }; }; then
-  VIBE_MODEL_ALIAS=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" "$VIBE_BIN" "$WT" "${MODEL:-default}" "${EFFORT:-default}") || exit 1
+  vibe_allowlist=
+  [ "$LAUNCH_ENV_ENABLED" != 1 ] || vibe_allowlist="$CONFIG/launch-env-allowlist"
+  VIBE_MODEL_ALIAS=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" "$VIBE_BIN" "$WT" "${MODEL:-default}" "${EFFORT:-default}" "$vibe_allowlist") || exit 1
 fi
 
 # Pre-register Claude's workspace trust for the directory this launch starts in,

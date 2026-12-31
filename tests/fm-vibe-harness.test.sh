@@ -467,6 +467,41 @@ for filtering in absent empty allowed; do
 done
 rm -f "$home/config/launch-env-allowlist"
 
+for filtering in absent empty allowed; do
+  case "$filtering" in
+    absent) rm -f "$home/config/launch-env-allowlist" ;;
+    empty) : > "$home/config/launch-env-allowlist" ;;
+    allowed) printf '# Native model restriction\n\nVIBE_ALLOWED_MODELS\nMISTRAL_API_KEY\n' > "$home/config/launch-env-allowlist" ;;
+  esac
+  for model_axis in omitted default; do
+    id="vibe-filter-$filtering-$model_axis"
+    fm_test_spawn_brief "$home" "$id"
+    args=()
+    [ "$model_axis" != default ] || args=(--model default)
+    if [ "$filtering" = empty ]; then
+      if out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort medium --backend tmux ${args[@]+"${args[@]}"}); then
+        fail 'empty allowlist approved medium against a filtered-out caller setting'
+      fi
+      assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" 'empty allowlist did not constrain spawn validation'
+      assert_absent "$case_dir/$id.launch" 'invalid filtered pin reached launch'
+      assert_absent "$home/state/$id.meta" 'invalid filtered pin left a task record'
+      [ "$(PATH="$fakebin:$PATH" tmux list-windows -t firstmate -F '#{window_name}')" != "fm-$id" ] || fail 'invalid filtered pin left its allocated endpoint'
+      effort=low
+      expected_model=mistral-5-0-flash
+      expected_filter=
+      credential=
+    else
+      effort=medium
+      expected_model=mistral-large-4
+      expected_filter='["*large-4*"]'
+      credential=destination-credential
+    fi
+    out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort "$effort" --backend tmux ${args[@]+"${args[@]}"}) || fail "$filtering: valid filtered pin refused: $out"
+    check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" "$expected_model" "$effort" '' "$wt" "$credential" '["*large-4*"]' "$expected_filter"
+  done
+done
+rm -f "$home/config/launch-env-allowlist"
+
 configured_home="$case_dir/vibe home 'configured'"
 mkdir -p "$configured_home"
 printf 'mistral-large-4\n' > "$configured_home/active-model"
@@ -567,6 +602,30 @@ if out=$(VIBE_HOME="$case_dir/vibe-home-clean" FM_HOME="$home" PATH="$fakebin:$P
   fail 'fm-control relaunch accepted --effort off on unsupported Vibe model'
 fi
 assert_contains "$out" 'does not support effort' 'wrong fm-control unsupported Vibe --effort off refusal'
+
+for filtering in absent empty allowed; do
+  case "$filtering" in
+    absent) rm -f "$home/config/launch-env-allowlist" ;;
+    empty) : > "$home/config/launch-env-allowlist" ;;
+    allowed) printf 'VIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
+  esac
+  if out=$(VIBE_HOME="$case_dir/vibe-home-clean" VIBE_ALLOWED_MODELS='["*large-4*"]' FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/filter-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model default --effort medium 2>&1); then
+    fail "$filtering: replacement proceeded without its required note"
+  fi
+  if [ "$filtering" = empty ]; then
+    assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" 'replacement used a filtered-out caller setting'
+  else
+    assert_contains "$out" 'requires --note' "$filtering: replacement discarded a permitted model restriction"
+  fi
+  assert_absent "$case_dir/filter-control.enter" 'replacement sent input before finishing preflight'
+done
+printf 'VIBE_ALLOWED_MODELS=value\n' > "$home/config/launch-env-allowlist"
+if out=$(VIBE_HOME="$case_dir/vibe-home-clean" FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/filter-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort low 2>&1); then
+  fail 'replacement accepted a malformed environment allowlist'
+fi
+assert_contains "$out" 'config/launch-env-allowlist must contain one environment name per line' 'replacement ignored malformed allowlist syntax'
+assert_absent "$case_dir/filter-control.enter" 'replacement stopped the worker before rejecting a malformed allowlist'
+rm -f "$home/config/launch-env-allowlist"
 
 printf '.vibe/*-model\n.vibe/*-thinking\n' >> "$proj/.git/info/exclude"
 for profile in agent policy; do
