@@ -3614,9 +3614,6 @@ vibe)
   export VIBE_HOME
   python3 "$SCRIPT_DIR/fm-vibe-config.py" --check-update-modal 3.2.4 || exit 1
   VIBE_MODEL_ALIAS=
-  if { [ -n "$MODEL" ] && [ "$MODEL" != default ]; } || { [ -n "$EFFORT" ] && [ "$EFFORT" != default ]; }; then
-    VIBE_MODEL_ALIAS=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" "$VIBE_BIN" "${MODEL:-default}" "${EFFORT:-default}") || exit 1
-  fi
   ;;
 devin)
   DEVIN_BIN=$(command -v devin) || {
@@ -6773,6 +6770,10 @@ fi
 # tab's original project directory.
 spawn_enter_recorded_worktree
 spawn_assert_agent_worktree
+
+if [ "$HARNESS" = vibe ] && { { [ -n "$MODEL" ] && [ "$MODEL" != default ]; } || { [ -n "$EFFORT" ] && [ "$EFFORT" != default ]; }; }; then
+  VIBE_MODEL_ALIAS=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" "$VIBE_BIN" "$WT" "${MODEL:-default}" "${EFFORT:-default}") || exit 1
+fi
 
 # Pre-register Claude's workspace trust for the directory this launch starts in,
 # at the first point that directory is known and before any per-task state is

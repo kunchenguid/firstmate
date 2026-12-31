@@ -1271,7 +1271,7 @@ resolve_relaunch_profile() {
     python3 "$SCRIPT_DIR/fm-vibe-config.py" --check-update-modal 3.2.4 || return 1
     if { [ -n "$TARGET_MODEL" ] && [ "$TARGET_MODEL" != default ]; } \
        || { [ -n "$TARGET_EFFORT" ] && [ "$TARGET_EFFORT" != default ]; }; then
-      python3 "$SCRIPT_DIR/fm-vibe-config.py" "$vibe_bin" "${TARGET_MODEL:-default}" "${TARGET_EFFORT:-default}" >/dev/null || return 1
+      python3 "$SCRIPT_DIR/fm-vibe-config.py" "$vibe_bin" "$WT" "${TARGET_MODEL:-default}" "${TARGET_EFFORT:-default}" >/dev/null || return 1
     fi
   fi
   # Likewise polytoken's launch profile and wiring refusals

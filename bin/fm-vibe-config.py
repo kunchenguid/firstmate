@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate a Vibe 3.2.4 model and thinking-level pin using its config loader.
 
-Usage: fm-vibe-config.py <vibe-executable> <model-alias-or-default> [effort-or-default]
+Usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default]
        fm-vibe-config.py --check-update-modal <installed-version>
        fm-vibe-config.py --home
 Print the canonical Vibe model alias only after both pins resolve cleanly.
@@ -83,10 +83,11 @@ async def validate(alias, effort):
         from vibe.app_server._model_catalog_service import ModelCatalogService
         from vibe.app_server._org_config_service import OrgConfigService
         from vibe.core.config.default_orchestrator import build_default_orchestrator
-        from vibe.core.config.harness_files import init_harness_files_manager
+        from vibe.core.config.harness_files import get_harness_files_manager, init_harness_files_manager
 
         init_harness_files_manager("user", "project")
-        orchestrator = await build_default_orchestrator()
+        manager = get_harness_files_manager().for_session(Path.cwd()).trusting(Path.cwd())
+        orchestrator = await build_default_orchestrator(harness_files=manager)
         await apply_cached_layers(
             orchestrator,
             OrgConfigService(),
@@ -96,7 +97,7 @@ async def validate(alias, effort):
         model = config.get_active_model()
 
     if alias and alias != "default":
-        resolved = config.resolve_model_name(alias) if hasattr(config, "resolve_model_name") else alias
+        resolved = config.resolve_model_name(alias)
         if getattr(config, "_missing_pin", None) or config.active_model != model.alias:
             raise ValidationError(
                 f"error: Vibe model '{alias}' is not available in the installed configuration; refusing fallback"
@@ -122,9 +123,9 @@ def main():
     if sys.argv[1:] == ["--home"]:
         print(vibe_home())
         return 0
-    if len(sys.argv) < 3:
+    if len(sys.argv) < 3 or (sys.argv[1] not in ("--installed", "--check-update-modal") and len(sys.argv) < 4):
         print(
-            "usage: fm-vibe-config.py <vibe-executable> <model-alias-or-default> [effort-or-default]",
+            "usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default]",
             file=sys.stderr,
         )
         return 2
@@ -147,8 +148,9 @@ def main():
         return 0
 
     executable = sys.argv[1]
-    alias = sys.argv[2]
-    effort = sys.argv[3] if len(sys.argv) > 3 else ""
+    worktree = sys.argv[2]
+    alias = sys.argv[3]
+    effort = sys.argv[4] if len(sys.argv) > 4 else ""
     try:
         with Path(executable).resolve().open() as entry:
             shebang = entry.readline().strip()
@@ -162,7 +164,8 @@ def main():
         else:
             env.pop("VIBE_ACTIVE_MODEL", None)
         result = subprocess.run(
-            [interpreter, __file__, "--installed", alias or "default", effort or "default"],
+            [interpreter, str(Path(__file__).resolve()), "--installed", alias or "default", effort or "default"],
+            cwd=worktree,
             env=env,
             capture_output=True,
             text=True,

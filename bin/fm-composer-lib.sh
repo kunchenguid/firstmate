@@ -2472,16 +2472,20 @@ _fm_composer_hermes_state() {  # <screen> <styled>
 fm_vibe_composer_state() {
   printf '%s\n' "$1" | awk '
     { rows[NR]=$0 }
-    /[^[:space:]]/ { last_nonblank=NR }
-    /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/ {
-      if (glyph && !footer) { ambiguous=1; next }
-      top=NR; glyph=0; bottom=0; footer=0
-    }
-    top && NR==top+1 && /^>[[:space:]]*/ { glyph=NR }
-    glyph && NR>glyph && /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/ { bottom=NR }
-    bottom && NR>bottom && (/\[PID [0-9]+\].*tokens/ || /ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$/) { footer=NR }
     END {
-      if (ambiguous || !top || !glyph || !bottom || !footer || footer!=last_nonblank) { print "unknown"; exit }
+      footer=NR
+      while (footer>0 && rows[footer] ~ /^[[:space:]]*$/) footer--
+      bottom=footer-1
+      if (footer<4 || (rows[footer] !~ /\[PID [0-9]+\].*tokens/ && rows[footer] !~ /ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$/) ||
+          rows[bottom] !~ /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/) { print "unknown"; exit }
+      for (i=bottom-1; i>0; i--) {
+        if (rows[i] ~ /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/) {
+          if (top) { print "unknown"; exit }
+          top=i
+        }
+      }
+      glyph=top+1
+      if (!top || glyph>=bottom || rows[glyph] !~ /^>[[:space:]]*/) { print "unknown"; exit }
       pending=0
       for (i=glyph; i<bottom; i++) {
         line=rows[i]
