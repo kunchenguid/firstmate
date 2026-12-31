@@ -7,7 +7,28 @@ Session metadata, not rendered output, owns busy/idle classification.
 """
 import json
 from pathlib import Path
+import re
 import sys
+
+_HEAD_SEQ_RE = re.compile(r'^\{\s*"sequence"\s*:\s*(\d+)\s*[,}]')
+
+
+def _last_nonempty_line(path):
+    with path.open("rb") as stream:
+        stream.seek(0, 2)
+        pos = stream.tell()
+        if pos == 0:
+            return None
+        buf = b""
+        while pos > 0:
+            step = min(4096, pos)
+            pos -= step
+            stream.seek(pos)
+            buf = stream.read(step) + buf
+            lines = [line for line in buf.splitlines() if line.strip()]
+            if len(lines) > 1 or (pos == 0 and lines):
+                return lines[-1].decode("utf-8")
+    return None
 
 
 def classify(root, work):
@@ -33,15 +54,32 @@ def classify(root, work):
         # deltas in the journal carry the current public session envelope.
         sequence = data["snapshot_sequence"]
         for journal in sorted((session / "journal").glob("*.jsonl")):
-            for line in journal.read_text().splitlines():
-                record = json.loads(line)
-                if record["sequence"] <= sequence:
-                    continue
-                sequence = record["sequence"]
-                payload = record.get("payload", {})
-                for delta in payload.get("delta", []):
-                    if delta.get("op") == "set_envelope":
-                        snapshot = delta["state"]
+            tail = _last_nonempty_line(journal)
+            if tail is None:
+                continue
+            try:
+                tail_rec = json.loads(tail)
+                tail_seq = tail_rec.get("sequence") if isinstance(tail_rec, dict) else None
+            except ValueError:
+                tail_seq = None
+            if type(tail_seq) is int and tail_seq <= sequence:
+                continue
+            with journal.open("r", encoding="utf-8") as stream:
+                for raw_line in stream:
+                    line = raw_line.rstrip("\r\n")
+                    if not line:
+                        continue
+                    head_seq = _HEAD_SEQ_RE.match(line)
+                    if head_seq and int(head_seq.group(1)) <= sequence:
+                        continue
+                    record = json.loads(line)
+                    if record["sequence"] <= sequence:
+                        continue
+                    sequence = record["sequence"]
+                    payload = record.get("payload", {})
+                    for delta in payload.get("delta", []):
+                        if delta.get("op") == "set_envelope":
+                            snapshot = delta["state"]
         turn = snapshot["latestTurn"]
         if turn is None:
             return "unknown"

@@ -73,6 +73,26 @@ class VibeStateTest(unittest.TestCase):
         journal.write_text("")
         self.assertEqual(self.verdict(), "idle")
 
+    def test_covered_journal_segments_and_lines_are_skipped(self):
+        self.write(self.projection, {"snapshot_sequence": 5, "snapshot": {"latestTurn": {"status": "completed"}}})
+        journal_dir = self.session / "journal"
+        journal_dir.mkdir()
+        # Covered segment: last line sequence <= snapshot_sequence, so earlier
+        # lines are never decoded.
+        (journal_dir / "0001.jsonl").write_text(
+            "not-json-at-all\n"
+            + json.dumps({"sequence": 5, "payload": {"delta": []}})
+            + "\n"
+        )
+        # Active segment: covered prefix line is skipped without JSON decoding,
+        # while uncovered sequence 6 is decoded and applied.
+        (journal_dir / "0002.jsonl").write_text(
+            '{"sequence": 4, not-valid-json\n'
+            + json.dumps({"sequence": 6, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "in_progress"}}}]}})
+            + "\n"
+        )
+        self.assertEqual(self.verdict(), "busy")
+
 
 if __name__ == "__main__":
     unittest.main()

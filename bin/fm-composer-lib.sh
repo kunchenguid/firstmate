@@ -2490,10 +2490,22 @@ fm_vibe_composer_state() {
   state=$(fm_vibe_screen_state "$1")
   [ "$state" != unknown ] || { printf 'unknown'; return; }
   printf '%s\n' "$1" | awk '
-    /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/ { active=1; row=0; pending=0; next }
-    active && /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/ { active=0; next }
-    active { row++; if (row==1) sub(/^>[[:space:]]*/, ""); if ($0 ~ /[^[:space:]]/) pending=1 }
-    END { print pending ? "pending" : "empty" }'
+    { rows[NR]=$0 }
+    /[^[:space:]]/ { last_nonblank=NR }
+    /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/ { top=NR; glyph=0; bottom=0; footer=0 }
+    top && NR==top+1 && /^>[[:space:]]*/ { glyph=NR }
+    glyph && NR>glyph && /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/ { bottom=NR }
+    bottom && NR>bottom && (/\[PID [0-9]+\].*tokens/ || /ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$/) { footer=NR }
+    END {
+      if (!top || !glyph || !bottom || !footer || footer!=last_nonblank) { print "unknown"; exit }
+      pending=0
+      for (i=glyph; i<bottom; i++) {
+        line=rows[i]
+        if (i==glyph) sub(/^>[[:space:]]*/, "", line)
+        if (line ~ /[^[:space:]]/) { pending=1; break }
+      }
+      print pending ? "pending" : "empty"
+    }'
 }
 
 fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]

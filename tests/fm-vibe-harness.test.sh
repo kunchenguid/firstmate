@@ -83,6 +83,16 @@ update_modal=$(printf '%s\n' \
   '   │                      ←→ navigate  Enter select                     │' \
   '   │                                                                    │' \
   '   └────────────────────────────────────────────────────────────────────┘')
+multiline_rule_draft=$(printf '%s\n' \
+  '── auto approve ────────────────────────────────────────────' \
+  '> ' \
+  '────' \
+  'still typing below rule' \
+  '─────────────────────────────── Ctrl+X navigate ────────────' \
+  '← sessions · ~/project                                    ctx ▏ 12k/256k')
+[ "$(fm_vibe_screen_state "$multiline_rule_draft")" = idle ] || fail 'multiline draft with separator broke screen state'
+[ "$(fm_vibe_composer_state "$multiline_rule_draft")" = pending ] || fail 'multiline draft with ─ separator misread as empty'
+[ "$(fm_composer_classify_screen $'vibe=1' "$multiline_rule_draft")" = pending ] || fail 'classified multiline draft with ─ separator as non-pending'
 [ "$(fm_composer_blocking_dialog "$update_modal")" = 'Vibe update prompt' ] || fail 'Vibe update modal not detected'
 [ "$(fm_composer_classify_screen $'vibe=1' "$update_modal")" = unknown ] || fail 'Vibe update modal not refused'
 pass 'Vibe 3.0.2/3.2.4 ruled composer, pending draft, padding, update modal and delivery busy shape'
@@ -273,6 +283,30 @@ out=$(FM_FAKE_LAUNCH_LOG="$case_dir/launch-pinned" fm_test_run_spawn "$home" "$w
 launch_pinned=$(cat "$case_dir/launch-pinned")
 assert_contains "$launch_pinned" "--model 'mistral-5-0-flash'" 'canonical model alias flag missing'
 assert_contains "$launch_pinned" "--thinking 'low'" 'validated thinking level flag missing'
+
+fm_test_spawn_brief "$home" vibe-effort-off
+out=$(FM_FAKE_LAUNCH_LOG="$case_dir/launch-off" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-effort-off "$proj" --scout --harness vibe --model mistral-large-4 --effort off --backend tmux) || fail "effort=off spawn refused for supporting model: $out"
+assert_contains "$(cat "$case_dir/launch-off")" "--thinking 'off'" 'thinking=off flag missing'
+
+fm_test_spawn_brief "$home" claude-effort-off
+if out=$(fm_test_run_spawn "$home" "$wt" "$fakebin" claude-effort-off "$proj" --scout --harness claude --effort off --backend tmux); then
+  fail 'non-vibe harness accepted --effort off'
+fi
+assert_contains "$out" '--effort off is supported only for vibe' 'wrong non-vibe --effort off refusal'
+
+# fm-control relaunch accepts --effort off for supporting Vibe models and refuses
+# it on non-vibe harnesses or unsupported Vibe models before stopping anything.
+mkdir -p "$case_dir/vibe-home-clean"
+fm_test_spawn_brief "$home" vibe-ctrl-off
+printf 'backend=tmux\nwindow=firstmate:fm-vibe-ctrl-off\nharness=vibe\nkind=scout\nworktree=%s\nproject=%s\n' "$wt" "$proj" > "$home/state/vibe-ctrl-off.meta"
+if out=$(VIBE_HOME="$case_dir/vibe-home-clean" FM_HOME="$home" PATH="$fakebin:$PATH" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --harness claude --effort off 2>&1); then
+  fail 'fm-control relaunch accepted --effort off on claude'
+fi
+assert_contains "$out" '--effort off is supported only for vibe' 'wrong fm-control non-vibe --effort off refusal'
+if out=$(VIBE_HOME="$case_dir/vibe-home-clean" FM_HOME="$home" PATH="$fakebin:$PATH" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model mistral-5-flash --effort off 2>&1); then
+  fail 'fm-control relaunch accepted --effort off on unsupported Vibe model'
+fi
+assert_contains "$out" 'does not support effort' 'wrong fm-control unsupported Vibe --effort off refusal'
 
 # Undismissed cached update in VIBE_HOME/cache.toml refuses before launch; dismissed passes.
 mkdir -p "$case_dir/vibe-home-blocked" "$case_dir/vibe-home-dismissed"

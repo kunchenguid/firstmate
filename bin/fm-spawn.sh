@@ -1375,9 +1375,9 @@ if [ "$TRACEPARENT_SET" -eq 1 ]; then
   }
 fi
 case "$EFFORT" in
-'' | low | medium | high | xhigh | max | ultra) ;;
+'' | off | low | medium | high | xhigh | max | ultra) ;;
 *)
-  echo "error: --effort must be one of low, medium, high, xhigh, max, ultra" >&2
+  echo "error: --effort must be one of off, low, medium, high, xhigh, max, ultra" >&2
   exit 1
   ;;
 esac
@@ -3753,6 +3753,10 @@ if [ "$EFFORT" = ultra ]; then
     echo "error: --effort ultra requires the canonical --harness pi or pi-signed launch so its native flag cannot be omitted" >&2
     exit 1
   }
+fi
+if [ "$EFFORT" = off ] && [ "$HARNESS" != vibe ]; then
+  echo "error: --effort off is supported only for vibe" >&2
+  exit 1
 fi
 # Per-secondmate omp profile pin (header above): resolved before any endpoint,
 # worktree, or record exists, and before the catalog check that must read the

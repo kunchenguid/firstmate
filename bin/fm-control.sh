@@ -352,8 +352,8 @@ fi
 [ "$MODEL_SET" = 0 ] || [ -n "$NEW_MODEL" ] || die "--model requires a non-empty value"
 [ "$EFFORT_SET" = 0 ] || [ -n "$NEW_EFFORT" ] || die "--effort requires a non-empty value"
 case "$NEW_EFFORT" in
-  ''|default|low|medium|high|xhigh|max|ultra) ;;
-  *) die "--effort must be one of default, low, medium, high, xhigh, max, ultra" ;;
+  ''|default|off|low|medium|high|xhigh|max|ultra) ;;
+  *) die "--effort must be one of default, off, low, medium, high, xhigh, max, ultra" ;;
 esac
 
 # --- exact task-id resolution ----------------------------------------------
@@ -1257,6 +1257,9 @@ resolve_relaunch_profile() {
     "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT" >/dev/null || return 1
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$account_mate" >/dev/null || return 1
+  if [ "$TARGET_EFFORT" = off ] && [ "$TARGET_HARNESS" != vibe ]; then
+    die "--effort off is supported only for vibe"
+  fi
   # Reject unsupported Vibe replacements before stopping the old agent.
   if [ "$TARGET_HARNESS" = vibe ]; then
     case "$BACKEND" in tmux|herdr|rex) ;; *) die 'vibe is verified on tmux, herdr, and rex only' ;; esac
