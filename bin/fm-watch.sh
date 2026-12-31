@@ -5265,8 +5265,7 @@ EOF
       case " $files " in *" $f "*) ;; *) files="$files $f" ;; esac
       case "$f" in
         *.turn-ended)
-          turnend_pause_bound "$f" || true
-          [ -z "$STALE_WAIT_DECLARATION" ] || signal_pause_due=0
+          turnend_pause_bound "$f" || [ -z "$STALE_WAIT_DECLARATION" ] || signal_pause_due=0
           ;;
       esac
     done <<EOF
