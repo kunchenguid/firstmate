@@ -923,6 +923,7 @@ The optional local, gitignored `config/codex-mouse-noise-clear` presence flag op
 It is off by default: with the file absent, a composer holding only mouse reports reads as pending text, the doorbell is skipped, and no key is sent.
 With it present, a ring to a `codex` worker sends one `C-c` when the composer holds only SGR mouse reports and the worker is not mid-turn, then types the doorbell only if the composer reads empty.
 [Runtime backend verification](verification/runtime-backends.md#codex-mouse-report-noise-adapter) records the live-checked Codex and Herdr versions.
+Codex 0.180.0 (Herdr 0.9.5) is not supported: a noise-only composer is not cleared and no key is sent.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Codex done head latch (config/done-head-latch)
