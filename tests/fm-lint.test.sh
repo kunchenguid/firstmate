@@ -15,6 +15,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$ROOT/bin/fm-timeout-lib.sh"
 
 LINT="$ROOT/bin/fm-lint.sh"
 INSTALLER="$ROOT/bin/fm-install-shellcheck.sh"
@@ -150,6 +152,27 @@ pinned_ready() {
   [ "$(shellcheck --version | awk '/^version:/ {print $2; exit}')" = "$REQUIRED" ]
 }
 
+test_now_ms_accepts_any_decimal_separator() {
+  local helper name lib out
+  for name in fm_lint_now_ms fm_timing_now_ms; do
+    case "$name" in
+      fm_lint_now_ms) lib=$LINT ;;
+      *) lib="$ROOT/bin/fm-timing-lib.sh" ;;
+    esac
+    helper=$(sed -n "/^$name() {\$/,/^}\$/p" "$lib")
+    [ -n "$helper" ] || fail "$name not found in $lib"
+    # Bash ignores assignments to EPOCHREALTIME until it is unset.
+    out=$(bash -c "$helper"'
+unset EPOCHREALTIME
+for sep in , . "$(printf "\\331\\253")"; do
+  EPOCHREALTIME="1796210564${sep}099754" '"$name"'
+done') || fail "$name failed on a locale-formatted EPOCHREALTIME"
+    [ "$out" = "$(printf '1796210564099\n1796210564099\n1796210564099')" ] \
+      || fail "$name misparsed EPOCHREALTIME: $out"
+  done
+  pass "both millisecond clocks parse dot, comma, and Arabic decimal separators"
+}
+
 test_help_reports_the_complete_interface() {
   local help
   help=$("$LINT" --help) || fail "fm-lint.sh --help failed"
@@ -158,6 +181,7 @@ test_help_reports_the_complete_interface() {
   assert_contains "$help" "--list-files" "fm-lint.sh --help omitted --list-files"
   assert_contains "$help" "--help" "fm-lint.sh --help omitted --help"
   assert_contains "$help" "--fast" "fm-lint.sh --help omitted --fast"
+  assert_contains "$help" "--changed" "fm-lint.sh --help omitted --changed"
   assert_contains "$help" "SC1091" "fm-lint.sh --help omitted the local SC1091 exclusion"
   assert_contains "$help" "SC2034" "fm-lint.sh --help omitted the local SC2034 exclusion"
   assert_contains "$help" "SC2153" "fm-lint.sh --help omitted the local SC2153 exclusion"
@@ -214,7 +238,16 @@ test_canonical_partitions_preserve_full_lint() {
       || fail "partition $part did not stream an end record per root"
   done
   [ "$(LC_ALL=C sort "$tmp/union")" = "$all" ] || fail "lint partitions lose or duplicate canonical roots"
-  for option in 0of2 3of2 1of3; do
+  : > "$tmp/union4"
+  for part in 1of4 2of4 3of4 4of4; do
+    selected=$(CI=false GITHUB_ACTIONS=false "$LINT" --partition "$part" --list-files) \
+      || fail "partition $part must list canonical roots"
+    printf '%s\n' "$selected" >> "$tmp/union4"
+  done
+  [ "$(LC_ALL=C sort "$tmp/union4")" = "$all" ] || fail "four lint partitions lose or duplicate canonical roots"
+  CI=false GITHUB_ACTIONS=false "$LINT" --partition 1of3 --list-files >/dev/null \
+    || fail "generic <k>of<n> must accept 1of3"
+  for option in 0of2 3of2 1of0; do
     rc=0
     "$LINT" --partition "$option" --list-files > "$tmp/refused" 2>&1 || rc=$?
     [ "$rc" = 2 ] || fail "invalid partition $option was not refused"
@@ -225,7 +258,7 @@ test_canonical_partitions_preserve_full_lint() {
   rc=0
   "$LINT" --partition 1of2 bin/fm-lint.sh > "$tmp/refused" 2>&1 || rc=$?
   [ "$rc" = 2 ] || fail "partition accepted an explicit subset"
-  pass "two canonical lint partitions preserve complete source-aware coverage and reject weakened modes"
+  pass "canonical lint partitions preserve complete source-aware coverage and reject weakened modes"
 }
 
 # fm_lint_stub_git <fakebin-dir>: install a git stub for the changed-file mode
@@ -239,6 +272,11 @@ test_canonical_partitions_preserve_full_lint() {
 #   FM_TEST_GIT_MERGE_BASE_OK    1 (default) or 0
 #   FM_TEST_GIT_MERGE_BASE       merge-base value to print when OK
 #   FM_TEST_GIT_DIFF_FILE        path to a file of NUL-separated changed paths
+#   FM_TEST_GIT_NAME_STATUS_FILE path to a git diff --name-status listing
+#                                (tab-separated status and paths). When unset,
+#                                the name-status stub synthesizes M lines from
+#                                FM_TEST_GIT_DIFF_FILE so existing tests keep
+#                                driving both collectors from one fixture.
 fm_lint_stub_git() {
   local fakebin=$1
   cat > "$fakebin/git" <<'SH'
@@ -272,6 +310,44 @@ case "$*" in
     fi
     exit 0
     ;;
+  "diff --name-only --diff-filter=ACMR "*)
+    if [ -n "${FM_TEST_GIT_DIFF_FILE:-}" ] && [ -f "$FM_TEST_GIT_DIFF_FILE" ]; then
+      after=0
+      specs=
+      for arg in $*; do
+        if [ "$after" = 1 ]; then
+          specs="$specs $arg"
+        elif [ "$arg" = -- ]; then
+          after=1
+        fi
+      done
+      tr '\0' '\n' < "$FM_TEST_GIT_DIFF_FILE" | while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        if [ -z "${specs# }" ]; then
+          printf '%s\n' "$path"
+          continue
+        fi
+        for spec in $specs; do
+          if [ "$path" = "$spec" ]; then
+            printf '%s\n' "$path"
+            break
+          fi
+        done
+      done
+    fi
+    exit 0
+    ;;
+  "diff --name-status --diff-filter=ACDMR "*)
+    if [ -n "${FM_TEST_GIT_NAME_STATUS_FILE:-}" ] && [ -f "$FM_TEST_GIT_NAME_STATUS_FILE" ]; then
+      cat "$FM_TEST_GIT_NAME_STATUS_FILE"
+    elif [ -n "${FM_TEST_GIT_DIFF_FILE:-}" ] && [ -f "$FM_TEST_GIT_DIFF_FILE" ]; then
+      tr '\0' '\n' < "$FM_TEST_GIT_DIFF_FILE" | while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        printf 'M\t%s\n' "$path"
+      done
+    fi
+    exit 0
+    ;;
   *)
     exit 1
     ;;
@@ -286,6 +362,14 @@ fm_lint_write_diff_file() {
   local file=$1
   shift
   printf '%s\0' "$@" > "$file"
+}
+
+# fm_lint_write_name_status <file> <line>...: writes `git diff --name-status`
+# lines for FM_TEST_GIT_NAME_STATUS_FILE (status, then tab-separated paths).
+fm_lint_write_name_status() {
+  local file=$1
+  shift
+  printf '%s\n' "$@" > "$file"
 }
 
 # fm_lint_stub_shellcheck <fakebin-dir> <log-file>: install a ShellCheck stub
@@ -510,7 +594,7 @@ test_changed_mode_lints_only_the_changed_file() {
   log="$tmp/shellcheck.log"
   fm_lint_stub_shellcheck "$fakebin" "$log"
   diff_file="$tmp/diff.nul"
-  target="bin/fm-install-shellcheck.sh"
+  target="bin/fm-afk-launch.sh"
   fm_lint_write_diff_file "$diff_file" "$target" "README.md"
 
   # Clear the ambient CI/GITHUB_ACTIONS signals so changed-file mode is actually
@@ -570,6 +654,155 @@ test_explicit_path_bypasses_changed_logic() {
   [ "$(cat "$log")" = "$target" ] \
     || fail "explicit path lint did not run on exactly the requested file"$'\n'"logged: $(cat "$log")"
   pass "fm-lint.sh explicit paths bypass changed-file mode selection"
+}
+
+# Lowers this shell's per-user process limit to 300 above what is already
+# running, so a recursing lint run stops at that bound instead of taking the
+# host with it. Linux counts threads against the limit.
+fm_lint_cap_processes() {
+  local running cap current
+  if [ "$(uname)" = Darwin ]; then
+    running=$(ps -U "$(id -u)" -o pid= | wc -l)
+  else
+    running=$(ps -L -U "$(id -u)" -o pid= | wc -l)
+  fi
+  cap=$((running + 300))
+  current=$(ulimit -u)
+  if [ "$current" != unlimited ] && [ "$current" -le "$cap" ]; then
+    return 0
+  fi
+  ulimit -u "$cap"
+}
+
+# Prints the given pid and every live descendant of it, one per line.
+fm_lint_process_tree() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
+    { parent[$1] = $2; pids[NR] = $1 }
+    END {
+      keep[root] = 1
+      do {
+        grew = 0
+        for (i = 1; i in pids; i++) {
+          p = pids[i]
+          if (!(p in keep) && (parent[p] in keep)) { keep[p] = 1; grew = 1 }
+        }
+      } while (grew)
+      for (p in keep) print p
+    }'
+}
+
+# The worker timing files carry a decimal separator in whatever locale wrote
+# them: ".", ",", or the Arabic "٫". Fixed samples make the exact sums the
+# oracle, so a reader that drops the fraction (C-locale awk reads "1,25" as 1)
+# fails regardless of how fast any real lint run is.
+test_timing_summary_reads_any_decimal_separator() {
+  local helper tmp ar out expected kind host
+  helper=$(sed -n '/^fm_lint_timing_summary() {/,/^}$/p' "$LINT")
+  [ -n "$helper" ] || fail "fm_lint_timing_summary not found in $LINT"
+  tmp=$(fm_test_tmproot fm-lint-timing-samples)
+  ar=$(printf '\331\253')
+  printf 'wall_seconds=1.25\nuser_seconds=0.10\nsystem_seconds=0.01\nmax_rss_kib=100\n' > "$tmp/linux.1"
+  printf 'wall_seconds=2,50\nuser_seconds=0,20\nsystem_seconds=0,02\nmax_rss_kib=300\n' > "$tmp/linux.2"
+  printf 'wall_seconds=3%s75\nuser_seconds=0%s30\nsystem_seconds=0%s03\nmax_rss_kib=200\n' "$ar" "$ar" "$ar" > "$tmp/linux.3"
+  printf 'real 1.25\nuser 0.10\nsys 0.01\n 1048576  maximum resident set size\n' > "$tmp/darwin.1"
+  printf 'real 2,50\nuser 0,20\nsys 0,02\n 2097152  maximum resident set size\n' > "$tmp/darwin.2"
+  printf 'real 3%s75\nuser 0%s30\nsys 0%s03\n 1048576  maximum resident set size\n' "$ar" "$ar" "$ar" > "$tmp/darwin.3"
+  # Fields: user system worker-wall max-rss rss-sum max-worker-wall.
+  for kind in linux darwin; do
+    case "$kind" in
+      linux) expected='0.60 0.06 7.50 300 600 3.75'; host=Linux ;;
+      *) expected='0.60 0.06 7.50 2048 4096 3.75'; host=Darwin ;;
+    esac
+    out=$(fm_lint_cap_processes || exit 96
+      export FAKE_UNAME=$host
+      fm_run_timed 60 bash -c "$helper
+uname() { printf '%s\\n' \"\$FAKE_UNAME\"; }
+fm_lint_timing_summary \"\$@\"" _ "$tmp/$kind".1 "$tmp/$kind".2 "$tmp/$kind".3) \
+      || fail "fm_lint_timing_summary failed on $kind samples"
+    [ "$out" = "$expected" ] \
+      || fail "fm_lint_timing_summary misread $kind samples: got '$out', want '$expected'"
+  done
+  pass "lint timing summaries keep exact fractions for dot, comma, and Arabic decimal separators"
+}
+
+# A locale whose decimal separator is not "." (the Arabic "٫" is multibyte)
+# changes how bash renders EPOCHREALTIME. The run must finish normally there:
+# a clock that cannot parse it once aborted each private worker into a full
+# owner run that spawned workers of its own until the host ran out of
+# processes, so this run is watched and torn down at a small process bound.
+test_non_dot_decimal_locale_finishes() {
+  local tmp fakebin log out_file pid loc chosen='' count tree rc=0 target
+  for loc in ar_EG.UTF-8 ar_SA.UTF-8 de_DE.UTF-8 fr_FR.UTF-8; do
+    case "$(LC_ALL=$loc bash -c 'printf %s "${EPOCHREALTIME:-}"' 2>/dev/null)" in
+      *[0-9].[0-9]*|'') ;;
+      *) chosen=$loc; break ;;
+    esac
+  done
+  if [ -z "$chosen" ]; then
+    pass "fm-lint.sh non-dot decimal locale check has no such locale installed here"
+    return 0
+  fi
+  tmp=$(fm_test_tmproot fm-lint-decimal-locale)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  out_file="$tmp/out"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+  target="bin/fm-install-shellcheck.sh"
+  (
+    fm_lint_cap_processes || exit 96
+    PATH="$fakebin:$PATH" LC_ALL=$chosen GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=2 \
+      fm_run_timed 120 "$LINT" "$target"
+  ) > "$out_file" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    tree=$(fm_lint_process_tree "$pid")
+    count=$(printf '%s\n' "$tree" | grep -c .)
+    if [ "${count:-0}" -gt 20 ]; then
+      printf '%s\n' "$tree" | xargs kill -KILL 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      fail "fm-lint.sh multiplied its own processes under LC_ALL=$chosen ($count running)"
+    fi
+    sleep 0.2
+  done
+  wait "$pid" || rc=$?
+  [ "$rc" -eq 0 ] || fail "fm-lint.sh failed under LC_ALL=$chosen"$'\n'"$(cat "$out_file")"
+  assert_not_contains "$(cat "$out_file")" "arithmetic" \
+    "fm-lint.sh could not read its clock under LC_ALL=$chosen"
+  [ "$(cat "$log")" = "$target" ] \
+    || fail "fm-lint.sh under LC_ALL=$chosen did not lint exactly the requested root"$'\n'"logged: $(cat "$log")"
+  # Telemetry reads decimal timings and CPU samples that the same locale formats.
+  local plain telemetry_out field value
+  plain=$(cat "$out_file")
+  telemetry_out=$(fm_lint_cap_processes || exit 96
+    PATH="$fakebin:$PATH" LC_ALL=$chosen GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=2 \
+    FM_LINT_TELEMETRY="$tmp/telemetry.tsv" fm_run_timed 120 "$LINT" "$target" 2>&1) \
+    || fail "telemetry-enabled lint failed under LC_ALL=$chosen"$'\n'"$telemetry_out"
+  [ "$telemetry_out" = "$plain" ] \
+    || fail "telemetry changed routine lint output under LC_ALL=$chosen"$'\n'"$telemetry_out"
+  for field in worker_wall_sum_seconds max_worker_wall_seconds user_seconds system_seconds \
+    aggregate_cpu_percent_start aggregate_cpu_percent_end; do
+    value=$(awk -F '\t' -v f="$field" '$1 == f { print $2; exit }' "$tmp/telemetry.tsv")
+    case "$value" in
+      unavailable) ;;
+      *[0-9].[0-9]*) case "$value" in *[!0-9.]*) fail "telemetry $field is not a number under LC_ALL=$chosen: $value" ;; esac ;;
+      *) fail "telemetry $field is not a number under LC_ALL=$chosen: $value" ;;
+    esac
+  done
+  pass "fm-lint.sh finishes normally under a non-dot decimal locale ($chosen)"
+}
+
+test_private_mode_never_continues_as_owner() {
+  local tmp fakebin stub_log out rc
+  tmp=$(fm_test_tmproot fm-lint-private-mode)
+  fakebin=$(fm_fakebin "$tmp")
+  stub_log="$tmp/stub.log"
+  fm_lint_stub_shellcheck "$fakebin" "$stub_log"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_INTERNAL=1 "$LINT" --internal-unknown "$tmp" 2>&1) || rc=$?
+  [ "$rc" -eq 70 ] || fail "an unhandled private mode should refuse with exit 70, got $rc"$'\n'"$out"
+  assert_contains "$out" "did not exit" "the refusal should name the private mode that did not exit"
+  [ ! -s "$stub_log" ] || fail "an unhandled private mode reached ShellCheck as a lint owner"
+  pass "fm-lint.sh: a private mode that does not exit is refused instead of running as the lint owner"
 }
 
 test_zero_changed_files_exits_clean() {
@@ -670,8 +903,10 @@ test_changed_mode_invokes_shellcheck_once_per_root() {
   flag_log="$tmp/flags.log"
   fm_lint_stub_shellcheck "$fakebin" "$log"
   diff_file="$tmp/diff.nul"
-  first="bin/fm-install-shellcheck.sh"
-  second="bin/fm-lint-workflows.sh"
+  first="bin/fm-afk-launch.sh"
+  # Pick two entrypoints that nothing else `# shellcheck source=`s: a sourced
+  # helper would upgrade this pair to the full canonical set.
+  second="bin/fm-on.sh"
   fm_lint_write_diff_file "$diff_file" "$first" "$second"
 
   out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
@@ -773,7 +1008,7 @@ test_fast_mode_on_a_local_branch_keeps_source_following() {
   mode_log="$tmp/mode.log"
   fm_lint_stub_shellcheck "$fakebin" "$log"
   diff_file="$tmp/diff.nul"
-  target="bin/fm-install-shellcheck.sh"
+  target="bin/fm-afk-launch.sh"
   fm_lint_write_diff_file "$diff_file" "$target"
 
   out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
@@ -846,6 +1081,189 @@ SH
 fm_lint_nox_one_root() {
   local index=$1 path=$2 outdir=$3
   shellcheck --norc --format gcc -- "$path" > "$outdir/$index" || true
+}
+
+test_changed_flag_keeps_source_following_in_ci() {
+  local tmp fakebin log flag_log mode_log diff_file out target
+  tmp=$(fm_test_tmproot fm-lint-changed-flag)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  log="$tmp/shellcheck.log"
+  flag_log="$tmp/flags.log"
+  mode_log="$tmp/mode.log"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+  diff_file="$tmp/diff.nul"
+  target="bin/fm-afk-launch.sh"
+  fm_lint_write_diff_file "$diff_file" "$target" "README.md"
+
+  out=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true FM_LINT_JOBS=1 \
+    FM_TEST_GIT_BRANCH=feature \
+    FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    FM_TEST_FLAG_LOG="$flag_log" FM_TEST_MODE_LOG="$mode_log" \
+    "$LINT" --changed --partition 1of4 2>&1) \
+    || fail "CI --changed lint failed"$'\n'"$out"
+  [ "$(cat "$log")" = "$target" ] \
+    || fail "CI --changed did not lint exactly the changed canonical file"$'\n'"logged: $(cat "$log")"
+  [ "$(cat "$mode_log")" = on ] \
+    || fail "CI --changed disabled dataflow analysis"
+  fm_lint_assert_flag_log "$flag_log" yes none
+  pass "fm-lint.sh --changed in CI keeps source-aware analysis on the changed set"
+}
+
+test_changed_flag_upgrades_when_lint_definition_changes() {
+  local tmp fakebin listed expected diff_file out
+  tmp=$(fm_test_tmproot fm-lint-changed-upgrade)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-lint.sh" "README.md"
+  expected=$(find bin bin/backends tests -maxdepth 1 -type f -name '*.sh' ! -name '.*' -print | LC_ALL=C sort)
+
+  listed=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    "$LINT" --changed --list-files 2>"$tmp/err")
+  [ "$(printf '%s\n' "$listed" | LC_ALL=C sort)" = "$expected" ] \
+    || fail "--changed did not upgrade to the full canonical set when lint tooling changed"
+  assert_contains "$(cat "$tmp/err")" "lint definition files changed" \
+    "--changed upgrade did not explain why it used the full set"
+  pass "fm-lint.sh --changed upgrades to full lint when lint definition files change"
+}
+
+test_empty_changed_partition_is_a_successful_noop() {
+  local tmp fakebin diff_file out rc telemetry roots_log
+  tmp=$(fm_test_tmproot fm-lint-empty-partition)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/shellcheck.log"
+  diff_file="$tmp/diff.nul"
+  telemetry="$tmp/partition-2.tsv"
+  roots_log="$tmp/partition-2.roots.tsv"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-afk-launch.sh"
+
+  rc=0
+  out=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true FM_LINT_JOBS=1 \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    "$LINT" --changed --partition 2of4 --telemetry "$telemetry" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "an empty changed partition must exit 0, got $rc"$'\n'"$out"
+  assert_contains "$out" "no lint targets in this partition" \
+    "empty changed partition did not note the empty target set"
+  [ ! -s "$tmp/shellcheck.log" ] || fail "empty partition invoked ShellCheck"
+  [ -f "$telemetry" ] || fail "empty partition wrote no --telemetry snapshot"$'\n'"$out"
+  assert_grep $'format\tfm-lint-telemetry-v1' "$telemetry" \
+    "empty partition telemetry omitted the format marker"
+  assert_grep $'root_count\t0' "$telemetry" \
+    "empty partition telemetry did not record root_count=0"
+  assert_grep $'partition\t2of4' "$telemetry" \
+    "empty partition telemetry did not record its partition"
+  assert_grep $'wall_seconds\t' "$telemetry" \
+    "empty partition telemetry omitted wall_seconds"
+  [ -f "$roots_log" ] || fail "empty partition wrote no roots sidecar beside telemetry"
+  pass "fm-lint.sh treats an empty --changed partition as a successful no-op that still writes telemetry"
+}
+
+test_changed_flag_upgrades_when_a_sourced_helper_changes() {
+  local tmp fakebin listed expected diff_file out
+  tmp=$(fm_test_tmproot fm-lint-sourced-helper)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-wake-lib.sh" "README.md"
+  expected=$(find bin bin/backends tests -maxdepth 1 -type f -name '*.sh' ! -name '.*' -print | LC_ALL=C sort)
+
+  listed=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    "$LINT" --changed --list-files 2>"$tmp/err")
+  [ "$(printf '%s\n' "$listed" | LC_ALL=C sort)" = "$expected" ] \
+    || fail "--changed did not upgrade to the full canonical set when a sourced helper changed"
+  assert_contains "$(cat "$tmp/err")" "a sourced helper changed" \
+    "--changed upgrade did not explain why a sourced helper used the full set"
+  pass "fm-lint.sh --changed upgrades to full lint when a sourced helper changes"
+}
+
+test_changed_flag_upgrades_when_a_sourced_helper_is_deleted() {
+  local tmp fakebin listed expected status_file
+  tmp=$(fm_test_tmproot fm-lint-deleted-helper)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  status_file="$tmp/name-status"
+  fm_lint_write_name_status "$status_file" $'D\tbin/fm-wake-lib.sh' $'M\tREADME.md'
+  expected=$(find bin bin/backends tests -maxdepth 1 -type f -name '*.sh' ! -name '.*' -print | LC_ALL=C sort)
+
+  listed=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_NAME_STATUS_FILE="$status_file" \
+    "$LINT" --changed --list-files 2>"$tmp/err")
+  [ "$(printf '%s\n' "$listed" | LC_ALL=C sort)" = "$expected" ] \
+    || fail "--changed did not upgrade to the full canonical set when a sourced helper was deleted"
+  assert_contains "$(cat "$tmp/err")" "a sourced helper changed" \
+    "--changed upgrade did not explain why a deleted sourced helper used the full set"
+  pass "fm-lint.sh --changed upgrades to full lint when a sourced helper is deleted"
+}
+
+test_changed_flag_upgrades_when_a_sourced_helper_is_renamed() {
+  local tmp fakebin listed expected status_file
+  tmp=$(fm_test_tmproot fm-lint-renamed-helper)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  status_file="$tmp/name-status"
+  fm_lint_write_name_status "$status_file" \
+    $'R100\tbin/fm-wake-lib.sh\tbin/fm-wake-lib-moved.sh'
+  expected=$(find bin bin/backends tests -maxdepth 1 -type f -name '*.sh' ! -name '.*' -print | LC_ALL=C sort)
+
+  listed=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_NAME_STATUS_FILE="$status_file" \
+    "$LINT" --changed --list-files 2>"$tmp/err")
+  [ "$(printf '%s\n' "$listed" | LC_ALL=C sort)" = "$expected" ] \
+    || fail "--changed did not upgrade to the full canonical set when a sourced helper was renamed"
+  assert_contains "$(cat "$tmp/err")" "a sourced helper changed" \
+    "--changed upgrade did not explain why a renamed sourced helper used the full set"
+  pass "fm-lint.sh --changed upgrades to full lint when a sourced helper is renamed"
+}
+
+test_changed_flag_upgrades_when_a_lint_definition_is_renamed() {
+  local tmp fakebin listed expected status_file
+  tmp=$(fm_test_tmproot fm-lint-renamed-definition)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  status_file="$tmp/name-status"
+  fm_lint_write_name_status "$status_file" \
+    $'R100\tbin/fm-timeout-lib.sh\tbin/fm-timeout-lib-moved.sh' $'M\tREADME.md'
+  expected=$(find bin bin/backends tests -maxdepth 1 -type f -name '*.sh' ! -name '.*' -print | LC_ALL=C sort)
+
+  listed=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_NAME_STATUS_FILE="$status_file" \
+    "$LINT" --changed --list-files 2>"$tmp/err")
+  [ "$(printf '%s\n' "$listed" | LC_ALL=C sort)" = "$expected" ] \
+    || fail "--changed did not upgrade to the full canonical set when a lint definition file was renamed"
+  assert_contains "$(cat "$tmp/err")" "lint definition files changed" \
+    "--changed upgrade did not explain why a renamed lint definition used the full set"
+  pass "fm-lint.sh --changed upgrades to full lint when a lint definition file is renamed"
+}
+
+test_installer_skips_download_when_pinned_binary_is_present() {
+  local tmp fakebin destination out
+  tmp=$(fm_test_tmproot fm-shellcheck-cached)
+  fakebin=$(fm_fakebin "$tmp")
+  destination="$tmp/bin"
+  mkdir -p "$destination"
+  fm_install_stub_uname "$fakebin"
+  fm_install_stub_curl "$fakebin"
+  cat > "$destination/shellcheck" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = --version ]; then
+  printf 'ShellCheck - shell script analysis tool\nversion: ${REQUIRED}\n'
+  exit 0
+fi
+exit 0
+SH
+  chmod +x "$destination/shellcheck"
+
+  out=$(CURL_COUNT="$tmp/curl-count" \
+    FM_TEST_UNAME_S=Linux FM_TEST_UNAME_M=x86_64 \
+    PATH="$fakebin:$PATH" "$INSTALLER" "$destination" 2>&1) \
+    || fail "installer failed to reuse a pinned ShellCheck"$'\n'"$out"
+  assert_contains "$out" "already at" "installer did not skip a present pinned binary"
+  [ ! -f "$tmp/curl-count" ] || fail "installer downloaded ShellCheck even though the pin was already present"
+  pass "ShellCheck installer skips download when the pinned binary is already present"
 }
 
 test_local_exclusion_list_covers_every_no_external_sources_code() {
@@ -2027,6 +2445,7 @@ SH
   pass "seeded dispatcher, adapter, production-owner, and test-local diagnostics preserve parity"
 }
 
+test_now_ms_accepts_any_decimal_separator
 test_help_reports_the_complete_interface
 test_list_files_reports_the_shell_inventory
 test_canonical_partitions_preserve_full_lint
@@ -2036,6 +2455,7 @@ test_ci_rejects_explicit_fast_mode
 test_fast_mode_catches_a_real_lint_defect
 test_pins_an_explicit_version
 test_installer_retries_transient_download_failure
+test_installer_skips_download_when_pinned_binary_is_present
 test_installer_selects_platform_archive_url_and_checksum
 test_installer_rejects_wrong_checksum
 test_installer_falls_back_to_shasum
@@ -2065,6 +2485,9 @@ test_changed_mode_lints_only_the_changed_file
 test_ci_forces_full_lint_even_with_empty_diff
 test_main_branch_forces_full_lint
 test_explicit_path_bypasses_changed_logic
+test_timing_summary_reads_any_decimal_separator
+test_non_dot_decimal_locale_finishes
+test_private_mode_never_continues_as_owner
 test_zero_changed_files_exits_clean
 test_list_files_respects_changed_mode
 test_changed_mode_drops_external_sources_and_excludes_cross_file_codes
@@ -2075,4 +2498,11 @@ test_merge_base_less_keeps_external_sources
 test_explicit_path_keeps_external_sources
 test_fast_mode_on_a_local_branch_keeps_source_following
 test_changed_mode_hides_cross_file_codes_that_ci_still_sees
+test_changed_flag_keeps_source_following_in_ci
+test_changed_flag_upgrades_when_lint_definition_changes
+test_changed_flag_upgrades_when_a_sourced_helper_changes
+test_changed_flag_upgrades_when_a_sourced_helper_is_deleted
+test_changed_flag_upgrades_when_a_sourced_helper_is_renamed
+test_changed_flag_upgrades_when_a_lint_definition_is_renamed
+test_empty_changed_partition_is_a_successful_noop
 test_local_exclusion_list_covers_every_no_external_sources_code

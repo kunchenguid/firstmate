@@ -771,6 +771,174 @@ EOF
   pass ".omp watch extension: fm_watch_arm_omp arms once, repeats as a no-op, and delivers an actionable close as one follow-up"
 }
 
+# omp can emit session_shutdown without a following session_start and keep the
+# same session taking turns. A lock-owning session must re-arm on the next turn
+# or arm request; a replaced binding or a lost lock must stay refused.
+test_watch_extension_rearms_after_an_in_place_shutdown() {
+  local repo home log out status
+  repo="$TMP_ROOT/watch-inplace/repo"; home="$TMP_ROOT/watch-inplace/home"; log="$TMP_ROOT/watch-inplace/arm.log"
+  install_omp_extension_fixture "$repo"
+  mkdir -p "$home/state"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = --handling-delivered ] && exit 0
+printf 'arm=%s\n' "$$" >> "${FM_ARM_LOG:?}"
+printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+sleep 30
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_ARM_LOG="$log" FM_OMP_ARM_READY_TIMEOUT_MS=3000 \
+    EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { existsSync, writeFileSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+const lock = `${process.env.FM_HOME}/state/.lock`;
+writeFileSync(lock, `${process.pid}\n`);
+const arms = () => (existsSync(process.env.FM_ARM_LOG) ? readFileSync(process.env.FM_ARM_LOG, "utf8").trim().split("\n").length : 0);
+const waitForArms = async (n) => {
+  for (let i = 0; i < 60 && arms() < n; i += 1) await new Promise((r) => setTimeout(r, 100));
+  if (arms() !== n) throw new Error(`expected ${n} arm starts, saw ${arms()}`);
+};
+function bind() {
+  const bound = { handlers: new Map(), tool: null, command: null };
+  mod.default({
+    on(e, h) { bound.handlers.set(e, h); },
+    registerCommand(n, o) { if (n === "fm-watch-arm-omp") bound.command = o.handler; },
+    registerTool(t) { bound.tool = t; },
+    sendUserMessage() { return undefined; },
+  });
+  return bound;
+}
+const mod = await import(pathToFileURL(process.env.EXT).href);
+const omp = bind();
+const shutdownMessage = "watcher: not armed - omp session is shutting down";
+const armed = (r, what) => { if (!/^watcher: started omp extension arm child/.test(r.content[0].text)) throw new Error(`${what}: ${r.content[0].text}`); };
+armed(await omp.tool.execute(), "first arm");
+await waitForArms(1);
+
+// Shutdown, then a turn: the turn re-arms without any tool call.
+await omp.handlers.get("session_shutdown")({}, {});
+await omp.handlers.get("before_agent_start")({ type: "before_agent_start", prompt: "next" }, {});
+await waitForArms(2);
+const unchanged = await omp.tool.execute();
+if (!/^watcher: unchanged - omp extension already owns an arm child/.test(unchanged.content[0].text)) throw new Error(`the renewed generation must own the turn's arm: ${unchanged.content[0].text}`);
+
+// Shutdown, then the slash command.
+await omp.handlers.get("session_shutdown")({}, {});
+const notes = [];
+await omp.command([], { ui: { notify: (m, level) => notes.push([m, level]) } });
+if (notes.length !== 1 || notes[0][1] !== "info" || !notes[0][0].startsWith("watcher: started omp extension arm child")) throw new Error(`command did not re-arm: ${JSON.stringify(notes)}`);
+await waitForArms(3);
+
+// Shutdown, then the tool.
+await omp.handlers.get("session_shutdown")({}, {});
+armed(await omp.tool.execute(), "tool after shutdown");
+await waitForArms(4);
+
+// A lock this process does not own keeps the stopped generation refused.
+await omp.handlers.get("session_shutdown")({}, {});
+const foreign = spawn("sleep", ["60"], { stdio: "ignore" });
+writeFileSync(lock, `${foreign.pid}\n`);
+try {
+  const refused = await omp.tool.execute();
+  if (refused.content[0].text !== shutdownMessage) throw new Error(`a lost lock must stay refused: ${refused.content[0].text}`);
+  await omp.handlers.get("before_agent_start")({ type: "before_agent_start", prompt: "next" }, {});
+  if (arms() !== 4) throw new Error(`a turn without the lock must not arm: ${arms()}`);
+} finally {
+  foreign.kill();
+}
+
+// A binding another session replaced stays refused even though this process owns the lock.
+writeFileSync(lock, `${process.pid}\n`);
+const replacement = bind();
+const stale = await omp.tool.execute();
+if (stale.content[0].text !== shutdownMessage) throw new Error(`a replaced binding must stay refused: ${stale.content[0].text}`);
+await omp.handlers.get("before_agent_start")({ type: "before_agent_start", prompt: "next" }, {});
+if (arms() !== 4) throw new Error(`a replaced binding must not arm on a turn: ${arms()}`);
+await replacement.handlers.get("session_start")({}, {});
+await waitForArms(5);
+await replacement.handlers.get("session_shutdown")({}, {});
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp watch extension in-place shutdown contract: $out"
+  [ -z "$out" ] || fail "omp watch extension in-place shutdown test printed output: $out"
+  pass ".omp watch extension: a lock-owning session re-arms after a session_shutdown it keeps running past; a lost lock or replaced binding stays refused"
+}
+
+# A wake still unconsumed at an in-place session_shutdown rides the persisted
+# handoff; the next turn, with no session_start, replays it exactly once and
+# consuming the replay clears the handoff.
+test_watch_extension_replays_a_pending_wake_after_an_in_place_shutdown() {
+  local repo home out status
+  repo="$TMP_ROOT/watch-inplace-wake/repo"; home="$TMP_ROOT/watch-inplace-wake/home"
+  install_omp_extension_fixture "$repo"
+  mkdir -p "$home/state"
+  # The first arm child closes with one actionable reason; every successor
+  # stays up, so exactly one wake exists to replay.
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = --handling-delivered ] && exit 0
+printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+if [ ! -e "${FM_HOME:?}/state/.inplace-fired" ]; then
+  : > "$FM_HOME/state/.inplace-fired"
+  sleep 1
+  printf 'signal: omp-inplace done\n'
+  exit 0
+fi
+sleep 30
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_OMP_ARM_READY_TIMEOUT_MS=3000 FM_WATCH_REARM_RETRY_LIMIT=1 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 \
+    EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { writeFileSync, readFileSync, existsSync } from "node:fs";
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const handoff = `${process.env.FM_HOME}/state/extensions/omp-primary-watch/session-replacement-actionable.json`;
+const signal = "signal: omp-inplace done";
+const handlers = new Map(); let tool = null; const sent = [];
+const pi = {
+  on(e, h) { handlers.set(e, h); },
+  registerCommand() {},
+  registerTool(t) { tool = t; },
+  sendUserMessage(m, o) { sent.push({ m, o }); return undefined; },
+};
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default(pi);
+await tool.execute();
+for (let i = 0; i < 60 && sent.length < 1; i += 1) await new Promise((r) => setTimeout(r, 100));
+if (sent.length !== 1 || !sent[0].m.includes(signal)) throw new Error(`expected one wake before shutdown: ${JSON.stringify(sent)}`);
+// omp shuts the session down before consuming the wake and keeps it running.
+await handlers.get("session_shutdown")({}, {});
+const stored = JSON.parse(readFileSync(handoff, "utf8"));
+if (stored.pending.length !== 1 || !stored.pending[0].message.includes(signal)) {
+  throw new Error(`the unconsumed wake did not ride the handoff: ${JSON.stringify(stored)}`);
+}
+// The next turn arrives with no session_start.
+await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: "next" }, {});
+for (let i = 0; i < 60 && sent.length < 2; i += 1) await new Promise((r) => setTimeout(r, 100));
+await new Promise((r) => setTimeout(r, 500));
+const replays = sent.slice(1);
+if (replays.length !== 1 || !replays[0].m.includes(signal) || replays[0].m.includes("watcher: FAILED")) {
+  throw new Error(`the saved wake must be replayed exactly once: ${JSON.stringify(replays)}`);
+}
+if (replays[0].o?.deliverAs !== "followUp") throw new Error("the replayed wake must be delivered as a follow-up");
+if (!existsSync(handoff)) throw new Error("the handoff must stay until the replayed wake is consumed");
+await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: replays[0].m }, {});
+if (existsSync(handoff)) throw new Error("consuming the replayed wake must clear the handoff");
+await handlers.get("session_shutdown")({}, {});
+if (existsSync(handoff)) throw new Error("a consumed replay must not ride the handoff again");
+if (sent.length !== 2) throw new Error(`the saved wake was delivered more than once: ${JSON.stringify(sent)}`);
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp watch extension in-place shutdown replay: $out"
+  [ -z "$out" ] || fail "omp watch extension in-place shutdown replay test printed output: $out"
+  pass ".omp watch extension: a wake pending at an in-place session_shutdown replays once on the next turn and its handoff clears on consumption"
+}
+
 # An opted-in home spawns the supervision host in the arm's place; its streamed
 # status line drives readiness and the handling handoff, and a handed-back
 # wake is delivered with every host line and the away note.
@@ -1053,6 +1221,89 @@ EOF
   pass ".omp watch extension: a host close split across stream chunks reaches main as one whole follow-up"
 }
 
+# omp merges queued follow-ups into one prompt or one text part joined by a
+# blank line. Replayed wakes it consumed that way must each leave the handoff;
+# text that does not carry a wake's full content must leave it untouched.
+test_watch_extension_consumes_wakes_merged_into_one_message() {
+  local scenario repo home out status
+  for scenario in merged-prompt merged-part single partial identical-once identical-both duplicate-events no-match; do
+    repo="$TMP_ROOT/watch-merged-$scenario/repo"; home="$TMP_ROOT/watch-merged-$scenario/home"
+    install_omp_extension_fixture "$repo"
+    mkdir -p "$home/state"
+    cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = --handling-delivered ] && exit 0
+printf 'watcher: started pid=%s (beacon 0s) recovery-generation=gen-1\n' "$$"
+sleep 30
+SH
+    chmod +x "$repo/bin/fm-watch-arm.sh"
+    out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_OMP_ARM_READY_TIMEOUT_MS=3000 SCENARIO="$scenario" \
+      EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const dir = `${process.env.FM_HOME}/state/extensions/omp-primary-watch`;
+const handoff = `${dir}/session-replacement-actionable.json`;
+// Each scenario: the pending wakes seeded into the handoff, the events omp
+// raises after replaying them (text built from the replayed follow-ups), and
+// the wake messages that must still ride the handoff afterwards.
+const all = (r) => r.map((x) => x.m).join("\n\n");
+const scenarios = {
+  "merged-prompt": { seed: ["a", "b", "c"], events: [["before_agent_start", all]], left: [] },
+  "merged-part": { seed: ["a", "b", "c"], events: [["message_start", all]], left: [] },
+  single: { seed: ["a", "b", "c"], events: [["before_agent_start", (r) => r[1].m]], left: ["a", "c"] },
+  partial: { seed: ["a", "b", "c"], events: [["message_start", (r) => `${r[2].m}\n\n${r[0].m}`]], left: ["b"] },
+  "identical-once": { seed: ["a", "a"], events: [["before_agent_start", (r) => r[0].m]], left: ["a"] },
+  "identical-both": { seed: ["a", "a"], events: [["before_agent_start", all]], left: [] },
+  "duplicate-events": { seed: ["a", "b"], events: [["before_agent_start", all], ["message_start", all]], left: [] },
+  "no-match": {
+    seed: ["a", "b"],
+    events: [
+      ["before_agent_start", () => "hi"],
+      ["message_start", (r) => r[0].m.slice(1)],
+      ["message_start", () => "signal: omp-merge-a"],
+      ["before_agent_start", (r) => r[0].m.slice(0, -1)],
+    ],
+    left: ["a", "b"],
+  },
+};
+const scenario = scenarios[process.env.SCENARIO];
+const seeded = scenario.seed.map((id, i) => ({ version: 1, token: `1-1-${i + 1}`, message: `signal: omp-merge-${id}`, predecessorArmPid: "" }));
+mkdirSync(dir, { recursive: true });
+writeFileSync(handoff, `${JSON.stringify({ version: 2, pending: seeded })}\n`);
+const handlers = new Map(); const sent = [];
+const pi = {
+  on(e, h) { handlers.set(e, h); },
+  registerCommand() {},
+  registerTool() {},
+  sendUserMessage(m, o) { sent.push({ m, o }); return undefined; },
+};
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default(pi);
+await handlers.get("session_start")({ type: "session_start" }, {});
+for (let i = 0; i < 60 && sent.length < seeded.length; i += 1) await new Promise((r) => setTimeout(r, 100));
+if (sent.length !== seeded.length) throw new Error(`expected ${seeded.length} replays, saw ${sent.length}: ${JSON.stringify(sent)}`);
+for (const [event, build] of scenario.events) {
+  const text = build(sent);
+  const payload = event === "before_agent_start"
+    ? { type: event, prompt: text }
+    : { type: event, message: { role: "user", content: [{ type: "text", text }] } };
+  await handlers.get(event)(payload, {});
+}
+await handlers.get("session_shutdown")({}, {});
+if (sent.length !== seeded.length) throw new Error(`consumption must not send more follow-ups: ${JSON.stringify(sent.slice(seeded.length))}`);
+const left = existsSync(handoff) ? JSON.parse(readFileSync(handoff, "utf8")).pending.map((p) => p.message.replace("signal: omp-merge-", "")) : [];
+if (left.join(",") !== scenario.left.join(",")) throw new Error(`${process.env.SCENARIO}: handoff kept [${left}], expected [${scenario.left}]`);
+process.exit(0);
+EOF
+)
+    status=$?
+    expect_code 0 "$status" "omp watch extension merged wakes ($scenario): $out"
+    [ -z "$out" ] || fail "omp watch extension merged wakes test printed output ($scenario): $out"
+  done
+  pass ".omp watch extension: every wake omp merged into one message is consumed, and a message without a wake's full text consumes nothing"
+}
+
 test_detection_anchored_name_and_marker_precedence
 test_lock_identity_and_liveness_classification
 test_bun_package_omp_identity_unit_shapes
@@ -1069,8 +1320,11 @@ test_control_composer_and_model_tables
 test_ownership_proof_is_omp_keyed
 test_turnend_guard_extension_compels_one_continuation
 test_watch_extension_arms_and_delivers
+test_watch_extension_rearms_after_an_in_place_shutdown
+test_watch_extension_replays_a_pending_wake_after_an_in_place_shutdown
 test_watch_extension_runs_the_supervision_host
 test_watch_extension_runs_the_supervision_host quiet
 test_watch_extension_keeps_the_arm_without_the_file_or_with_off
 test_watch_extension_replays_a_host_only_boundary_across_replacement
 test_watch_extension_delivers_a_split_host_close_whole
+test_watch_extension_consumes_wakes_merged_into_one_message

@@ -363,10 +363,17 @@ fm_tmux_submit_enter_core() {  # <target> <retries> <enter-sleep> [baseline-idle
 }
 
 # fm_tmux_submit_busy_harness: the busy-footer harness for a submit on
-# <target> - polytoken when the pane's composer identity is polytoken, empty
-# (the harness-less union) for every other pane.
+# <target> - abacusai when the caller names the pane's recorded harness as
+# abacusai (FM_COMPOSER_HARNESS, see fm_composer_kiro_scope), because its
+# composer reads `unknown` mid-turn and its busy rows are not in the union;
+# polytoken when the pane's composer identity is polytoken; empty (the
+# harness-less union) for every other pane.
 fm_tmux_submit_busy_harness() {  # <target>
   local identity
+  if [ "${FM_COMPOSER_HARNESS:-}" = abacusai ]; then
+    printf 'abacusai'
+    return 0
+  fi
   identity=$(fm_tmux_composer_identity "$1") || return 0
   [ "${identity%%$'\t'*}" != polytoken ] || printf 'polytoken'
 }
