@@ -2586,7 +2586,9 @@ paused_turnend_case() {
   if [ "$mode" = bounded ] || [ "$mode" = working ]; then
     set_mtime "$(( $(date +%s) - 500 ))" "$state/held.status"
   fi
-  sig=$(seen_sig "$state/held.status"); printf '%s' "$sig" > "$state/.seen-held_status"
+  if [ "$mode" != pair ]; then
+    sig=$(seen_sig "$state/held.status"); printf '%s' "$sig" > "$state/.seen-held_status"
+  fi
   printf 'first turn\n' > "$state/held.turn-ended"
   if [ "$mode" = seen ]; then
     if [ "$(uname)" = Darwin ]; then
@@ -2628,6 +2630,22 @@ SH
     [ ! -e "$state/.paused-resurfaced-turnend-held" ] \
       || fail "without the switch the watcher recorded a turn-end throttle"
     pass "without config/paused-turnend-bound a paused worker's turn-end wakes at once"
+    return
+  fi
+  if [ "$mode" = pair ]; then
+    wait_for_exit "$pid" 200 || { reap "$pid"; fail "a new pause and its turn-end did not wake"; }
+    grep -F 'held.status' "$out" | grep -F 'held.turn-ended' >/dev/null \
+      || fail "the pause status and its turn-end did not coalesce: $(cat "$out")"
+    ack_stopped_cycle "$state" || fail "cannot acknowledge the paired wake"
+    watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_PAUSE_RESURFACE_SECS=3
+    pid=$!
+    sleep 5
+    if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
+      reap "$pid"; fail "the reported turn-end woke again: $(cat "$out")"
+    fi
+    [ ! -s "$out" ] || { reap "$pid"; fail "the reported turn-end printed a second wake: $(cat "$out")"; }
+    reap "$pid"
+    pass "a pause arriving with its turn-end wakes once and is never rechecked as a turn-end"
     return
   fi
   if [ "$mode" = bounded ] || [ "$mode" = working ]; then
@@ -2680,6 +2698,7 @@ test_paused_turnend_seen_not_reemitted() { paused_turnend_case seen; }
 test_paused_turnend_status_wakes() { paused_turnend_case status; }
 test_paused_turnend_due_wakes_working_crew() { paused_turnend_case working; }
 test_paused_turnend_grace_pause_not_due() { paused_turnend_case grace; }
+test_paused_turnend_paired_wakes_once() { paused_turnend_case pair; }
 
 # Leave the park record fm-control exit writes, and set the opt-in switch the
 # watcher's park bound needs (on) or leave it absent (off).
@@ -2888,6 +2907,7 @@ fm_test_run \
   test_paused_turnend_status_wakes \
   test_paused_turnend_due_wakes_working_crew \
   test_paused_turnend_grace_pause_not_due \
+  test_paused_turnend_paired_wakes_once \
   test_pause_cadence_default_keeps_liveness_gate \
   test_required_captain_hold_tests_fail_without_tasks_axi \
   test_nonterminal_stale_not_working_surfaced \

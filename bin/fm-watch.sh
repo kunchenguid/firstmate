@@ -18,7 +18,7 @@
 # item held for the captain is never rechecked at all, in either posture.
 # While state/.afk exists, the daemon owns triage and this watcher queues and exits
 # on every wake. config/paused-turnend-bound (docs/configuration.md) exempts a
-# paused task's turn-end inside its bound. Printed reason lines:
+# paused task's later turn-ends inside their bound. Printed reason lines:
 #   signal: <file>...      status/turn-end signals, surfaced when a listed status
 #                          span has a captain-relevant event OR a no-verb signal lacks
 #                          positive execution evidence, unless afk is active
@@ -3609,7 +3609,7 @@ turnend_pause_bound() {  # <turn-ended-file>
 # rule and every other signature change still reads as unreported.
 # Pure read: prints one "<seen-file>\t<sig>\t<file>" line per changed file.
 # With config/paused-turnend-bound, declared pauses bound turn-ends by status age
-# and a declaration-scoped throttle.
+# and a declaration-scoped throttle, once the pause status itself is reported.
 # Only a changed turn-end signature is bounded; rechecks of a reported one stay with
 # handle_paused_stale.
 # The caller records reported state only after surfacing or intentional absorption,
@@ -3632,7 +3632,8 @@ scan_signals() {
       *.status) fm_wake_signal_seen_current "$STATE" "$f" "$sig" && continue ;;
       *)
         { [ "$sig" = "$(<"$sf")" ]; } 2>/dev/null && continue
-        turnend_pause_bound "$f" && continue
+        turnend_pause_bound "$f" \
+          && fm_wake_signal_seen_current "$STATE" "${f%.turn-ended}.status" && continue
         ;;
     esac
     printf '%s\t%s\t%s\n' "$sf" "$sig" "$f"

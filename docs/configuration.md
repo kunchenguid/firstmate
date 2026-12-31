@@ -1494,7 +1494,7 @@ The flag is a home-local supervision-noise preference and is not inherited by se
 ## Paused turn-end bound (config/paused-turnend-bound)
 
 The optional local, gitignored `config/paused-turnend-bound` presence flag opts this home into fewer wake-ups from workers that declared a `paused:` wait.
-With it present, the watcher absorbs such a worker's turn-end until the declared-wait recheck is due, in attended and away postures.
+With it present, the watcher absorbs such a worker's later turn-ends until the declared-wait recheck is due, in attended and away postures.
 [`architecture.md`](architecture.md) owns the triage contract and `bin/fm-watch.sh`'s `turnend_pause_bound` owns the exact condition.
 `bin/fm-teardown.sh` also then removes OpenCode's `fm-busy-state.js` plugin before it returns a ship or scout worktree to the pool, so a leftover plugin cannot keep ending turns for a closed task.
 
