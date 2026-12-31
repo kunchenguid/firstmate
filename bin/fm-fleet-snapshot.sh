@@ -58,6 +58,8 @@
 #     hold_age_days is the hold's age when computable, else null.
 #     Aging is a projection safety net only: the durable deferral remains
 #     re-holding with --until.
+#     selected_answer is present only while config/hold-answer-words is enabled,
+#     on a Done captain call whose newest resolution record has that field.
 #     Renderers keep every non-live bucket out of the default Captain's Call,
 #     project it as a Charted Next gate stating why, and disclose it in
 #     omitted[]; --all-decisions reveals every captain hold available within the
@@ -101,7 +103,9 @@
 #     observed status file's mtime instead: freshness is how fresh this snapshot's
 #     own observation is, never when a worker emitted the event.
 #     Each structured-home record carries active_children, decisions_open, holds,
-#     queued, landed, endpoints, counts, and omitted. provenance.summary_source
+#     queued, landed, answered, endpoints, counts, and omitted. answered holds the
+#     home's records with a selected_answer, under the landed per-home bound.
+#     provenance.summary_source
 #     distinguishes "local-ledger", "remote-ledger", and "remote-ledger-cache";
 #     freshness is "cached" only for the cache source, and observed_at/age_seconds
 #     come from the selected summary's generation. Every successfully sampled home also carries
@@ -411,16 +415,17 @@ first_pr_url_in_file() {  # <file>
 
 # Isolate this read-only projection from the fleet collector's shell state.
 backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
-  local backlog=${1:-$BACKLOG}
+  local backlog=${1:-$BACKLOG} answer_words=false
   if [ ! -f "$backlog" ]; then
     jq -n --arg path "$backlog" '{path:$path,present:false,records:[]}'
     return 0
   fi
+  [ ! -f "$CONFIG/hold-answer-words" ] || answer_words=true
 
   set -o pipefail
   # shellcheck disable=SC2094
   jq -Rn --arg path "$backlog" --arg today "$SNAPSHOT_TODAY" --arg now "$SNAPSHOT_NOW" \
-    --argjson age_days "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" '
+    --argjson age_days "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" --argjson answer_words "$answer_words" '
     def trim: gsub("^[[:space:]]+|[[:space:]]+$"; "");
     def timestamp_epoch($d):
       if ($d | type) != "string" then null
@@ -501,6 +506,16 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
         elif $reported != null then {verb:"reported",date:$reported}
         elif $done != null then {verb:"done",date:$done}
         else {verb:null,date:null} end;
+    # Newer records sit above older ones, so an earlier answer must not stand in
+    # for a newest record that has none.
+    def newest_selected_answer:
+      .body_lines as $lines
+      | [range($lines | length)
+         | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] as $starts
+      | if ($starts | length) == 0 then null
+        else first($lines[$starts[0]:($starts[1] // ($lines | length))][]
+                   | capture("^Selected answer: (?<v>.+)$") | .v) // null
+        end;
     def row_match($line):
       (($line | capture("^[-*][[:space:]]+\\[(?<check>[ xX])\\][[:space:]]+(?<id>[^[:space:]]+)[[:space:]]+-[[:space:]]+(?<rest>.*)$")?) //
        (($line | capture("^[-*][[:space:]]+\\*\\*(?<id>[^*]+)\\*\\*[[:space:]]+-[[:space:]]+(?<rest>.*)$")?)
@@ -598,6 +613,9 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
                     and .hold_age_days >= $age_days then "aged"
                else "live" end)
           | .captain_actionable = (.hold_bucket == "live")
+          | (if $answer_words and .state == "done" and (.kind == "captain" or .hold_kind == "captain")
+             then newest_selected_answer else null end) as $answer
+          | if $answer == null then . else .selected_answer = $answer end
         else . end)
     | del(.section,.order)
   ' < "$backlog" | fm_hold_reason_decode_stream json
@@ -1117,6 +1135,9 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
             report_path:((.report_path // null) | if . == null then null else trunc(500) end),
             local_note:((.local_note // null) | if . == null then null else trunc(120) end),completion} ]
        | sort_by([(.completion.date // ""), .id]) | reverse) as $landed_all
+    | ([ $backlog.records[]? | select(.selected_answer)
+         | {id:(.id | trunc(120)),title:(.title | trunc(120)),selected_answer,completion} ]
+       | sort_by([(.completion.date // ""), .id]) | reverse) as $answered_all
     | ([ $tasks[] | select(.current_state.state == "unknown") ]) as $unknown_children
     | ([ $owned_in_flight[]
          | select(.requires_child_metadata)
@@ -1247,9 +1268,12 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           (if ($decisions_all | length) > $decisions_n then {surface:"decisions_open",count:(($decisions_all | length) - $decisions_n)} else empty end),
           (if ($queued_all | length) > $queued_n then {surface:"queued",count:(($queued_all | length) - $queued_n)} else empty end),
           (if ($tasks | length) > $child_n then {surface:"endpoints",count:(($tasks | length) - $child_n)} else empty end),
-          (if $landed_n > 0 and ($landed_all | length) > $landed_n then {surface:"landed",count:(($landed_all | length) - $landed_n)} else empty end)
+          (if $landed_n > 0 and ($landed_all | length) > $landed_n then {surface:"landed",count:(($landed_all | length) - $landed_n)} else empty end),
+          (if $landed_n > 0 and ($answered_all | length) > $landed_n then {surface:"answered",count:(($answered_all | length) - $landed_n)} else empty end)
         ]
-      }'
+      }
+      + (if ($answered_all | length) == 0 then {}
+         else {answered:(if $landed_n == 0 then $answered_all else $answered_all[:$landed_n] end)} end)'
 }
 
 # Current registered-secondmate aggregation.
@@ -1992,6 +2016,7 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
          decisions_open:$summary.decisions_open,holds:$summary.holds,queued:$summary.queued,
          contributions:($summary.contributions // null),
          landed:$summary.landed,endpoints:$summary.endpoints,counts:$summary.counts,omitted:$summary.omitted,
+         answered:($summary.answered // []),
          parent_event:{raw:$event_raw,note:$event_note,age_seconds:$event_age,open_activities:$activities,open_decisions:$decisions,activity_scan:$activity_scan,reconciliation:$reconciliation},
          terminal_evidence:$terminal,contradiction:$contradiction}' >> "$records_file" || return 1
     else

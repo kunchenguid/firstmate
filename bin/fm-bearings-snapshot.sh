@@ -79,6 +79,11 @@
 # waste capacity, and --all-landed switches back to the complete global newest-first
 # order. Which closed rows either side contributes is bin/fm-landed-lib.sh's rule.
 #
+# Answered captain calls are neither open nor landed, so they get their own answered
+# rows, carrying the words recorded with each answer. They share the landed caps,
+# balancing, and --all-landed, and are absent when no home has recorded words
+# (config/hold-answer-words, docs/configuration.md "Answer words").
+#
 # Flags:
 #   (default)        compact projection with bounded remote-ledger collection, TOON
 #   --json           the same projected model as JSON (machine/debug; parity form)
@@ -87,7 +92,7 @@
 #   --all-in-flight  include every in-flight task
 #   --all-decisions  include every open decision and captain hold in the bounded snapshot
 #   --all-secondmates include every aggregated secondmate record
-#   --all-landed     include every landed record from every home (default: bounded)
+#   --all-landed     include every landed record and answered call from every home (default: bounded)
 #   --all-reports    include the full scout-report inventory (default: relevant only)
 #   --all-queued     include every queued gate present in the bounded snapshot
 #   --all-recorded-prs include every locally recorded PR
@@ -156,7 +161,8 @@ Default fields: schema, home, generated, prs, in_flight{id,kind,state,repo,name,
   secondmate_reconcile{id,spawn_gen,host,kind,ids},
   decisions_open{id,key,verb,summary,question,owner}, landed{id,what,artifact,owner},
   gates{id,title,blocked_by,reason,owner,filed}, reports{id,path}, recorded_prs{id,url},
-  unhealthy_endpoints{...} (only when non-empty), omitted{surface,reveal}.
+  answered{id,what,answer,owner} and unhealthy_endpoints{...} (each only when
+  non-empty), omitted{surface,reveal}.
 Default gates are selected newest filed first before their bound; undated gates
   retain input order after dated gates.
 Decision presentation uses question, the full title and hold reason; summary
@@ -166,6 +172,8 @@ landed merges this home's Done with registered secondmate homes' Done, bounded b
   with omitted[] disclosure. Default selection is balanced across deterministic home
   order while preserving each home's internal newest-first order; sparse homes do
   not waste capacity. --all-landed reveals the full global newest-first set.
+answered lists closed captain calls with the answer words recorded under
+  config/hold-answer-words, under the same caps, order, and --all-landed as landed.
 For every registered secondmate, readable structured facts from its own home are
   authoritative, including independently trustworthy surfaces from a partial summary.
   Parent events and bounded terminal reads are labeled fallback or contradiction
@@ -457,6 +465,13 @@ MODEL=$(printf '%s' "$SNAP" | jq \
        | $groups[]
        | select(length > $i)
        | .[$i]][:$n];
+  def per_home_newest:
+    [ group_by(.home_id)[]
+      | sort_by([(.completion.date // ""), .id]) | reverse
+      | (if $all_landed == 1 then . else .[:$landed_per_home_n] end) ];
+  def balanced:
+    if $all_landed == 1 then (add // [] | sort_by([(.completion.date // ""), .id]) | reverse)
+    else round_robin_landed($landed_n) end;
   ($fields | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))) as $fl
   | (($fl | index("bodies")) != null) as $f_bodies
   | (($fl | index("paths")) != null) as $f_paths
@@ -468,13 +483,15 @@ MODEL=$(printf '%s' "$SNAP" | jq \
           home:"(main)", home_id:"(main)"} ]) as $main_done
   | ((.secondmate_landed.records) // []) as $mate_done
   | ($main_done + $mate_done) as $all_landed_rows
-  | ([ $all_landed_rows | group_by(.home_id)[]
-       | sort_by([(.completion.date // ""), .id]) | reverse
-       | (if $all_landed == 1 then . else .[:$landed_per_home_n] end) ]) as $per_home_groups
+  | ($all_landed_rows | per_home_newest) as $per_home_groups
   | ($per_home_groups | add // []) as $per_home_capped
   | ([ $all_landed_rows | group_by(.home_id)[] | select(length > $landed_per_home_n) ] | length) as $home_cap_dropped
-  | ($per_home_capped | sort_by([(.completion.date // ""), .id]) | reverse) as $landed_sorted
-  | (if $all_landed == 1 then $landed_sorted else ($per_home_groups | round_robin_landed($landed_n)) end) as $done
+  | ($per_home_groups | balanced) as $done
+  | ([ .backlog.records[] | select(.selected_answer) | . + {home_id:"(main)"} ]
+     + [ (.secondmate_current.records // [])[] as $m | $m.answered[]? | . + {home_id:$m.id} ]) as $answered_all
+  | ($answered_all | per_home_newest | balanced) as $answered
+  | (($answered_all | length)
+     + ([ (.secondmate_current.records // [])[].omitted[]? | select(.surface == "answered") | .count ] | add // 0)) as $answered_total
   | ($done | map(.id)) as $done_ids
   | ([.tasks[] | select(.kind != "secondmate") | .id]) as $live_ids
   | ([.tasks[] | select(.kind != "secondmate" and .current_state.state == "working") | .id]) as $working_ids
@@ -678,6 +695,9 @@ MODEL=$(printf '%s' "$SNAP" | jq \
       reports: (if $all_reports == 1 then $reports_all else $reports_all[:$reports_n] end),
       recorded_prs: (if $all_recorded_prs == 1 then $recorded_prs_all else $recorded_prs_all[:$recorded_prs_n] end)
     }
+  | . + (if ($answered | length) > 0 then
+           {answered:($answered | map({id, what:(.title | trunc(70)), answer:.selected_answer, owner:.home_id}))}
+         else {} end)
   | . + (if ($unhealthy_all | length) > 0 then
            {unhealthy_endpoints:(if $all_unhealthy == 1 then $unhealthy_all else $unhealthy_all[:$unhealthy_n] end)}
          else {} end)
@@ -697,6 +717,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
         (if $all_landed == 0 and $home_cap_dropped > 0 then {surface:("landed per-home capped at \($landed_per_home_n) for \($home_cap_dropped) home(s)"), reveal:"--all-landed"} else empty end),
         (if (($snap.secondmate_landed.unreadable // []) | length) > 0 then {surface:("secondmate home(s) with unreadable structured state: \(($snap.secondmate_landed.unreadable // []) | length)"), reveal:"inspect the listed secondmate home ledgers"} else empty end),
         (if $all_landed == 0 and (($snap.secondmate_landed.truncated // []) | length) > 0 then {surface:("secondmate home Done capped at the snapshot layer for \(($snap.secondmate_landed.truncated // []) | length) home(s)"), reveal:"--all-landed"} else empty end),
+        (if $answered_total > ($answered | length) then {surface:("answered showing \($answered | length) of \($answered_total)"), reveal:"--all-landed"} else empty end),
         ((($snap.main_inventory.orphan_in_flight // []) | length) as $n
          | if $n > 0 then {surface:("main in-flight backlog item(s) have no child metadata: \($n)"), reveal:"inspect main data/backlog.md In flight vs state/*.meta"} else empty end),
         ((($snap.main_inventory.unstructured_current_count // 0)) as $n

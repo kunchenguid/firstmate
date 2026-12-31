@@ -1075,7 +1075,7 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Answer words (config/hold-answer-words)
 
-The optional local, gitignored `config/hold-answer-words` presence flag enables stricter answer intake and a selected-answer field in captain-call records.
+The optional local, gitignored `config/hold-answer-words` presence flag enables stricter answer intake and a selected-answer field in captain-call records, which Bearings prints when it reports answered calls.
 Create an empty file to enable it.
 `bin/fm-captain-hold.sh --help` owns the accepted input shapes and record format.
 With the file absent, bare option selections remain accepted, blank labels remain unchanged, and resolution records gain no `Selected answer:` field.

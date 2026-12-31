@@ -3515,7 +3515,91 @@ test_supplied_secondmate_questions_and_legacy_optional_fields() {
   pass "supplied secondmate questions preserve text with missing optional fields"
 }
 
+# The words come from the record the captain-hold writer made, so each call here is
+# answered through that writer rather than from a hand-written body.
+test_answered_calls_print_their_recorded_words() {
+  local home mate fakebin json toon i target
+  [ -n "$TASKS_AXI_BIN" ] || fail "tasks-axi is required for the answered-words regression"
+  fm_tasks_axi_compatible || {
+    echo "skip: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so the real answers this regression needs are refused"
+    return 0
+  }
+  home=$(make_home answered-words)
+  mate="$TMP_ROOT/answered-words-mate"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  make_valid_secondmate_home words "$mate"
+  append_secondmate_registry "$home" words "$mate"
+  fakebin=$(make_fakebin "$home")
+
+  answer_call() {  # <home> <id> <option> <words>
+    run_captain "$1" "$fakebin" hold "$2" --title "Choose $2" \
+      --reason "A: Off until checks pass. B: On now." >/dev/null \
+      || fail "could not hold $2"
+    printf '%s\t%s\t%s\n' "$2" "$3" "$4" \
+      | run_captain "$1" "$fakebin" answers --source fixture >/dev/null \
+      || fail "could not answer $2"
+  }
+
+  answer_call "$home" before-opt-in A "Off until checks pass."
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e 'has("answered") | not' >/dev/null \
+    || fail "a home without recorded words must keep its current output: $json"
+
+  touch "$home/config/hold-answer-words" "$mate/config/hold-answer-words"
+  answer_call "$home" main-call A "Off until checks pass."
+  answer_call "$mate" mate-call B "On now, with a rollback."
+  run_captain "$home" "$fakebin" hold open-call --title "Still open" \
+    --reason "A: Wait. B: Go." >/dev/null || fail "could not hold open-call"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    .answered == [
+      {id:"main-call",what:"Choose main-call",answer:"Off until checks pass.",owner:"(main)"},
+      {id:"mate-call",what:"Choose mate-call",answer:"On now, with a rollback.",owner:"words"}]
+    and [.decisions_open[].id] == ["open-call"]
+    and .landed == []
+    and (any(.omitted[]; .surface | startswith("answered")) | not)
+  ' >/dev/null || fail "answered calls must carry their recorded words outside open calls: $json"
+  toon=$(run "$home" "$fakebin")
+  assert_contains "$toon" 'answered[2]{id,what,answer,owner}:' "TOON must carry the answered rows"
+  assert_contains "$toon" 'main-call,Choose main-call,Off until checks pass.,(main)' \
+    "TOON must print the recorded words"
+
+  # An older answer below a newer record that has none is not the current answer.
+  awk '
+    /^- \[x\] main-call / { print; print "  Resolution recorded by fm-captain-hold."
+      print "  Resolution mode: reconciled"; print ""; print "  Reconciliation evidence:"
+      print "  The work already landed."; print ""; next }
+    { print }' "$home/data/backlog.md" > "$home/backlog.new"
+  mv "$home/backlog.new" "$home/data/backlog.md"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '[.answered[].id] == ["mate-call"]' >/dev/null \
+    || fail "a superseded answer must not be reported: $json"
+
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    target=$home
+    [ $((i % 2)) = 0 ] || target=$mate
+    answer_call "$target" "$(printf 'bulk-%02d' "$i")" B "Bulk words $i."
+  done
+  json=$(FM_BEARINGS_LANDED=4 run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    [.answered[].owner] == ["(main)", "words", "(main)", "words"]
+    and any(.omitted[]; .surface == "answered showing 4 of 13" and .reveal == "--all-landed")
+  ' >/dev/null || fail "answered calls must be balanced, bounded and disclosed like landed work: $json"
+  json=$(FM_BEARINGS_LANDED=4 run "$home" "$fakebin" --json --all-landed)
+  printf '%s' "$json" | jq -e '
+    (.answered | length) == 13
+    and (any(.omitted[]; .surface | startswith("answered")) | not)
+  ' >/dev/null || fail "--all-landed must reveal every answered call: $json"
+
+  rm "$home/config/hold-answer-words" "$mate/config/hold-answer-words"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e 'has("answered") | not' >/dev/null \
+    || fail "removing the opt-in must restore the default output: $json"
+  pass "answered calls print their recorded words, bounded like landed work"
+}
+
 fm_test_run \
+  test_answered_calls_print_their_recorded_words \
   test_full_captain_questions_survive_local_and_secondmate_projection \
   test_supplied_secondmate_questions_and_legacy_optional_fields \
   test_task_teardown_during_metadata_capture_does_not_abort_snapshot \
