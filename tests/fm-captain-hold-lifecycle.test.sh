@@ -2929,6 +2929,49 @@ SH
   pass "a hold answered during the origin check does not refuse a new hold"
 }
 
+# The listing runs under the home-wide origin lock, so a hung read must end on
+# its own, both for the hold that made it and for one waiting on another origin.
+test_hung_origin_listing_refuses_and_frees_the_lock() {
+  local home bound expected before pid waited
+  for bound in default 1; do
+    home=$(make_home "one-per-origin-hung-$bound")
+    touch "$home/config/hold-one-per-origin" "$home/hang-once"
+    # The first listing outlasts either bound, then reports no open holds.
+    cat > "$home/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = list ] && [ "\${2:-}" != --help ] && mv "$home/hang-once" "$home/hung" 2>/dev/null; then
+  exec sleep 30
+fi
+exec "\$REAL_TASKS_AXI" "\$@"
+SH
+    chmod +x "$home/fakebin/tasks-axi"
+    before=$(cat "$home/data/backlog.md")
+    (
+      if [ "$bound" = default ]; then unset FM_TASKS_AXI_TIMEOUT; else export FM_TASKS_AXI_TIMEOUT=$bound; fi
+      run_captain "$home" hold call-hung --title "Call call-hung" --reason "captain must decide" \
+        --repo sample --origin review-x
+    ) >/dev/null 2> "$home/hold.err" &
+    pid=$!
+    waited=0
+    while [ ! -e "$home/hung" ]; do
+      [ "$waited" -lt 200 ] || fail "the hold never listed the open holds ($bound)"
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    assert_equals "$before" "$(cat "$home/data/backlog.md")" "a hold wrote before its listing finished ($bound)"
+    run_captain "$home" hold call-next --title "Call call-next" --reason "captain must decide" \
+      --repo sample --origin review-y >/dev/null 2> "$home/next.err" \
+      || fail "a hung listing blocked a hold for another origin ($bound): $(cat "$home/next.err")"
+    if wait "$pid"; then fail "a hold was accepted after a hung listing ($bound)"; fi
+    expected=$bound
+    [ "$bound" != default ] || expected=10
+    assert_grep "did not finish within ${expected}s" "$home/hold.err" "the refusal does not name the time limit ($bound)"
+    assert_not_contains "$(cat "$home/data/backlog.md")" "call-hung" "a refused hold created a task ($bound)"
+    run_captain "$home" open call-next || fail "the hold for another origin is not open ($bound)"
+  done
+  pass "a hung origin listing refuses its hold without writes and frees the lock"
+}
+
 test_concurrent_holds_for_one_origin_keep_one() {
   local home id pids='' pid accepted=0
   home=$(make_home one-per-origin-race)
@@ -2946,6 +2989,7 @@ test_concurrent_holds_for_one_origin_keep_one() {
 test_answer_words_are_opt_in
 test_one_open_hold_per_origin_is_opt_in
 test_hold_answered_during_the_origin_check_does_not_refuse
+test_hung_origin_listing_refuses_and_frees_the_lock
 test_concurrent_holds_for_one_origin_keep_one
 test_hold_reason_round_trips_awkward_characters
 test_uninventoried_report_decision_refuses_completion

@@ -63,7 +63,8 @@
 # records `Captain hold separate gate: yes` below the origin line, with or
 # without the config file. The record outlives a release: re-holding that task
 # for that origin needs no flag, while moving it to another origin drops it.
-# If the same-origin check cannot read the open holds, `hold` refuses.
+# If the same-origin check cannot read the open holds, `hold` refuses. Listing
+# them is limited to FM_TASKS_AXI_TIMEOUT seconds (default 10).
 # The reason may hold parentheses and line breaks:
 # tasks-axi refuses them, so `hold` escapes them where it writes the reason and
 # readers decode them (bin/fm-hold-reason-lib.sh owns the encoding).
@@ -958,7 +959,7 @@ task_identity() {
 }
 
 refuse_second_origin_hold() {  # <task-id> <origin> <separate-gate-0-or-1>
-  local id=$1 origin=$2 separate=$3 data listing open_id stored other=''
+  local id=$1 origin=$2 separate=$3 data listing open_id stored other='' bound=${FM_TASKS_AXI_TIMEOUT:-10}
   [ -f "$CONFIG/hold-one-per-origin" ] && [ -n "$origin" ] || return 0
   # Task locks do not serialize two task ids, and the origin line is written
   # last, so this lock stays held until the command exits.
@@ -968,8 +969,11 @@ refuse_second_origin_hold() {  # <task-id> <origin> <separate-gate-0-or-1>
   id=$(task_identity "$id") || exit $?
   origin=$(task_identity "$origin") || exit $?
   data=$(fm_backlog_data_absolute "$DATA") || fail "data directory cannot be resolved: $DATA"
-  listing=$(fm_backlog_row_list "$data" --fields hold_kind) \
-    || fail "could not list the open holds for origin $origin: ${listing%%$'\n'*}"
+  # Every other origin's hold waits on this lock, so a hung read must end.
+  listing=$(FM_TASKS_AXI_TIMEOUT=$bound fm_backlog_row_list "$data" --fields hold_kind) || {
+    ! fm_timed_out "$?" || listing="tasks-axi list did not finish within ${bound}s"
+    fail "could not list the open holds for origin $origin: ${listing%%$'\n'*}"
+  }
   # The id and state precede the quoted title and hold_kind is the last field,
   # so commas in a title cannot shift any of them.
   for open_id in $(printf '%s\n' "$listing" \
