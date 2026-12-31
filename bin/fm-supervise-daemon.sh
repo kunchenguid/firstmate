@@ -77,24 +77,34 @@
 #
 # Usage: fm-supervise-daemon.sh
 #          Long-lived background loop. Normally started by the /afk skill, which
-#          sets state/.afk first. Env knobs:
+#          sets state/.afk first.
+#          --emit-alarm <summary> <marker>
+#                                Post one summary through wedge_alarm_notify,
+#                                titled as a primary permission prompt, and
+#                                exit. Does not start the loop. bin/fm-prompt-alert.sh
+#                                is the caller. The marker is only named in the
+#                                no-channel log line; this mode does not write it.
+#          Env knobs:
 #          FM_SUPERVISOR_TARGET     supervisor endpoint target (override; otherwise
 #                                   auto-discovered per backend - $TMUX_PANE
 #                                   under tmux, "<session>:<pane-id>" from
 #                                   $HERDR_PANE_ID under herdr,
 #                                   "<session-uuid>:<block-uuid>" from
-#                                   $REX_BLOCK and its resolved session under rex, or the
-#                                   home's one live T3 thread - then firstmate:0
-#                                   fallback). Accepts a tmux target, a herdr
-#                                   "<session>:<pane-id>", a rex target, or a T3
+#                                   $REX_BLOCK and its resolved session under rex,
+#                                   "<session>:<address>" from $HC_TERMINAL_ID
+#                                   under hc, or the home's one live T3 thread -
+#                                   then firstmate:0 fallback). Accepts a tmux
+#                                   target, a herdr "<session>:<pane-id>", a rex
+#                                   target, an hc "<session>:<address>", or a T3
 #                                   thread id; which one it's read as is decided
 #                                   by FM_SUPERVISOR_BACKEND (below),
 #                                   independently.
-#          FM_SUPERVISOR_BACKEND    supervisor endpoint BACKEND (tmux|herdr|rex|t3code;
+#          FM_SUPERVISOR_BACKEND    supervisor endpoint BACKEND (tmux|herdr|rex|hc|t3code;
 #                                   override; otherwise resolved by
 #                                   bin/fm-supervisor-target-lib.sh - $TMUX_PANE
 #                                   selects tmux, $HERDR_ENV=1 selects herdr,
-#                                   TERM_PROGRAM=rex selects rex, then T3
+#                                   TERM_PROGRAM=rex selects rex, the hc
+#                                   terminal marker pair selects hc, then T3
 #                                   discovery behind its explicit-selection gate
 #                                   - falling back to tmux).
 #                                   zellij, orca, cmux, paseo, and tern are not yet
@@ -210,20 +220,26 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$FM_DAEMON_DIR/fm-busy-lib.sh"
 
 # --- tunables ---------------------------------------------------------------
-# Supervisor backends this daemon knows how to inject into today. rex goes
-# through the same dispatcher primitives as herdr (bin/backends/rex.sh). zellij,
-# orca, cmux, paseo, and tern are real backends elsewhere in firstmate
-# (bin/fm-backend.sh) but this daemon has no verified composer/busy primitives
-# wired up for them yet - see docs/herdr-backend.md and AGENTS.md section 4's
-# harness-verification discipline. Selecting one refuses loudly at startup
+# Supervisor backends this daemon knows how to inject into today. rex and hc go
+# through the same dispatcher primitives as herdr (bin/backends/rex.sh,
+# bin/backends/hc.sh); an hc endpoint is also read only while its core socket
+# accepts connections (supervisor_target_exists), because any hc call starts a
+# missing core. zellij, orca, cmux, paseo, and tern are real backends elsewhere
+# in firstmate (bin/fm-backend.sh) but this daemon has no verified composer/busy
+# primitives wired up for them yet - see docs/herdr-backend.md and AGENTS.md
+# section 4's harness-verification discipline. Selecting one refuses loudly at startup
 # instead of silently running tmux primitives against a pane that is not a tmux
 # pane. t3code injects through the adapter's t3_thread_send, with its
-# thread status table as the busy verdict. The supervisor capability
-# (fm_backend_capability) answers which backends those are; this list, in
-# FM_BACKEND_KNOWN order, is what the startup refusal prints.
+# thread status table as the busy verdict. Keep the hc transport enabled here
+# alongside the backends declared by the shared supervisor capability.
+fm_daemon_supports_supervisor_backend() {  # <backend>
+  [ "$1" = hc ] || fm_backend_capable "$1" supervisor
+}
+
+# Use FM_BACKEND_KNOWN order for the startup refusal.
 FM_SUPERVISOR_SUPPORTED_BACKENDS=
 for _fm_supervisor_backend in $FM_BACKEND_KNOWN; do
-  if fm_backend_capable "$_fm_supervisor_backend" supervisor; then
+  if fm_daemon_supports_supervisor_backend "$_fm_supervisor_backend"; then
     FM_SUPERVISOR_SUPPORTED_BACKENDS="${FM_SUPERVISOR_SUPPORTED_BACKENDS:+$FM_SUPERVISOR_SUPPORTED_BACKENDS }$_fm_supervisor_backend"
   fi
 done
@@ -754,6 +770,33 @@ fm_daemon_primary_harness() {
   printf '%s' "$FM_DAEMON_PRIMARY_HARNESS"
 }
 
+# supervisor_target_exists: the supervisor endpoint still exists on <backend>.
+# Every backend answers through fm_backend_target_exists; an hc target must
+# first have a core accepting connections (fm_supervisor_hc_core_live), so a
+# captain core that died reads as gone instead of being restarted empty by the
+# `hc get` behind the existence read. Terminal addresses are per-core, so once
+# startup has recorded SUPERVISOR_HC_CORE_ID, a live core with another id is
+# refused and SUPERVISOR_TARGET_REFUSAL says why; it is empty for a gone target.
+SUPERVISOR_HC_CORE_ID=
+SUPERVISOR_TARGET_REFUSAL=
+supervisor_target_exists() {  # <backend> <target>
+  local core FM_BACKEND_HC_REQUIRE_CORE=
+  SUPERVISOR_TARGET_REFUSAL=
+  if [ "$1" = hc ]; then
+    fm_supervisor_hc_core_live "$2" || return 1
+    if [ -n "$SUPERVISOR_HC_CORE_ID" ]; then
+      fm_backend_source hc || return 1
+      core=$(fm_backend_hc_core_id "${2%%:*}")
+      if [ "$core" != "$SUPERVISOR_HC_CORE_ID" ]; then
+        SUPERVISOR_TARGET_REFUSAL="the hc core now serving session ${2%%:*} (${core:-no id reported}) is not the core $SUPERVISOR_HC_CORE_ID proved at startup, so $2 may be another terminal"
+        return 1
+      fi
+      FM_BACKEND_HC_REQUIRE_CORE=$SUPERVISOR_HC_CORE_ID
+    fi
+  fi
+  fm_backend_target_exists "$1" "$2"
+}
+
 pane_is_busy() {  # <target> [backend]
   local target=$1 backend=${2:-tmux} native tail40 harness
   # T3 has no rendered busy fallback, so require positive proof that the
@@ -767,7 +810,12 @@ pane_is_busy() {  # <target> [backend]
     return 0
   fi
   harness=$(fm_daemon_primary_harness)
-  native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)
+  # hc's native status stays `working` while a finished Claude turn still has a
+  # background shell, which includes this daemon when the primary launched it,
+  # so a Claude primary on hc is judged by its rendered busy line alone.
+  native=unknown
+  [ "$backend" = hc ] && [ "$harness" = claude ] \
+    || native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)
   case "$native" in
     busy) return 0 ;;
   esac
@@ -1047,6 +1095,8 @@ escalate_flush() {  # <state>
 # purpose is to remain visible, so the reachable OS channel fires unless
 # explicitly disabled; sound:off keeps the banner without sound.
 
+WEDGE_ALARM_TITLE="firstmate: away-mode escalations WEDGED"
+
 # Print the configured channel directives, one per line. FM_WEDGE_ALARM_CHANNEL
 # wins (a single directive); else each non-empty, non-comment line of
 # config/wedge-alarm; "auto" follows when only sound:off (or nothing) was set.
@@ -1150,17 +1200,18 @@ wedge_alarm_os_notifier_override() {  # <channel> <summary>
 }
 
 # Post a macOS Notification Center banner. `display notification` is OS-level,
-# independent of any terminal pane or multiplexer status-line. The summary is
-# passed as an argv item (never interpolated into the AppleScript source) so its
-# text can never break the script. sound:off omits the `sound name` clause
-# entirely, because macOS still treats an empty `sound name ""` as a sounding
-# notification. Best-effort: logs and returns 1 on failure.
+# independent of any terminal pane or multiplexer status-line. The summary and
+# title are passed as argv items (never interpolated into the AppleScript
+# source) so their text can never break the script. sound:off omits the
+# `sound name` clause entirely, because macOS still treats an empty
+# `sound name ""` as a sounding notification; otherwise the sound name is
+# also an argv item. Best-effort: logs and returns 1 on failure.
 wedge_alarm_via_osascript() {  # <summary>
   local summary=$1 rc sound=${WEDGE_ALARM_SOUND:-Basso}
-  local script='display notification (item 1 of argv) with title "firstmate: away-mode escalations WEDGED"'
-  local -a args=("$summary")
+  local script='display notification (item 1 of argv) with title (item 2 of argv)'
+  local -a args=("$summary" "$WEDGE_ALARM_TITLE")
   if [ "$sound" != off ]; then
-    script="$script sound name (item 2 of argv)"
+    script="$script sound name (item 3 of argv)"
     args+=("$sound")
   fi
   wedge_alarm_os_notifier_override osascript "$summary"
@@ -1190,7 +1241,7 @@ wedge_alarm_via_herdr() {  # <summary>
   esac
   command -v herdr >/dev/null 2>&1 || {
     log "wedge alarm: herdr not found; cannot post a herdr notification"; return 1; }
-  wedge_alarm_run_bounded herdr herdr notification show "firstmate: away-mode escalations WEDGED" \
+  wedge_alarm_run_bounded herdr herdr notification show "$WEDGE_ALARM_TITLE" \
     --body "$summary" --sound request >/dev/null 2>&1 && return 0
   log "wedge alarm: herdr notification failed"
   return 1
@@ -1216,7 +1267,7 @@ wedge_alarm_via_rex() {  # <summary>
     log "wedge alarm: rex channel needs a Rex supervisor pane (supervisor backend is ${backend:-unset})"; return 1; }
   fm_backend_source rex >/dev/null 2>&1 || {
     log "wedge alarm: the rex adapter could not be loaded"; return 1; }
-  if wedge_alarm_run_bounded rex fm_backend_rex_alert "$target" "firstmate: away-mode escalations WEDGED" "$summary" >/dev/null 2>&1; then
+  if wedge_alarm_run_bounded rex fm_backend_rex_alert "$target" "$WEDGE_ALARM_TITLE" "$summary" >/dev/null 2>&1; then
     WEDGE_ALARM_REX_RAISED=1
     return 0
   fi
@@ -1275,8 +1326,11 @@ wedge_alarm_emit() {  # <channel> <summary>
 # `off` directive disables the alert, regardless of position; an unresolvable
 # `auto` (no OS channel on this platform) logs that the durable marker is the
 # only signal. Every notifier routes through the test-forced recorder seam.
-wedge_alarm_notify() {  # <summary> <marker>
-  local summary=$1 marker=$2 ch WEDGE_ALARM_SOUND=Basso
+# Optional title overrides the default away-mode WEDGED title for this call
+# (e.g. the primary permission-prompt alert) without mutating the global.
+wedge_alarm_notify() {  # <summary> <marker> [title]
+  local summary=$1 marker=$2 ch title=${3:-$WEDGE_ALARM_TITLE} WEDGE_ALARM_SOUND=Basso
+  local WEDGE_ALARM_TITLE=$title
   local -a channels=()
   while IFS= read -r ch; do
     [ -n "$ch" ] || continue
@@ -1695,6 +1749,16 @@ window_for_task() {  # <task-key> [state]
   return 1
 }
 
+# inject_note_hc_refusal: the hc call guard's own reason is lost in transport, so
+# a failed hc delivery asks once whether the core was replaced.
+inject_note_hc_refusal() {  # <backend> <target>
+  [ "$1" = hc ] || return 0
+  supervisor_target_exists "$1" "$2" && return 0
+  [ -n "$SUPERVISOR_TARGET_REFUSAL" ] || return 0
+  INJECT_LAST_FAILURE="refused: $SUPERVISOR_TARGET_REFUSAL"
+  log "inject $INJECT_LAST_FAILURE"
+}
+
 # --- injection --------------------------------------------------------------
 # inject_msg: send one escalation digest to the supervisor endpoint.
 # Returns 0 on successful inject (or empty buffer), non-zero if the endpoint is
@@ -1747,12 +1811,23 @@ inject_msg() {  # <message> [state] [exact] [request-id]
   # its backend. Falls back to tmux when unset (sourced/test contexts that never
   # ran fm_super_main's startup discovery), matching this function's default.
   backend="${FM_SUPERVISOR_BACKEND:-tmux}"
-  fm_backend_target_exists "$backend" "$target" \
-    || { INJECT_LAST_FAILURE="supervisor target $target not found on $backend"; return 1; }
+  if ! supervisor_target_exists "$backend" "$target"; then
+    INJECT_LAST_FAILURE="supervisor target $target not found on $backend"
+    if [ -n "$SUPERVISOR_TARGET_REFUSAL" ]; then
+      INJECT_LAST_FAILURE="refused: $SUPERVISOR_TARGET_REFUSAL"
+      log "inject $INJECT_LAST_FAILURE"
+    fi
+    return 1
+  fi
+  # Every hc call below, retries included, runs only while that same core
+  # serves the session (fm_backend_hc_cli).
+  # shellcheck disable=SC2034 # Read by fm_backend_hc_cli in bin/backends/hc.sh.
+  local FM_BACKEND_HC_REQUIRE_CORE=$SUPERVISOR_HC_CORE_ID
   # (3) Busy-guard: never inject into an in-use supervisor endpoint.
   if pane_is_busy "$target" "$backend"; then
     INJECT_LAST_FAILURE="deferred: supervisor pane busy (agent mid-turn)"
     log "inject $INJECT_LAST_FAILURE"
+    inject_note_hc_refusal "$backend" "$target"
     return 1
   fi
   #   b) Composer-guard: pane backends inject ONLY into a confirmed-empty
@@ -1778,6 +1853,7 @@ inject_msg() {  # <message> [state] [exact] [request-id]
     esac
     INJECT_LAST_FAILURE="deferred: supervisor composer not confirmed-empty (state=${composer:-unknown}: $reason)"
     log "inject $INJECT_LAST_FAILURE"
+    inject_note_hc_refusal "$backend" "$target"
     return 1
   fi
   #   c) A primary that strips invisible characters from submitted prompts gets
@@ -1825,6 +1901,7 @@ inject_msg() {  # <message> [state] [exact] [request-id]
     INJECT_LAST_FAILURE="Enter confirmation: submit unconfirmed after $retries retries (verdict=${verdict:-none}, bytes=$bytes, text may be in composer)${err:+: $err}"
   fi
   log "inject failed at $INJECT_LAST_FAILURE"
+  inject_note_hc_refusal "$backend" "$target"
   return 1
 }
 
@@ -2128,11 +2205,12 @@ fm_super_main() {
     log "warn: could not record this daemon's process identity; the turn-end guard cannot recognize away-mode supervision"
   fi
 
-  # --- auto-discover the supervisor BACKEND (tmux, herdr, or t3code) first --
-  # Priority: FM_SUPERVISOR_BACKEND override > $TMUX_PANE (tmux) > $HERDR_ENV=1
-  # (herdr) > TERM_PROGRAM=rex (rex) > a live T3 thread in this home (t3code) >
-  # tmux fallback. Resolved before the target below, since target discovery
-  # composes a herdr "<session>:<pane-id>" string using the same
+  # --- auto-discover the supervisor BACKEND (tmux, herdr, rex, hc, or t3code)
+  # first. Priority: FM_SUPERVISOR_BACKEND override > $TMUX_PANE (tmux) >
+  # $HERDR_ENV=1 (herdr) > TERM_PROGRAM=rex (rex) > the hc terminal marker pair
+  # (hc) > a live T3 thread in this home (t3code) > tmux fallback. Resolved
+  # before the target below, since target discovery composes a herdr
+  # "<session>:<pane-id>" string using the same
   # $HERDR_PANE_ID/$HERDR_SESSION markers this checks. Exporting the result
   # into FM_SUPERVISOR_BACKEND makes inject_msg/pane_is_busy/pane_input_pending
   # (which read that env var) dispatch through the right backend without an
@@ -2147,6 +2225,8 @@ fm_super_main() {
       backend_source="HERDR_ENV"
     elif fm_supervisor_in_rex; then
       backend_source="TERM_PROGRAM"
+    elif fm_supervisor_in_hc; then
+      backend_source="HC_TERMINAL_ID"
     elif [ "$discovered_backend" = t3code ]; then
       backend_source="T3_THREAD"
     else
@@ -2162,8 +2242,8 @@ fm_super_main() {
   # AGENTS.md section 4 harness-verification discipline). This is the clear
   # refusal the task calls for, instead of a confusing "does not resolve to a
   # tmux pane" error.
-  if ! fm_backend_capable "$BACKEND" supervisor; then
-    echo "error: away-mode daemon does not support supervisor backend '$BACKEND' yet (supported: $FM_SUPERVISOR_SUPPORTED_BACKENDS); set FM_SUPERVISOR_BACKEND=tmux|herdr|rex|t3code and FM_SUPERVISOR_TARGET to run firstmate's own pane under a supported backend" >&2
+  if ! fm_daemon_supports_supervisor_backend "$BACKEND"; then
+    echo "error: away-mode daemon does not support supervisor backend '$BACKEND' yet (supported: $FM_SUPERVISOR_SUPPORTED_BACKENDS); set FM_SUPERVISOR_BACKEND=${FM_SUPERVISOR_SUPPORTED_BACKENDS// /|} and FM_SUPERVISOR_TARGET to run firstmate's own pane under a supported backend" >&2
     log "startup failed: unsupported supervisor backend '$BACKEND' (source=$backend_source)"
     fm_lock_release "$LOCK" 2>/dev/null || true
     rm -f "$PIDFILE" 2>/dev/null || true
@@ -2175,7 +2255,8 @@ fm_super_main() {
   # the pane that launched the daemon, normally firstmate's own) >
   # $HERDR_PANE_ID (herdr, composed into "<session>:<pane-id>") >
   # $REX_BLOCK (rex, with its server-resolved session, composed into "<session-uuid>:<block-uuid>") >
-  # the live T3 thread in this home (t3code) > firstmate:0 fallback. Exporting
+  # $HC_TERMINAL_ID (hc, composed into "<session>:<address>") > the live T3
+  # thread in this home (t3code) > firstmate:0 fallback. Exporting
   # the result into FM_SUPERVISOR_TARGET makes inject_msg (which reads that env
   # var) use the discovered endpoint without an extra global.
   local discovered target_source resolved=1
@@ -2188,6 +2269,8 @@ fm_super_main() {
       target_source="HERDR_ENV(HERDR_PANE_ID)"
     elif fm_supervisor_in_rex; then
       target_source="TERM_PROGRAM(REX_BLOCK)"
+    elif fm_supervisor_in_hc; then
+      target_source="HC_TERMINAL_ID"
     elif [ "$resolved" = 1 ]; then
       target_source="T3_THREAD"
     else
@@ -2195,15 +2278,42 @@ fm_super_main() {
     fi
   fi
   if [ "$resolved" != 1 ]; then
-    echo "warn: could not auto-discover supervisor pane (no FM_SUPERVISOR_TARGET, TMUX_PANE, HERDR_ENV/HERDR_PANE_ID, Rex block, or single live T3 thread in this home); falling back to '$discovered' - verify this is firstmate's pane" >&2
+    echo "warn: could not auto-discover supervisor pane (no FM_SUPERVISOR_TARGET, TMUX_PANE, HERDR_ENV/HERDR_PANE_ID, Rex block, hc terminal, or single live T3 thread in this home); falling back to '$discovered' - verify this is firstmate's pane" >&2
   fi
   FM_SUPERVISOR_TARGET="$discovered"
-  local TARGET="$FM_SUPERVISOR_TARGET"
+  local TARGET="$FM_SUPERVISOR_TARGET" hc_identity_err
+
+  # --- an hc target composed from this terminal's markers must name its own
+  # core (fm_supervisor_hc_identity_check): the address alone is per-core, so a
+  # session mismatch would steer escalations into another terminal.
+  if [ "$BACKEND" = hc ] && [ "$target_source" = HC_TERMINAL_ID ] \
+    && ! hc_identity_err=$(fm_supervisor_hc_identity_check "$TARGET"); then
+    echo "error: supervisor target '$TARGET' is not provably this hc terminal: $hc_identity_err" >&2
+    log "startup failed: hc supervisor identity: $hc_identity_err"
+    fm_lock_release "$LOCK" 2>/dev/null || true
+    rm -f "$PIDFILE" 2>/dev/null || true
+    exit 1
+  fi
+
+  # Record the core's own id, so a replacement core that later serves the same
+  # session is refused (supervisor_target_exists). No hc target is accepted
+  # without that id.
+  if [ "$BACKEND" = hc ]; then
+    fm_backend_source hc && SUPERVISOR_HC_CORE_ID=$(fm_backend_hc_core_id "${TARGET%%:*}")
+    if [ -z "$SUPERVISOR_HC_CORE_ID" ] && fm_supervisor_hc_core_live "$TARGET"; then
+      echo "error: the hc core serving supervisor target '$TARGET' did not report its identity" >&2
+      log "startup failed: the hc core serving '$TARGET' did not report its identity"
+      fm_lock_release "$LOCK" 2>/dev/null || true
+      rm -f "$PIDFILE" 2>/dev/null || true
+      exit 1
+    fi
+  fi
 
   # --- validate supervisor target at startup (a missing target is a typo) ---
   # Dispatch through bin/fm-backend.sh so each supervisor pane or T3 thread is checked by
   # its backend.
-  if ! fm_backend_target_exists "$BACKEND" "$TARGET"; then
+  if { [ "$BACKEND" = hc ] && [ -z "$SUPERVISOR_HC_CORE_ID" ]; } \
+    || ! supervisor_target_exists "$BACKEND" "$TARGET"; then
     echo "error: supervisor target '$TARGET' does not resolve to a $BACKEND pane; set FM_SUPERVISOR_TARGET" >&2
     log "startup failed: target '$TARGET' not found (backend=$BACKEND)"
     fm_lock_release "$LOCK" 2>/dev/null || true
@@ -2262,7 +2372,7 @@ fm_super_main() {
     WATCHER_PID=$!
   }
 
-  local rc reason
+  local rc reason refusal
   while true; do
     # --- pane-gone guard (preserved) ---------------------------------------
     # With the #29 watcher's enqueue-before-suppress, a wake is no longer
@@ -2271,8 +2381,9 @@ fm_super_main() {
     # has nowhere to go, and firstmate itself is the consumer of escalations.
     # Catch-up signals persist in state/*.status and flow on the next run, so
     # this delays rather than loses work.
-    if ! fm_backend_target_exists "$BACKEND" "$TARGET"; then
-      log "warn: supervisor target '$TARGET' gone; backing off ${INJECT_FAIL_SLEEP}s, will retry"
+    if ! supervisor_target_exists "$BACKEND" "$TARGET"; then
+      refusal=${SUPERVISOR_TARGET_REFUSAL:+refused: $SUPERVISOR_TARGET_REFUSAL}
+      log "warn: supervisor target '$TARGET' ${refusal:-gone}; backing off ${INJECT_FAIL_SLEEP}s, will retry"
       # Flush is pointless with no pane; preserve any buffered escalations.
       sleep "$INJECT_FAIL_SLEEP"
       continue
@@ -2332,6 +2443,18 @@ fm_super_main() {
 
 # Run only when executed, not when sourced (tests source the classifiers).
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+  if [ "${1:-}" = --emit-alarm ]; then
+    summary=${2:-}
+    marker=${3:-}
+    [ -n "$summary" ] || { echo "usage: fm-supervise-daemon.sh --emit-alarm <summary> <marker>" >&2; exit 2; }
+    STATE="$(_state_root)"
+    mkdir -p "$STATE"
+    LOG="$STATE/.supervise-daemon.log"
+    FM_SUPERVISOR_BACKEND=$(discover_supervisor_backend) || true
+    FM_SUPERVISOR_TARGET=$(discover_supervisor_target) || true
+    wedge_alarm_notify "$summary" "$marker" "firstmate: primary permission prompt"
+    exit 0
+  fi
   fm_super_main "$@"
 else
   # Library mode: these functions were SOURCED (only tests do this - production
