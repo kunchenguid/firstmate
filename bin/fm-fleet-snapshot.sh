@@ -61,7 +61,7 @@
 #     selected_answer is present only while config/hold-answer-words is enabled,
 #     on a row whose newest resolution record has that field and whose captain
 #     hold is closed or released, with no newer hold since. A released row keeps
-#     its open work state.
+#     its open work state. A quoted or ambiguous field is not reported.
 #     Renderers keep every non-live bucket out of the default Captain's Call,
 #     project it as a Charted Next gate stating why, and disclose it in
 #     omitted[]; --all-decisions reveals every captain hold available within the
@@ -106,7 +106,8 @@
 #     own observation is, never when a worker emitted the event.
 #     Each structured-home record carries active_children, decisions_open, holds,
 #     queued, landed, answered, endpoints, counts, and omitted. answered holds the
-#     home's records with a selected_answer, under the landed per-home bound.
+#     home's records with a selected_answer, under the landed per-home bound and
+#     ordered by completion date, else filing date, never by release time.
 #     provenance.summary_source
 #     distinguishes "local-ledger", "remote-ledger", and "remote-ledger-cache";
 #     freshness is "cached" only for the cache source, and observed_at/age_seconds
@@ -508,15 +509,30 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
         elif $reported != null then {verb:"reported",date:$reported}
         elif $done != null then {verb:"done",date:$done}
         else {verb:null,date:null} end;
-    # Newer records sit above older ones, so an earlier answer must not stand in
-    # for a newest record that has none.
+    # Mirrors the selection order of resolution_block in bin/fm-captain-hold.sh.
+    def recorded_selection:
+      . as $decision
+      | first(("Answer as shown to the captain: ", "Answer: ") as $marker
+              | [$decision[] | select(startswith($marker))]
+              | select(length > 0) | last | ltrimstr($marker))
+        // (if length == 1 then .[0] else null end);
+    # The decision text and the original body can quote any line, so a field counts
+    # only where the newest record would hold it. Two differing matches are ambiguous.
+    # Closing with a note appends it directly below the last body line.
     def newest_selected_answer:
-      .body_lines as $lines
-      | [range($lines | length)
-         | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] as $starts
-      | if ($starts | length) == 0 then null
-        else first($lines[$starts[0]:($starts[1] // ($lines | length))][]
-                   | capture("^Selected answer: (?<v>.+)$") | .v) // null
+      (.state == "done") as $closed
+      | ((.raw_body // []) | until(length == 0 or .[-1] != ""; .[:-1])) as $lines
+      | if $lines[0] != "Resolution recorded by fm-captain-hold." or $lines[4] != "Captain decision:" then null
+        else (first(range(1; $lines | length)
+                    | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$")))
+              // ($lines | length)) as $end
+          | [range(6; $end) as $at
+             | select(($lines[$at + 1] // "") == "" or ($closed and $at + 2 == ($lines | length)))
+             | ($lines[$at] | capture("^Selected answer: (?<v>.*[^[:space:]].*)$") | .v) as $value
+             | select($value == ($lines[5:$at] | recorded_selection))
+             | $value]
+          | unique
+          | if length == 1 then .[0] else null end
         end;
     def row_match($line):
       (($line | capture("^[-*][[:space:]]+\\[(?<check>[ xX])\\][[:space:]]+(?<id>[^[:space:]]+)[[:space:]]+-[[:space:]]+(?<rest>.*)$")?) //
@@ -564,15 +580,18 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
       ({path:$path,present:true,records:[],section:null,order:0};
        if ($line | test("^##[[:space:]]+")) then
          .section = (($line | sub("^##[[:space:]]+";"") | trim) | section_state)
-       elif .section == null or ($line | trim) == "" then
+       elif .section == null then
          .
+       elif ($line | trim) == "" then
+         if .records[-1].structured == true then .records[-1].raw_body += [""] else . end
        elif structured_row($line) then
          .order += 1
          | .records += [parse_row($line; .section; .order)]
        elif ((.records | length) > 0 and (.records[-1].structured == true) and ($line | test("^[[:space:]]+"))) then
          ($line | trim) as $body
          | if $body == "" then .
-           else .records[-1].body_lines += [$body] end
+           else .records[-1].body_lines += [$body]
+             | .records[-1].raw_body += [$line | sub("^  "; "")] end
        else
          .order += 1
          | .records += [{order:.order,state:.section,structured:false,id:null,raw:$line,body_lines:[],body_excerpt:null}]
@@ -620,7 +639,7 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
              then newest_selected_answer else null end) as $answer
           | if $answer == null then . else .selected_answer = $answer end
         else . end)
-    | del(.section,.order)
+    | del(.section,.order,.records[].raw_body)
   ' < "$backlog" | fm_hold_reason_decode_stream json
 )
 

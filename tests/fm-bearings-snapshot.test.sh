@@ -3583,13 +3583,22 @@ test_answered_calls_print_their_recorded_words() {
   json=$(FM_BEARINGS_LANDED=4 run "$home" "$fakebin" --json)
   printf '%s' "$json" | jq -e '
     [.answered[].owner] == ["(main)", "words", "(main)", "words"]
-    and any(.omitted[]; .surface == "answered showing 4 of 13" and .reveal == "--all-landed")
+    and any(.omitted[]; (.surface | startswith("answered showing 4 of 13, ordered by task date, not release time")) and .reveal == "--all-landed")
   ' >/dev/null || fail "answered calls must be balanced, bounded and disclosed like landed work: $json"
   json=$(FM_BEARINGS_LANDED=4 run "$home" "$fakebin" --json --all-landed)
   printf '%s' "$json" | jq -e '
     (.answered | length) == 13
     and (any(.omitted[]; .surface | startswith("answered")) | not)
   ' >/dev/null || fail "--all-landed must reveal every answered call: $json"
+
+  # The mate published its summary under a cap that the parent read cannot lift.
+  PATH="$fakebin:$PATH" FM_SNAPSHOT_SECONDMATE_LANDED_PER_HOME=5 refresh_local_secondmate_ledgers "$home"
+  json=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_BEARINGS_NOW=2026-07-11T18:00:00Z "$BEARINGS" --json --all-landed)
+  printf '%s' "$json" | jq -e '
+    (.answered | length) == 11
+    and any(.omitted[]; (.surface | startswith("answered showing 11 of 13"))
+                        and (.reveal | startswith("raise FM_SNAPSHOT_SECONDMATE_LANDED_PER_HOME")))
+  ' >/dev/null || fail "a cap in the published summary must name the bound that lifts it: $json"
 
   rm "$home/config/hold-answer-words" "$mate/config/hold-answer-words"
   json=$(run "$home" "$fakebin" --json)
@@ -3652,7 +3661,46 @@ test_released_answers_print_until_a_newer_hold() {
   pass "released answers print beside their unfinished work until a newer hold"
 }
 
+test_quoted_answer_lines_are_not_reported_as_answers() {
+  local home fakebin json
+  [ -n "$TASKS_AXI_BIN" ] || fail "tasks-axi is required for the quoted-answer regression"
+  fm_tasks_axi_compatible || {
+    echo "skip: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so the real answers this regression needs are refused"
+    return 0
+  }
+  home=$(make_home quoted-answers)
+  fakebin=$(make_fakebin "$home")
+  printf '## In flight\n\n## Queued\n%s\n%s\n\n## Done\n' \
+    '- [ ] quoted-body - Choose quoted-body (repo: sample) (kind: ship) (since 2026-07-01)
+  Notes from the earlier call:
+  Selected answer: A / Wait.' \
+    '- [ ] plain-work - Choose plain-work (repo: sample) (kind: ship) (since 2026-07-02)
+  Selected answer: A / Wait.' > "$home/data/backlog.md"
+  touch "$home/config/hold-answer-words"
+
+  release_call() {  # <id> <decision>
+    run_captain "$home" "$fakebin" hold "$1" --title "Choose $1" --repo sample --reason "A: Wait. B: Go." >/dev/null \
+      || fail "could not hold $1"
+    printf '%s\n' "$2" > "$home/answer"
+    run_captain "$home" "$fakebin" answer "$1" --release --decision-file "$home/answer" >/dev/null \
+      || fail "could not release $1"
+  }
+
+  release_call quoted-decision $'The old record said:\nSelected answer: A / Wait.\n\nAnswer: B / Go.'
+  release_call no-field $'The old record said:\nSelected answer: A / Wait.\n\nI want to think about it.'
+  release_call quoted-body $'No option fits.\nAsk me again next week.'
+  release_call plain-work 'B / Go now.'
+  release_call ambiguous $'Answer: A / Wait.\nSelected answer: A / Wait.\n\nThat is outdated.\nAnswer: B / Go.'
+
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    ([.answered[] | {(.id):.answer}] | add) == {"quoted-decision":"B / Go.","plain-work":"B / Go now."}
+  ' >/dev/null || fail "only the recorded field may be reported as the answer: $json"
+  pass "quoted answer lines are not reported as answers"
+}
+
 fm_test_run \
+  test_quoted_answer_lines_are_not_reported_as_answers \
   test_released_answers_print_until_a_newer_hold \
   test_answered_calls_print_their_recorded_words \
   test_full_captain_questions_survive_local_and_secondmate_projection \

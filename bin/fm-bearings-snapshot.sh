@@ -175,7 +175,8 @@ landed merges this home's Done with registered secondmate homes' Done, bounded b
   order while preserving each home's internal newest-first order; sparse homes do
   not waste capacity. --all-landed reveals the full global newest-first set.
 answered lists closed and released captain calls with the answer words recorded under
-  config/hold-answer-words, under the same caps, order, and --all-landed as landed.
+  config/hold-answer-words, under the same caps and --all-landed as landed. Order
+  follows each task's completion date, else its filing date, not its release time.
 For every registered secondmate, readable structured facts from its own home are
   authoritative, including independently trustworthy surfaces from a partial summary.
   Parent events and bounded terminal reads are labeled fallback or contradiction
@@ -721,7 +722,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
         (if $all_landed == 0 and $home_cap_dropped > 0 then {surface:("landed per-home capped at \($landed_per_home_n) for \($home_cap_dropped) home(s)"), reveal:"--all-landed"} else empty end),
         (if (($snap.secondmate_landed.unreadable // []) | length) > 0 then {surface:("secondmate home(s) with unreadable structured state: \(($snap.secondmate_landed.unreadable // []) | length)"), reveal:"inspect the listed secondmate home ledgers"} else empty end),
         (if $all_landed == 0 and (($snap.secondmate_landed.truncated // []) | length) > 0 then {surface:("secondmate home Done capped at the snapshot layer for \(($snap.secondmate_landed.truncated // []) | length) home(s)"), reveal:"--all-landed"} else empty end),
-        (if $answered_total > ($answered | length) then {surface:("answered showing \($answered | length) of \($answered_total)"), reveal:"--all-landed"} else empty end),
+        (if $answered_total > ($answered | length) then {surface:("answered showing \($answered | length) of \($answered_total), ordered by task date, not release time"), reveal:(if ($answered_all | length) > ($answered | length) then "--all-landed" else "raise FM_SNAPSHOT_SECONDMATE_LANDED_PER_HOME where the secondmate home publishes its summary" end)} else empty end),
         ((($snap.main_inventory.orphan_in_flight // []) | length) as $n
          | if $n > 0 then {surface:("main in-flight backlog item(s) have no child metadata: \($n)"), reveal:"inspect main data/backlog.md In flight vs state/*.meta"} else empty end),
         ((($snap.main_inventory.unstructured_current_count // 0)) as $n
