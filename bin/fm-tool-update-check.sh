@@ -156,8 +156,7 @@ if [ "$BUDGET_SECS" -gt 120 ]; then
   exit 2
 fi
 
-# The smallest bound a probe can be given, because fm_run_timed treats a
-# non-positive bound as no bound.
+# The smallest probe bound under bin/fm-timeout-lib.sh's bound contract.
 PROBE_MIN_SECS=1
 # Both clocks here count whole seconds, so a probe can start when the arithmetic
 # says a second is left while almost none of it really is, and it still gets a
@@ -235,7 +234,7 @@ budget_allows() {
 
 # The bound for one probe: the probe bound, cut down to whatever the sweep
 # budget has left, so no probe can run past the end of the sweep. Never below
-# PROBE_MIN_SECS, because fm_run_timed treats a non-positive bound as no bound.
+# PROBE_MIN_SECS, per bin/fm-timeout-lib.sh's bound contract.
 probe_bound() {
   local left
   left=$((DEADLINE - $(real_epoch)))
@@ -936,7 +935,7 @@ shim_backup() {
 ARM_BACKUP=
 
 # An unregistered shim is not inert: the watcher rejects it on every cycle and
-# wakes firstmate about unauthenticated state checks. So the one rule after a
+# wakes firstmate about untrusted state checks. So the one rule after a
 # failed or interrupted arm is that the home never holds a shim without a
 # matching trust binding. The shim a working home had is put back and kept only
 # when it is still bound; otherwise the shim goes, so the home is plainly not

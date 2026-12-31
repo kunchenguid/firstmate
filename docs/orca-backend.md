@@ -58,7 +58,8 @@ On the typed plane, `fm-send.sh` verifies composer clearance through the fleet-w
 The composer read is one bounded tail of the live terminal and never pages backward into scrollback, so a stale startup banner cannot compete with the bottom-anchored composer.
 A bare shell row is `unknown`, not an empty agent composer, and plain-text captures degrade a glyph row carrying trailing text to `unknown` rather than a false `pending`.
 The watcher has no native Orca busy signal, so each harness adapter's semantic lifecycle supplies worker state.
-Grok alone retains its isolated rendered-tail fallback.
+Grok retains its isolated rendered-tail fallback.
+AGY's readiness gate and busy reads use Orca's rendered screen rather than its output stream; [`verification/agy.md`](verification/agy.md) "Orca startup and busy reads" owns the evidence.
 
 Cleanup keeps all shared Firstmate safety checks.
 A scout still requires its report and completed decision inventory.
@@ -66,9 +67,6 @@ A ship still refuses dirty or unlanded work.
 Before release, cleanup resolves the recorded Orca worktree id and verifies its path matches the recorded worktree path.
 A missing, unreadable, or mismatched identity preserves metadata and stops rather than deleting anything.
 After those checks, Firstmate closes the exact terminal and releases the exact worktree with Orca's worktree command.
-If a spared process still runs in the worktree after the close, or work appears there during the wait, cleanup exits 1, keeps the worktree and metadata, and logs the kept worktree in `state/teardown-processes.log`.
-Cleanup writes the pending backlog close marker before the irreversible removal, and every later refusal clears it, so startup replay never closes a retained task.
-Without `lsof`, cleanup cannot list processes in the worktree and has no process-group fallback for Orca, so it warns and then removes the worktree, with or without `--force`.
 It never raw-deletes an Orca worktree.
 A close the CLI never attempted, because `orca` is not on the path, stops cleanup with the metadata intact even under `--force`: removing those records would leave nothing on disk naming a terminal that may still be live.
 Reinstall the CLI and rerun; [`verification/runtime-backends.md`](verification/runtime-backends.md) "Endpoint close" owns what this arm can and cannot prove about its own close.

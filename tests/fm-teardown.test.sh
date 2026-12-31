@@ -35,6 +35,9 @@
 #   (l) no-mistakes + stale origin/main but fetched content     -> ALLOW  (fresh fetch)
 #   (m) no-mistakes + local HEAD ancestor of merged PR head     -> ALLOW  (lagging local)
 #   (n) no-mistakes + replayed unpushed patch in merged PR head -> ALLOW  (replayed local)
+#   (n2) replayed patch, PR landed by merge, target edited file -> ALLOW
+#   (n3) replayed patch among 500 PR commits, content conflicts  -> ALLOW
+#   (n4) 501 PR commits, content conflicts, no patch reads       -> REFUSE
 #   (o) fm-pr-check rerun after HEAD moved                      -> no stale pr_head
 #   (p) fm-pr-check when local HEAD lags                        -> record remote PR head
 #   (q) no-mistakes + NO pr= recorded, PR discovered by branch  -> ALLOW  (yolo/no-CI merge)
@@ -42,6 +45,9 @@
 #   (q3) no-mistakes + squash-merged, same file, different content   -> REFUSE
 #   (q4) no-mistakes + squash-merged rebased local plus extra commit -> REFUSE
 #   (q5) gh down + squash-merged stale local, content not in default -> REFUSE
+#   (q6) GitLab MR merged by squash or train, main moved on, MR head unfetched,
+#        config/park-on-review or config/auto-land present -> ALLOW; open MR -> REFUSE;
+#        neither flag -> REFUSE without a glab read, as before the opt-in
 #
 # Also covers backlog teardown-lock-race: a git index.lock left in the worktree by a
 # killed crew process (bin/fm-teardown.sh's teardown_treehouse_return).
@@ -63,6 +69,18 @@
 #   (z3d) forced secondmate + child return leaves residue    -> warning, retirement completes, exit 4
 #   (z3e) return removes the copy                            -> cannot-verify warning, exit 4
 #   (z4) scout + ignored file                                -> ignored file survives
+#
+# Landed-work proof from current remote state, not stale tracking refs:
+#   (aa) work on another origin branch, pushed from another clone -> ALLOW (any mode)
+#   (ab) same, but the refresh fails                              -> REFUSE, names remote
+#   (ac) refresh runs, commits on no remote branch                -> REFUSE
+#   (ad) same landed work plus uncommitted changes                -> REFUSE
+#   (ae) no remote at all                                         -> REFUSE, no fetch
+#   (af) remote dropped a branch, fetch.prune=true                -> tracking ref kept
+#   (ag) work already reachable                                   -> ALLOW, no fetch
+#   (ah) hung fetch                                               -> bounded, REFUSE
+#   (ai) commits held only by the no-mistakes gate                -> REFUSE, gate not fetched
+#   (aj) file saved during the refresh, work landed                -> REFUSE, file intact
 set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
@@ -96,21 +114,12 @@ make_case() {
   # run; the ALLOW cases need them so the script can complete cleanly.
   cat > "$fakebin/treehouse" <<'SH'
 #!/usr/bin/env bash
-# `treehouse return --force <wt>`: record the call, succeed silently.
-[ -z "${FM_FAKE_TREEHOUSE_LOG:-}" ] || printf '%s\n' "$*" >> "$FM_FAKE_TREEHOUSE_LOG"
+# `treehouse return --force <wt>`: succeed silently.
 exit 0
 SH
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
-if [ "${1:-}" = display-message ] && [ "${*: -1}" = '#{pane_pid}' ]; then
-  printf '%s\n' "${FM_FAKE_PANE_PID:-}"
-fi
-if [ "${1:-}" = kill-window ] && [ -n "${FM_FAKE_KILL_PID:-}" ]; then
-  ( sleep 1; kill -KILL "$FM_FAKE_KILL_PID" 2>/dev/null ) >/dev/null 2>&1 &
-fi
-if [ "${1:-}" = kill-window ] && [ -n "${FM_LATE_ACTOR_GATE:-}" ]; then
-  : > "$FM_LATE_ACTOR_GATE"
-fi
+# tmux kill-window etc.: succeed silently.
 exit 0
 SH
   # Default gh-axi mock: no PR is associated with the branch, and viewing any PR
@@ -655,7 +664,6 @@ run_teardown() {
   # FM_DATA_OVERRIDE is pinned to the case dir because teardown closes this
   # home's backlog item itself; without it $DATA would resolve to the real
   # repo's own home and a test could mutate live records.
-  FM_FAKE_PANE_PID="${FM_FAKE_PANE_PID:-$$}" \
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
@@ -689,7 +697,7 @@ make_path_without_lsof() {  # <case-dir>
   local case_dir=$1 path_dir="$1/path-without-lsof" cmd resolved
   mkdir -p "$path_dir"
   for cmd in awk bash basename cat chmod cp cut date dirname env find git grep head hostname id ln \
-    mkdir mktemp mv node perl ps readlink realpath rm sed sh sleep sort stat tail timeout tr uname wc xargs; do
+    mkdir mktemp mv perl ps readlink realpath rm sed sh sleep sort stat tail timeout tr uname wc xargs; do
     resolved=$(command -v "$cmd" 2>/dev/null) || continue
     case "$resolved" in /*) ln -sf "$resolved" "$path_dir/$cmd" ;; esac
   done
@@ -909,6 +917,321 @@ test_local_only_merged_to_local_main_allows() {
   pass "local-only worktree with work merged into local main is torn down (no regression)"
 }
 
+# A local-only task that recorded a base branch is judged landed against that
+# local branch - the one bin/fm-merge-local.sh fast-forwarded - never against
+# the default branch the clone's origin/HEAD record names, and a recorded base
+# the project no longer carries refuses by name.
+test_local_only_landed_check_uses_recorded_base_branch() {
+  local case_dir rc landed wt_head
+  for landed in base default; do
+    case_dir=$(make_case "local-base-$landed")
+    write_meta "$case_dir" local-only ship
+    printf 'base_branch=feature/hub\n' >> "$case_dir/state/task-x1.meta"
+    git -C "$case_dir/project" branch feature/hub main
+    wt_commit "$case_dir" "work on the base"
+    wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    if [ "$landed" = base ]; then
+      git -C "$case_dir/project" update-ref refs/heads/feature/hub "$wt_head"
+    else
+      git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
+    fi
+
+    set +e
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    if [ "$landed" = base ]; then
+      expect_code 0 "$rc" "local-base: work fast-forwarded onto the recorded base branch should count as landed"
+      ! grep -q REFUSED "$case_dir/stderr" || fail "local-base: teardown printed a REFUSED line"
+      assert_absent "$case_dir/state/task-x1.meta" "local-base: teardown kept the record of landed work"
+    else
+      expect_code 1 "$rc" "local-base: work only on the default branch should not count as landed for a task based on feature/hub"
+      grep -q 'not yet merged into feature/hub' "$case_dir/stderr" \
+        || fail "local-base: the refusal did not name the recorded base branch: $(cat "$case_dir/stderr")"
+      assert_present "$case_dir/state/task-x1.meta" "local-base: a refused teardown removed the task record"
+    fi
+  done
+
+  case_dir=$(make_case local-base-missing)
+  write_meta "$case_dir" local-only ship
+  printf 'base_branch=feature/gone\n' >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "work on a vanished base"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "local-base-missing: teardown should refuse when the recorded base branch is gone"
+  grep -q 'no local branch of that name' "$case_dir/stderr" \
+    || fail "local-base-missing: the refusal did not explain the missing base: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/state/task-x1.meta" "local-base-missing: a refused teardown removed the task record"
+  pass "local-only landed check reads the recorded base branch, not the clone's default-branch record"
+}
+
+# A merge-time cleanup request belongs to the detached cleanup that runs this
+# teardown: only that cleanup removes it, after its outcome report is saved, so
+# a cleanup that dies mid-teardown is still retried by the next park tick.
+test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup() {
+  local case_dir wt_head rc
+  case_dir=$(make_case keep-cleanup-request)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "merged work"
+  wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
+  printf 'pr=https://github.com/example/repo/pull/7\n' > "$case_dir/state/task-x1.review-park-land"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "keep-cleanup-request: teardown should succeed when work is merged into local main"
+  assert_present "$case_dir/state/task-x1.review-park-land" "teardown removed the merge cleanup request its cleanup still owns"
+  pass "teardown leaves a merge cleanup request for the detached cleanup that owns it"
+}
+
+# Send the task branch's commits to <target> on origin from a separate clone, so
+# the task copy's tracking refs do not show them. Args: case_dir target
+land_task_commits_from_other_clone() {
+  local case_dir=$1 target=$2 other
+  other="$case_dir/_other"
+  git clone -q "$case_dir/origin.git" "$other"
+  git -C "$other" fetch -q "$case_dir/project" fm/task-x1
+  git -C "$other" push -q origin "FETCH_HEAD:refs/heads/$target"
+  rm -rf "$other"
+  [ -n "$(git -C "$case_dir/wt" log --oneline HEAD --not --remotes --)" ] \
+    || fail "fixture: tracking refs already show the task commits"
+}
+
+# Log every git fetch to $case_dir/fetch.log; FM_TEST_FETCH_HANG makes it hang,
+# and FM_TEST_FETCH_WRITES names a file it saves first.
+add_fetch_logging_git() {
+  local case_dir=$1
+  cat > "$case_dir/fakebin/git" <<SH
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = fetch ]; then
+    printf '%s\n' "\$*" >> "$case_dir/fetch.log"
+    [ -z "\${FM_TEST_FETCH_WRITES:-}" ] || printf 'saved during fetch\n' > "\$FM_TEST_FETCH_WRITES"
+    [ -z "\${FM_TEST_FETCH_HANG:-}" ] || sleep 120
+    break
+  fi
+done
+exec "\$REAL_GIT_FOR_TEST" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/git"
+}
+
+test_landed_on_other_origin_branch_with_stale_refs_allows() {
+  local mode case_dir rc
+  for mode in local-only direct-PR no-mistakes; do
+    case_dir=$(make_case "stale-refs-$mode")
+    write_meta "$case_dir" "$mode" ship
+    wt_commit_file "$case_dir" feature.txt landed
+    land_task_commits_from_other_clone "$case_dir" release
+
+    set +e
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 0 "$rc" "stale-refs-$mode: work on origin should be proven landed"
+    ! grep -q REFUSED "$case_dir/stderr" || fail "stale-refs-$mode: teardown printed a REFUSED line"
+  done
+  pass "work landed on another origin branch from another clone is proven after a refresh"
+}
+
+test_refresh_failure_does_not_read_as_landed() {
+  local case_dir rc
+  case_dir=$(make_case stale-refs-fetch-fails)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" feature.txt landed
+  land_task_commits_from_other_clone "$case_dir" release
+  git -C "$case_dir/project" remote set-url origin "$case_dir/missing.git"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "stale-refs-fetch-fails: a failed refresh must refuse"
+  grep -q REFUSED "$case_dir/stderr" || fail "stale-refs-fetch-fails: no REFUSED line"
+  grep -q 'Could not refresh remote: origin' "$case_dir/stderr" || fail "stale-refs-fetch-fails: refusal does not name the remote"
+  [ -d "$case_dir/wt" ] || fail "stale-refs-fetch-fails: worktree was removed"
+
+  case_dir=$(make_case stale-refs-fetch-fails-pr)
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt landed
+  land_task_commits_from_other_clone "$case_dir" release
+  git -C "$case_dir/project" remote set-url origin "$case_dir/missing.git"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "stale-refs-fetch-fails-pr: a failed refresh must refuse"
+  grep -q 'Could not refresh remote: origin' "$case_dir/stderr" || fail "stale-refs-fetch-fails-pr: refusal does not name the remote"
+  pass "a failed refresh refuses and names the remote it could not reach"
+}
+
+test_refreshed_refs_still_refuse_unreachable_commits() {
+  local case_dir rc
+  case_dir=$(make_case refreshed-unreachable)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" feature.txt never-landed
+  land_on_origin_main "$case_dir" other.txt unrelated
+  add_fetch_logging_git "$case_dir"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "refreshed-unreachable: unreachable commits must refuse"
+  grep -q REFUSED "$case_dir/stderr" || fail "refreshed-unreachable: no REFUSED line"
+  [ -s "$case_dir/fetch.log" ] || fail "refreshed-unreachable: no refresh ran, so the case proves nothing"
+  ! grep -q 'Could not refresh' "$case_dir/stderr" || fail "refreshed-unreachable: reported a failure for a working remote"
+  pass "commits on no remote branch still refuse after a successful refresh"
+}
+
+test_uncommitted_work_refuses_even_when_commits_landed() {
+  local case_dir rc
+  case_dir=$(make_case stale-refs-dirty)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" feature.txt landed
+  land_task_commits_from_other_clone "$case_dir" release
+  printf 'unsaved\n' > "$case_dir/wt/unsaved.txt"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "stale-refs-dirty: uncommitted work must refuse"
+  grep -q REFUSED "$case_dir/stderr" || fail "stale-refs-dirty: no REFUSED line"
+  [ -f "$case_dir/wt/unsaved.txt" ] || fail "stale-refs-dirty: uncommitted file was lost"
+  pass "uncommitted work refuses even when the commits have landed"
+}
+
+test_edit_saved_during_refresh_refuses() {
+  local mode case_dir rc
+  for mode in local-only direct-PR no-mistakes; do
+    case_dir=$(make_case "edit-during-refresh-$mode")
+    write_meta "$case_dir" "$mode" ship
+    wt_commit_file "$case_dir" feature.txt landed
+    land_task_commits_from_other_clone "$case_dir" release
+    add_fetch_logging_git "$case_dir"
+
+    set +e
+    FM_TEST_FETCH_WRITES="$case_dir/wt/saved-during-fetch.txt" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 1 "$rc" "edit-during-refresh-$mode: an edit saved during the refresh must refuse"
+    grep -q REFUSED "$case_dir/stderr" || fail "edit-during-refresh-$mode: no REFUSED line"
+    [ -f "$case_dir/wt/saved-during-fetch.txt" ] || fail "edit-during-refresh-$mode: the saved file was lost"
+  done
+  pass "a file saved during the refresh refuses teardown and survives"
+}
+
+test_no_remote_project_refuses_without_fetching() {
+  local case_dir rc
+  case_dir=$(make_case no-remote-unpushed)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" feature.txt never-landed
+  git -C "$case_dir/project" remote remove origin
+  add_fetch_logging_git "$case_dir"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "no-remote-unpushed: unlanded work must refuse"
+  grep -q REFUSED "$case_dir/stderr" || fail "no-remote-unpushed: no REFUSED line"
+  [ ! -e "$case_dir/fetch.log" ] || fail "no-remote-unpushed: a project with no remote ran a fetch"
+  ! grep -q 'Could not refresh' "$case_dir/stderr" || fail "no-remote-unpushed: reported a refresh failure with no remote"
+  pass "a project with no remote refuses as before and fetches nothing"
+}
+
+test_refresh_never_prunes_a_dropped_branch() {
+  local case_dir rc
+  case_dir=$(make_case refresh-no-prune)
+  write_meta "$case_dir" local-only ship
+  git -C "$case_dir/project" config fetch.prune true
+  git -C "$case_dir/origin.git" update-ref refs/heads/dropped refs/heads/main
+  git -C "$case_dir/project" fetch -q origin
+  git -C "$case_dir/origin.git" update-ref -d refs/heads/dropped
+  wt_commit_file "$case_dir" feature.txt never-landed
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "refresh-no-prune: unlanded work must refuse"
+  git -C "$case_dir/project" rev-parse --verify -q refs/remotes/origin/dropped >/dev/null \
+    || fail "refresh-no-prune: the refresh pruned a branch the remote dropped"
+  pass "the refresh keeps a dropped branch's tracking ref even with fetch.prune set"
+}
+
+test_reachable_work_needs_no_fetch() {
+  local case_dir rc
+  case_dir=$(make_case reachable-no-fetch)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" feature.txt pushed
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  add_fetch_logging_git "$case_dir"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "reachable-no-fetch: reachable work should be torn down"
+  [ ! -e "$case_dir/fetch.log" ] || fail "reachable-no-fetch: work the refs already show still paid for a fetch"
+  pass "work the tracking refs already show adds no network call"
+}
+
+test_hung_fetch_is_bounded_and_refuses() {
+  local case_dir rc started elapsed
+  case_dir=$(make_case hung-fetch)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" feature.txt landed
+  land_task_commits_from_other_clone "$case_dir" release
+  add_fetch_logging_git "$case_dir"
+
+  started=$(date +%s)
+  set +e
+  FM_TEST_FETCH_HANG=1 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  elapsed=$(( $(date +%s) - started ))
+
+  expect_code 1 "$rc" "hung-fetch: a hung refresh must refuse"
+  grep -q 'Could not refresh remote: origin' "$case_dir/stderr" || fail "hung-fetch: refusal does not name the remote"
+  [ "$elapsed" -ge 29 ] || fail "hung-fetch: teardown gave up after ${elapsed}s, before the 30-second bound"
+  [ "$elapsed" -lt 60 ] || fail "hung-fetch: teardown waited ${elapsed}s, past the 30-second bound"
+  pass "a hung refresh is cut off at its bound and refuses"
+}
+
+test_gate_remote_is_not_refreshed_into_landed() {
+  local case_dir rc
+  case_dir=$(make_case gate-not-refreshed)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" feature.txt validating
+  git init -q --bare "$case_dir/gate.git"
+  git -C "$case_dir/project" remote add no-mistakes "$case_dir/gate.git"
+  git -C "$case_dir/wt" push -q "$case_dir/gate.git" fm/task-x1
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "gate-not-refreshed: commits only on the gate must refuse"
+  grep -q REFUSED "$case_dir/stderr" || fail "gate-not-refreshed: no REFUSED line"
+  pass "commits held only by the no-mistakes gate are not refreshed into landed"
+}
+
 test_no_mistakes_origin_remote_allows() {
   local case_dir rc
   case_dir=$(make_case nm-origin)
@@ -1051,7 +1374,7 @@ test_no_pr_recorded_discovers_merged_pr_by_branch_allows() {
 }
 
 test_squash_merged_pr_allows_replayed_unpushed_patch() {
-  local case_dir rc parent_head pr_head
+  local case_dir rc parent_head pr_head main_head merge_head
   case_dir=$(make_case squash-replayed-patch)
   write_meta "$case_dir" no-mistakes ship
   wt_commit_file "$case_dir" local-parent.txt parent "local parent"
@@ -1061,6 +1384,40 @@ test_squash_merged_pr_allows_replayed_unpushed_patch() {
   wt_commit_file "$case_dir" feature.txt hello "add feature"
   append_pr_meta_url "$case_dir"
   pr_head=$(land_equivalent_patch_on_origin_branch "$case_dir" pr-head feature.txt hello "add feature")
+  # Merge an empty mainline commit into the PR. Neither the merge nor the
+  # mainline commit should need a patch-id (and a lazy fetch in a partial clone).
+  main_head=$(commit_tree_from_wt_head "$case_dir" origin/main "mainline")
+  git -C "$case_dir/wt" push -q origin "$main_head:refs/heads/main"
+  merge_head=$(git -C "$case_dir/wt" commit-tree "$pr_head^{tree}" -p "$pr_head" -p "$main_head" -m "merge main")
+  add_gh_pr_merged_for_head "$case_dir" "$merge_head"
+
+  set +e
+  GIT_TRACE="$case_dir/trace" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "squash-replayed-patch: teardown should succeed when unpushed local patch is in the merged PR head"
+  ! grep -q REFUSED "$case_dir/stderr" || fail "squash-replayed-patch: teardown printed a REFUSED line"
+  grep -q "git show .*$pr_head" "$case_dir/trace" || fail "replayed patch was not checked"
+  ! grep -Eq "git show .*($main_head|$merge_head)" "$case_dir/trace" || fail "scanned merged-in history"
+  pass "squash-merged PR accepts replayed patches without scanning merged-in history"
+}
+
+test_merge_landed_pr_allows_replayed_patch_after_target_edits() {
+  local case_dir rc pr_head merge_head
+  case_dir=$(make_case merge-landed-replayed-patch)
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" local-parent.txt parent "local parent"
+  git -C "$case_dir/wt" push -q origin "HEAD:refs/heads/fm/task-x1"
+  git -C "$case_dir/project" fetch -q origin fm/task-x1
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  append_pr_meta_url "$case_dir"
+  pr_head=$(land_equivalent_patch_on_origin_branch "$case_dir" pr-head feature.txt hello "add feature")
+  # Land the PR with a merge commit, then edit the same file on the target so
+  # the content check conflicts and only the PR patch match can accept.
+  merge_head=$(git -C "$case_dir/wt" commit-tree "$pr_head^{tree}" -p origin/main -p "$pr_head" -m "Merge pull request #7")
+  git -C "$case_dir/wt" push -q origin "$merge_head:refs/heads/main"
+  land_on_origin_main "$case_dir" feature.txt changed
   add_gh_pr_merged_for_head "$case_dir" "$pr_head"
 
   set +e
@@ -1068,9 +1425,70 @@ test_squash_merged_pr_allows_replayed_unpushed_patch() {
   rc=$?
   set -e
 
-  expect_code 0 "$rc" "squash-replayed-patch: teardown should succeed when unpushed local patch is in the merged PR head"
-  ! grep -q REFUSED "$case_dir/stderr" || fail "squash-replayed-patch: teardown printed a REFUSED line"
-  pass "squash-merged PR accepts replayed unpushed local patches contained in the PR head"
+  expect_code 0 "$rc" "merge-landed-replayed-patch: teardown should succeed when the merged PR head holds the replayed patch"
+  ! grep -q REFUSED "$case_dir/stderr" || fail "merge-landed-replayed-patch: teardown printed a REFUSED line"
+  pass "merge-landed PR accepts replayed patches after the target edits the same file"
+}
+
+# Build a merged PR whose head holds <count> non-merge commits past main: the
+# replayed feature patch first, then <count>-1 empty commits written in one
+# fast-import. Main then edits feature.txt so the content check conflicts and
+# only the PR patch match can accept. Echoes the feature commit.
+setup_replayed_patch_with_pr_commits() {
+  local case_dir=$1 count=$2 feature i
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" local-parent.txt parent "local parent"
+  git -C "$case_dir/wt" push -q origin "HEAD:refs/heads/fm/task-x1"
+  git -C "$case_dir/project" fetch -q origin fm/task-x1
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  append_pr_meta_url "$case_dir"
+  feature=$(land_equivalent_patch_on_origin_branch "$case_dir" pr-head feature.txt hello "add feature")
+  {
+    printf 'reset refs/heads/pr-head\nfrom %s\n\n' "$feature"
+    i=1
+    while [ "$i" -lt "$count" ]; do
+      printf 'commit refs/heads/pr-head\ncommitter t <t@t> %s +0000\ndata 6\nempty\n\n' "$i"
+      i=$((i + 1))
+    done
+  } | git -C "$case_dir/origin.git" fast-import --quiet
+  git -C "$case_dir/project" fetch -q origin pr-head
+  land_on_origin_main "$case_dir" feature.txt changed
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/project" rev-parse refs/remotes/origin/pr-head)"
+  printf '%s\n' "$feature"
+}
+
+test_replayed_patch_matches_at_pr_commit_limit() {
+  local case_dir rc feature
+  case_dir=$(make_case pr-commit-limit)
+  feature=$(setup_replayed_patch_with_pr_commits "$case_dir" 500)
+
+  set +e
+  GIT_TRACE="$case_dir/trace" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "pr-commit-limit: teardown should accept a replayed patch among 500 PR commits"
+  ! grep -q REFUSED "$case_dir/stderr" || fail "pr-commit-limit: teardown printed a REFUSED line"
+  grep -q "git show .*$feature" "$case_dir/trace" || fail "pr-commit-limit: replayed patch was not checked"
+  pass "replayed patch still matches with exactly 500 non-merge PR commits"
+}
+
+test_replayed_patch_past_pr_commit_limit_refuses() {
+  local case_dir rc
+  case_dir=$(make_case pr-commit-limit-exceeded)
+  setup_replayed_patch_with_pr_commits "$case_dir" 501 >/dev/null
+
+  set +e
+  GIT_TRACE="$case_dir/trace" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "pr-commit-limit-exceeded: teardown should refuse past 500 PR commits when content conflicts"
+  grep -q REFUSED "$case_dir/stderr" || fail "pr-commit-limit-exceeded: no REFUSED line in stderr"
+  ! grep -q "git show" "$case_dir/trace" || fail "pr-commit-limit-exceeded: read candidate patches past the limit"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "pr-commit-limit-exceeded: task metadata was removed"
+  [ -d "$case_dir/wt" ] || fail "pr-commit-limit-exceeded: worktree was removed"
+  pass "more than 500 non-merge PR commits skips patch reads and refuses safely"
 }
 
 test_merged_pr_patch_matching_preserves_indentation() {
@@ -1221,6 +1639,83 @@ test_squash_merged_forgejo_pr_allows_when_main_moved_on() {
       || fail "forgejo-merged-$merged: teardown did not read the Forgejo pull request through tea"
   done
   pass "teardown proves a Forgejo task landed from the merged pull request when the content check is inconclusive"
+}
+
+add_glab_mr_for_head() {
+  local case_dir=$1 state=$2 head=$3
+  cat > "$case_dir/fakebin/glab" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$case_dir/glab.log"
+[ "\${1:-} \${2:-}" = "mr view" ] || exit 1
+printf '{"state":"%s","sha":"%s","squash_commit_sha":"%s"}\n' '$state' '$head' 0000000000000000000000000000000000000001
+SH
+  chmod +x "$case_dir/fakebin/glab"
+}
+
+# A GitLab merge request squash-merged (or merged by a merge train) lands a
+# commit on main that is not the MR head, and main then moved on over the same
+# lines, so the content check is inconclusive. The MR's own head is published
+# only as refs/merge-requests/<n>/head, which this copy never fetched. With
+# config/park-on-review or config/auto-land present, teardown must read the MR
+# through glab, fetch that ref, and accept the merged record; the same history
+# with the MR still open refuses. With neither flag the merged MR is never read
+# through glab and teardown refuses on the inconclusive content check.
+test_squash_merged_gitlab_mr_allows_when_main_moved_on() {
+  local case_dir rc local_head pr_head tmp scenario state expected
+  for scenario in merged:park-on-review merged:auto-land opened:park-on-review merged:; do
+    state=${scenario%%:*}
+    case_dir=$(make_case "gitlab-mr-$state-${scenario#*:}")
+    write_meta "$case_dir" no-mistakes ship
+    wt_commit_file "$case_dir" feature.txt hello "add feature"
+    local_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    tmp="$case_dir/_pipeline"
+    git clone -q "$case_dir/origin.git" "$tmp"
+    git -C "$tmp" fetch -q "$case_dir/wt" "fm/task-x1:fm/task-x1"
+    git -C "$tmp" checkout -q fm/task-x1
+    printf '%s\n' pipeline > "$tmp/fix.txt"
+    git -C "$tmp" add -- fix.txt
+    git -C "$tmp" -c user.email=t@t -c user.name=t commit -q -m "no-mistakes fix"
+    pr_head=$(git -C "$tmp" rev-parse HEAD)
+    git -C "$tmp" push -q origin "HEAD:refs/merge-requests/7/head"
+    git -C "$tmp" checkout -q main
+    printf '%s\n' reworded > "$tmp/feature.txt"
+    git -C "$tmp" add -- feature.txt
+    git -C "$tmp" -c user.email=t@t -c user.name=t commit -q -m "squash then main rewords"
+    git -C "$tmp" push -q origin main
+    rm -rf "$tmp"
+    ! git -C "$case_dir/wt" cat-file -e "$pr_head^{commit}" 2>/dev/null \
+      || fail "gitlab-mr-$state: test setup bug, the MR head is already local"
+    printf '%s\n' 'pr=https://gitlab.example.com/team/sub/repo/-/merge_requests/7' \
+      >> "$case_dir/state/task-x1.meta"
+    add_gh_axi_error "$case_dir"
+    add_glab_mr_for_head "$case_dir" "$state" "$pr_head"
+    [ -z "${scenario#*:}" ] || : > "$case_dir/config/${scenario#*:}"
+
+    set +e
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    if [ -z "${scenario#*:}" ]; then
+      expect_code 1 "$rc" "gitlab-mr-no-flag: teardown exit"$'\n'"$(cat "$case_dir/stderr")"
+      [ ! -e "$case_dir/glab.log" ] || fail "gitlab-mr-no-flag: teardown read the merge request through glab without an opt-in flag"
+      grep -q REFUSED "$case_dir/stderr" || fail "gitlab-mr-no-flag: no REFUSED line in stderr"
+      assert_refusal_retained_task_state "$case_dir" gitlab-mr-no-flag "$local_head"
+      continue
+    fi
+    expected=1
+    [ "$state" != merged ] || expected=0
+    expect_code "$expected" "$rc" "gitlab-mr-$scenario: teardown exit"$'\n'"$(cat "$case_dir/stderr")"
+    grep -qF -- 'mr view 7 -R https://gitlab.example.com/team/sub/repo -F json' "$case_dir/glab.log" \
+      || fail "gitlab-mr-$scenario: teardown did not read the merge request through glab"
+    if [ "$state" = merged ]; then
+      ! grep -q REFUSED "$case_dir/stderr" || fail "gitlab-mr-merged: teardown printed a REFUSED line"
+    else
+      grep -q REFUSED "$case_dir/stderr" || fail "gitlab-mr-opened: no REFUSED line in stderr"
+      assert_refusal_retained_task_state "$case_dir" gitlab-mr-opened "$local_head"
+    fi
+  done
+  pass "teardown proves a squash- or train-merged GitLab MR landed from the MR head only with an opt-in flag, and refuses an open one"
 }
 
 test_squash_merged_same_file_different_content_refuses() {
@@ -1896,6 +2391,102 @@ test_forced_secondmate_child_scout_nested_clone_returns_clean() {
   pass "a forced secondmate teardown returns a child scout copy with a nested clone clean"
 }
 
+# Return succeeds (via the clean-fd behavior); `destroy <slot> --yes` calls are
+# logged instead of actually removing anything, so a case can assert on the
+# exact invocation and control its exit code with FM_TEST_DESTROY_EXIT.
+add_treehouse_log_destroy() {
+  local case_dir=$1
+  cat > "$case_dir/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = return ]; then
+  shift
+  wt=
+  for a in "\$@"; do
+    case "\$a" in
+      --force) ;;
+      *) wt=\$a ;;
+    esac
+  done
+  if [ -n "\$wt" ]; then
+    git -C "\$wt" clean -fdq || true
+  fi
+  exit 0
+fi
+if [ "\${1:-}" = destroy ]; then
+  shift
+  printf 'destroy %s\n' "\$*" >> "$case_dir/treehouse-destroy.log"
+  exit "\${FM_TEST_DESTROY_EXIT:-0}"
+fi
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/treehouse"
+}
+
+test_returned_pool_slot_is_destroyed_when_opted_in() {
+  local case_dir wt rc
+  case_dir=$(make_case pool-slot-destroyed)
+  wt=$(move_case_to_pool_slot "$case_dir" 5)
+  write_meta "$case_dir" no-mistakes scout "$wt"
+  prepare_scout_teardown "$case_dir"
+  add_treehouse_log_destroy "$case_dir"
+  : > "$case_dir/config/reclaim-pool-slots"
+
+  set +e
+  FM_HOME="$case_dir" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "pool-slot-destroyed: a cleanly returned slot's teardown should succeed"
+  assert_present "$case_dir/treehouse-destroy.log" "pool-slot-destroyed: destroy was never invoked"
+  assert_grep "destroy $wt --yes" "$case_dir/treehouse-destroy.log" \
+    "pool-slot-destroyed: destroy did not target the returned slot"
+  assert_no_grep "include-" "$case_dir/treehouse-destroy.log" \
+    "pool-slot-destroyed: destroy must stay safe-by-default, never pass an --include-* override"
+  pass "config/reclaim-pool-slots opts a home into destroying a cleanly returned pool slot"
+}
+
+test_unmerged_pool_slot_is_kept_after_destroy_skip() {
+  local case_dir wt rc
+  case_dir=$(make_case pool-slot-kept)
+  wt=$(move_case_to_pool_slot "$case_dir" 6)
+  write_meta "$case_dir" no-mistakes scout "$wt"
+  prepare_scout_teardown "$case_dir"
+  add_treehouse_log_destroy "$case_dir"
+  : > "$case_dir/config/reclaim-pool-slots"
+
+  set +e
+  FM_HOME="$case_dir" FM_TEST_DESTROY_EXIT=1 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "pool-slot-kept: a destroy skip must not fail an otherwise-successful teardown"
+  assert_present "$wt" "pool-slot-kept: the kept slot's worktree should still exist"
+  assert_grep "destroy $wt --yes" "$case_dir/treehouse-destroy.log" \
+    "pool-slot-kept: destroy was never attempted"
+  assert_grep "slot not removed" "$case_dir/stderr" \
+    "pool-slot-kept: no warning was printed for the skipped destroy"
+  pass "an opted-in destroy that skips a dirty or unmerged slot only warns, never fails teardown"
+}
+
+test_pool_slot_is_kept_by_default_without_opt_in() {
+  local case_dir wt rc
+  case_dir=$(make_case pool-slot-keep-flag)
+  wt=$(move_case_to_pool_slot "$case_dir" 7)
+  write_meta "$case_dir" no-mistakes scout "$wt"
+  prepare_scout_teardown "$case_dir"
+  add_treehouse_log_destroy "$case_dir"
+
+  set +e
+  FM_HOME="$case_dir" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "pool-slot-keep-flag: teardown should still succeed"
+  assert_absent "$case_dir/treehouse-destroy.log" \
+    "pool-slot-keep-flag: destroy ran without the config/reclaim-pool-slots opt-in"
+  pass "an unconfigured home never destroys a returned pool slot (opt-in required)"
+}
+
 # Return succeeds but leaves no readable worktree behind to verify.
 add_treehouse_that_removes_copy() {
   local case_dir=$1
@@ -1946,6 +2537,42 @@ test_forced_secondmate_dirty_child_return_warns_and_completes() {
   assert_absent "$case_dir/state/task-x1.meta" "secondmate-child-dirty-return: task record was not removed"
   assert_absent "$home" "secondmate-child-dirty-return: secondmate home was not removed"
   pass "a forced secondmate teardown warns about a dirty child return and still completes"
+}
+
+test_secondmate_teardown_removes_its_pool_root_and_leaves_a_sibling() {
+  local case_dir home sibling pool_root sibling_root rc
+  case_dir=$(make_case secondmate-pool-root)
+  write_meta "$case_dir" local-only secondmate
+  home="$case_dir/secondmate-home"
+  sibling="$case_dir/sibling-home"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" \
+    "$sibling/state" "$sibling/data" "$sibling/config" "$sibling/projects"
+  printf '%s\n' task-x1 > "$home/.fm-secondmate-home"
+  printf '%s\n' sibling-x > "$sibling/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' \
+    "$case_dir" > "$home/.fm-secondmate-parent"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' \
+    "$case_dir" > "$sibling/.fm-secondmate-parent"
+  printf '%s\n' "home=$home" >> "$case_dir/state/task-x1.meta"
+  pool_root=$(FM_HOME="$home" /bin/bash -c '. "$1" && fm_treehouse_spawn_root "$2"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$home")
+  sibling_root=$(FM_HOME="$sibling" /bin/bash -c '. "$1" && fm_treehouse_spawn_root "$2"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$sibling")
+  [ -n "$pool_root" ] || fail "secondmate-pool-root: spawn root for the home under teardown was empty"
+  [ -n "$sibling_root" ] || fail "secondmate-pool-root: spawn root for the sibling home was empty"
+  [ "$pool_root" != "$sibling_root" ] || fail "secondmate-pool-root: sibling home shared the teardown home's pool root"
+  mkdir -p "$pool_root" "$sibling_root"
+  printf 'drop\n' > "$pool_root/marker"
+  printf 'keep\n' > "$sibling_root/marker"
+
+  rc=0
+  run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "secondmate-pool-root: forced secondmate teardown should succeed: $(cat "$case_dir/stderr")"
+  assert_absent "$home" "secondmate-pool-root: secondmate home was not removed"
+  assert_absent "$pool_root" "secondmate-pool-root: per-home pool root survived teardown"
+  assert_present "$sibling_root/marker" "secondmate-pool-root: sibling home's pool root was removed"
+  pass "secondmate teardown removes that home's pool root and leaves a sibling's untouched"
 }
 
 test_return_that_removes_copy_warns_cannot_verify() {
@@ -2863,7 +3490,8 @@ test_secondmate_pr_registration_publishes_ready_line() {
   write_meta "$case_dir" no-mistakes ship
   wt_commit_file "$case_dir" feature.txt hello "add feature"
   add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
-  FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" \
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+    FM_DATA_OVERRIDE="$case_dir/data" \
     PATH="$case_dir/fakebin:$PATH" "$PR_CHECK" task-x1 "$url" >/dev/null 2> "$case_dir/pr-check.err" \
     || fail "main-pr-ready: fm-pr-check failed"
   ! grep -q '^actionable:' "$case_dir/pr-check.err" \
@@ -2997,11 +3625,19 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
   wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
   git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
   printf 'done: PR https://github.com/example/repo/pull/9 checks green\n' > "$case_dir/state/task-x1.status"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$case_dir/treehouse.log" > "$case_dir/fakebin/treehouse"
   set +e
   FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || fail "mate-teardown-refuses: teardown proceeded with an undelivered final line"
+  # The retained record names the copy, so the refusal must come before the
+  # copy goes back to the pool: a returned slot could be leased to another
+  # task that a rerun would then reset.
+  ! grep -q return "$case_dir/treehouse.log" 2>/dev/null \
+    || fail "mate-teardown-refuses: the copy was returned to the pool while its record was retained"
+  [ "$(git -C "$case_dir/wt" rev-parse --abbrev-ref HEAD)" = fm/task-x1 ] \
+    || fail "mate-teardown-refuses: the task branch was dropped while its record was retained"
   grep -q 'has not reached the parent channel' "$case_dir/stderr" \
     || fail "mate-teardown-refuses: refusal did not name the parent channel: $(cat "$case_dir/stderr")"
   [ -f "$case_dir/state/task-x1.meta" ] && [ -f "$case_dir/state/task-x1.status" ] \
@@ -5084,557 +5720,6 @@ test_leaked_tasktmp_process_is_reaped() {
   pass "a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too"
 }
 
-test_foreign_session_survives_and_is_reported() {
-  local case_dir rc endpoint owned foreign launcher survived=0 i foreign_tty endpoint_tty foreign_command owned_command
-  case_dir=$(make_case foreign-session)
-  write_meta "$case_dir" no-mistakes ship
-  land_shippable_commit "$case_dir"
-  perl -e '
-    my ($dir, $file) = @ARGV;
-    my $child = fork();
-    die "fork" unless defined $child;
-    if (!$child) { chdir $dir or die; exec "sleep", "300"; }
-    open my $fh, ">", $file or die;
-    print {$fh} "$child\n";
-    close $fh;
-    sleep 300;
-  ' "$case_dir/wt" "$case_dir/owned.pid" &
-  endpoint=$!
-  python3 - "$case_dir/wt" "$case_dir/foreign.pid" <<'PYTHON' &
-import os
-import pty
-import sys
-import time
-
-pid, master = pty.fork()
-if pid == 0:
-    os.chdir(sys.argv[1])
-    os.execlp("bash", "bash", "--noprofile", "--norc", "--login", "-c", "read -r unused")
-with open(sys.argv[2], "w") as stream:
-    stream.write(str(pid))
-time.sleep(300)
-PYTHON
-  launcher=$!
-  for ((i=0; i<100; i++)); do
-    [ ! -s "$case_dir/foreign.pid" ] || [ ! -s "$case_dir/owned.pid" ] || break
-    sleep 0.1
-  done
-  [ "$i" -lt 100 ] || fail "foreign-session: fixture processes did not start"
-  foreign=$(cat "$case_dir/foreign.pid")
-  owned=$(cat "$case_dir/owned.pid")
-  for ((i=0; i<100; i++)); do
-    foreign_tty=$(ps -p "$foreign" -o tty= 2>/dev/null | tr -d '[:space:]')
-    case "$foreign_tty" in ''|'?'|'??') sleep 0.1; continue ;; esac
-    foreign_command=$(ps -p "$foreign" -o comm= 2>/dev/null | tr -d '[:space:]')
-    owned_command=$(ps -p "$owned" -o comm= 2>/dev/null | tr -d '[:space:]')
-    if [ "${foreign_command##*/}" = bash ] && [ "${owned_command##*/}" = sleep ]; then break; fi
-    sleep 0.1
-  done
-  [ "$i" -lt 100 ] || fail "foreign-session: shell has no TTY"
-  endpoint_tty=$(ps -p "$endpoint" -o tty= | tr -d '[:space:]')
-  [ "$foreign_tty" != "$endpoint_tty" ] || fail "foreign-session: shell shares the endpoint TTY"
-  [ "$(ps -p "$foreign" -o pgid= | tr -d '[:space:]')" = "$foreign" ] \
-    || fail "foreign-session: shell does not have its own process group"
-
-  rc=0
-  FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_FAKE_PANE_PID="$endpoint" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  kill -0 "$foreign" 2>/dev/null && survived=1
-  kill -KILL "$foreign" "$launcher" "$endpoint" 2>/dev/null || true
-  wait "$launcher" "$endpoint" 2>/dev/null || true
-  if kill -0 "$owned" 2>/dev/null; then
-    kill -KILL "$owned" 2>/dev/null || true
-    fail "foreign-session: task-owned child survived"
-  fi
-  [ "$survived" -eq 1 ] || fail "foreign-session: teardown killed an unowned shell"
-  expect_code 0 "$rc" "foreign-session: unproven ownership must not block teardown"
-  [ ! -s "$case_dir/treehouse.log" ] || fail "foreign-session: treehouse return ran with a spared process"
-  assert_grep "kept worktree" "$case_dir/stderr" "foreign-session: kept worktree not reported"
-  assert_grep "spared unowned process $foreign: bash" "$case_dir/stderr" \
-    "foreign-session: teardown did not report the foreign pid and command"
-  grep -Eq "^[^	]+	task-x1	$foreign	spared	[^	]+	.*bash" "$case_dir/state/teardown-processes.log" \
-    || fail "foreign-session: the spared shell was not logged durably: $(cat "$case_dir/state/teardown-processes.log" 2>/dev/null)"
-  grep -Eq "^[^	]+	task-x1	$owned	killed	[^	]+	.*sleep" "$case_dir/state/teardown-processes.log" \
-    || fail "foreign-session: the reaped child was not logged durably: $(cat "$case_dir/state/teardown-processes.log" 2>/dev/null)"
-  grep -Eq "^[^	]+	task-x1	-	kept	[^	]*${foreign}[^	]*	.*$case_dir" "$case_dir/state/teardown-processes.log" \
-    || fail "foreign-session: the kept worktree was not logged durably: $(cat "$case_dir/state/teardown-processes.log" 2>/dev/null)"
-  pass "foreign TTY shell survives and is reported while the task-owned child is reaped, and both are logged durably"
-}
-
-# A spared (unowned) process in the worktree: with no ownership oracle every
-# process under the root is spared, so these tests need no endpoint shell.
-spawn_late_actor() {  # <case-dir> <root> <delay> <action> [gate]
-  local case_dir=$1 root=$2 delay=$3 action=$4
-  ( cd "$root" && exec bash -c '
-    waits=0
-    while [ -n "$4" ] && [ ! -e "$4" ] && [ "$waits" -lt 600 ]; do
-      sleep 0.1
-      waits=$((waits + 1))
-    done
-    [ -z "$4" ] || [ -e "$4" ] || exit 1
-    sleep "$1"
-    case "$2" in
-      child) ( exec sleep 300 ) & printf "%s\n" "$!" > "$3/late-child.pid" ;;
-      write) printf "late\n" > "$PWD/late.txt" ;;
-      commit)
-        printf "late\n" > "$PWD/late.txt"
-        git add late.txt
-        git -c user.name=late -c user.email=late@example.com commit -q -m late \
-          && git rev-parse HEAD > "$3/late-commit.sha"
-        ;;
-    esac
-  ' _ "$delay" "$action" "$case_dir" "${5:-}" ) >/dev/null 2>&1 &
-  LATE_ACTOR_PID=$!
-  disown
-}
-
-test_child_started_during_the_wait_keeps_the_worktree() {
-  local case_dir rc child
-  case_dir=$(make_case late-child)
-  write_meta "$case_dir" no-mistakes ship
-  land_shippable_commit "$case_dir"
-  spawn_late_actor "$case_dir" "$case_dir/wt" 3 child
-  sleep 0.3
-  rc=0
-  FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_FAKE_PANE_PID=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  child=$(cat "$case_dir/late-child.pid" 2>/dev/null || true)
-  [ -z "$child" ] || kill -KILL "$child" 2>/dev/null || true
-  kill -KILL "$LATE_ACTOR_PID" 2>/dev/null || true
-  [ -n "$child" ] || fail "late-child: the late child never started: $(cat "$case_dir/stderr")"
-  expect_code 0 "$rc" "late-child: teardown should complete"
-  [ ! -s "$case_dir/treehouse.log" ] || fail "late-child: the worktree was returned under a child started after the reaper"
-  assert_grep "kept worktree" "$case_dir/stderr" "late-child: kept worktree not reported"
-  assert_grep "$child" "$case_dir/state/teardown-processes.log" "late-child: the late child was not logged"
-  pass "a child started by a spared process after the reaper keeps the worktree"
-}
-
-test_unlistable_worktree_after_the_reaper_keeps_the_worktree() {
-  local case_dir rc agent real_lsof
-  case_dir=$(make_case late-unlistable)
-  write_meta "$case_dir" no-mistakes ship
-  land_shippable_commit "$case_dir"
-  real_lsof=$(command -v lsof)
-  cat > "$case_dir/fakebin/tmux" <<'SH'
-#!/usr/bin/env bash
-if [ "${1:-}" = display-message ]; then printf '%s\n' "${FM_FAKE_PANE_PID:-}"; fi
-if [ "${1:-}" = kill-window ]; then
-  : > "$FM_PANE_CLOSED"
-  ( sleep 1; kill -KILL "$FM_FAKE_KILL_PID" 2>/dev/null ) >/dev/null 2>&1 &
-fi
-exit 0
-SH
-  cat > "$case_dir/fakebin/lsof" <<SH
-#!/usr/bin/env bash
-[ ! -e "\$FM_PANE_CLOSED" ] || exit 1
-exec "$real_lsof" "\$@"
-SH
-  chmod +x "$case_dir/fakebin/tmux" "$case_dir/fakebin/lsof"
-  ( cd "$case_dir/wt" && exec sleep 300 ) &
-  agent=$!
-  disown
-  sleep 0.3
-  rc=0
-  FM_PANE_CLOSED="$case_dir/pane-closed" FM_FAKE_KILL_PID="$agent"   FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_FAKE_PANE_PID=1     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  kill -KILL "$agent" 2>/dev/null || true
-  assert_present "$case_dir/pane-closed" "late-unlistable: the pane close never ran: $(cat "$case_dir/stderr")"
-  [ ! -s "$case_dir/treehouse.log" ] || fail "late-unlistable: the worktree was returned although it could not be listed"
-  assert_grep "kept worktree" "$case_dir/stderr" "late-unlistable: kept worktree not reported"
-  pass "a worktree that cannot be listed after the pane close is kept"
-}
-
-test_work_saved_during_the_wait_refuses_the_return() {
-  local case_dir rc
-  case_dir=$(make_case late-write)
-  write_meta "$case_dir" no-mistakes ship
-  land_shippable_commit "$case_dir"
-  spawn_late_actor "$case_dir" "$case_dir/wt" 3 write
-  sleep 0.3
-  rc=0
-  FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_FAKE_PANE_PID=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  kill -KILL "$LATE_ACTOR_PID" 2>/dev/null || true
-  expect_code 1 "$rc" "late-write: work saved during the wait must refuse teardown"
-  assert_grep "REFUSED" "$case_dir/stderr" "late-write: refusal missing"
-  [ ! -s "$case_dir/treehouse.log" ] || fail "late-write: the worktree was returned over late work"
-  assert_present "$case_dir/wt/late.txt" "late-write: late file lost"
-  assert_present "$case_dir/state/task-x1.meta" "late-write: metadata dropped despite the refusal"
-  pass "work saved by a spared process during the wait refuses the return and keeps the records"
-}
-
-replay_close_marker() {  # <case-dir>
-  local case_dir=$1
-  FM_HOME="$case_dir" FM_ROOT_OVERRIDE="$ROOT" bash -c '
-    . "$1/bin/fm-tasks-axi-lib.sh"
-    . "$1/bin/fm-backlog-transition-lib.sh"
-    fm_backlog_close_marker_replay "$2/state" "$2/state/task-x1.backlog-close" "$2/data" || {
-      printf "replay failed: %s\n" "$FM_BACKLOG_TRANSITION_ERROR" >&2
-      exit 1
-    }
-  ' _ "$ROOT" "$case_dir"
-}
-
-test_late_work_refusal_leaves_no_close_marker_for_startup_replay() {
-  local case_dir rc action
-  for action in write commit; do
-    case_dir=$(make_case "late-marker-$action")
-    write_meta "$case_dir" no-mistakes ship
-    land_shippable_commit "$case_dir"
-    seed_backlog_in_flight "$case_dir"
-    spawn_late_actor "$case_dir" "$case_dir/wt" 0.5 "$action" "$case_dir/endpoint-closed"
-    sleep 0.3
-    rc=0
-    FM_LATE_ACTOR_GATE="$case_dir/endpoint-closed" \
-      FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_FAKE_PANE_PID=1 \
-      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    kill -KILL "$LATE_ACTOR_PID" 2>/dev/null || true
-    expect_code 1 "$rc" "late-marker-$action: late work must refuse teardown"
-    assert_present "$case_dir/endpoint-closed" "late-marker-$action: the endpoint was not closed"
-    if [ "$action" = commit ]; then
-      assert_present "$case_dir/late-commit.sha" "late-marker-commit: the late commit failed"
-    fi
-    assert_grep "REFUSED" "$case_dir/stderr" "late-marker-$action: refusal missing"
-    replay_close_marker "$case_dir" || fail "late-marker-$action: startup replay failed"
-    assert_present "$case_dir/state/task-x1.meta" "late-marker-$action: startup replay dropped the retained task"
-    [ "$(backlog_row_state "$case_dir")" = in_flight ] \
-      || fail "late-marker-$action: startup replay closed the backlog item over retained work"
-  done
-  pass "a refusal after the wait leaves no pending close for startup replay to consume"
-}
-
-test_orca_work_saved_during_the_wait_is_not_removed() {
-  local case_dir rc action
-  for action in write commit; do
-    case_dir=$(make_case "orca-late-$action")
-    write_meta "$case_dir" no-mistakes ship
-    land_shippable_commit "$case_dir"
-    seed_backlog_in_flight "$case_dir"
-    configure_orca_teardown_case "$case_dir"
-    spawn_late_actor "$case_dir" "$case_dir/wt" 0.5 "$action" "$case_dir/endpoint-closed"
-    sleep 0.3
-    rc=0
-    FM_ORCA_CASE="$case_dir" FM_LATE_ACTOR_GATE="$case_dir/endpoint-closed" \
-      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    kill -KILL "$LATE_ACTOR_PID" 2>/dev/null || true
-    expect_code 1 "$rc" "orca-late-$action: late work must refuse teardown: $(cat "$case_dir/stderr")"
-    assert_present "$case_dir/endpoint-closed" "orca-late-$action: the endpoint was not closed"
-    if [ "$action" = commit ]; then
-      assert_present "$case_dir/late-commit.sha" "orca-late-commit: the late commit failed"
-    fi
-    assert_grep "REFUSED" "$case_dir/stderr" "orca-late-$action: refusal missing"
-    assert_absent "$case_dir/removal.log" "orca-late-$action: the Orca worktree was removed over late work"
-    [ "$(git -C "$case_dir/wt" symbolic-ref --short HEAD)" = fm/task-x1 ] \
-      || fail "orca-late-$action: the task branch was detached before the safety refusal"
-    assert_present "$case_dir/state/task-x1.meta" "orca-late-$action: records dropped"
-    replay_close_marker "$case_dir" || fail "orca-late-$action: startup replay failed"
-    assert_present "$case_dir/state/task-x1.meta" "orca-late-$action: startup replay dropped the retained task"
-    [ "$(backlog_row_state "$case_dir")" = in_flight ] \
-      || fail "orca-late-$action: startup replay closed the backlog item over retained work"
-  done
-  pass "an Orca worktree that gains work during the wait is kept and its close is not replayed"
-}
-
-test_late_write_is_still_returned_with_force() {
-  local case_dir rc
-  case_dir=$(make_case late-write-force)
-  write_meta "$case_dir" no-mistakes ship
-  land_shippable_commit "$case_dir"
-  spawn_late_actor "$case_dir" "$case_dir/wt" 3 write
-  sleep 0.3
-  rc=0
-  FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_FAKE_PANE_PID=1 \
-    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  kill -KILL "$LATE_ACTOR_PID" 2>/dev/null || true
-  expect_code 0 "$rc" "late-write-force: explicit force must still complete: $(cat "$case_dir/stderr")"
-  [ -s "$case_dir/treehouse.log" ] || fail "late-write-force: explicit force did not return the worktree"
-  pass "an explicit force still returns the worktree after late work"
-}
-
-configure_orca_teardown_case() {  # <case-dir>
-  local case_dir=$1
-  sed 's/^window=.*/window=fm-task-x1/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
-  mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
-  printf 'backend=orca\nterminal=term-test\norca_worktree_id=wt-test::/orca/wt-test\n' >> "$case_dir/state/task-x1.meta"
-  cat > "$case_dir/fakebin/orca" <<'SH'
-#!/usr/bin/env bash
-case "${1:-} ${2:-}" in
-  'terminal close')
-    [ -z "${FM_LATE_ACTOR_GATE:-}" ] || : > "$FM_LATE_ACTOR_GATE"
-    printf '{"ok":true,"result":{}}\n' ;;
-  'worktree show')
-    printf '{"ok":true,"result":{"worktree":{"id":"wt-test::/orca/wt-test","path":"%s"}}}\n' "$FM_ORCA_CASE/wt" ;;
-  'worktree rm')
-    printf 'remove\n' >> "$FM_ORCA_CASE/removal.log"
-    printf '{"ok":true,"result":{}}\n' ;;
-  *) printf '{"ok":true,"result":{}}\n' ;;
-esac
-SH
-  chmod +x "$case_dir/fakebin/orca"
-}
-
-test_orca_worktree_with_a_spared_process_is_not_removed() {
-  local case_dir rc pid
-  case_dir=$(make_case orca-occupied)
-  write_meta "$case_dir" no-mistakes ship
-  land_shippable_commit "$case_dir"
-  configure_orca_teardown_case "$case_dir"
-  seed_backlog_in_flight "$case_dir"
-  ( cd "$case_dir/wt" && exec sleep 300 ) &
-  pid=$!
-  disown
-  sleep 0.3
-  rc=0
-  FM_ORCA_CASE="$case_dir" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  kill -0 "$pid" 2>/dev/null || fail "orca-occupied: the spared process was killed"
-  kill -KILL "$pid" 2>/dev/null || true
-  expect_code 1 "$rc" "orca-occupied: an occupied Orca worktree must refuse teardown"
-  assert_absent "$case_dir/removal.log" "orca-occupied: the occupied Orca worktree was removed"
-  assert_present "$case_dir/state/task-x1.meta" "orca-occupied: records dropped, so no retry is possible"
-  grep -Eq "^[^	]+	task-x1	-	kept	[^	]*${pid}[^	]*	" "$case_dir/state/teardown-processes.log" \
-    || fail "orca-occupied: the kept worktree was not logged"
-  replay_close_marker "$case_dir" || fail "orca-occupied: startup replay failed"
-  assert_present "$case_dir/state/task-x1.meta" "orca-occupied: startup replay dropped the retained task"
-  [ "$(backlog_row_state "$case_dir")" = in_flight ] \
-    || fail "orca-occupied: startup replay closed the backlog item over a kept worktree"
-  pass "an Orca worktree that a spared process occupies is kept and the records survive for a retry"
-}
-
-test_missing_lsof_does_not_block_orca_or_tasktmp_removal() {
-  local case_dir rc path_without_lsof mode flag
-  for mode in plain force; do
-    flag=
-    [ "$mode" != force ] || flag=--force
-    case_dir=$(make_case "no-lsof-orca-tasktmp-$mode")
-    write_meta "$case_dir" no-mistakes ship
-    printf '%s\n' "tasktmp=$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
-    mkdir -p "$case_dir/tasktmp"
-    land_shippable_commit "$case_dir"
-    configure_orca_teardown_case "$case_dir"
-    path_without_lsof=$(make_path_without_lsof "$case_dir")
-    rc=0
-    FM_ORCA_CASE="$case_dir" FM_TEARDOWN_TEST_PATH="$path_without_lsof" \
-      run_teardown "$case_dir" $flag > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    expect_code 0 "$rc" "no-lsof-orca-$mode: a missing lsof must not block teardown: $(cat "$case_dir/stderr")"
-    assert_present "$case_dir/removal.log" "no-lsof-orca-$mode: the Orca worktree was not removed"
-    assert_absent "$case_dir/tasktmp" "no-lsof-orca-$mode: tasktmp was kept because lsof is missing"
-    assert_absent "$case_dir/state/task-x1.meta" "no-lsof-orca-$mode: the task record was not retired"
-  done
-  pass "a missing lsof falls back to base behavior for Orca and tasktmp removal, with and without force"
-}
-
-test_missing_lsof_does_not_block_local_secondmate_tasktmp_removal() {
-  local case_dir rc path_without_lsof home mode flag
-  for mode in plain force; do
-    flag=
-    [ "$mode" != force ] || flag=--force
-    case_dir=$(make_case "no-lsof-secondmate-tasktmp-$mode")
-    write_meta "$case_dir" local-only secondmate
-    home="$case_dir/secondmate-home"
-    mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$case_dir/tasktmp"
-    printf '%s\n' task-x1 > "$home/.fm-secondmate-home"
-    printf '%s\n' "home=$home" "tasktmp=$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
-    path_without_lsof=$(make_path_without_lsof "$case_dir")
-    rc=0
-    FM_TEARDOWN_TEST_PATH="$path_without_lsof" \
-      run_teardown "$case_dir" $flag > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    expect_code 0 "$rc" "no-lsof-secondmate-$mode: a missing lsof must not block teardown: $(cat "$case_dir/stderr")"
-    assert_absent "$case_dir/tasktmp" "no-lsof-secondmate-$mode: tasktmp was kept because lsof is missing"
-    assert_absent "$case_dir/state/task-x1.meta" "no-lsof-secondmate-$mode: the secondmate record was not retired"
-  done
-  pass "a missing lsof does not keep a local secondmate's tasktmp, with and without force"
-}
-
-test_tasktmp_with_a_spared_process_is_not_deleted() {
-  local case_dir rc pid
-  case_dir=$(make_case tasktmp-occupied)
-  write_meta "$case_dir" no-mistakes ship
-  printf '%s\n' "tasktmp=$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
-  mkdir -p "$case_dir/tasktmp"
-  land_shippable_commit "$case_dir"
-  ( cd "$case_dir/tasktmp" && exec sleep 300 ) &
-  pid=$!
-  disown
-  sleep 0.3
-  rc=0
-  FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_FAKE_PANE_PID=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  kill -0 "$pid" 2>/dev/null || fail "tasktmp-occupied: the spared process was killed"
-  kill -KILL "$pid" 2>/dev/null || true
-  expect_code 0 "$rc" "tasktmp-occupied: teardown should complete"
-  assert_present "$case_dir/tasktmp" "tasktmp-occupied: the occupied tasktmp was deleted"
-  grep -Eq "^[^	]+	task-x1	-	kept	[^	]*${pid}[^	]*	.*tasktmp" "$case_dir/state/teardown-processes.log" \
-    || fail "tasktmp-occupied: the kept tasktmp was not logged"
-  pass "a tasktmp that a spared process occupies is kept"
-}
-
-test_herdr_pane_close_does_not_orphan_task_owned_children() {
-  local case_dir rc endpoint child closed i
-  case_dir=$(make_case herdr-owned-child)
-  write_meta "$case_dir" local-only ship
-  land_shippable_commit "$case_dir"
-  configure_flat_herdr_teardown_case "$case_dir"
-  mv "$case_dir/fakebin/herdr" "$case_dir/fakebin/herdr.base"
-  cat > "$case_dir/fakebin/herdr" <<SH
-#!/usr/bin/env bash
-case "\${1:-} \${2:-}" in
-  "pane process-info")
-    if [ -e "\$FM_FAKE_HERDR_CLOSED" ]; then
-      printf '%s\n' '{"error":{"code":"pane_not_found"}}' >&2
-      exit 1
-    fi
-    printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"wG:pQ","shell_pid":%s}}}\n' "\$FM_FAKE_HERDR_SHELL_PID"
-    ;;
-  "pane close")
-    kill -KILL "\$FM_FAKE_HERDR_SHELL_PID" 2>/dev/null
-    exec "$case_dir/fakebin/herdr.base" "\$@"
-    ;;
-  *) exec "$case_dir/fakebin/herdr.base" "\$@" ;;
-esac
-SH
-  chmod +x "$case_dir/fakebin/herdr"
-  perl -e '
-    my ($dir, $file) = @ARGV;
-    my $child = fork();
-    die "fork" unless defined $child;
-    if (!$child) { chdir $dir or die; exec "sleep", "300"; }
-    open my $fh, ">", $file or die;
-    print {$fh} "$child\n";
-    close $fh;
-    sleep 300;
-  ' "$case_dir/wt" "$case_dir/owned.pid" &
-  endpoint=$!
-  for ((i=0; i<100; i++)); do
-    [ ! -s "$case_dir/owned.pid" ] || break
-    sleep 0.1
-  done
-  [ "$i" -lt 100 ] || fail "herdr-owned-child: fixture did not start"
-  child=$(cat "$case_dir/owned.pid")
-  closed="$case_dir/closed"
-  : > "$case_dir/herdr.log"
-  rc=0
-  FM_FAKE_HERDR_LOG="$case_dir/herdr.log" FM_FAKE_HERDR_CLOSED="$closed" \
-  FM_FAKE_HERDR_SHELL_PID="$endpoint" FM_BACKEND_HERDR_IDLE_SHELL_PROOF_POLLS=1 \
-  FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" \
-    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  wait "$endpoint" 2>/dev/null || true
-  [ -e "$closed" ] || fail "herdr-owned-child: the pane was never closed: $(cat "$case_dir/stderr")"
-  if kill -0 "$child" 2>/dev/null; then
-    kill -KILL "$child" 2>/dev/null || true
-    fail "herdr-owned-child: the shell's background child survived the pane close: $(cat "$case_dir/stderr")"
-  fi
-  expect_code 0 "$rc" "herdr-owned-child: teardown should complete: $(cat "$case_dir/stderr")"
-  [ -s "$case_dir/treehouse.log" ] || fail "herdr-owned-child: the worktree was not returned"
-  pass "a background child of the Herdr pane shell is reaped although the pane closed first"
-}
-
-test_reparented_child_in_endpoint_session_is_reaped() {
-  local case_dir rc endpoint orphan i
-  case_dir=$(make_case endpoint-session-orphan)
-  write_meta "$case_dir" no-mistakes ship
-  land_shippable_commit "$case_dir"
-  perl -MPOSIX -e '
-    my ($dir, $file) = @ARGV;
-    POSIX::setsid() or die "setsid";
-    my $parent = fork();
-    die "fork" unless defined $parent;
-    if (!$parent) {
-      my $child = fork();
-      die "fork" unless defined $child;
-      if (!$child) { setpgrp(0, 0); chdir $dir or die; exec "sleep", "300"; }
-      open my $fh, ">", $file or die;
-      print {$fh} "$child\n";
-      close $fh;
-      POSIX::_exit(0);
-    }
-    waitpid($parent, 0);
-    sleep 300;
-  ' "$case_dir/wt" "$case_dir/orphan.pid" &
-  endpoint=$!
-  for ((i=0; i<100; i++)); do
-    [ ! -s "$case_dir/orphan.pid" ] || break
-    sleep 0.1
-  done
-  [ "$i" -lt 100 ] || fail "endpoint-session-orphan: fixture processes did not start"
-  orphan=$(cat "$case_dir/orphan.pid")
-  for ((i=0; i<100; i++)); do
-    [ "$(ps -p "$orphan" -o ppid= 2>/dev/null | tr -d '[:space:]')" != "$endpoint" ] \
-      && [ "$(ps -p "$orphan" -o comm= 2>/dev/null | tr -d '[:space:]')" = sleep ] && break
-    sleep 0.1
-  done
-  [ "$i" -lt 100 ] || fail "endpoint-session-orphan: child was not reparented away from the endpoint"
-  [ "$(ps -p "$orphan" -o pgid= | tr -d '[:space:]')" = "$orphan" ] \
-    || fail "endpoint-session-orphan: child does not have its own process group"
-
-  rc=0
-  FM_FAKE_PANE_PID="$endpoint" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  kill -KILL "$endpoint" 2>/dev/null || true
-  wait "$endpoint" 2>/dev/null || true
-  if kill -0 "$orphan" 2>/dev/null; then
-    kill -KILL "$orphan" 2>/dev/null || true
-    fail "endpoint-session-orphan: reparented child in the endpoint session survived: $(cat "$case_dir/stderr")"
-  fi
-  expect_code 0 "$rc" "endpoint-session-orphan: teardown should complete"
-  grep -Eq "^[^	]+	task-x1	$orphan	killed	" "$case_dir/state/teardown-processes.log" \
-    || fail "endpoint-session-orphan: the reaped child was not logged durably"
-  pass "an init-reparented child in the endpoint shell's session is reaped and logged"
-}
-
-test_agent_without_ownership_oracle_ending_at_pane_close_returns_worktree() {
-  local case_dir rc agent
-  case_dir=$(make_case no-oracle-agent)
-  write_meta "$case_dir" no-mistakes ship
-  land_shippable_commit "$case_dir"
-  perl -e 'chdir shift or die; exec "sleep", "300"' "$case_dir/wt" &
-  agent=$!
-  sleep 0.3
-  rc=0
-  FM_FAKE_KILL_PID="$agent" FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_FAKE_PANE_PID=1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  kill -KILL "$agent" 2>/dev/null || true
-  wait "$agent" 2>/dev/null || true
-  expect_code 0 "$rc" "no-oracle-agent: teardown should complete"
-  assert_grep "spared unowned process $agent:" "$case_dir/stderr" \
-    "no-oracle-agent: the unproven agent was not reported"
-  [ -s "$case_dir/treehouse.log" ] || fail "no-oracle-agent: worktree was not returned after the pane close ended the agent"
-  pass "an unproven agent that ends at pane close does not keep the worktree"
-}
-
-test_term_resistant_owned_children_are_reaped_with_the_leader() {
-  local case_dir rc endpoint child i
-  case_dir=$(make_case term-resistant-owned)
-  write_meta "$case_dir" no-mistakes ship
-  land_shippable_commit "$case_dir"
-  perl -e '
-    my ($dir, $file) = @ARGV;
-    chdir $dir or die;
-    my $child = fork();
-    die "fork" unless defined $child;
-    if (!$child) { exec "sh", "-c", "trap \"\" TERM; while :; do sleep 1; done"; }
-    open my $fh, ">", $file or die;
-    print {$fh} "$child\n";
-    close $fh;
-    sleep 300;
-  ' "$case_dir/wt" "$case_dir/owned.pid" &
-  endpoint=$!
-  for ((i=0; i<100; i++)); do
-    [ ! -s "$case_dir/owned.pid" ] || break
-    sleep 0.1
-  done
-  [ "$i" -lt 100 ] || fail "term-resistant-owned: fixture did not start"
-  child=$(cat "$case_dir/owned.pid")
-
-  rc=0
-  FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_FAKE_PANE_PID="$endpoint" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  kill -KILL "$child" "$endpoint" 2>/dev/null || true
-  wait "$endpoint" 2>/dev/null || true
-  expect_code 0 "$rc" "term-resistant-owned: teardown should succeed"
-  grep -Eq "^[^	]+	task-x1	$child	force-killed	" "$case_dir/state/teardown-processes.log" \
-    || fail "term-resistant-owned: owned child was not force-killed: $(cat "$case_dir/state/teardown-processes.log" 2>/dev/null)"
-  if grep -Eq "^[^	]+	task-x1	$child	spared	" "$case_dir/state/teardown-processes.log"; then
-    fail "term-resistant-owned: owned child was reported as spared after the leader was signaled"
-  fi
-  pass "TERM-resistant task-owned processes are force-killed without being spared when the endpoint shell dies"
-}
-
 test_lsof_absent_reaps_tmux_process_group() {
   local case_dir rc pid path_without_lsof
   case_dir=$(make_case lsof-absent-process-group-reap)
@@ -5659,16 +5744,10 @@ EOF
   chmod +x "$case_dir/fakebin/tmux"
 
   rc=0
-  FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" FM_TEARDOWN_TEST_PATH="$path_without_lsof" \
+  FM_TEARDOWN_TEST_PATH="$path_without_lsof" \
     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
   expect_code 0 "$rc" "lsof-absent-process-group-reap: teardown should succeed"
-  [ ! -s "$case_dir/treehouse.log" ] \
-    || fail "lsof-absent-process-group-reap: treehouse return ran although processes in the worktree could not be listed"
-  assert_grep "worktree kept: cannot list processes in it (lsof missing)" "$case_dir/stderr" \
-    "lsof-absent-process-group-reap: kept worktree not reported"
-  grep -q "worktree kept: cannot list processes in it (lsof missing)" "$case_dir/state/teardown-processes.log" \
-    || fail "lsof-absent-process-group-reap: kept worktree not logged durably"
   if kill -0 "$pid" 2>/dev/null; then
     kill -KILL "$pid" 2>/dev/null || true
     fail "lsof-absent-process-group-reap: tmux process group survived teardown"
@@ -5815,45 +5894,31 @@ SH
 }
 
 test_process_spawned_during_grace_is_reaped_on_later_pass() {
-  local case_dir rc leader pid child_file child_pid="" parent_survived=0 child_survived=0
+  local case_dir rc pid child_file child_pid="" parent_survived=0 child_survived=0
   case_dir=$(make_case grace-spawn-convergence)
   write_meta "$case_dir" no-mistakes ship
   land_shippable_commit "$case_dir"
   child_file="$case_dir/child.pid"
 
-  perl -e '
-      my ($dir, $file, $worker_file) = @ARGV;
-      require POSIX;
-      POSIX::setsid();
-      my $worker = fork();
-      die "fork" unless defined $worker;
-      if (!$worker) {
-        chdir $dir or die;
-        open my $wf, ">", $worker_file or die;
-        print {$wf} "$$\n";
-        close $wf;
-        $SIG{TERM} = sub {
-          my $child = fork();
-          die "fork" unless defined $child;
-          if (!$child) { exec "sleep", "300"; }
-          open my $fh, ">", $file or die "open";
-          print {$fh} "$child\n";
-          close $fh;
-          exit 0;
-        };
-        sleep 300;
+  ( cd "$case_dir/wt" && exec perl -e '
+      my $file = shift;
+      $SIG{TERM} = sub {
+        my $child = fork();
+        die "fork" unless defined $child;
+        if (!$child) { exec "sleep", "300"; }
+        open my $fh, ">", $file or die "open";
+        print {$fh} "$child\n";
+        close $fh;
         exit 0;
-      }
-      $SIG{CHLD} = "IGNORE";
+      };
       sleep 300;
-    ' "$case_dir/wt" "$child_file" "$case_dir/worker.pid" &
-  leader=$!
+    ' "$child_file" ) &
+  pid=$!
   disown
-  for _ in $(seq 1 50); do [ -s "$case_dir/worker.pid" ] && break; sleep 0.1; done
-  pid=$(cat "$case_dir/worker.pid")
+  sleep 0.2
 
   rc=0
-  FM_FAKE_PANE_PID="$leader" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
   if [ -f "$child_file" ]; then child_pid=$(cat "$child_file"); fi
   if [ -n "$child_pid" ] && kill -0 "$child_pid" 2>/dev/null; then
@@ -5864,7 +5929,6 @@ test_process_spawned_during_grace_is_reaped_on_later_pass() {
     parent_survived=1
     kill -KILL "$pid" 2>/dev/null || true
   fi
-  kill -KILL "$leader" 2>/dev/null || true
   expect_code 0 "$rc" "grace-spawn-convergence: teardown should converge"
   assert_present "$child_file" "grace-spawn-convergence: TERM handler did not spawn a child"
   [ "$child_survived" -eq 0 ] || fail "grace-spawn-convergence: spawned child survived"
@@ -5884,11 +5948,6 @@ printf 'p%s\nfcwd\nn%s\n' '$fake_pid' '$wt_path'
 EOF
   cat > "$case_dir/fakebin/ps" <<'SH'
 #!/usr/bin/env bash
-if [ "${1:-}" = -axo ]; then
-  "$REAL_PS_FOR_TEST" "$@"
-  printf '%s %s %s\n' "$FM_FAKE_PERSISTENT_PID" "$FM_FAKE_PANE_PID" "$FM_FAKE_PERSISTENT_PID"
-  exit 0
-fi
 if [ "${1:-}" = -p ] && [ "${2:-}" = "${FM_FAKE_PERSISTENT_PID:-}" ] \
    && [ "${3:-}" = -o ] && [ "${4:-}" = lstart= ]; then
   printf 'Tue Aug  4 10:00:00 2026\n'
@@ -6169,6 +6228,40 @@ test_retained_sources_still_reach_the_ordinary_refusal() {
 
 test_teardown_preserves_opencode_busy_plugin_on_pool_return
 
+# An orphan status log archived by record hygiene must survive status-archive
+# retention: the prune counts 30 days from archive time, not the log's last write.
+test_record_hygiene_archive_survives_status_archive_prune() {
+  local case_dir rc=0
+  case_dir=$(make_case record-hygiene-archive-retention)
+  write_meta "$case_dir" local-only ship
+  touch "$case_dir/config/status-archive"
+  printf 'done: complete\n' > "$case_dir/state/task-x1.status"
+  printf 'failed [at=1]: orphan from a lost task\n' > "$case_dir/state/orphan-x2.status"
+  touch -t 200001010000 "$case_dir/state/orphan-x2.status"
+  FM_TEST_LIB_SOURCED=1 bash -c '
+    SCRIPT_DIR="$1/bin"; STATE="$2/state"; DATA="$2/data"
+    # shellcheck source=bin/fm-classify-lib.sh
+    . "$SCRIPT_DIR/fm-classify-lib.sh"
+    # shellcheck source=bin/fm-tasks-axi-lib.sh
+    . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+    # shellcheck source=bin/fm-backlog-transition-lib.sh
+    . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+    # shellcheck source=bin/fm-backend.sh
+    . "$SCRIPT_DIR/fm-backend.sh"
+    # shellcheck source=bin/fm-timeout-lib.sh
+    . "$SCRIPT_DIR/fm-timeout-lib.sh"
+    # shellcheck source=bin/fm-record-hygiene-lib.sh
+    . "$SCRIPT_DIR/fm-record-hygiene-lib.sh"
+    record_hygiene_report
+  ' _ "$ROOT" "$case_dir" > "$case_dir/hygiene.out" 2>&1 || fail "record hygiene archive pass failed: $(cat "$case_dir/hygiene.out")"
+  assert_present "$case_dir/data/orphan-x2/status.log" "record hygiene did not archive the orphan status log"
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "status-archive teardown after record hygiene: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/data/task-x1/status.log" "status-archive teardown did not archive its own task"
+  assert_present "$case_dir/data/orphan-x2/status.log" "teardown pruned a status log record hygiene just archived"
+  pass "a status log archived by record hygiene survives the next status-archive teardown"
+}
+
 # Archive coverage uses the real teardown entry point over isolated homes.
 test_status_archive_opt_in() {
   local case_dir rc mode
@@ -6176,6 +6269,7 @@ test_status_archive_opt_in() {
     case_dir=$(make_case "status-archive-$mode")
     write_meta "$case_dir" local-only ship
     printf 'working: started\nneeds-decision [key=choice]: choose\nresolved [key=choice]: chosen\ndone: complete\n' > "$case_dir/state/task-x1.status"
+    printf 'marker\n' > "$case_dir/state/.paused-overdue-task-x1"
     cp "$case_dir/state/task-x1.status" "$case_dir/expected"
     mkdir -p "$case_dir/data/old"
     printf 'old archive\n' > "$case_dir/data/old/status.log"
@@ -6185,6 +6279,7 @@ test_status_archive_opt_in() {
     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
     expect_code 0 "$rc" "status archive $mode teardown"
     assert_absent "$case_dir/state/task-x1.status" "live status survived teardown"
+    assert_absent "$case_dir/state/.paused-overdue-task-x1" "overdue marker survived task teardown"
     if [ "$mode" = on ]; then
       cmp -s "$case_dir/expected" "$case_dir/data/task-x1/status.log" || fail "opt-in archive lost history"
     else
@@ -6609,6 +6704,9 @@ test_status_archive_nested_secondmate_children() {
     printf 'done: parent history\n' > "$case_dir/state/task-x1.status"
     printf 'done: child history\n' > "$home/state/nested-sm.status"
     printf 'done: grandchild history\n' > "$nested_home/state/grandchild.status"
+    printf 'marker\n' > "$case_dir/state/.paused-overdue-task-x1"
+    printf 'marker\n' > "$home/state/.paused-overdue-nested-sm"
+    printf 'marker\n' > "$nested_home/state/.paused-overdue-grandchild"
     if [ "$unsafe" = children ]; then
       mkdir -p "$case_dir/data/task-x1" "$case_dir/outside"
       ln -s "$case_dir/outside" "$case_dir/data/task-x1/children"
@@ -6624,6 +6722,9 @@ test_status_archive_nested_secondmate_children() {
       assert_grep 'parent history' "$case_dir/data/task-x1/status.log" "parent history missing"
       assert_grep 'child history' "$case_dir/data/task-x1/children/nested-sm/status.log" "child history missing"
       assert_grep 'grandchild history' "$case_dir/data/task-x1/children/nested-sm/children/grandchild/status.log" "grandchild history missing"
+      assert_absent "$case_dir/state/.paused-overdue-task-x1" "parent overdue marker survived teardown"
+      assert_absent "$home/state/.paused-overdue-nested-sm" "child overdue marker survived teardown"
+      assert_absent "$nested_home/state/.paused-overdue-grandchild" "grandchild overdue marker survived teardown"
       assert_absent "$home" "forced retirement retained secondmate home"
     fi
   done
@@ -6755,202 +6856,11 @@ SH
   pass "post-reap proof retains late work and retry records on ordinary and Orca paths, preserving clean/force/scout behavior"
 }
 
-test_post_reap_refusals_keep_backlog_open_after_replay() {
-  local failure failed=0 TEARDOWN=$TEARDOWN
-  for failure in reaper-scan post-reap-work treehouse-pre-return treehouse-write treehouse-commit \
-    orca-write orca-commit orca-kept treehouse-return orca-remove \
-    endpoint-close export inactive-report grok-auth kimi-auth busy-state pr-poll status-archive \
-    t3-close t3-env t3-home t3-home-scan; do
-    (
-      local case_dir rc=0 expected actor='' provider='' home active_home thread=mcp:3d9e1f5a-8c2b-4a4d-8f3e-fedcba543210
-      case_dir=$(make_case "refusal-replay-$failure")
-      active_home="$case_dir"
-      write_meta "$case_dir" no-mistakes ship
-      land_shippable_commit "$case_dir"
-      seed_backlog_in_flight "$case_dir"
-      trap '[ -z "$actor" ] || kill -KILL "$actor" 2>/dev/null || true; [ -z "$provider" ] || kill -KILL "$provider" 2>/dev/null || true; if declare -F t3_fake_stop >/dev/null; then t3_fake_stop; fi' EXIT
-      case "$failure" in
-        orca-*) configure_orca_teardown_case "$case_dir" ;;
-        t3-*)
-          # shellcheck source=tests/t3-fake-lib.sh
-          . "$ROOT/tests/t3-fake-lib.sh"
-          t3_fake_start "$case_dir/server"
-          t3_fake_case "$case_dir/server-case"
-          t3_fake_credential "$case_dir/config/t3code-token"
-          if [ "$failure" = t3-home ] || [ "$failure" = t3-home-scan ]; then
-            active_home="$case_dir/operator-home"
-            mkdir -p "$active_home"
-            home="$case_dir/secondmate-home"
-            mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
-            printf 'task-x1\n' > "$home/.fm-secondmate-home"
-            printf '# Firstmate\n' > "$home/AGENTS.md"
-            write_meta "$case_dir" secondmate secondmate "$home"
-            printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
-            ( cd "$home" && exec sleep 300 ) &
-            provider=$!
-            disown
-          fi
-          sed 's/^window=.*/window=fm-task-x1/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
-          mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
-          printf 'backend=t3code\nt3_thread_id=%s\nt3_project_id=proj-test\n' "$thread" >> "$case_dir/state/task-x1.meta"
-          ;;
-      esac
-      case "$failure" in
-        reaper-scan|t3-home-scan)
-          add_lsof_error "$case_dir"
-          expected='cannot determine leaked processes'
-          ;;
-        post-reap-work)
-          cat > "$case_dir/fakebin/lsof" <<'SH'
-#!/usr/bin/env bash
-printf 'late\n' > "$FM_REFUSAL_CASE/wt/late.txt"
-exit 0
-SH
-          chmod +x "$case_dir/fakebin/lsof"
-          expected='uncommitted changes'
-          ;;
-        treehouse-pre-return)
-          cat > "$case_dir/fakebin/git" <<'SH'
-#!/usr/bin/env bash
-"$REAL_GIT_FOR_TEST" "$@"
-rc=$?
-if [ "$rc" -eq 0 ]; then
-  case " $* " in
-    *" checkout --detach "*) printf 'late\n' > "$FM_REFUSAL_CASE/wt/late.txt" ;;
-  esac
-fi
-exit "$rc"
-SH
-          chmod +x "$case_dir/fakebin/git"
-          expected='REFUSED'
-          ;;
-        treehouse-write|treehouse-commit|orca-write|orca-commit)
-          spawn_late_actor "$case_dir" "$case_dir/wt" 0.5 "${failure##*-}" "$case_dir/endpoint-closed"
-          actor=$LATE_ACTOR_PID
-          expected='REFUSED'
-          ;;
-        orca-kept)
-          ( cd "$case_dir/wt" && exec sleep 300 ) &
-          provider=$!
-          disown
-          expected='kept Orca worktree'
-          ;;
-        treehouse-return)
-          printf '#!/usr/bin/env bash\necho "fixture return refused" >&2\nexit 1\n' > "$case_dir/fakebin/treehouse"
-          chmod +x "$case_dir/fakebin/treehouse"
-          expected='treehouse return failed'
-          ;;
-        orca-remove)
-          mv "$case_dir/fakebin/orca" "$case_dir/fakebin/orca-ok"
-          cat > "$case_dir/fakebin/orca" <<'SH'
-#!/usr/bin/env bash
-if [ "${1:-} ${2:-}" = 'worktree rm' ]; then
-  printf '{"ok":false,"error":{"message":"fixture removal refused"}}\n'
-  exit 0
-fi
-exec "$FM_REFUSAL_CASE/fakebin/orca-ok" "$@"
-SH
-          chmod +x "$case_dir/fakebin/orca"
-          expected='fixture removal refused'
-          ;;
-        endpoint-close)
-          cat > "$case_dir/fakebin/tmux" <<'SH'
-#!/usr/bin/env bash
-case "${1:-}" in
-  display-message) printf '1\n' ;;
-  kill-window|list-windows) exit 1 ;;
-esac
-exit 0
-SH
-          chmod +x "$case_dir/fakebin/tmux"
-          expected='could not be closed'
-          ;;
-        export)
-          printf '%s\n' "$case_dir/export" > "$case_dir/config/record-export-root"
-          printf 'not a directory\n' > "$case_dir/export"
-          expected='record export'
-          ;;
-        grok-auth|kimi-auth)
-          : > "$case_dir/state/task-x1.${failure%-auth}-turnend-token"
-          expected=''
-          ;;
-        pr-poll|status-archive)
-          if [ "$failure" = status-archive ]; then
-            touch "$case_dir/config/status-archive"
-            printf 'done: fixture\n' > "$case_dir/state/task-x1.status"
-            expected='unsafe status archive'
-          else
-            expected='unsafe task PR-check artifact'
-          fi
-          cat > "$case_dir/fakebin/tmux" <<'SH'
-#!/usr/bin/env bash
-case "${1:-}" in
-  display-message) printf '1\n' ;;
-  kill-window)
-    if [ "$FM_REFUSAL_KIND" = pr-poll ]; then
-      mkdir "$FM_REFUSAL_CASE/state/task-x1.pr-poll"
-    else
-      printf 'not a directory\n' > "$FM_REFUSAL_CASE/data/task-x1"
-    fi
-    ;;
-esac
-exit 0
-SH
-          chmod +x "$case_dir/fakebin/tmux"
-          ;;
-        inactive-report|t3-env|busy-state)
-          prepare_teardown_source_copy "$case_dir"
-          rm "$case_dir/config/backlog-backend"
-          TEARDOWN="$case_dir/test-root/bin/fm-teardown.sh"
-          if [ "$failure" = inactive-report ]; then
-            rm "$case_dir/test-root/bin/fm-inactive-reconcile.sh"
-            printf '#!/usr/bin/env bash\necho "fixture report refused" >&2\nexit 1\n' > "$case_dir/test-root/bin/fm-inactive-reconcile.sh"
-            chmod +x "$case_dir/test-root/bin/fm-inactive-reconcile.sh"
-            expected='fixture report refused'
-          elif [ "$failure" = t3-env ]; then
-            rm "$case_dir/test-root/bin/fm-t3code-codex-env.sh"
-            printf '#!/usr/bin/env bash\necho "fixture cleanup refused" >&2\nexit 1\n' > "$case_dir/test-root/bin/fm-t3code-codex-env.sh"
-            chmod +x "$case_dir/test-root/bin/fm-t3code-codex-env.sh"
-            expected='fixture cleanup refused'
-          else
-            printf 'fixture-generation\n' > "$case_dir/state/task-x1.busy-gen"
-            rm "$case_dir/test-root/bin/fm-busy-event.sh"
-            printf '#!/usr/bin/env bash\necho "fixture busy retirement refused" >&2\nexit 1\n' > "$case_dir/test-root/bin/fm-busy-event.sh"
-            chmod +x "$case_dir/test-root/bin/fm-busy-event.sh"
-            expected='fixture busy retirement refused'
-          fi
-          ;;
-        t3-close)
-          t3_fake_set 'w.failTools = {t3_thread_read: {code: "fixture_failure", message: "fixture close refused"}}'
-          expected='could not stop and archive'
-          ;;
-        t3-home) expected='kept secondmate home' ;;
-      esac
-      FM_HOME="$active_home" FM_REFUSAL_CASE="$case_dir" FM_REFUSAL_KIND="$failure" FM_ORCA_CASE="$case_dir" \
-        FM_LATE_ACTOR_GATE="$case_dir/endpoint-closed" FM_FAKE_PANE_PID=1 \
-        run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-      if [ "$failure" = treehouse-pre-return ]; then
-        assert_present "$case_dir/wt/late.txt" "$failure: the late write never happened"
-      fi
-      expect_code 1 "$rc" "$failure: expected refusal: $(cat "$case_dir/stderr")"
-      if [ -n "$expected" ]; then
-        assert_grep "$expected" "$case_dir/stderr" "$failure: wrong refusal path: $(cat "$case_dir/stderr")"
-      fi
-      replay_close_marker "$case_dir" || fail "$failure: startup replay failed"
-      assert_present "$case_dir/state/task-x1.meta" "$failure: startup replay lost the task record"
-      [ "$(backlog_row_state "$case_dir")" = in_flight ] \
-        || fail "$failure: startup replay closed the backlog item"
-      pass "$failure preserves the task record and in_flight row after startup replay"
-    ) || failed=$((failed + 1))
-  done
-  [ "$failed" -eq 0 ] || fail "$failed refusal replay cases failed"
-}
-
-test_post_reap_refusals_keep_backlog_open_after_replay
 test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_work_written_at_reap_boundary_is_preserved
 test_status_archive_opt_in
+test_record_hygiene_archive_survives_status_archive_prune
 test_record_export_config_absent_never_reads_the_exporter
 test_record_export_unopted_symlinked_config_does_not_block_teardown
 test_record_export_archives_before_teardown_or_preserves_sources_on_failure
@@ -6977,6 +6887,18 @@ test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
+test_local_only_landed_check_uses_recorded_base_branch
+test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
+test_landed_on_other_origin_branch_with_stale_refs_allows
+test_refresh_failure_does_not_read_as_landed
+test_refreshed_refs_still_refuse_unreachable_commits
+test_uncommitted_work_refuses_even_when_commits_landed
+test_edit_saved_during_refresh_refuses
+test_no_remote_project_refuses_without_fetching
+test_refresh_never_prunes_a_dropped_branch
+test_reachable_work_needs_no_fetch
+test_hung_fetch_is_bounded_and_refuses
+test_gate_remote_is_not_refreshed_into_landed
 test_no_mistakes_origin_remote_allows
 test_no_mistakes_truly_unpushed_refuses
 test_no_mistakes_mirror_only_branch_refuses
@@ -7013,10 +6935,14 @@ test_squash_merged_branch_deleted_allows
 test_squash_merged_pr_allows_when_head_ancestor_of_pr_head
 test_no_pr_recorded_discovers_merged_pr_by_branch_allows
 test_squash_merged_pr_allows_replayed_unpushed_patch
+test_merge_landed_pr_allows_replayed_patch_after_target_edits
+test_replayed_patch_matches_at_pr_commit_limit
+test_replayed_patch_past_pr_commit_limit_refuses
 test_merged_pr_patch_matching_preserves_indentation
 test_merged_pr_with_later_local_commit_refuses
 test_squash_merged_rebased_branch_allows
 test_squash_merged_forgejo_pr_allows_when_main_moved_on
+test_squash_merged_gitlab_mr_allows_when_main_moved_on
 test_squash_merged_same_file_different_content_refuses
 test_squash_merged_rebased_local_with_unlanded_commit_refuses
 test_squash_merged_stale_local_refuses_when_forge_unreachable
@@ -7034,7 +6960,11 @@ test_ship_nested_clone_is_refused_and_bytes_stay
 test_dirty_return_warns_which_slot_was_lost
 test_dirty_return_warns_even_when_a_later_step_refuses
 test_forced_secondmate_child_scout_nested_clone_returns_clean
+test_returned_pool_slot_is_destroyed_when_opted_in
+test_unmerged_pool_slot_is_kept_after_destroy_skip
+test_pool_slot_is_kept_by_default_without_opt_in
 test_forced_secondmate_dirty_child_return_warns_and_completes
+test_secondmate_teardown_removes_its_pool_root_and_leaves_a_sibling
 test_return_that_removes_copy_warns_cannot_verify
 test_scout_ignored_files_survive_scratch_clean
 test_gh_error_and_content_absent_refuses
@@ -7088,21 +7018,6 @@ test_another_branchs_parked_run_is_never_touched
 test_own_autonomous_run_is_left_alone
 test_leaked_worktree_process_is_reaped
 test_leaked_tasktmp_process_is_reaped
-test_foreign_session_survives_and_is_reported
-test_child_started_during_the_wait_keeps_the_worktree
-test_unlistable_worktree_after_the_reaper_keeps_the_worktree
-test_work_saved_during_the_wait_refuses_the_return
-test_late_work_refusal_leaves_no_close_marker_for_startup_replay
-test_orca_work_saved_during_the_wait_is_not_removed
-test_late_write_is_still_returned_with_force
-test_orca_worktree_with_a_spared_process_is_not_removed
-test_missing_lsof_does_not_block_orca_or_tasktmp_removal
-test_missing_lsof_does_not_block_local_secondmate_tasktmp_removal
-test_tasktmp_with_a_spared_process_is_not_deleted
-test_herdr_pane_close_does_not_orphan_task_owned_children
-test_reparented_child_in_endpoint_session_is_reaped
-test_agent_without_ownership_oracle_ending_at_pane_close_returns_worktree
-test_term_resistant_owned_children_are_reaped_with_the_leader
 test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed

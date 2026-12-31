@@ -13,6 +13,9 @@ set -u
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (required by the herdr adapter)"; exit 0; }
 
+# The adapter canonicalizes the socket directory, and /tmp is a symlink on macOS.
+GROUPS_SOCK="$(cd /tmp && pwd -P)/fm-groups-s1.sock"
+
 # A Herdr pane identity leaked in from the developer's own terminal must never
 # route a call anywhere; every call here goes to the scripted fake.
 herdr_forget_inherited_pane
@@ -75,9 +78,9 @@ add_task() {  # <id> <kind> <project-path> <workspace> [<status line>]
   [ -z "${5:-}" ] || printf '%s\n' "$5" > "$HOME_DIR/state/$1.status"
 }
 
-add_v2_journal() {  # <id> <workspace>
-  printf 'version=2\ntask_id=%s\nprojection_id=%s\nhome=%s\nsession=s1\nworkspace_id=%s\ntab_id=%s:t2\npane_id=%s:p2\nparent_workspace_id=w1\nparent_label=firstmate\nworkspace_label=└ %s · p:%s\ntask_label=fm-%s\n' \
-    "$1" "$TOKEN_A" "$HOME_DIR" "$2" "$2" "$2" "$1" "$TOKEN_A" "$1" > "$HOME_DIR/state/$1.herdr-presentation"
+add_v2_journal() {  # <id> <workspace> [<launcher workspace, default w1; an empty string records none>]
+  printf 'version=2\ntask_id=%s\nprojection_id=%s\nhome=%s\nsession=s1\nworkspace_id=%s\ntab_id=%s:t2\npane_id=%s:p2\nparent_workspace_id=%s\nparent_label=firstmate\nworkspace_label=└ %s · p:%s\ntask_label=fm-%s\n' \
+    "$1" "$TOKEN_A" "$HOME_DIR" "$2" "$2" "$2" "${3-w1}" "$1" "$TOKEN_A" "$1" > "$HOME_DIR/state/$1.herdr-presentation"
 }
 
 groups() {  # <args...>: run the real script against the case home
@@ -208,7 +211,7 @@ write_live_lists() {  # <tagged 0|1>
   local tokens='{}' ws_tokens='{}'
   if [ "$1" = 1 ]; then
     tokens='{"fm_group":"storefront","fm_state":"running","fm_task":"web-run","fm_sort":"000.storefront.3.web-run"}'
-    ws_tokens='{"fm_group":"storefront","fm_state":"running","fm_group_order":"000.storefront"}'
+    ws_tokens='{"fm_group":"storefront","fm_state":"running","fm_group_order":"000.storefront","fm_lead":"w1"}'
   fi
   cat > "$FAKE_DIR/workspaces.json" <<EOF
 {"result":{"workspaces":[
@@ -244,9 +247,9 @@ test_sync_reports_only_differences_and_sets_the_view() {
     "flat task pane tokens"
   assert_not_contains "$pane_reports" "w8:p2" "a pane missing from the live list is skipped"
   assert_equals "1" "$(printf '%s\n' "$ws_reports" | grep -c 'report-metadata')" "workspace reports"
-  assert_contains "$ws_reports" "workspace report-metadata w2 --source firstmate --token fm_group=storefront --token fm_state=running --token fm_group_order=000.storefront" \
+  assert_contains "$ws_reports" "workspace report-metadata w2 --source firstmate --token fm_group=storefront --token fm_state=running --token fm_group_order=000.storefront --token fm_lead=w1" \
     "only the exactly bound projected workspace gets workspace tokens"
-  assert_equals "/tmp/fm-groups-s1.sock	set" "$(cat "$FAKE_VIEW_LOG")" "agents view set once for the session"
+  assert_equals "$GROUPS_SOCK	set" "$(cat "$FAKE_VIEW_LOG")" "agents view set once for the session"
 
   : > "$FAKE_HERDR_LOG"; : > "$FAKE_VIEW_LOG"
   rm -f "$HOME_DIR/state/flat-task.meta"
@@ -261,11 +264,99 @@ test_sync_reports_only_differences_and_sets_the_view() {
     "$(reports pane)" "a status change reports only the changed pane tokens"
   assert_contains "$(reports workspace)" "--token fm_state=needs-captain --session s1" "workspace status token follows"
   assert_not_contains "$(reports workspace)" "fm_group=" "unchanged workspace tokens are not re-reported"
-  assert_equals "/tmp/fm-groups-s1.sock	set" "$(cat "$FAKE_VIEW_LOG")" "agents view re-set after a pane change"
+  assert_equals "$GROUPS_SOCK	set" "$(cat "$FAKE_VIEW_LOG")" "agents view re-set after a pane change"
   assert_not_contains "$(cat "$FAKE_HERDR_LOG")" $'\x1fmove' "sync never moves anything"
   assert_not_contains "$(cat "$FAKE_HERDR_LOG")" $'\x1fclose' "sync never closes anything"
   assert_not_contains "$(cat "$FAKE_HERDR_LOG")" $'\x1ffocus' "sync never changes focus"
   pass "sync: reports only drifted tokens, workspace tokens only on the exact projection, view set on change"
+}
+
+test_sync_links_each_workspace_to_the_launcher_that_started_it() {
+  local out ws_reports
+  new_home lead-link
+  printf 'on\n' > "$HOME_DIR/config/herdr-project-groups"
+  add_task web-run ship /p/storefront w2 'working: go'
+  add_v2_journal web-run w2
+  add_task api-run ship /p/api-server w3 'working: go'
+  add_v2_journal api-run w3 w7
+  cat > "$FAKE_DIR/workspaces.json" <<EOF
+{"result":{"workspaces":[
+ {"workspace_id":"w1","label":"firstmate","pane_count":3},
+ {"workspace_id":"w2","label":"└ web-run · p:$TOKEN_A","pane_count":1,"tokens":{"fm_lead":"w5"}},
+ {"workspace_id":"w3","label":"└ api-run · p:$TOKEN_A","pane_count":1},
+ {"workspace_id":"w7","label":"2ndmate-api","pane_count":2}
+]}}
+EOF
+  cat > "$FAKE_DIR/panes.json" <<EOF
+{"result":{"panes":[
+ {"pane_id":"w2:p2","workspace_id":"w2"},
+ {"pane_id":"w3:p2","workspace_id":"w3"}
+]}}
+EOF
+  out=$(groups sync 2>&1) || fail "sync failed: $out"
+  ws_reports=$(reports workspace)
+  assert_contains "$ws_reports" "workspace report-metadata w2 --source firstmate --token fm_group=storefront --token fm_state=running --token fm_group_order=000.storefront --token fm_lead=w1" \
+    "a worker launched from the captain's workspace links to it, replacing a drifted live value"
+  assert_contains "$ws_reports" "workspace report-metadata w3 --source firstmate --token fm_group=api-server --token fm_state=running --token fm_group_order=000.api-server --token fm_lead=w7" \
+    "a worker launched from a secondmate's workspace links to that workspace"
+  assert_not_contains "$ws_reports" "report-metadata w7" "the secondmate's own workspace gets no tokens"
+  : > "$FAKE_HERDR_LOG"
+  out=$(groups clear 2>&1) || fail "clear failed: $out"
+  assert_contains "$(reports workspace)" "--clear-token fm_lead" "clear removes the lead link"
+  pass "sync: fm_lead follows each worker's own launcher workspace, and clear removes it"
+}
+
+test_sync_leaves_fm_lead_off_without_a_launcher_id_and_clips_a_long_one() {
+  local out long
+  new_home lead-bounds
+  printf 'on\n' > "$HOME_DIR/config/herdr-project-groups"
+  add_task bare-run ship /p/storefront w2 'working: go'
+  add_v2_journal bare-run w2 ""
+  add_task long-run ship /p/api-server w3 'working: go'
+  long="w$(printf '%099d' 0)"
+  add_v2_journal long-run w3 "$long"
+  cat > "$FAKE_DIR/workspaces.json" <<EOF
+{"result":{"workspaces":[
+ {"workspace_id":"w2","label":"└ bare-run · p:$TOKEN_A","pane_count":1},
+ {"workspace_id":"w3","label":"└ long-run · p:$TOKEN_A","pane_count":1}
+]}}
+EOF
+  cat > "$FAKE_DIR/panes.json" <<EOF
+{"result":{"panes":[
+ {"pane_id":"w2:p2","workspace_id":"w2"},
+ {"pane_id":"w3:p2","workspace_id":"w3"}
+]}}
+EOF
+  out=$(groups sync 2>&1) || fail "sync failed: $out"
+  assert_not_contains "$(reports workspace)" "workspace report-metadata w2 " "a journal with no launcher id is no projection, so its workspace gets no tokens"
+  assert_not_contains "$(reports workspace)" "fm_lead= " "an empty launcher id is never reported"
+  assert_contains "$(reports pane)" "pane report-metadata w2:p2 --source firstmate --token fm_group=storefront" \
+    "the pane of a worker with no launcher id is still tagged"
+  assert_equals "100" "${#long}" "the launcher id under test is longer than the token bound"
+  assert_contains "$(reports workspace)" "--token fm_lead=${long:0:80} --session s1" \
+    "a long launcher id is clipped to the 80 character token bound"
+  assert_not_contains "$(reports workspace)" "fm_lead=${long:0:81}" "no character past the bound is reported"
+  pass "sync: fm_lead is left off for an empty launcher id and clipped to the token bound"
+}
+
+test_sync_restores_fm_lead_after_a_herdr_restart() {
+  local out
+  new_home lead-restart
+  printf 'on\n' > "$HOME_DIR/config/herdr-project-groups"
+  add_task web-run ship /p/storefront w2 'working: go'
+  add_v2_journal web-run w2
+  write_live_lists 1
+  out=$(groups sync 2>&1) || fail "sync with tokens in place failed: $out"
+  assert_equals "" "$(reports workspace)" "a workspace that still carries its tokens reports nothing"
+  write_live_lists 0
+  out=$(groups sync 2>&1) || fail "sync after the restart failed: $out"
+  assert_contains "$(reports workspace)" "workspace report-metadata w2 --source firstmate --token fm_group=storefront --token fm_state=running --token fm_group_order=000.storefront --token fm_lead=w1" \
+    "a restarted Herdr that lost its tokens gets the lead link back with the others"
+  : > "$FAKE_HERDR_LOG"
+  write_live_lists 1
+  out=$(groups sync 2>&1) || fail "settled sync failed: $out"
+  assert_equals "" "$(reports workspace)" "the repaired link is not reported again"
+  pass "sync: fm_lead is repaired after a Herdr restart and then left alone"
 }
 
 test_sync_skips_an_unverified_protocol_with_one_warning() {
@@ -291,10 +382,10 @@ test_clear_removes_tokens_and_the_view_even_when_off() {
   add_v2_journal web-run w2
   write_live_lists 1
   out=$(groups clear 2>&1) || fail "clear failed: $out"
-  assert_equals "/tmp/fm-groups-s1.sock	clear" "$(cat "$FAKE_VIEW_LOG")" "agents view cleared"
+  assert_equals "$GROUPS_SOCK	clear" "$(cat "$FAKE_VIEW_LOG")" "agents view cleared"
   assert_contains "$(reports pane)" "pane report-metadata w2:p2 --source firstmate --clear-token fm_group --clear-token fm_state --clear-token fm_task --clear-token fm_sort" \
     "pane tokens cleared"
-  assert_contains "$(reports workspace)" "workspace report-metadata w2 --source firstmate --clear-token fm_group --clear-token fm_state --clear-token fm_group_order" \
+  assert_contains "$(reports workspace)" "workspace report-metadata w2 --source firstmate --clear-token fm_group --clear-token fm_state --clear-token fm_group_order --clear-token fm_lead" \
     "projected workspace tokens cleared"
   pass "clear: removes this home's tokens and the agents view after the feature is turned off"
 }
@@ -367,20 +458,39 @@ PY
 }
 
 test_watcher_poll_tags_tasks() {
-  local out
+  local watcher status deadline
   new_home watcher
   printf 'on\n' > "$HOME_DIR/config/herdr-project-groups"
   printf '%s\n' "$$" > "$HOME_DIR/state/.lock"
   touch "$HOME_DIR/state/.last-watcher-beat"
   add_task web-run ship /p/storefront w2 'working: go'
   write_live_lists 0
-  out=$(env FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+  fm_test_track_watcher_state "$HOME_DIR/state"
+  env FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
     FM_CONFIG_OVERRIDE="$HOME_DIR/config" FM_DATA_OVERRIDE="$HOME_DIR/data" \
     PATH="$FAKEBIN:$PATH" FAKE_DIR="$FAKE_DIR" FAKE_HERDR_LOG="$FAKE_HERDR_LOG" \
     FAKE_VIEW_LOG="$FAKE_VIEW_LOG" FM_HERDR_GROUPS_AGENT_VIEW="$FAKEBIN/agent-view" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 \
-    "$ROOT/bin/fm-watch-checkpoint.sh" --seconds 2 2>&1)
-  case "$out" in *"checkpoint:"*|*"signal:"*|*"stale:"*) ;; *) fail "watcher checkpoint did not run: $out" ;; esac
+    "$ROOT/bin/fm-watch.sh" > "$FAKE_DIR/watcher.log" 2>&1 &
+  watcher=$!
+  # Reconciliation, not elapsed checkpoint time, proves that a poll completed.
+  # Keep a generous failure bound for loaded hosts and stop the owned watcher
+  # before asserting, including when reconciliation never arrives.
+  deadline=$((SECONDS + 30))
+  while [ "$SECONDS" -lt "$deadline" ] && kill -0 "$watcher" 2>/dev/null; do
+    if reports pane | grep -q 'pane report-metadata w2:p2 --source firstmate --token fm_group=storefront' \
+      && grep -q 'set' "$FAKE_VIEW_LOG"; then
+      break
+    fi
+    sleep 0.1
+  done
+  FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    "$ROOT/bin/fm-watch-arm.sh" --stop >/dev/null 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || fail "could not stop fixture watcher ($status)"
+  wait "$watcher"
+  status=$?
+  case "$status" in 0|143) ;; *) fail "watcher failed ($status): $(cat "$FAKE_DIR/watcher.log")" ;; esac
   assert_contains "$(reports pane)" "pane report-metadata w2:p2 --source firstmate --token fm_group=storefront" \
     "the watcher poll tagged the task pane"
   assert_contains "$(cat "$FAKE_VIEW_LOG")" "set" "the watcher poll set the agents view"
@@ -393,6 +503,9 @@ test_on_groups_by_project_and_sorts_by_status_rank
 test_rules_order_groups_and_prefer_task_over_repo_over_catch_all
 test_all_invalid_rules_leave_empty_rule_group_and_still_plan
 test_sync_reports_only_differences_and_sets_the_view
+test_sync_links_each_workspace_to_the_launcher_that_started_it
+test_sync_leaves_fm_lead_off_without_a_launcher_id_and_clips_a_long_one
+test_sync_restores_fm_lead_after_a_herdr_restart
 test_sync_skips_an_unverified_protocol_with_one_warning
 test_clear_removes_tokens_and_the_view_even_when_off
 test_sidebar_config_apply_backs_up_and_refuses_twice

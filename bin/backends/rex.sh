@@ -12,12 +12,13 @@
 #
 # Container shape: ONE window (tab) PER TASK, created focus-safe with
 # `window new --focus=false`. When Firstmate itself runs directly inside a Rex
-# block (TERM_PROGRAM=rex with REX_SESSION and REX_BLOCK, and the server
-# confirms that block lives in that session), every task tab goes into that
-# launcher session. Otherwise, and for a secondmate's own home, the tab goes
-# into ONE session per home labeled with the home tag
-# (bin/fm-backend-hometag-lib.sh), adopted when exactly one session carries
-# that label, created once when none does, and refused when several do. A
+# block (TERM_PROGRAM=rex with REX_BLOCK, resolved by the server), every task
+# tab goes into that launcher session. Otherwise, and for a secondmate's own
+# home, the tab goes into ONE session per home labeled with the home tag
+# (bin/fm-backend-hometag-lib.sh). The session id is recorded in
+# state/.home-rex-session and decides while that session is live, whatever its
+# label. A home with no record adopts the one session carrying the label,
+# creates one when none does, and refuses when several do. A
 # created session's first window becomes the first task's tab, and cleanup
 # kills that per-home session once its last window closes. `rex window new`
 # rather than `rex run` opens the tab because `rex run` requires a command
@@ -36,7 +37,7 @@
 # human (`fm-<id>` window labels), for duplicate refusal, and for list_live
 # discovery (the home-scoped block label). Every call passes an explicit
 # `-s <session-id>` and `-b <block-id>`: without -s the CLI defaults to the
-# caller's own REX_SESSION, which is the captain's session.
+# session containing the caller's block.
 #
 # Exit codes (verified live, docs/rex-backend.md): 0 ok, 2 invalid command
 # line, 3 target not found (or an ambiguous label, which full ids never are),
@@ -289,30 +290,110 @@ fm_backend_rex_session_view() {  # <session-id>
   fm_backend_rex_read api call -s "$1" session.view 2>/dev/null
 }
 
+# fm_backend_rex_view_holds_block: <view> names session <session-id> as its
+# session_id and holds <block-id> exactly once.
+fm_backend_rex_view_holds_block() {  # <view-json> <session-id> <block-id>
+  printf '%s' "$1" | jq -e --arg s "$2" --arg b "$3" \
+    '.session_id == $s
+      and ([.windows[]?.layers[]?.blocks[]? | select(.block_id == $b)] | length == 1)' >/dev/null 2>&1
+}
+
+# fm_backend_rex_sessions_holding_block: walk the live session inventory and
+# print, one per line, every session whose view holds <block-id> exactly once.
+# Returns 3 when the inventory itself cannot be read; 1 when a listed
+# session's view fails for any reason but a structured not-found (a session
+# that closed mid-walk), or answers with something that is not that session's
+# view, because an unread session could hide a second match.
+fm_backend_rex_sessions_holding_block() {  # <block-id>
+  local block=$1 list sid view err rc
+  list=$(fm_backend_rex_read ls --json 2>/dev/null) || return 3
+  printf '%s' "$list" | jq -e '.sessions | type == "array"' >/dev/null 2>&1 || return 3
+  err=$(mktemp "${TMPDIR:-/tmp}/fm-rex-err.XXXXXX") || return 1
+  while IFS= read -r sid; do
+    fm_backend_rex_id_valid session "$sid" || { rm -f "$err"; return 1; }
+    view=$(fm_backend_rex_read api call -s "$sid" session.view 2>"$err")
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      [ "$(fm_backend_rex_failure_class "$rc" "$(cat "$err" 2>/dev/null)")" = missing ] && continue
+      rm -f "$err"
+      return 1
+    fi
+    printf '%s' "$view" | jq -e --arg s "$sid" '.session_id == $s' >/dev/null 2>&1 || { rm -f "$err"; return 1; }
+    ! fm_backend_rex_view_holds_block "$view" "$sid" "$block" || printf '%s\n' "$sid"
+  done < <(printf '%s' "$list" | jq -r '.sessions[].session_id // ""')
+  rm -f "$err"
+  return 0
+}
+
+# fm_backend_rex_launcher_refusal: the one refusal for an unresolved launcher
+# block, naming the reason and what to do next.
+fm_backend_rex_launcher_refusal() {  # <reason>
+  echo "error: could not resolve Rex block '$REX_BLOCK' to its launcher session: $1. Firstmate places nothing in Rex without that proof. Next: check that this terminal's Rex server answers ('rex whoami') and that REX_SESSION, when set, names the session holding this terminal; or unset TERM_PROGRAM to run Firstmate with the default backend instead (an expected fallback, not a bug)" >&2
+}
+
 # fm_backend_rex_launcher_session: the Rex session this process runs directly
-# inside. Returns 0 and prints it when TERM_PROGRAM=rex, REX_SESSION and
-# REX_BLOCK are set, and the server confirms that block lives in that
-# session; 2 when this process is not directly inside Rex (a tmux or Herdr
-# nested in a Rex block rewrites TERM_PROGRAM and is not); 1 when the claim
-# cannot be confirmed, which the caller refuses rather than guessing a
-# placement.
+# inside. Returns 2 when this process is not directly inside Rex (nested tmux
+# or Herdr rewrites TERM_PROGRAM). Otherwise returns 0 and prints the session
+# only once the server shows REX_BLOCK exactly once inside it, and 1 with the
+# launcher refusal when that cannot be proven:
+#   - REX_SESSION set: that session alone is checked; a view that does not
+#     hold REX_BLOCK refuses, never falling through to the walk below.
+#   - REX_SESSION unset: the single session in the live inventory whose view
+#     holds REX_BLOCK; zero or several matches refuse.
+#   - Only when that inventory cannot be read, the legacy `session.view`
+#     call with the block id as its target, still subject to the same
+#     exactly-once check. Rex build 1758 (commit d018d2d) rejects a block
+#     id as a session.view target and exports REX_SESSION; build 2181
+#     (0.1.0-preview.25, commit b070aae) accepts block targets again and
+#     does not export REX_SESSION.
 fm_backend_rex_launcher_session() {
-  local view
-  [ "${TERM_PROGRAM:-}" = rex ] && [ -n "${REX_SESSION:-}" ] && [ -n "${REX_BLOCK:-}" ] || return 2
-  if ! fm_backend_rex_id_valid session "$REX_SESSION" || ! fm_backend_rex_id_valid block "$REX_BLOCK"; then
-    echo "error: this process claims Rex session '$REX_SESSION' block '$REX_BLOCK', which are not valid Rex ids; refusing to guess where task tabs belong" >&2
+  local view sid matches rc=0
+  [ "${TERM_PROGRAM:-}" = rex ] && [ -n "${REX_BLOCK:-}" ] || return 2
+  if ! fm_backend_rex_id_valid block "$REX_BLOCK"; then
+    fm_backend_rex_launcher_refusal "REX_BLOCK is not a valid Rex block id"
     return 1
   fi
-  view=$(fm_backend_rex_session_view "$REX_SESSION") || {
-    echo "error: this process claims Rex session $REX_SESSION, but the Rex server could not show it; refusing to guess where task tabs belong" >&2
+  if [ -n "${REX_SESSION:-}" ]; then
+    if ! fm_backend_rex_id_valid session "$REX_SESSION"; then
+      fm_backend_rex_launcher_refusal "REX_SESSION '$REX_SESSION' is not a valid Rex session id"
+      return 1
+    fi
+    if view=$(fm_backend_rex_session_view "$REX_SESSION") \
+      && fm_backend_rex_view_holds_block "$view" "$REX_SESSION" "$REX_BLOCK"; then
+      printf '%s' "$REX_SESSION"
+      return 0
+    fi
+    fm_backend_rex_launcher_refusal "REX_SESSION '$REX_SESSION' could not be read or does not hold that block exactly once"
     return 1
-  }
-  printf '%s' "$view" | jq -e --arg b "$REX_BLOCK" \
-    '[.windows[]?.layers[]?.blocks[]? | select(.block_id == $b)] | length == 1' >/dev/null 2>&1 || {
-    echo "error: this process claims Rex block $REX_BLOCK in session $REX_SESSION, but that session does not hold it; refusing to guess where task tabs belong" >&2
-    return 1
-  }
-  printf '%s' "$REX_SESSION"
+  fi
+  matches=$(fm_backend_rex_sessions_holding_block "$REX_BLOCK") || rc=$?
+  case "$rc" in
+    0)
+      case "$(printf '%s' "$matches" | grep -c .)" in
+        1)
+          printf '%s' "$matches"
+          return 0
+          ;;
+        0) fm_backend_rex_launcher_refusal "no live session holds it" ;;
+        *) fm_backend_rex_launcher_refusal "several live sessions claim it" ;;
+      esac
+      return 1
+      ;;
+    3) ;;
+    *)
+      fm_backend_rex_launcher_refusal "a live session's view could not be read"
+      return 1
+      ;;
+  esac
+  if view=$(fm_backend_rex_read api call -s "$REX_BLOCK" session.view 2>/dev/null) \
+    && sid=$(printf '%s' "$view" | jq -r '.session_id // empty' 2>/dev/null) \
+    && fm_backend_rex_id_valid session "$sid" \
+    && fm_backend_rex_view_holds_block "$view" "$sid" "$REX_BLOCK"; then
+    printf '%s' "$sid"
+    return 0
+  fi
+  fm_backend_rex_launcher_refusal "the session inventory could not be read and the block-target fallback did not resolve it"
+  return 1
 }
 
 # fm_backend_rex_session_lock / _unlock: one home-wide lock (the shared
@@ -345,13 +426,45 @@ fm_backend_rex_session_unlock() {
   fm_lock_release "$(fm_backend_rex_session_lock_path)" || true
 }
 
-# fm_backend_rex_home_sessions: ids of the live sessions labeled <label>, one
-# per line. Fails when the inventory cannot be read, so a caller about to
-# create a session never mistakes an unreadable list for "none".
+# fm_backend_rex_home_session_record_path: the file holding this home's
+# per-home Rex session id. A worker may relabel the session (Rex's own startup
+# hook tells agents to), so the id, not the label, identifies it once recorded.
+fm_backend_rex_home_session_record_path() {
+  printf '%s/.home-rex-session' "${STATE:-$FM_HOME/state}"
+}
+
+# fm_backend_rex_recorded_home_session: the recorded session id, or nothing
+# when there is no record or it is not a session id.
+fm_backend_rex_recorded_home_session() {
+  local sid
+  sid=$(head -n 1 "$(fm_backend_rex_home_session_record_path)" 2>/dev/null) || return 0
+  if fm_backend_rex_id_valid session "$sid"; then
+    printf '%s' "$sid"
+  fi
+  return 0
+}
+
+fm_backend_rex_record_home_session() {  # <session-id>
+  local path
+  path=$(fm_backend_rex_home_session_record_path)
+  mkdir -p "${path%/*}" 2>/dev/null || return 1
+  printf '%s\n' "$1" >"$path.$$" && mv -f "$path.$$" "$path"
+}
+
+# fm_backend_rex_home_sessions: ids of this home's live per-home sessions, one
+# per line. A recorded id decides: that session when it is live, nothing when
+# it is gone. Without a record (an upgrade path) the live sessions labeled
+# <label> are returned. Fails when the inventory cannot be read, so a caller
+# about to create a session never mistakes an unreadable list for "none".
 fm_backend_rex_home_sessions() {  # <label>
-  local list
+  local list recorded
   list=$(fm_backend_rex_cli ls --json 2>/dev/null) || return 1
   printf '%s' "$list" | jq -e '.sessions | type == "array"' >/dev/null 2>&1 || return 1
+  recorded=$(fm_backend_rex_recorded_home_session)
+  if [ -n "$recorded" ]; then
+    printf '%s' "$list" | jq -r --arg want "$recorded" '.sessions[] | select(.session_id == $want) | .session_id'
+    return 0
+  fi
   printf '%s' "$list" | jq -r --arg want "$1" '.sessions[] | select(.label == $want) | .session_id'
 }
 
@@ -367,7 +480,7 @@ fm_backend_rex_home_sessions() {  # <label>
 # (fm_backend_rex_open_tab_locked).
 fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spawn|reclaim]
   local label=$1 cwd=$2 relationship=${3:-launcher-home} mode=${4:-spawn} home_label sid wid bid
-  local sessions count out launcher_rc=2
+  local sessions count out launcher_sid launcher_rc=2
   home_label=$(fm_backend_rex_home_label)
   fm_backend_rex_session_lock || {
     echo "error: could not take the rex session lock; refusing to create '$label'" >&2
@@ -399,14 +512,25 @@ fm_backend_rex_create_task() {  # <label> <cwd> [launcher-home|other-home] [spaw
           return 1
         fi
         sid=$(printf '%s' "$out" | jq -r '.session_id // empty' 2>/dev/null)
+        fm_backend_rex_record_home_session "$sid" \
+          || echo "warning: could not record rex session $sid for this home" >&2
         wid=$(printf '%s' "$out" | jq -r '.initial_windows[0].window_id // empty' 2>/dev/null)
         bid=$(printf '%s' "$out" | jq -r '.initial_windows[0].block_ids[0] // empty' 2>/dev/null)
-        if [ "$relationship" = other-home ] && [ -n "${REX_SESSION:-}" ]; then
-          fm_backend_rex_cli session move "$sid" --after "$REX_SESSION" >/dev/null 2>&1 \
-            || echo "warning: could not place Rex secondmate session $sid after its launcher session" >&2
+        if [ "$relationship" = other-home ]; then
+          launcher_rc=0
+          launcher_sid=$(fm_backend_rex_launcher_session 2>/dev/null) || launcher_rc=$?
+          if [ "$launcher_rc" -eq 1 ] \
+            || { [ "$launcher_rc" -eq 0 ] && ! fm_backend_rex_cli session move "$sid" --after "$launcher_sid" >/dev/null 2>&1; }; then
+            echo "warning: could not place Rex secondmate session $sid after its launcher session" >&2
+          fi
         fi
         ;;
-      1) sid=$sessions ;;
+      1)
+        sid=$sessions
+        [ "$sid" = "$(fm_backend_rex_recorded_home_session)" ] \
+          || fm_backend_rex_record_home_session "$sid" \
+          || echo "warning: could not record rex session $sid for this home" >&2
+        ;;
       *)
         fm_backend_rex_session_unlock
         echo "error: $count rex sessions are labeled '$home_label'; refusing to guess which one belongs to this home" >&2
@@ -444,6 +568,11 @@ fm_backend_rex_create_task_in_session() {  # <session-id> <label> <cwd>
     return 1
   }
   fm_backend_rex_open_tab_locked "$sid" "$label" "$cwd" reclaim || rc=$?
+  if [ "$rc" -eq 0 ] && [ -z "$(fm_backend_rex_recorded_home_session)" ] \
+    && [ "$(fm_backend_rex_home_sessions "$(fm_backend_rex_home_label)" 2>/dev/null)" = "$sid" ]; then
+    fm_backend_rex_record_home_session "$sid" \
+      || echo "warning: could not record rex session $sid for this home" >&2
+  fi
   fm_backend_rex_session_unlock
   [ "$rc" -eq 0 ] || return "$rc"
   fm_backend_rex_finish_tab "$sid" "$FM_BACKEND_REX_NEW_WINDOW" "$FM_BACKEND_REX_NEW_BLOCK" "$label"
@@ -1044,18 +1173,22 @@ fm_backend_rex_kill() {  # <target> [unused] [expected-label]
 }
 
 # fm_backend_rex_retire_session: kill a per-home session once it holds no
-# window. Only a session labeled with THIS home's label is ever killed, never
-# the launcher's own session, and an unreadable view skips the cleanup. Runs
-# under the session lock so a concurrent spawn cannot open a tab between the
-# empty check and the kill.
+# window. Only this home's recorded session is ever killed (a home with no
+# record yet falls back to the session labeled with its label), never the
+# launcher's own session. An unconfirmed launcher claim or unreadable view
+# skips the cleanup. Runs under the session lock so a concurrent spawn cannot
+# open a tab between the empty check and the kill.
 fm_backend_rex_retire_session() {  # <session-id>
-  local sid=$1 view
+  local sid=$1 view launcher_sid launcher_rc=0 recorded
   [ -n "$sid" ] || return 0
-  [ "$sid" != "${REX_SESSION:-}" ] || return 0
+  launcher_sid=$(fm_backend_rex_launcher_session) || launcher_rc=$?
+  [ "$launcher_rc" -ne 1 ] && [ "$sid" != "$launcher_sid" ] || return 0
   fm_backend_rex_session_lock || return 0
+  recorded=$(fm_backend_rex_recorded_home_session)
   if view=$(fm_backend_rex_session_view "$sid") \
-    && printf '%s' "$view" | jq -e --arg want "$(fm_backend_rex_home_label)" \
-      '.label == $want and ((.windows // []) | type == "array" and length == 0)' >/dev/null 2>&1; then
+    && printf '%s' "$view" | jq -e --arg want "$(fm_backend_rex_home_label)" --arg sid "$sid" --arg recorded "$recorded" \
+      '(if $recorded != "" then $sid == $recorded else .label == $want end)
+        and ((.windows // []) | type == "array" and length == 0)' >/dev/null 2>&1; then
     fm_backend_rex_cli kill "$sid" >/dev/null 2>&1 || true
   fi
   fm_backend_rex_session_unlock
@@ -1274,6 +1407,17 @@ fm_backend_rex_wait_transition() {  # <session> <timeout_secs> <state_dir> <wind
     case "$apply_rc" in
       0) printf '%s' "$hit"; rc=0 ;;
       3) rc=3 ;;
+      *)
+        if [ "${FM_WAIT_ALLOW_DOORBELL:-0}" = 1 ]; then
+          case "$to" in
+            idle|done)
+              if command -v scan_signals >/dev/null 2>&1 && [ -n "$(scan_signals)" ]; then
+                rc=3
+              fi
+              ;;
+          esac
+        fi
+        ;;
     esac
   done
   [ "$rc" -eq 1 ] || kill "$reader_pid" 2>/dev/null || true

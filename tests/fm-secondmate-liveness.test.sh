@@ -226,8 +226,12 @@ SH
   chmod +x "$fakebin/gh"
   cat > "$fakebin/treehouse" <<'SH'
 #!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf '%s\n' "${FM_FAKE_TREEHOUSE_VERSION:-treehouse version v3.1.8 (fake)}"
+  exit 0
+fi
 if [ "${1:-}" = get ] && [ "${2:-}" = --help ]; then
-  printf '%s\n' 'Usage: treehouse get [--lease]'
+  printf '%s\n' 'Usage: treehouse get [--lease] [--root <dir>]'
 fi
 exit 0
 SH
@@ -973,6 +977,27 @@ test_remote_full_probe_rex_readiness_verdicts() {
   pass "full probe: rex readiness gaps and unreachable hosts stay explicit"
 }
 
+test_remote_full_probe_readiness_reason_ignores_notes() {
+  local w out doctor_out
+  w=$(make_remote_probe_world probe-readiness-note)
+
+  # bin/fm-remote-doctor.sh's line protocol: a note never blocks readiness, so
+  # a failed gate whose only blocker is a missing required tool must name that
+  # tool, never the note's operator action.
+  doctor_out=$(printf '%s\n' \
+    'mode=check' \
+    'required tasks-axi=OUTDATED (incompatible)' \
+    'check herdr-server=ok: session fm-remote is running' \
+    "check herdr-detached=note: session fm-remote's server does not lead its own session (detached_server_daemon=false)" \
+    'action: herdr-detached: only to save this host in herdr, replace the server by live handoff' \
+    'error: required tools do not resolve on the remote runtime PATH: tasks-axi' \
+    'error: this host is not ready for a remote second mate')
+  out=$(probe_remote "$w" full FM_FAKE_REMOTE_RC=1 FM_FAKE_REMOTE_REPLY="$doctor_out")
+  [ "$out" = 'skipped|unknown|0|||remote readiness failed on lab-host: error: required tools do not resolve on the remote runtime PATH: tasks-axi' ] \
+    || fail "a readiness failure must name its blocking cause, not a note's action, got: $out"
+  pass "full probe: a non-blocking doctor note never becomes the readiness failure reason"
+}
+
 test_remote_full_probe_legacy_record_defaults_herdr() {
   local w out
   w=$(make_remote_probe_world_rex probe-legacy)
@@ -1017,6 +1042,7 @@ test_remote_poll_probe_unreachable_preserves_route
 test_remote_full_probe_rex_route
 test_remote_full_probe_rex_backend_drift
 test_remote_full_probe_rex_readiness_verdicts
+test_remote_full_probe_readiness_reason_ignores_notes
 test_remote_full_probe_legacy_record_defaults_herdr
 
 echo "# all fm-secondmate-liveness tests passed"
