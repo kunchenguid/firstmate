@@ -997,8 +997,10 @@ test_fire_and_forget_retry_is_quiet_without_the_flag() {
 # task's agent, so the watcher must not report that agent as exited.
 test_watcher_does_not_read_another_tasks_hc_shell_as_this_agent() {
   local dir state rec hcrun
-  command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1 \
-    || { pass "watcher: hc foreign-terminal check skipped (jq or node not found)"; return; }
+  if ! command -v jq >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; then
+    pass "watcher: hc foreign-terminal check skipped (jq or node not found)"
+    return
+  fi
   dir="$TMP_ROOT/hc-foreign"; state="$dir/state"
   mkdir -p "$state" "$dir/hc"
   hcrun=$(TMPDIR=/tmp fm_test_tmproot fm-inbox-hc)
