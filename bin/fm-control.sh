@@ -1266,6 +1266,8 @@ resolve_relaunch_profile() {
     local vibe_bin
     vibe_bin=$(command -v vibe) || die 'vibe executable not found on PATH'
     [ "$("$vibe_bin" --version 2>/dev/null)" = 'vibe 3.2.4' ] || die 'vibe requires live adapter verification for this version; verified version is 3.2.4'
+    VIBE_HOME=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" --home) || return 1
+    export VIBE_HOME
     python3 "$SCRIPT_DIR/fm-vibe-config.py" --check-update-modal 3.2.4 || return 1
     if { [ -n "$TARGET_MODEL" ] && [ "$TARGET_MODEL" != default ]; } \
        || { [ -n "$TARGET_EFFORT" ] && [ "$TARGET_EFFORT" != default ]; }; then

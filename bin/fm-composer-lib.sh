@@ -2464,40 +2464,24 @@ _fm_composer_hermes_state() {  # <screen> <styled>
 }
 
 # Vibe 3 rendered delivery shapes (3.0.2 PID/tokens footer and 3.2.4 ctx footer).
-# fm_vibe_screen_state <plain-screen> -> busy|idle|unknown
+# fm_vibe_composer_state <plain-screen> -> empty|pending|unknown
 # The composer must be the final ruled > region followed by Vibe's status
 # footer as the last non-blank row. The bottom rule may be solid or carry a
 # right-aligned navigation hint such as `Ctrl+X navigate`. Missing or changed
 # shapes stay unknown.
-fm_vibe_screen_state() {
-  printf '%s\n' "$1" | awk '
-    /[^[:space:]]/ { last_nonblank=NR }
-    /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/ { top=NR; glyph=0; bottom=0; footer=0 }
-    top && NR==top+1 && /^>[[:space:]]*/ { glyph=NR }
-    glyph && NR>glyph && /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/ { bottom=NR }
-    bottom && NR>bottom && (/\[PID [0-9]+\].*tokens/ || /ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$/) { footer=NR }
-    /Esc\/Ctrl\+C to interrupt/ { busy=NR }
-    END {
-      if (!top || !glyph || !bottom || !footer || footer!=last_nonblank) print "unknown";
-      else if (busy && busy==top-1) print "busy";
-      else print "idle";
-    }'
-}
-
-# fm_vibe_composer_state <plain-screen> -> empty|pending|unknown
 fm_vibe_composer_state() {
-  local state
-  state=$(fm_vibe_screen_state "$1")
-  [ "$state" != unknown ] || { printf 'unknown'; return; }
   printf '%s\n' "$1" | awk '
     { rows[NR]=$0 }
     /[^[:space:]]/ { last_nonblank=NR }
-    /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/ { top=NR; glyph=0; bottom=0; footer=0 }
+    /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/ {
+      if (glyph && !footer) { ambiguous=1; next }
+      top=NR; glyph=0; bottom=0; footer=0
+    }
     top && NR==top+1 && /^>[[:space:]]*/ { glyph=NR }
     glyph && NR>glyph && /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/ { bottom=NR }
     bottom && NR>bottom && (/\[PID [0-9]+\].*tokens/ || /ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$/) { footer=NR }
     END {
-      if (!top || !glyph || !bottom || !footer || footer!=last_nonblank) { print "unknown"; exit }
+      if (ambiguous || !top || !glyph || !bottom || !footer || footer!=last_nonblank) { print "unknown"; exit }
       pending=0
       for (i=glyph; i<bottom; i++) {
         line=rows[i]
@@ -2558,12 +2542,8 @@ EOF
   # A rendered footer can be transcript text in any harness. Only a proven
   # Vibe pane may use its composer verdict; shape alone can request a probe.
   if [ "$vibe_proven" = 1 ]; then
-    local vibe_verdict
-    vibe_verdict=$(fm_vibe_composer_state "$plain")
-    if [ "$vibe_verdict" != unknown ]; then
-      printf '%s' "$vibe_verdict"
-      return 0
-    fi
+    fm_vibe_composer_state "$plain"
+    return 0
   elif [ "$vibe_ask" = 1 ] && [ "$has_identity" = 1 ] && [ -z "$identity" ] \
        && printf '%s\n' "$plain" | grep -qE '(\[PID [0-9]+\].*tokens|ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$)'; then
     printf 'need-identity'

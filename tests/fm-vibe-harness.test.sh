@@ -10,6 +10,8 @@ set -eu
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$ROOT/bin/fm-agent-process-lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-vibe-harness)
+export VIBE_HOME="$TMP_ROOT/vibe-home"
+unset VIBE_ACTIVE_MODEL
 HARNESS="$ROOT/bin/fm-harness.sh"
 mkdir -p "$TMP_ROOT/names"
 ln -s /bin/bash "$TMP_ROOT/names/vibe-rs"
@@ -22,6 +24,10 @@ out=$("$TMP_ROOT/names/vibe-rs-helper" -c '"$1" ancestry "$$"; :' _ "$HARNESS")
 [ "$out" != 'comm vibe' ] || fail 'helper name claimed Vibe identity'
 [ "$(fm_agent_process_classify_name /usr/bin/vibe-rs)" = agent ] || fail 'Vibe liveness lost'
 [ "$(fm_agent_process_classify_name vibe-rs-helper)" = other ] || fail 'helper claimed as agent'
+pin_status=0
+out=$(FM_SUPERVISION_ACTOR=branch FM_SUPERVISION_PRIMARY_HARNESS=vibe "$HARNESS" 2>&1) || pin_status=$?
+[ "$pin_status" = 2 ] || fail 'worker-only Vibe accepted as a primary pin'
+[ "$(FM_SUPERVISION_ACTOR=branch FM_SUPERVISION_PRIMARY_HARNESS=claude "$HARNESS")" = claude ] || fail 'supported primary pin lost'
 pass 'anchored Vibe identity and liveness'
 
 [ "$(fm_control_interrupt_key vibe)" = Escape ] || fail 'wrong interrupt key'
@@ -53,9 +59,21 @@ for fn in screen_302 screen_324; do
   for identity in $'claude\tidle' $'pi\tidle' probe-absent; do
     [ "$(fm_composer_classify_screen "$caps" "$($fn '')" '' "$identity")" = "$ordinary" ] || fail "$fn: non-Vibe identity did not fall through"
   done
-  [ "$(fm_vibe_screen_state "$(printf '⠋ Generating… (2s Esc/Ctrl+C to interrupt)\n'; $fn '')")" = busy ] || fail "$fn: delivery busy shape lost"
-  [ "$(fm_vibe_screen_state "$($fn '')")" = idle ] || fail "$fn: idle shape lost"
+  [ "$(fm_vibe_composer_state "$(printf '⠋ Generating… (2s Esc/Ctrl+C to interrupt)\n'; $fn '')")" = empty ] || fail "$fn: delivery busy hint obscured the composer"
 done
+for fn in screen_302 screen_324; do
+  for label in 'auto-approve' 'auto approve' 'accept edits' 'smart approve' 'ask' 'Mistral 5 Flash (Preview)[low] · auto approve'; do
+    for draft in '' 'unsent draft'; do
+      nested_screen=$($fn "$(printf '%s\n%s\n> ' "$draft" "── $label ──")")
+      [ "$(fm_vibe_composer_state "$nested_screen")" = unknown ] || fail "$fn: nested $label header discarded a draft"
+      [ "$(fm_composer_classify_screen $'vibe=1' "$nested_screen")" = unknown ] || fail "$fn: nested $label header authorized delivery"
+      [ "$(fm_composer_classify_screen "$caps" "$nested_screen" '' $'vibe\tidle')" = unknown ] || fail "$fn: nested $label header bypassed lazy identity classification"
+      [ "$(fm_composer_classify_screen $'styled=1\ncursor=1\nidentity=1\nvibe=ask' "$nested_screen" 2 $'vibe\tidle')" = unknown ] || fail "$fn: nested $label header authorized cursor-based delivery"
+    done
+  done
+done
+sequential_screens=$(printf '%s\n%s\n' "$(screen_324 'previous draft')" "$(screen_324 '')")
+[ "$(fm_vibe_composer_state "$sequential_screens")" = empty ] || fail 'completed transcript composer hid the current empty composer'
 # Trailing blank padding rows below the footer stay valid; extra text does not.
 padded_324=$(printf '%s\n\n\n' "$(screen_324 '')")
 [ "$(fm_vibe_composer_state "$padded_324")" = empty ] || fail 'padded Vibe 3.2.4 viewport lost empty verdict'
@@ -68,7 +86,7 @@ overlay_324=$(printf '%s\n%s\n' "$(screen_324 '')" 'modal overlay below footer')
 [ "$(fm_vibe_composer_state "$overlay_324")" = unknown ] || fail 'overlay below Vibe footer read as empty'
 for label in 'task' 'ask me anything' 'auto-approve extra' 'auto approve extra'; do
   lookalike=$(printf '%s\n' "$rule $label ─" '> ' "$rule" '/project   ctx ▏      11.5k/400k')
-  [ "$(fm_vibe_screen_state "$lookalike")" = unknown ] || fail "loose approval label accepted: $label"
+  [ "$(fm_vibe_composer_state "$lookalike")" = unknown ] || fail "loose approval label accepted: $label"
 done
 [ "$(fm_vibe_composer_state "$rule")" = unknown ] || fail 'partial redraw read as empty'
 # Vibe 3.2.4 startup update modal is recognized as a blocking dialog.
@@ -90,7 +108,6 @@ multiline_rule_draft=$(printf '%s\n' \
   'still typing below rule' \
   '─────────────────────────────── Ctrl+X navigate ────────────' \
   '← sessions · ~/project                                    ctx ▏ 12k/256k')
-[ "$(fm_vibe_screen_state "$multiline_rule_draft")" = idle ] || fail 'multiline draft with separator broke screen state'
 [ "$(fm_vibe_composer_state "$multiline_rule_draft")" = pending ] || fail 'multiline draft with ─ separator misread as empty'
 [ "$(fm_composer_classify_screen $'vibe=1' "$multiline_rule_draft")" = pending ] || fail 'classified multiline draft with ─ separator as non-pending'
 [ "$(fm_composer_blocking_dialog "$update_modal")" = 'Vibe update prompt' ] || fail 'Vibe update modal not detected'
@@ -125,6 +142,7 @@ pass 'Vibe semantic session state and journal updates'
   fm_backend_rex_native_state() { printf 'done'; }
   [ "$(fm_backend_rex_composer_classify 's:b' "$(screen_324 '')" '')" = empty ] || fail 'Rex Vibe 3.2.4 empty composer lost'
   [ "$(fm_backend_rex_composer_classify 's:b' "$(screen_324 'unsent draft')" '')" = pending ] || fail 'Rex Vibe 3.2.4 draft lost'
+  [ "$(fm_backend_rex_composer_classify 's:b' "$nested_screen" '')" = unknown ] || fail 'Rex nested Vibe header authorized delivery'
   FM_BACKEND_REX_CHAIN=$'foreground\t42\tbash\t/bin/bash\t-bash'
   ordinary_rex=$(fm_composer_classify_screen $'styled=1\ncursor=0\nidentity=0' "$(screen_324 '')")
   [ "$(fm_backend_rex_composer_classify 's:b' "$(screen_324 '')" '')" = "$ordinary_rex" ] || fail 'Rex non-Vibe lookalike did not fall through'
@@ -191,6 +209,9 @@ pass 'recorded Vibe liveness, empty handoff, uncertain reads and unchanged share
   ordinary=$(fm_composer_classify_screen $'styled=1\ncursor=0\nidentity=0' "$(screen_324 '')")
   printf 'backend=herdr\nwindow=lab:w1:p1\nharness=vibe\n' > "$STATE/vibe.meta"
   [ "$(fm_backend_herdr_composer_state lab:w1:p1)" = empty ] || fail 'recorded Vibe composer capability lost'
+  fm_backend_herdr_visible_capture_ansi() { printf '%s\n' "$nested_screen"; }
+  [ "$(fm_backend_herdr_composer_state lab:w1:p1)" = unknown ] || fail 'Herdr nested Vibe header authorized delivery'
+  fm_backend_herdr_visible_capture_ansi() { screen_324 ''; }
   printf 'backend=herdr\nwindow=lab:w1:p1\nharness=claude\n' > "$STATE/vibe.meta"
   [ "$(fm_backend_herdr_composer_state lab:w1:p1)" = "$ordinary" ] || fail 'recorded non-Vibe lookalike authorized injection'
   [ "$(fm_backend_herdr_composer_state lab:w2:p1)" = "$ordinary" ] || fail 'unrecorded Vibe lookalike authorized injection'
@@ -203,7 +224,7 @@ fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
 # Fake packaged Python interpreter that simulates Vibe 3.2.4's config loader.
 cat > "$case_dir/fake-vibe-python" <<'PY'
 #!/usr/bin/env python3
-import os, sys, types
+import json, os, sys, types
 # Provide minimal stub modules for fm-vibe-config.py --installed
 models = {
     "mistral-5-0-flash": types.SimpleNamespace(
@@ -218,6 +239,13 @@ models = {
     ),
 }
 aliases = {"mistral-5-flash": "mistral-5-0-flash"}
+
+def configured_model():
+    path = os.path.join(os.environ["VIBE_HOME"], "active-model")
+    if os.path.isfile(path):
+        with open(path) as fh:
+            return fh.read().strip()
+    return "mistral-5-0-flash"
 
 class FakeConfig:
     def __init__(self, requested):
@@ -236,6 +264,22 @@ class FakeConfig:
     def get_active_model(self):
         return models[self.active_model or "mistral-5-0-flash"]
 
+if os.path.basename(sys.argv[1]) == "vibe":
+    args = sys.argv[2:]
+    if "--version" in args:
+        print("vibe 3.2.4")
+    else:
+        requested = os.environ.get("VIBE_ACTIVE_MODEL") or configured_model()
+        if "--model" in args:
+            requested = args[args.index("--model") + 1]
+        model = FakeConfig(requested).get_active_model()
+        thinking = args[args.index("--thinking") + 1] if "--thinking" in args else ""
+        if thinking and thinking not in model.thinking_levels:
+            sys.exit("unsupported thinking level at launch")
+        with open(os.environ["FM_VIBE_EXECUTION_LOG"], "w") as fh:
+            json.dump({"home": os.environ.get("VIBE_HOME"), "env_model": os.environ.get("VIBE_ACTIVE_MODEL"), "model": model.alias, "thinking": thinking}, fh)
+    sys.exit(0)
+
 for name in (
     "vibe", "vibe.app_server", "vibe.app_server._cached_layers",
     "vibe.app_server._model_catalog_service", "vibe.app_server._org_config_service",
@@ -247,7 +291,11 @@ for name in (
 async def apply_cached_layers(orch, org_config, *, model_catalog):
     return None
 async def build_default_orchestrator():
-    return types.SimpleNamespace(config=FakeConfig(os.environ.get("VIBE_ACTIVE_MODEL", "")))
+    config = FakeConfig(os.environ.get("VIBE_ACTIVE_MODEL") or configured_model())
+    if os.environ.get("FM_VIBE_CONFIG_LOG"):
+        with open(os.environ["FM_VIBE_CONFIG_LOG"], "w") as fh:
+            json.dump({"home": os.environ.get("VIBE_HOME"), "model": config.get_active_model().alias}, fh)
+    return types.SimpleNamespace(config=config)
 
 sys.modules["vibe.app_server._cached_layers"].apply_cached_layers = apply_cached_layers
 sys.modules["vibe.app_server._model_catalog_service"].ModelCatalogService = object
@@ -264,29 +312,62 @@ PY
 chmod +x "$case_dir/fake-vibe-python"
 printf '#!%s\nimport sys\nprint("vibe 3.2.4")\n' "$case_dir/fake-vibe-python" > "$fakebin/vibe"
 chmod +x "$fakebin/vibe"
+check_vibe_launch() {
+  local launch_file=$1 expected_home=$2 expected_model=$3 expected_thinking=$4 validation_log=${5:-} emitted capture
+  capture="$launch_file.executed"
+  emitted=$(fm_test_launch_unframe "$(cat "$launch_file")")
+  env -i PATH="$fakebin:$PATH" HOME="$case_dir/backend-home" \
+    VIBE_HOME="$case_dir/vibe-home-blocked" VIBE_ACTIVE_MODEL=mistral-large-4 \
+    FM_VIBE_EXECUTION_LOG="$capture" /bin/sh -c "$emitted" || fail 'emitted Vibe command failed in a pre-existing backend environment'
+  python3 - "$capture" "$expected_home" "$expected_model" "$expected_thinking" "$validation_log" <<'PY'
+import json, sys
+with open(sys.argv[1]) as fh:
+    actual = json.load(fh)
+assert actual == {"home": sys.argv[2], "env_model": None, "model": sys.argv[3], "thinking": sys.argv[4]}, actual
+if sys.argv[5]:
+    with open(sys.argv[5]) as fh:
+        validated = json.load(fh)
+    assert validated == {"home": sys.argv[2], "model": sys.argv[3]}, validated
+PY
+}
 home="$case_dir/home"
 proj="$case_dir/source"
 wt="$case_dir/worker"
 fm_test_spawn_home "$home" vibe
 fm_git_worktree "$proj" "$wt" fm/vibe-default
 fm_test_spawn_brief "$home" vibe-default
-out=$(FM_FAKE_LAUNCH_LOG="$case_dir/launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-default "$proj" --scout --harness vibe --backend tmux) || fail "default spawn refused: $out"
+out=$(VIBE_HOME= VIBE_ACTIVE_MODEL=mistral-large-4 FM_FAKE_LAUNCH_LOG="$case_dir/launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-default "$proj" --scout --harness vibe --backend tmux) || fail "default spawn refused: $out"
 launch=$(cat "$case_dir/launch")
 assert_contains "$launch" '--trust --auto-approve' 'native trust/approval missing'
 assert_contains "$launch" 'VIBE_ENABLE_UPDATE_CHECKS=false' 'update check suppression missing'
 assert_contains "$launch" 'encode launch-brief' 'typed launch brief missing'
 assert_contains "$launch" 'VIBE_SESSION_LOGGING__SAVE_DIR=' 'generation-local journal missing'
 case "$launch" in *--worktree*) fail 'Vibe-owned worktree requested' ;; esac
+check_vibe_launch "$case_dir/launch" "$home/user-home/.vibe" mistral-5-0-flash ''
 
 fm_test_spawn_brief "$home" vibe-pinned
 out=$(FM_FAKE_LAUNCH_LOG="$case_dir/launch-pinned" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-pinned "$proj" --scout --harness vibe --model mistral-5-flash --effort low --backend tmux) || fail "pinned spawn refused: $out"
 launch_pinned=$(cat "$case_dir/launch-pinned")
 assert_contains "$launch_pinned" "--model 'mistral-5-0-flash'" 'canonical model alias flag missing'
 assert_contains "$launch_pinned" "--thinking 'low'" 'validated thinking level flag missing'
+check_vibe_launch "$case_dir/launch-pinned" "$VIBE_HOME" mistral-5-0-flash low
+
+fm_test_spawn_brief "$home" vibe-effort-only
+out=$(VIBE_ACTIVE_MODEL=mistral-large-4 FM_VIBE_CONFIG_LOG="$case_dir/config-effort" FM_FAKE_LAUNCH_LOG="$case_dir/launch-effort" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-effort-only "$proj" --scout --harness vibe --effort low --backend tmux) || fail "effort-only spawn refused: $out"
+check_vibe_launch "$case_dir/launch-effort" "$VIBE_HOME" mistral-5-0-flash low "$case_dir/config-effort"
+
+configured_home="$case_dir/vibe home 'configured'"
+mkdir -p "$configured_home"
+printf 'mistral-large-4\n' > "$configured_home/active-model"
+fm_test_spawn_brief "$home" vibe-configured-off
+out=$(VIBE_HOME="$configured_home" VIBE_ACTIVE_MODEL=mistral-5-0-flash FM_VIBE_CONFIG_LOG="$case_dir/config-off" FM_FAKE_LAUNCH_LOG="$case_dir/launch-configured-off" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-configured-off "$proj" --scout --harness vibe --model default --effort off --backend tmux) || fail "configured effort=off spawn refused: $out"
+check_vibe_launch "$case_dir/launch-configured-off" "$configured_home" mistral-large-4 off "$case_dir/config-off"
+[ "$(VIBE_HOME=relative-vibe-home python3 "$ROOT/bin/fm-vibe-config.py" --home)" = "$PWD/relative-vibe-home" ] || fail 'relative Vibe home did not bind to the preflight directory'
 
 fm_test_spawn_brief "$home" vibe-effort-off
 out=$(FM_FAKE_LAUNCH_LOG="$case_dir/launch-off" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-effort-off "$proj" --scout --harness vibe --model mistral-large-4 --effort off --backend tmux) || fail "effort=off spawn refused for supporting model: $out"
 assert_contains "$(cat "$case_dir/launch-off")" "--thinking 'off'" 'thinking=off flag missing'
+check_vibe_launch "$case_dir/launch-off" "$VIBE_HOME" mistral-large-4 off
 
 fm_test_spawn_brief "$home" claude-effort-off
 if out=$(fm_test_run_spawn "$home" "$wt" "$fakebin" claude-effort-off "$proj" --scout --harness claude --effort off --backend tmux); then
@@ -319,6 +400,16 @@ fi
 assert_contains "$out" 'cached update prompt (3.2.4 -> 3.2.9)' 'wrong cached update modal refusal'
 fm_test_spawn_brief "$home" vibe-update-dismissed
 out=$(VIBE_HOME="$case_dir/vibe-home-dismissed" FM_FAKE_LAUNCH_LOG="$case_dir/launch-dismissed" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-update-dismissed "$proj" --scout --harness vibe --backend tmux) || fail "dismissed cached update refused: $out"
+check_vibe_launch "$case_dir/launch-dismissed" "$case_dir/vibe-home-dismissed" mistral-5-0-flash ''
+
+if out=$(VIBE_HOME="$case_dir/vibe-home-blocked" FM_HOME="$home" PATH="$fakebin:$PATH" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort low 2>&1); then
+  fail 'replacement preflight accepted an undismissed cached update'
+fi
+assert_contains "$out" 'cached update prompt (3.2.4 -> 3.2.9)' 'replacement preflight checked the wrong Vibe home'
+if out=$(VIBE_HOME="$case_dir/vibe-home-clean" VIBE_ACTIVE_MODEL=mistral-large-4 FM_HOME="$home" PATH="$fakebin:$PATH" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model default --effort off 2>&1); then
+  fail 'replacement preflight validated effort against an inherited model'
+fi
+assert_contains "$out" 'does not support effort' 'replacement preflight kept an inherited model for an omitted pin'
 
 for kind in bad-effort bad-model secondmate bad-backend version; do
   id="vibe-$kind"

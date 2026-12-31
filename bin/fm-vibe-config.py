@@ -3,6 +3,7 @@
 
 Usage: fm-vibe-config.py <vibe-executable> <model-alias-or-default> [effort-or-default]
        fm-vibe-config.py --check-update-modal <installed-version>
+       fm-vibe-config.py --home
 Print the canonical Vibe model alias only after both pins resolve cleanly.
 The packaged Python entrypoint is required; no config or credential is printed.
 """
@@ -47,9 +48,12 @@ def _read_update_cache(cache_path):
     return values
 
 
+def vibe_home():
+    return Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe")).absolute()
+
+
 def check_update_modal(installed_version):
-    vibe_home = Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe"))
-    cache_path = vibe_home / "cache.toml"
+    cache_path = vibe_home() / "cache.toml"
     if not cache_path.is_file():
         return 0
     try:
@@ -115,6 +119,9 @@ async def validate(alias, effort):
 
 
 def main():
+    if sys.argv[1:] == ["--home"]:
+        print(vibe_home())
+        return 0
     if len(sys.argv) < 3:
         print(
             "usage: fm-vibe-config.py <vibe-executable> <model-alias-or-default> [effort-or-default]",
@@ -149,6 +156,7 @@ def main():
         if not shebang.startswith("#!/") or not Path(interpreter).is_file():
             raise ValueError("not a packaged Python entrypoint")
         env = dict(os.environ)
+        env["VIBE_HOME"] = str(vibe_home())
         if alias and alias != "default":
             env["VIBE_ACTIVE_MODEL"] = alias
         else:
