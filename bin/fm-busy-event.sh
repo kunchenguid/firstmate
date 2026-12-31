@@ -40,6 +40,8 @@
 #       incarnation can never refresh its replacement's progress.
 #
 #   permission-request <state-dir> <id> --gen G
+#       Reached only from the hook bin/fm-spawn.sh installs when the launching
+#       home has config/claude-permission-wake (docs/configuration.md).
 #       Read a Claude PermissionRequest JSON payload on stdin and append a
 #       keyed needs-decision event to state/<id>.status without changing busy
 #       state or answering the prompt. Duplicate requests share a key derived

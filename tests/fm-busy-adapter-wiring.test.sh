@@ -647,23 +647,12 @@ test_claude_hooks_semantic_lifecycle() {
   settings="$WT_DIR/.claude/settings.local.json"
   assert_present "$settings" "claude spawn did not write hook settings"
   jq -e . "$settings" >/dev/null || fail "claude hook settings are not valid JSON"
-  for ev in UserPromptSubmit Stop StopFailure SessionEnd PermissionRequest; do
+  for ev in UserPromptSubmit Stop StopFailure SessionEnd; do
     jq -e ".hooks[\"$ev\"]" "$settings" >/dev/null || fail "claude hook settings lack $ev"
   done
 
   out=$(classify claude "$id" "$state")
   [ "$out" = "busy fm-spawn" ] || fail "seed after spawn must be 'busy fm-spawn', got '$out'"
-
-  local payload='{"hook_event_name":"PermissionRequest","session_id":"permission-session","tool_name":"Bash","tool_input":{"command":"example"}}'
-  out=$(printf '%s' "$payload" | run_claude_hook "$settings" PermissionRequest)
-  [ -z "$out" ] || fail "permission hook returned output that could answer the prompt: $out"
-  grep -q 'needs-decision .*Claude permission prompt for Bash' "$state/$id.status" \
-    || fail "permission hook did not record a decision"
-  printf '%s' "$payload" | run_claude_hook "$settings" PermissionRequest
-  [ "$(grep -c 'Claude permission prompt' "$state/$id.status")" = 1 ] \
-    || fail "permission hook duplicated a request"
-  out=$(classify claude "$id" "$state")
-  [ "$out" = "busy fm-spawn" ] || fail "permission hook changed the busy record: $out"
 
   rm -f "$state/$id.turn-ended"
   run_claude_hook "$settings" Stop || fail "Stop hook command failed"
@@ -684,6 +673,49 @@ test_claude_hooks_semantic_lifecycle() {
   out=$(classify claude "$id" "$state")
   [ "$out" = "idle claude-hook" ] || fail "SessionEnd must classify idle, got '$out'"
   pass "claude hooks open on UserPromptSubmit and close on Stop, StopFailure, and SessionEnd"
+}
+
+# Intent: the permission-prompt report exists only with the off-by-default
+# config/claude-permission-wake (docs/configuration.md).
+claude_hook_events() {  # <settings.json>
+  jq -r '.hooks | keys | join(" ")' "$1"
+}
+
+test_claude_permission_hook_absent_without_its_setting() {
+  local rec id=busy-cl-3 out settings
+  rec=$(make_spawn_case claude-permission-off claude "$id")
+  read_case_record "$rec"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "claude spawn should succeed: $out"
+  settings="$WT_DIR/.claude/settings.local.json"
+  out=$(claude_hook_events "$settings")
+  [ "$out" = "SessionEnd Stop StopFailure UserPromptSubmit" ] \
+    || fail "without the setting the hook set must be unchanged, got '$out'"
+  pass "claude spawn installs no PermissionRequest hook by default"
+}
+
+test_claude_permission_hook_reports_with_its_setting() {
+  local rec id=busy-cl-4 out state settings payload
+  rec=$(make_spawn_case claude-permission-on claude "$id")
+  read_case_record "$rec"
+  mkdir -p "$HOME_DIR/config"
+  : > "$HOME_DIR/config/claude-permission-wake"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "claude spawn should succeed: $out"
+  state="$HOME_DIR/state"
+  settings="$WT_DIR/.claude/settings.local.json"
+  out=$(claude_hook_events "$settings")
+  [ "$out" = "PermissionRequest SessionEnd Stop StopFailure UserPromptSubmit" ] \
+    || fail "the setting must add only the PermissionRequest hook, got '$out'"
+
+  payload='{"hook_event_name":"PermissionRequest","session_id":"permission-session","tool_name":"Bash","tool_input":{"command":"example"}}'
+  out=$(printf '%s' "$payload" | run_claude_hook "$settings" PermissionRequest)
+  [ -z "$out" ] || fail "permission hook returned output that could answer the prompt: $out"
+  grep -q 'needs-decision .*Claude permission prompt for Bash' "$state/$id.status" \
+    || fail "permission hook did not record a decision"
+  out=$(classify claude "$id" "$state")
+  [ "$out" = "busy fm-spawn" ] || fail "permission hook changed the busy record: $out"
+  pass "config/claude-permission-wake makes a claude permission prompt report a decision"
 }
 
 test_claude_hooks_stale_incarnation_harmless() {
@@ -1351,6 +1383,8 @@ test_opencode_plugin_applies_events_in_emission_order
 test_opencode_plugin_v2_applies_events_in_emission_order
 test_claude_hooks_semantic_lifecycle
 test_claude_hooks_stale_incarnation_harmless
+test_claude_permission_hook_absent_without_its_setting
+test_claude_permission_hook_reports_with_its_setting
 test_gemini_hooks_semantic_lifecycle
 test_gemini_hooks_stale_incarnation_harmless
 test_raw_gemini_launch_has_no_semantic_wiring

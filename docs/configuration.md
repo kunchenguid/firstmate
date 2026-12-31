@@ -12,7 +12,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), [Claude permission-prompt wake](#claude-permission-prompt-wake-configclaude-permission-wake), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -1760,6 +1760,23 @@ The file is per home and is not inherited.
 Only the file's presence is read, so its contents are ignored.
 Remove the file to turn the alert off.
 The script header owns the payload checks, the repeat-delivery record, and the alert text.
+
+## Claude permission-prompt wake (config/claude-permission-wake)
+
+`config/claude-permission-wake` is an optional local, gitignored presence flag.
+It is off by default.
+Create it with `touch "$FM_HOME/config/claude-permission-wake"`.
+
+With the file present, each Claude worker or secondmate that this home launches or relaunches also gets a `PermissionRequest` hook.
+When that agent stops at a permission prompt, the hook appends a keyed `needs-decision` line to `state/<id>.status`, so the watcher wakes the supervisor.
+The hook does not answer the prompt, and it leaves busy state unchanged.
+The next busy-state event of the same launch closes the line with `resolved`, and so do a relaunch and teardown.
+Open keys are kept in `state/<id>.permission-keys`.
+[`bin/fm-busy-event.sh`](../bin/fm-busy-event.sh) owns request identity and deduplication.
+
+The file is read at launch, so creating or removing it does not change an agent that is already running.
+It is not inherited: a secondmate home creates its own file for the workers it launches.
+This flag covers launched agents; [`config/primary-prompt-alert`](#primary-permission-prompt-alert-configprimary-prompt-alert) covers the primary session.
 
 ## Self-update source (config/self-update-source)
 

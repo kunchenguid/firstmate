@@ -768,6 +768,7 @@ bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ## Claude permission-prompt wake
 
 Verified 2026-10-18 on macOS with Claude Code 2.1.302.
+The guard turns on [`config/claude-permission-wake`](../configuration.md#claude-permission-prompt-wake-configclaude-permission-wake), which the hook needs.
 The live guard loads the generated worker hooks into a real Claude process in a plain PTY under `--permission-mode auto`.
 An explicit Bash ask rule produces a rendered approval prompt and a `PermissionRequest` event.
 The production watcher delivers its durable decision signal before the 3600-second busy bound; the complete guard took 24.167 seconds.

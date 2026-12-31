@@ -16,6 +16,8 @@ WORKER="$TMP_ROOT/worker"
 FAKEBIN=$(make_spawn_fakebin "$TMP_ROOT/fake" claude)
 fm_test_spawn_home "$PRIMARY" claude
 fm_test_spawn_brief "$PRIMARY" permission
+mkdir -p "$PRIMARY/config"
+: > "$PRIMARY/config/claude-permission-wake"
 fm_git_worktree "$PROJECT" "$WORKER" permission-live
 fm_test_run_spawn "$PRIMARY" "$WORKER" "$FAKEBIN" permission "$PROJECT" claude \
   --mode no-mistakes --yolo off > "$TMP_ROOT/spawn.out" \
