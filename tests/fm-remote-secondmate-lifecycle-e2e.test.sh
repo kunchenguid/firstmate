@@ -1594,7 +1594,8 @@ pass "remote secondmate backend selection is strict on both sides of the boundar
 
 # A well-formed hc route is recorded with its backend, core session, and target.
 FM_FAKE_SSH_MODE=launch-hc-route remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --backend hc \
-  >"$TMP_ROOT/spawn-hc-route.out" 2>&1 || true
+  >"$TMP_ROOT/spawn-hc-route.out" 2>&1 \
+  || fail "a well-formed hc route launch failed: $(cat "$TMP_ROOT/spawn-hc-route.out")"
 assert_grep 'remote_backend=hc' "$PARENT/state/ios.meta" \
   "the hc launch did not record its backend"$'\n'"$(cat "$TMP_ROOT/spawn-hc-route.out")"
 assert_grep 'remote_hc_session=default' "$PARENT/state/ios.meta" "the hc launch did not record its core session"

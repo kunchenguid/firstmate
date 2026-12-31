@@ -1882,6 +1882,7 @@ T3CODE_PROJECT_ID=
 T3CODE_MODEL_SELECTION=
 HERDR_LEASED=0
 HC_KEEP_LEASED=0
+HC_MATE_TERMINAL_OPENED=0
 HERDR_PROJECTION_ABORT_CLEANUP=0
 HERDR_PROJECTION_ABORT_SESSION=
 HERDR_PROJECTION_ABORT_TASK_PANE=
@@ -2103,6 +2104,17 @@ spawn_abort_cleanup() {
   if [ "$SPAWN_TASK_LOCK_HELD" = 1 ]; then
     SPAWN_TASK_LOCK_HELD=0
     fm_lock_release "$SPAWN_TASK_LOCK" || true
+  fi
+  # A second mate's hc terminal is unused until its launch is sent, so it is
+  # closed before the record is rolled back. After that, or if the close fails,
+  # the record stays so the terminal remains reachable.
+  if [ "$HC_MATE_TERMINAL_OPENED" = 1 ] && [ "$status" -ne 0 ] && [ "$SPAWN_ENDPOINT_CLOSED" != 1 ]; then
+    if [ "$SPAWN_LAUNCH_SENT" = 0 ] && fm_backend_hc_kill "$T" "" "$W"; then
+      SPAWN_ENDPOINT_CLOSED=1
+    else
+      SPAWN_FRESH_COMMIT_PENDING=0
+      echo "warning: hc terminal $T was left open after the failed spawn of $ID and any published task record was kept; inspect it before retrying" >&2
+    fi
   fi
   if [ "$SPAWN_FRESH_COMMIT_PENDING" = 1 ]; then
     if ! spawn_fresh_commit_rollback; then
@@ -5820,8 +5832,10 @@ EOF
     ;;
   hc)
     HC_CWD=$PROJ_ABS
-    HC_SES=$(fm_backend_hc_container_ensure) || exit 1
+    # A second mate never keeps its terminal, so the retention setting must not
+    # raise the version floor its launch is checked against.
     if [ "$KIND" = secondmate ]; then
+      HC_SES=$(FM_HC_KEEP_TASKS=0 fm_backend_hc_container_ensure) || exit 1
       # Identity stays this home's: the record lives in this home's state/,
       # and every later read, input, and close checks the terminal's
       # firstmate.task and firstmate.home labels against THIS process's
@@ -5836,6 +5850,7 @@ EOF
       HC_MATE_SPACE="fm-$(FM_HOME="$PROJ_ABS" FM_ROOT="$PROJ_ABS" fm_backend_hometag)"
       HC_TERMINAL=$(FM_HC_KEEP_TASKS=0 FM_HC_SPACE="$HC_MATE_SPACE" fm_backend_hc_create_task "$HC_SES" "$W" "$PROJ_ABS" "$PROJ_ABS") || exit 1
     else
+      HC_SES=$(fm_backend_hc_container_ensure) || exit 1
       if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
         spawn_lease_task_slot
         HC_KEEP_LEASED=1
@@ -5845,6 +5860,7 @@ EOF
       HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD" "$PROJ_ABS") || exit 1
     fi
     T="$HC_SES:$HC_TERMINAL"
+    [ "$KIND" != secondmate ] || HC_MATE_TERMINAL_OPENED=1
     ;;
   orca)
     set +e

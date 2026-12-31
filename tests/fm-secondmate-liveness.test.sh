@@ -801,7 +801,7 @@ cmd=${1:-}
 last=''
 for a in "$@"; do last=$a; done
 case "$cmd" in
-  --version) printf 'hc 0.1.15\n' ;;
+  --version) printf 'hc %s\n' "${FM_HC_FAKE_VERSION:-0.1.15}" ;;
   server) printf '{"pid":1}\n' ;;
   connect) IFS= read -r _ || true; printf '{"jsonrpc":"2.0","id":1,"result":{"generation":1}}\n' ;;
   ls)
@@ -851,7 +851,9 @@ case "$cmd" in
   rm) rm -f "$D/$last.json"; printf '{}\n' ;;
   read) printf '❯\n' ;;
   send)
-    [ ! -e "$D/send-refuses" ] || { printf '{"error":{"kind":"refused"}}\n' >&2; exit 1; }
+    if [ -e "$D/send-refuses" ] && { [ ! -s "$D/send-refuses" ] || [[ "$*" == *"$(cat "$D/send-refuses")"* ]]; }; then
+      printf '{"error":{"kind":"refused"}}\n' >&2; exit 1
+    fi
     printf '{"started":true,"wait":{"status":"working"}}\n' ;;
   *) printf '{}\n' ;;
 esac
@@ -1014,6 +1016,44 @@ test_sweep_leaves_an_alive_hc_secondmate_untouched() {
   pass "sweep: an alive hc secondmate is left exactly as it is"
 }
 
+# spawn_hc_mate: a direct fresh launch of sm1 on hc into hc_world's home.
+spawn_hc_mate() {  # -> combined output; the spawn's exit status
+  env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_SOCKET -u FM_HC_SOCKET -u FM_ROOT_OVERRIDE -u FM_BACKEND \
+    PATH="$W_PATH:$BASE_PATH" TMUX='' FM_HOME="$W_DIR/home" FM_SPAWN_NO_GUARD=1 FM_SKIP_SECONDMATE_SYNC=1 \
+    FM_HC_BIN="$W_HCBIN" FM_HC_FAKE_DIR="$W_DIR/hc" HC_SESSION=fmtest \
+    "$ROOT/bin/fm-spawn.sh" sm1 "$W_DIR/sm1" --secondmate --backend hc 2>&1
+}
+
+test_failed_hc_secondmate_launch_stays_retryable() {
+  local out rc=0 meta
+  hc_world spawn-hc-setup-refused
+  meta="$W_DIR/home/state/sm1.meta"
+  rm "$meta"
+  mkdir -p "$W_DIR/hc"
+  : > "$W_DIR/hc/send-refuses"
+  out=$(spawn_hc_mate) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a refused setup send must fail the spawn: $out"
+  [ ! -e "$W_DIR/hc/t1.json" ] || fail "a terminal that never received the launch must be closed: $out"
+  [ ! -e "$meta" ] || fail "a closed, never-launched mate must leave no record"
+  rm "$W_DIR/hc/send-refuses"
+  out=$(spawn_hc_mate) || fail "a retry after a failed setup send must succeed: $out"
+  pass "spawn: an hc secondmate that never received its launch has its terminal closed and can be retried"
+}
+
+test_uncertain_hc_secondmate_launch_keeps_its_record() {
+  local out rc=0 meta
+  hc_world spawn-hc-launch-refused
+  meta="$W_DIR/home/state/sm1.meta"
+  rm "$meta"
+  mkdir -p "$W_DIR/hc"
+  printf '%s' '-- . ' > "$W_DIR/hc/send-refuses"
+  out=$(spawn_hc_mate) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a refused launch send must fail the spawn: $out"
+  [ -e "$W_DIR/hc/t1.json" ] || fail "a terminal whose launch delivery is uncertain must not be closed: $out"
+  assert_grep 'window=fmtest:t1' "$meta" "an uncertain launch must keep the record naming its terminal: $out"
+  pass "spawn: an hc secondmate with uncertain launch delivery keeps its record and terminal"
+}
+
 # --- bin/fm-secondmate-move.sh: moving a local mate onto another backend ------
 
 # make_move_tmux <dir>: a file-driven fake tmux (FM_MOVE_FAKE_DIR) with the
@@ -1091,6 +1131,8 @@ move_world() {  # <name> <pane-command> -> sets W_DIR, W_PATH, W_HCBIN, W_LOG, W
   add_move_sm_home "$W_DIR" sm1
   local fb mvfb hcfb
   fb=$(make_toolchain "$W_DIR"); mvfb=$(make_move_tmux "$W_DIR/mv-tools"); hcfb=$(make_liveness_hc "$W_DIR/hc-tools")
+  rm -f "$fb/node"
+  ln -s "$(command -v node)" "$fb/node"
   W_PATH="$mvfb:$hcfb:$fb"
   W_HCBIN="$hcfb/hc"
   W_LOG="$W_DIR/calls.log"; : > "$W_LOG"
@@ -1156,7 +1198,8 @@ test_move_stops_a_live_tmux_secondmate_and_relaunches_it_on_hc() {
 test_move_relaunches_an_already_stopped_tmux_secondmate_on_hc() {
   local out rc=0
   move_world move-stopped zsh
-  out=$(run_move sm1 --backend hc) || rc=$?
+  # The worker retention setting does not raise a mate's hc version floor.
+  out=$(FM_HC_KEEP_TASKS=1 FM_HC_FAKE_VERSION=0.1.14 run_move sm1 --backend hc) || rc=$?
   expect_code 0 "$rc" "moving a stopped tmux mate onto hc must succeed"$'\n'"$out"
   [ ! -s "$W_MV/literal" ] || fail "an already-stopped agent must not be sent an exit command: $(cat "$W_MV/literal")"
   assert_move_landed_on_hc "$out"
@@ -1342,28 +1385,60 @@ SH
   pass "move: a failed launch leaves a record published since in place and says the previous one was not restored"
 }
 
-test_move_names_the_stopped_state_when_the_relaunch_is_skipped() {
+test_move_refuses_an_unwritable_relaunch_ledger_before_stopping() {
   local out rc=0 ledger
   if [ "$(id -u)" = 0 ]; then
-    pass "move: skipped-relaunch message skipped (root ignores file modes)"
+    pass "move: unwritable-ledger refusal skipped (root ignores file modes)"
     return
   fi
-  move_world move-skipped-after-stop claude
+  move_world move-ledger-unwritable claude
   ledger="$W_DIR/home/state/.secondmate-relaunch-sm1"
   : > "$ledger"
   chmod 444 "$ledger"
   cp -p "$W_DIR/home/state/sm1.meta" "$W_DIR/before.meta"
   out=$(run_move sm1 --backend hc) || rc=$?
   chmod 644 "$ledger"
-  expect_code 1 "$rc" "a move whose relaunch is skipped must fail"$'\n'"$out"
-  [ "$(cat "$W_MV/literal")" = /exit ] || fail "the live agent must have been stopped first, got: $(cat "$W_MV/literal")"
-  assert_not_contains "$(cat "$W_DIR/hc/log" 2>/dev/null || true)" $'\x1frun\x1f' "a skipped relaunch must not launch anything"
-  cmp -s "$W_DIR/before.meta" "$W_DIR/home/state/sm1.meta" || fail "a skipped relaunch must leave the record unchanged"
-  assert_contains "$out" "its tmux agent was stopped, nothing was launched, and its previous record (backend=tmux) is unchanged" "the failure states what the move did"
-  assert_contains "$out" "the next liveness recovery respawns it on its recorded backend" "the failure states how the mate comes back"
-  assert_contains "$out" "relaunch ledger $ledger is unwritable" "the failure carries the library's skip reason"
-  assert_not_contains "$out" "moved sm1" "a skipped relaunch must not report a move"
-  pass "move: a relaunch skipped after the stop says the agent was stopped, nothing launched, and the record is unchanged"
+  expect_code 1 "$rc" "a move that cannot record its relaunch must fail"$'\n'"$out"
+  [ ! -s "$W_MV/literal" ] && [ "$(cat "$W_MV/command")" = claude ] || fail "the live agent must be left running: $out"
+  assert_not_contains "$(cat "$W_DIR/hc/log" 2>/dev/null || true)" $'\x1frun\x1f' "a refused move must not launch anything"
+  cmp -s "$W_DIR/before.meta" "$W_DIR/home/state/sm1.meta" || fail "a refused move must leave the record unchanged"
+  assert_contains "$out" "nothing was stopped or moved" "the refusal states that the mate was left alone"
+  assert_contains "$out" "$ledger" "the refusal names the ledger to repair"
+  pass "move: an unwritable relaunch ledger refuses the move before the mate is stopped"
+}
+
+test_move_keeps_the_snapshot_it_points_to_when_the_record_lock_fails() {
+  local out rc=0 entry fake_root saved
+  move_world move-lock-fails zsh
+  : > "$W_DIR/hc/send-refuses"
+  # A root whose lock library refuses the move's own record lock.
+  fake_root="$W_DIR/root"
+  mkdir -p "$fake_root/bin"
+  for entry in "$ROOT"/*; do
+    [ "${entry##*/}" = bin ] || ln -s "$entry" "$fake_root/${entry##*/}"
+  done
+  for entry in "$ROOT"/bin/*; do
+    [ "${entry##*/}" = fm-wake-lib.sh ] || ln -s "$entry" "$fake_root/bin/${entry##*/}"
+  done
+  cat > "$fake_root/bin/fm-wake-lib.sh" <<SH
+. '$ROOT/bin/fm-wake-lib.sh'
+case "\$0" in
+  *fm-secondmate-move.sh)
+    eval "real_\$(declare -f fm_lock_acquire_wait)"
+    fm_lock_acquire_wait() {
+      case "\$1" in *.meta-sm1.lock) return 1 ;; esac
+      real_fm_lock_acquire_wait "\$@"
+    }
+    ;;
+esac
+SH
+  cp -p "$W_DIR/home/state/sm1.meta" "$W_DIR/before.meta"
+  out=$(ROOT="$fake_root" run_move sm1 --backend hc) || rc=$?
+  expect_code 1 "$rc" "a move that cannot restore the record must fail"$'\n'"$out"
+  saved=$(printf '%s\n' "$out" | sed -n 's/.*restore it from \([^ ]*\): .*/\1/p')
+  [ -n "$saved" ] || fail "the failure must name the saved record: $out"
+  cmp -s "$W_DIR/before.meta" "$saved" || fail "the saved record the failure names must still exist: $saved"
+  pass "move: the saved record is kept when the failure tells the operator to restore from it"
 }
 
 test_move_usage_prints_the_exit_status_contract() {
@@ -1696,13 +1771,16 @@ test_sweep_respawns_on_the_recorded_hc_session
 test_sweep_removes_a_finished_hc_husk_before_respawn
 test_sweep_respawns_a_not_found_hc_secondmate
 test_sweep_leaves_an_alive_hc_secondmate_untouched
+test_failed_hc_secondmate_launch_stays_retryable
+test_uncertain_hc_secondmate_launch_keeps_its_record
 test_move_stops_a_live_tmux_secondmate_and_relaunches_it_on_hc
 test_move_relaunches_an_already_stopped_tmux_secondmate_on_hc
 test_move_refuses_before_stopping_anything
 test_move_preserves_live_mate_when_replacement_profile_is_invalid
 test_move_restores_the_previous_record_when_the_launch_fails
 test_move_leaves_a_newer_record_in_place_when_the_launch_fails
-test_move_names_the_stopped_state_when_the_relaunch_is_skipped
+test_move_refuses_an_unwritable_relaunch_ledger_before_stopping
+test_move_keeps_the_snapshot_it_points_to_when_the_record_lock_fails
 test_move_usage_prints_the_exit_status_contract
 test_move_refuses_while_the_liveness_lock_is_held
 test_move_refuses_while_the_control_lock_is_held

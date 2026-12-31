@@ -145,15 +145,26 @@ assert_grep "hc_session=$SESSION" "$TMP_ROOT/route.out" "route did not report th
 ctl launch "$ID" claude - - hc > "$TMP_ROOT/relaunch-alive.out" 2>&1 \
   || fail "a launch over a live hc endpoint failed: $(cat "$TMP_ROOT/relaunch-alive.out")"
 [ "$(hc_terminal_count)" = 1 ] || fail "a launch over a live hc endpoint created another terminal"
-sent_before=$(wc -l < "$HC_DIR/sent" | tr -d ' ')
+# hc_calls_since <line-count> <verb>: the fake core's later calls of that verb.
+hc_calls_since() {
+  tail -n "+$(($1 + 1))" "$HC_DIR/log" | grep $'\x1f'"$2"$'\x1f' || true
+}
+calls_before=$(wc -l < "$HC_DIR/log" | tr -d ' ')
 ctl send "$ID" "routed work for the hc mate" > "$TMP_ROOT/send.out" 2>&1 \
   || fail "a steer to the hc mate failed: $(cat "$TMP_ROOT/send.out")"
 grep -rqs 'routed work for the hc mate' "$HOME_DIR/state/parent-route/$ID.inbox" \
   || fail "the steer was not durably recorded in the hc mate's inbox"
-[ "$(wc -l < "$HC_DIR/sent" | tr -d ' ')" -gt "$sent_before" ] \
-  || fail "the steer's doorbell never reached the hc terminal: $(cat "$TMP_ROOT/send.out"; tail -6 "$HC_DIR/log" | tr '\037' ' ')"
+send_calls=$(hc_calls_since "$calls_before" send)
+[ "$(printf '%s\n' "$send_calls" | grep -c .)" = 1 ] \
+  || fail "the steer did not send exactly one doorbell: $(cat "$TMP_ROOT/send.out"; printf '%s' "$send_calls" | tr '\037' ' ')"
+assert_contains "$send_calls" "HC_SESSION=$SESSION"$'\x1f' "the doorbell left the recorded session"
+assert_contains "$send_calls" $'\x1fsend\x1f--json\x1ft1\x1f' "the doorbell missed the recorded terminal"
+assert_contains "$send_calls" "$ID.inbox" "the doorbell does not name the durable inbox holding the steer"
+calls_before=$(wc -l < "$HC_DIR/log" | tr -d ' ')
 ctl key "$ID" Escape > "$TMP_ROOT/key.out" 2>&1 || fail "a key to the hc mate failed: $(cat "$TMP_ROOT/key.out")"
-grep -q $'\x1fkeys\x1f' "$HC_DIR/log" || fail "the key never reached the hc terminal"
+key_calls=$(hc_calls_since "$calls_before" keys)
+[ "${key_calls#*$'\x1f'keys$'\x1f'}" = $'--json\x1ft1\x1f--\x1fesc' ] \
+  || fail "Escape did not reach exactly the recorded terminal: $(printf '%s' "$key_calls" | tr '\037' ' ')"
 pass "B state, route, repeated launch, steer, and key reach the hc endpoint without a second terminal"
 
 # --- C) refusals --------------------------------------------------------------

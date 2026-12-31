@@ -584,10 +584,12 @@ test_secondmate_spawn_lands_in_the_mates_own_space() {
   write_terminal "$D" t9 live "fm-$id" "$primary_tag" zsh /bin/zsh
   FM_TEST_CLEANUP_DIRS+=("/tmp/fm-$id")
   # FM_HC_SPACE names the primary's own space; a mate must not be pulled into it.
+  # FM_HC_KEEP_TASKS is a worker setting: it must not raise the mate's hc
+  # version floor above the stub's 0.1.14.
   out=$(env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_SOCKET -u TMUX -u HERDR_ENV \
     PATH="$FB:$PATH" FM_HC_BIN="$FB/hc" FAKE_HC_DIR="$D" HOME="$D/user-home" \
     FM_HOME="$HOMEDIR" FM_ROOT_OVERRIDE="$FM_TEST_ROOT" FM_SPAWN_NO_GUARD=1 \
-    FM_SKIP_SECONDMATE_SYNC=1 FM_HC_SPACE=primary-space HC_SESSION=fmtest \
+    FM_SKIP_SECONDMATE_SYNC=1 FM_HC_SPACE=primary-space HC_SESSION=fmtest FM_HC_KEEP_TASKS=1 \
     bash "$FM_TEST_ROOT/bin/fm-spawn.sh" "$id" "$mate" --secondmate --backend hc 2>&1) || rc=$?
   expect_code 0 "$rc" "a --secondmate spawn on hc must succeed"$'\n'"$out"
   assert_contains "$out" "spawned $id harness=codex kind=secondmate" "the spawn reports the mate"

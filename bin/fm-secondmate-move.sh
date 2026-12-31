@@ -30,9 +30,10 @@
 #      named, which records the attempt and its outcome in the ordinary
 #      relaunch ledger.
 # An ambiguous, unreadable, or unverified endpoint refuses before anything is
-# stopped. A mate recorded with no endpoint at all is simply launched on the
-# target backend. A remote mate is refused before any lock or probe: its
-# backend belongs to its host (docs/remote-secondmates.md).
+# stopped, as does a relaunch ledger that cannot be read and written. A mate
+# recorded with no endpoint at all is simply launched on the target backend.
+# A remote mate is refused before any lock or probe: its backend belongs to its
+# host (docs/remote-secondmates.md).
 #
 # The target must be a spawn-capable backend that hosts second mates
 # (bin/fm-backend.sh's fm_backend_capability) and must be ready to launch one:
@@ -127,7 +128,7 @@ for TOOL in $(fm_backend_required_tools "$TARGET"); do
     || die "backend=$TARGET needs '$TOOL', which is not available here; nothing was stopped or moved"
 done
 case "$TARGET" in
-  hc) fm_backend_hc_container_ensure >/dev/null || die "backend=hc is not ready to launch second mate $ID; nothing was stopped or moved" ;;
+  hc) FM_HC_KEEP_TASKS=0 fm_backend_hc_container_ensure >/dev/null || die "backend=hc is not ready to launch second mate $ID; nothing was stopped or moved" ;;
   rex) fm_backend_rex_local_server_ensure || die "backend=rex is not ready to launch second mate $ID; nothing was stopped or moved" ;;
 esac
 
@@ -167,6 +168,12 @@ LIVENESS_LOCK_HELD=1
 if ! PREFLIGHT_OUT=$("$FM_ROOT/bin/fm-spawn.sh" \
     "$ID" --secondmate --backend "$TARGET" --check-secondmate-launch 2>&1); then
   die "backend=$TARGET cannot launch second mate $ID; nothing was stopped or moved: $(first_line "$PREFLIGHT_OUT")"
+fi
+
+# The relaunch refuses without its ledger, so that is checked before the stop.
+LEDGER="$STATE/.secondmate-relaunch-$ID"
+if ! fm_secondmate_liveness_recent_attempts "$ID" 0 >/dev/null || { [ -e "$LEDGER" ] && [ ! -w "$LEDGER" ]; }; then
+  die "relaunch ledger $LEDGER cannot be read and written, so second mate $ID could not be relaunched; nothing was stopped or moved"
 fi
 
 STOPPED=0
@@ -212,7 +219,9 @@ fi
 # fresh spawn's rollback left: a record present by then was published by
 # another writer, so it is left exactly as it is.
 if ! META_LOCK=$(fm_meta_lock_path "$META") || ! fm_lock_acquire_wait "$META_LOCK"; then
-  die "second mate $ID could not be launched on $TARGET and its record lock could not be taken to put the previous record back; restore it from $SNAPSHOT: $(first_line "$FM_SM_LIVE_OUT")"
+  KEEP=$SNAPSHOT
+  SNAPSHOT=
+  die "second mate $ID could not be launched on $TARGET and its record lock could not be taken to put the previous record back; restore it from $KEEP: $(first_line "$FM_SM_LIVE_OUT")"
 fi
 if [ ! -e "$META" ] && [ ! -L "$META" ]; then
   if ! cp -p "$SNAPSHOT" "$META.move.$$" || ! mv -f "$META.move.$$" "$META"; then

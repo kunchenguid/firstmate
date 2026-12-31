@@ -33,6 +33,8 @@ set -u
 
 # shellcheck source=tests/wake-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
+# shellcheck source=tests/hc-fake-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/hc-fake-fixture.sh"
 
 WATCH="$ROOT/bin/fm-watch.sh"
 TMP_ROOT=$(fm_test_tmproot fm-task-inbox)
@@ -991,6 +993,31 @@ test_fire_and_forget_retry_is_quiet_without_the_flag() {
   pass "inbox: without config/wait-no-turns a fire-and-forget retry mark stays quiet"
 }
 
+# An hc address that now holds another task's shell says nothing about this
+# task's agent, so the watcher must not report that agent as exited.
+test_watcher_does_not_read_another_tasks_hc_shell_as_this_agent() {
+  local dir state rec hcrun
+  command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1 \
+    || { pass "watcher: hc foreign-terminal check skipped (jq or node not found)"; return; }
+  dir="$TMP_ROOT/hc-foreign"; state="$dir/state"
+  mkdir -p "$state" "$dir/hc"
+  hcrun=$(TMPDIR=/tmp fm_test_tmproot fm-inbox-hc)
+  fm_test_live_unix_sock "$hcrun/herdr-core/fmtest.sock" || fail "could not park the fake core socket"
+  write_hc_fake_cli "$dir/bin/hc" "D='$dir/hc'"
+  jq -n '{address:"t1", state:"live", labels:{"firstmate.task":"fm-other", "firstmate.home":"other"},
+    cwd:"/", foreground:{name:"zsh", argv:["/bin/zsh"], cwd:"/", pid:1}}' > "$dir/hc/t1.json"
+  fm_write_meta "$state/t1.meta" "window=fmtest:t1" "backend=hc" "kind=secondmate" "harness=claude"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  age_path "$rec"
+  XDG_RUNTIME_DIR="$hcrun" FM_HC_BIN="$dir/bin/hc" FM_STATE_OVERRIDE="$state" FM_TASK_INBOX_GRACE_SECS=0 \
+    bash -c '. "$1" && inbox_steer_check fmtest:t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "another task's shell was reported as this task's exited agent: $(cat "$state/.wake-queue")"
+  [ -f "$rec" ] || fail "the instruction must stay pending"
+  assert_absent "$dir/hc/sent" "nothing may be typed into another task's terminal"
+  pass "watcher: an hc terminal carrying another task's labels is not read as this task's agent"
+}
+
 test_ring_ladder_policy() {
   local state rec action
   state="$TMP_ROOT/ladder/state"; mkdir -p "$state"
@@ -1687,6 +1714,7 @@ test_writer_retries_after_a_vanished_lock_collision
 test_ladder_writes_ignore_vanished_inbox
 test_fire_and_forget_records_never_enter_the_ladder
 test_fire_and_forget_retry_is_owed_once
+test_watcher_does_not_read_another_tasks_hc_shell_as_this_agent
 test_fire_and_forget_retry_is_quiet_without_the_flag
 test_ring_ladder_policy
 test_watcher_rerings_idle_pane_quietly
