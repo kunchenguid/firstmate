@@ -2633,10 +2633,16 @@ EOF
   [ "$total" -le "$shown" ] || printf '  omitted: %s older note(s)\n' "$((total - shown))"
 }
 
+# Only a missing path is absent: `[ -e ]` is also false when a parent directory
+# cannot be searched, which would hide an archived answer.
+present_path_absent() {  # <path>
+  perl -e 'exit(!lstat($ARGV[0]) && $!{ENOENT} ? 0 : 1)' -- "$1"
+}
+
 # Read-only view of one call before it is put to the captain again (see the
 # header). Exit 0 open, 1 not open, 2 cannot tell.
 command_present() {  # <task-id>
-  local id=${1:-} rc=0 show decoded links reason link n=0 hold_kind archive archived='' archive_status=0
+  local id=${1:-} rc=0 show decoded links reason link n=0 state hold_kind archive archived='' archive_status=0
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
   ( command_open "$id" --distinguish-absent ) || rc=$?
   case "$rc" in
@@ -2644,7 +2650,8 @@ command_present() {  # <task-id>
     3)
       archive=$(captain_markdown_archive_path) || archive=''
       task_show_archived "$id" || archive_status=$?
-      if [ "$archive_status" -eq 124 ] || { [ -e "$archive" ] && [ ! -r "$archive" ]; }; then
+      if [ "$archive_status" -eq 124 ] \
+        || { [ ! -r "$archive" ] && ! present_path_absent "$archive"; }; then
         printf 'present: %s\nstatus: not open: not in the active backlog\nDone archive: unavailable: %s could not be read\n' \
           "$id" "$archive"
         exit 1
@@ -2661,9 +2668,12 @@ command_present() {  # <task-id>
     printf '%s\n' "$TASK_SHOW_OUTPUT" | fm_hold_reason_decode_stream
   ) || { printf 'fm-captain-hold: could not read %s\n' "$id" >&2; exit 2; }
   printf 'present: %s\n' "$id"
-  if [ "$rc" -ne 0 ]; then
-    hold_kind=$(show_field_value "$show" hold_kind)
-    printf 'status: not open (state %s%s, hold kind %s)\n' "$(show_field "$show" state)" "$archived" "${hold_kind:-none}"
+  # An answer can land after command_open's read, so the record shown below
+  # decides whether its question is still open.
+  state=$(show_field "$show" state)
+  hold_kind=$(show_field_value "$show" hold_kind)
+  if [ "$state" = "done" ] || [ "$hold_kind" != captain ]; then
+    printf 'status: not open (state %s%s, hold kind %s)\n' "$state" "$archived" "${hold_kind:-none}"
     present_resolution "$(show_field "$show" body)"
     exit 1
   fi

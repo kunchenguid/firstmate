@@ -329,6 +329,56 @@ test_present_reads_github_com_whatever_gh_host_says() {
   pass "present reads github.com links from github.com under GH_HOST"
 }
 
+# The answer lands after the first backlog read of the call and before the next.
+test_present_never_asks_a_call_answered_between_its_reads() {
+  local home out rc mode
+  for mode in close release; do
+    home=$(make_home "present-race-$mode")
+    held_call "$home"
+    printf 'merge now\n' > "$home/decision.txt"
+    cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+"${REAL_TASKS_AXI:?}" "$@"
+rc=$?
+if [ "${1:-} ${2:-}" = 'show sample-call' ] && mkdir "$FM_HOME/answer-started" 2>/dev/null; then
+  args=(answer sample-call --decision-file "$FM_HOME/decision.txt")
+  [ "$RACE_MODE" = close ] || args+=(--release)
+  "$HOLD_SCRIPT" "${args[@]}" >/dev/null 2>&1 && : > "$FM_HOME/answer-landed"
+fi
+exit "$rc"
+SH
+    chmod +x "$home/fakebin/tasks-axi"
+    rc=0
+    out=$(RACE_MODE=$mode HOLD_SCRIPT="$ROOT/bin/fm-captain-hold.sh" run_captain "$home" present sample-call 2>&1) || rc=$?
+    assert_present "$home/answer-landed" "the $mode answer did not land between the reads"
+    assert_equals "$rc" 1 "present did not exit 1 for a call answered between its reads ($mode): $out"
+    assert_contains "$out" 'status: not open' "present did not report the answered call as not open ($mode)"
+    assert_contains "$out" '    > merge now' "present did not quote the answer that landed ($mode)"
+    assert_not_contains "$out" 'wait for review' "present asked an answered question again ($mode)"
+  done
+  pass "present never shows a call closed or released between its reads as open"
+}
+
+test_present_names_an_archive_in_an_unsearchable_directory() {
+  local home out rc=0
+  [ "$(id -u)" -ne 0 ] || { pass "skipped as root: an unsearchable archive directory"; return 0; }
+  home=$(make_home present-archive-parent)
+  mkdir "$home/private"
+  printf 'archive = "private/done-archive.md"\n' >> "$home/.tasks.toml"
+  out=$(run_captain "$home" present sample-call 2>&1) || rc=$?
+  assert_equals "$rc" 1 "present did not exit 1 for an absent task: $out"
+  assert_contains "$out" 'no such task' "present did not report absence when no archive exists yet"
+
+  chmod 000 "$home/private"
+  rc=0
+  out=$(run_captain "$home" present sample-call 2>&1) || rc=$?
+  chmod 700 "$home/private"
+  assert_equals "$rc" 1 "present did not exit 1 with an unsearchable archive directory: $out"
+  assert_contains "$out" 'Done archive: unavailable' "present did not report the unsearchable archive as unavailable"
+  assert_not_contains "$out" 'no such task' "present read an unsearchable archive directory as absence"
+  pass "present names an archive it cannot reach instead of calling the task absent"
+}
+
 test_present_shows_question_forge_state_and_notes_since_hold
 test_present_names_unavailable_sources
 test_present_refuses_an_answered_call
@@ -341,3 +391,5 @@ test_present_quotes_a_one_line_answer_once
 test_present_labels_evidence_and_unverifiable_words
 test_present_reads_a_subject_linked_by_subpage
 test_present_reads_github_com_whatever_gh_host_says
+test_present_never_asks_a_call_answered_between_its_reads
+test_present_names_an_archive_in_an_unsearchable_directory
