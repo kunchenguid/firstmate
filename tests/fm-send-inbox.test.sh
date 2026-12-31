@@ -417,6 +417,41 @@ test_codex_mouse_noise_without_the_setting_keeps_the_skip() {
   pass "fm-send inbox: without config/codex-mouse-noise-clear codex mouse noise keeps the skip"
 }
 
+test_codex_ring_takes_the_ring_lock_only_with_the_setting() {
+  local dir err lock marker holder i=0
+  dir=$(setup_case codexringlock codex)
+  err="$dir/send.err"
+  lock="$dir/home/state/t1.inbox/.ring.lock"
+  marker="$dir/ring-lock-held"
+  mkdir -p "${lock%/*}"
+  bash -c '
+    . "$1"
+    fm_lock_acquire_wait "$2"
+    touch "$3"
+    exec sleep 30
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$lock" "$marker" &
+  holder=$!
+  while [ ! -e "$marker" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -e "$marker" ] || {
+    kill "$holder" 2>/dev/null
+    fail "the ring lock holder did not start"
+  }
+  run_send "$dir" "$err" FM_TASK_INBOX_LOCK_WAIT_SECS=0 -- t1 "without the setting"
+  grep -qF 'Firstmate instruction waiting' "$dir/send.log" || {
+    kill "$holder" 2>/dev/null
+    fail "without the setting a held .ring.lock must not stop the doorbell:"$'\n'"$(cat "$err")"
+  }
+  enable_noise_clear "$dir"
+  run_send "$dir" "$err" FM_TASK_INBOX_LOCK_WAIT_SECS=0 -- t1 "with the setting"
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  [ ! -s "$dir/send.log" ] || fail "with the setting a held .ring.lock should skip the ring:"$'\n'"$(cat "$dir/send.log")"
+  pass "fm-send inbox: a codex ring takes .ring.lock only with config/codex-mouse-noise-clear"
+}
+
 test_other_harness_mouse_noise_keeps_current_behavior() {
   local dir err
   dir=$(setup_case claudenoise claude)
@@ -805,6 +840,7 @@ test_codex_mouse_noise_before_real_text_without_footer_is_never_cleared
 test_watcher_retry_clears_noise_after_a_busy_first_send
 test_codex_mouse_noise_on_a_busy_agent_is_not_interrupted
 test_codex_mouse_noise_without_the_setting_keeps_the_skip
+test_codex_ring_takes_the_ring_lock_only_with_the_setting
 test_other_harness_mouse_noise_keeps_current_behavior
 test_failed_ring_is_still_sent
 test_fire_and_forget_unlanded_ring_owes_one_retry

@@ -2345,11 +2345,8 @@ fm_composer_selected_claude_input() {  # <plain-screen>
 FM_COMPOSER_CODEX_FOOTER_RE='^[[:space:]]*[[:alnum:]][[:alnum:]._-]*[[:space:]]+(minimal|low|medium|high|xhigh)[[:space:]]+·[[:space:]]+[^[:space:]]'
 
 fm_composer_codex_mouse_noise_only() {  # <screen>
-  local held rest tmp plain line below=0
-  tmp=$(mktemp) || return 1
-  fm_composer_extract_selected_content styled=0 "$1" >"$tmp" || { rm -f "$tmp"; return 1; }
-  held=$(cat "$tmp")
-  rm -f "$tmp"
+  local held rest plain line below=0
+  fm_composer_extract_selected_content styled=0 "$1" held || return 1
   [ -n "$held" ] || return 1
   # The bare selection ends at its first blank row, so text after a blank row
   # is not proven absent. Only the single codex footer row may follow.

@@ -411,8 +411,9 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # it can exit some harnesses), then a fresh read. One idle check runs right
 # before the key; the residual window is the time between that read and the key.
 # Only an empty read lets the doorbell type; anything else is the ordinary skip.
-# With the flag, every ring to a codex target runs under the inbox's .ring.lock,
-# and the locked body re-reads the composer, so overlapping rings send one C-c.
+# With the flag, every ring whose caller names the codex harness runs under the
+# inbox's .ring.lock, and the locked body re-reads the composer, so overlapping
+# rings send one C-c.
 # A lock not taken within its bound skips the ring like pending text.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label] [harness]
   local backend=$1 target=$2 rec=$3 label=${4:-} harness=${5:-${FM_COMPOSER_HARNESS:-}} dir lock status=0
