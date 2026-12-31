@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Behavior tests for fm-check-unregister.sh: refuse empty-variable retirement,
 # and remove only the two named custom-check files on the happy path.
+# Also covers fm-check-register.sh --run-once.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -46,6 +47,102 @@ SH
 assert_rm_not_invoked() {
   local log=$1
   [ -s "$log" ] && fail "retire path invoked rm while refusing"$'\n'"--- rm log ---"$'\n'"$(cat "$log")"
+}
+
+write_check() {  # <home> <id>, body on stdin
+  cat > "$1/state/$2.check.sh"
+  chmod 0700 "$1/state/$2.check.sh"
+}
+
+assert_no_snapshot_left() {
+  local left
+  left=$(find "$1/state" -name '.fm-custom-check*')
+  [ -z "$left" ] || fail "run-once left a private file behind: $left"
+}
+
+test_run_once_shows_output_and_exit_code() {
+  local home status expected
+  home=$(make_home run-once)
+  write_check "$home" nightly <<'SH'
+#!/usr/bin/env bash
+printf 'ran\n' >> "$FM_HOME/runs"
+printf '%s\n' "$0" > "$FM_HOME/ran-from"
+umask > "$FM_HOME/umask"
+printf 'due'
+printf 'why\n' >&2
+exit 3
+SH
+  status=0
+  ( umask 022; FM_HOME="$home" "$REGISTER" nightly --run-once ) >"$home/out" 2>"$home/err" || status=$?
+  expect_code 3 "$status" "run-once with a failing check"
+  expected=$'registered: state/nightly.check.sh\ndue\nexit code: 3'
+  [ "$(cat "$home/out")" = "$expected" ] || fail "run-once printed: $(cat "$home/out")"
+  [ "$(cat "$home/err")" = why ] || fail "run-once hid the check's stderr: $(cat "$home/err")"
+  [ "$(cat "$home/runs")" = ran ] || fail "run-once did not run the check exactly once"
+  assert_contains "$(cat "$home/ran-from")" "$home/state/.fm-custom-check." \
+    "run-once did not execute the private snapshot"
+  [ "$(cat "$home/umask")" = 0022 ] || fail "run-once changed the check's umask to $(cat "$home/umask")"
+  assert_present "$home/state/nightly.check-trust" "a failing run-once dropped the registration"
+  assert_no_snapshot_left "$home"
+
+  write_check "$home" quiet <<'SH'
+#!/usr/bin/env bash
+cat
+SH
+  status=0
+  FM_HOME="$home" "$REGISTER" quiet --run-once <<<'caller input' >"$home/out" 2>"$home/err" || status=$?
+  expect_code 0 "$status" "run-once with a silent check"
+  assert_not_contains "$(cat "$home/out")" "caller input" "the check read the caller's standard input"
+  assert_contains "$(cat "$home/out")" "exit code: 0" "a silent check did not report its exit code"
+  pass "run-once shows the check's output and exit code from the trusted snapshot"
+}
+
+test_run_once_stops_at_the_check_timeout() {
+  local home status
+  home=$(make_home run-once-timeout)
+  write_check "$home" slow <<'SH'
+#!/usr/bin/env bash
+printf 'before the cut\n'
+sleep 30
+printf 'after the cut\n'
+SH
+  status=0
+  FM_HOME="$home" FM_CHECK_TIMEOUT=1 "$REGISTER" slow --run-once >"$home/out" 2>"$home/err" || status=$?
+  expect_code 124 "$status" "run-once past the check timeout"
+  assert_contains "$(cat "$home/out")" "before the cut" "run-once dropped output printed before the timeout"
+  assert_contains "$(cat "$home/out")" "exit code: 124" "run-once did not report the timeout"
+  assert_not_contains "$(cat "$home/out")" "after the cut" "run-once let the check outlive the timeout"
+  assert_no_snapshot_left "$home"
+  pass "run-once stops a check at FM_CHECK_TIMEOUT"
+}
+
+test_run_once_refusals_and_default_never_run_the_check() {
+  local home status args
+  home=$(make_home run-once-refusals)
+  write_check "$home" nightly <<'SH'
+#!/usr/bin/env bash
+printf 'ran\n' >> "$FM_HOME/runs"
+SH
+  for args in "nightly --bogus" "--run-once nightly" "nightly --run-once extra" "../nightly --run-once"; do
+    status=0
+    # shellcheck disable=SC2086 # Each case is a deliberate argument list.
+    FM_HOME="$home" "$REGISTER" $args >"$home/out" 2>"$home/err" || status=$?
+    expect_code 2 "$status" "register $args"
+    assert_absent "$home/state/nightly.check-trust" "register $args bound the check"
+  done
+
+  chmod 0755 "$home/state/nightly.check.sh"
+  status=0
+  FM_HOME="$home" "$REGISTER" nightly --run-once >"$home/out" 2>"$home/err" || status=$?
+  expect_code 1 "$status" "run-once on a non-private check"
+  assert_absent "$home/state/nightly.check-trust" "run-once bound a non-private check"
+
+  chmod 0700 "$home/state/nightly.check.sh"
+  FM_HOME="$home" "$REGISTER" nightly >"$home/out" 2>"$home/err" || fail "plain registration failed"
+  [ "$(cat "$home/out")" = "registered: state/nightly.check.sh" ] \
+    || fail "plain registration output changed: $(cat "$home/out")"
+  assert_absent "$home/runs" "a refusal or a plain registration ran the check"
+  pass "refused arguments, unsafe checks and plain registration never run the check"
 }
 
 test_empty_id_and_empty_state_refuse_without_stray_rm() {
@@ -211,6 +308,9 @@ test_unsafe_hardlink_or_symlink_is_refused() {
   pass "hard-linked or symlinked artifacts are refused and left in place"
 }
 
+test_run_once_shows_output_and_exit_code
+test_run_once_stops_at_the_check_timeout
+test_run_once_refusals_and_default_never_run_the_check
 test_empty_id_and_empty_state_refuse_without_stray_rm
 test_empty_state_override_means_home_state
 test_happy_path_removes_only_check_and_trust
