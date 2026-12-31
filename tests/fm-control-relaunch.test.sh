@@ -93,6 +93,19 @@ case "${1:-}" in
     else
       printf '%s\n' "$payload" >> "$D/keys"
       case "$payload" in
+        C-u)
+          # A composer clear empties the modelled composer unless the test
+          # models one whose text survives the key.
+          # FM_FAKE_CLEAR_REDRAW_READS delays the redraw by that many composer
+          # reads; FM_FAKE_CLEAR_BREAKS_READ makes every later read fail.
+          if [ -n "${FM_FAKE_CLEAR_BREAKS_READ:-}" ]; then
+            : > "$D/read-broken"
+          elif [ -n "${FM_FAKE_CLEAR_REDRAW_READS:-}" ]; then
+            printf '%s' "$FM_FAKE_CLEAR_REDRAW_READS" > "$D/redraw-reads"
+          elif [ -z "${FM_FAKE_CLEAR_KEEPS_TEXT:-}" ]; then
+            : > "$D/composer"
+          fi
+          ;;
         'export GOTMPDIR='*)
           if [ -n "${FM_FAKE_TRACE_PREPARE:-}" ]; then
             : > "$FM_FAKE_TRACE_PREPARE"
@@ -121,6 +134,19 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
+    [ ! -f "$D/read-broken" ] || exit 1
+    # The plain-text capture (no -e) is what names the composer's text.
+    if [ -n "${FM_FAKE_TEXT_CAPTURE_FAIL:-}" ]; then
+      case " $* " in *' -e '*) ;; *) exit 1 ;; esac
+    fi
+    if [ -f "$D/redraw-reads" ]; then
+      left=$(cat "$D/redraw-reads")
+      if [ "$left" -le 0 ]; then
+        rm -f "$D/redraw-reads"; : > "$D/composer"
+      else
+        printf '%s' "$((left - 1))" > "$D/redraw-reads"
+      fi
+    fi
     if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else
@@ -240,7 +266,7 @@ run_control() {  # <case-dir> <args...>
   # without it this suite would write the developer's real ~/.claude.json.
   mkdir -p "$dir/user-home"
   env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
-    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
+    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID -u ENABLE_TOOL_SEARCH \
     PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
     FM_SPAWN_NO_GUARD=1 GROK_HOME="$dir/grokhome" \
@@ -262,7 +288,7 @@ run_spawn() {  # <case-dir> <args...>
   # without it this suite would write the developer's real ~/.claude.json.
   mkdir -p "$dir/user-home"
   env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
-    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
+    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID -u ENABLE_TOOL_SEARCH \
     PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
     FM_SPAWN_NO_GUARD=1 GROK_HOME="$dir/grokhome" \
@@ -427,6 +453,31 @@ SH
   pass "fm-control relaunch: a recorded PR stays valid to the armed merge poll"
 }
 
+test_relaunch_drops_the_park_record() {
+  local dir out rc
+  dir=$(new_case unpark rl50)
+  add_ship_task "$dir" rl50 claude
+  printf 'parked_at=1 outcome=stopped\n' > "$dir/home/state/rl50.control-parked"
+  out=$(run_control "$dir" rl50 relaunch --note "resuming after a park"); rc=$?
+  expect_code 0 "$rc" "relaunching a parked worker should succeed"$'\n'"$out"
+  [ ! -e "$dir/home/state/rl50.control-parked" ] \
+    || fail "a relaunched worker must not stay parked"
+  pass "fm-control relaunch: the replacement agent is not left parked"
+}
+
+test_direct_spawn_relaunch_drops_the_park_record() {
+  local dir out rc
+  dir=$(new_case unpark-direct rl51)
+  add_ship_task "$dir" rl51 claude
+  printf 'parked_at=1 outcome=stopped\n' > "$dir/home/state/rl51.control-parked"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" rl51 --relaunch); rc=$?
+  expect_code 0 "$rc" "a direct fm-spawn --relaunch of a parked worker should succeed"$'\n'"$out"
+  [ ! -e "$dir/home/state/rl51.control-parked" ] \
+    || fail "a worker relaunched directly through fm-spawn must not stay parked"
+  pass "fm-spawn --relaunch: the replacement agent is not left parked"
+}
+
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
   local dir out rc
   dir=$(new_case pending-exit rl43)
@@ -443,6 +494,102 @@ test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
   assert_no_grep "/exit" "$dir/fake/literal" \
     "the exit command must not be concatenated onto pending composer text"
   pass "fm-control relaunch: pending composer text refuses before the exit command is typed"
+}
+
+# A worker whose session died mid-typing leaves text that is not work in its
+# composer, and every lifecycle path refused on it. --discard-composer is the
+# explicit way past that refusal: it names the text, clears it with the
+# adapter's verified key, and only then types the exit command.
+test_discard_composer_clears_pending_text_before_exit() {
+  local dir out rc
+  dir=$(new_case discard-exit rl53)
+  add_ship_task "$dir" rl53 claude
+  printf 'i' > "$dir/fake/composer"
+
+  out=$(run_control "$dir" rl53 exit --discard-composer); rc=$?
+  expect_code 0 "$rc" "exit --discard-composer should stop the agent"$'\n'"$out"
+  assert_contains "$out" "discarding rl53's pending composer text: i" \
+    "the discarded text should be named"
+  assert_contains "$out" "stopped rl53" "the agent should be reported stopped"
+  assert_grep "C-u" "$dir/fake/keys" "the composer should be cleared with Ctrl+U"
+  [ "$(grep -c '' "$dir/fake/literal")" = 1 ] \
+    || fail "only the exit command should be typed: $(cat "$dir/fake/literal")"
+  assert_grep "/exit" "$dir/fake/literal" "the exit command should be typed once, alone"
+
+  dir=$(new_case discard-relaunch rl54)
+  add_ship_task "$dir" rl54 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(run_control "$dir" rl54 relaunch --discard-composer --note "session died mid-typing"); rc=$?
+  expect_code 0 "$rc" "relaunch --discard-composer should replace the agent"$'\n'"$out"
+  assert_contains "$out" "relaunched rl54" "the replacement should come up"
+  pass "fm-control --discard-composer: names and clears pending text, then exits or relaunches"
+}
+
+test_discard_composer_refuses_what_it_cannot_clear() {
+  local dir out rc
+  dir=$(new_case discard-stuck rl55)
+  add_ship_task "$dir" rl55 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(FM_FAKE_CLEAR_KEEPS_TEXT=1 FM_CONTROL_DISCARD_PRESSES=3 FM_CONTROL_SETTLE_WAIT=0.05 \
+    run_control "$dir" rl55 exit --discard-composer); rc=$?
+  expect_code 1 "$rc" "a composer that stays pending must refuse"
+  assert_contains "$out" "still reads 'pending' after 3 presses" "the refusal should say the clear did not take"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a failed discard must leave the agent running"
+  assert_no_grep "/exit" "$dir/fake/literal" "no exit command may be typed onto what remains"
+
+  dir=$(new_case discard-unverified rl56)
+  add_ship_task "$dir" rl56 codex
+  printf 'codex' > "$dir/fake/command"
+  printf 'i' > "$dir/fake/composer"
+  out=$(run_control "$dir" rl56 exit --discard-composer); rc=$?
+  expect_code 1 "$rc" "a harness with no verified composer clear must refuse"
+  assert_contains "$out" "no composer clear is verified for codex" "the refusal should name the harness"
+  [ ! -s "$dir/fake/keys" ] || ! grep -qx 'C-u' "$dir/fake/keys" \
+    || fail "no clear key may reach an unverified harness"
+  pass "fm-control --discard-composer: refuses a clear that does not take or is not verified"
+}
+
+# The clear key returns before the agent redraws, so a press must wait for the
+# composer to settle rather than spend the press budget on stale reads, and a
+# read that turns unreadable stops the presses outright.
+test_discard_composer_waits_for_redraw_and_stops_on_unreadable() {
+  local dir out rc
+  dir=$(new_case discard-slow-redraw rl57)
+  add_ship_task "$dir" rl57 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(FM_FAKE_CLEAR_REDRAW_READS=3 FM_CONTROL_DISCARD_PRESSES=1 \
+    run_control "$dir" rl57 exit --discard-composer); rc=$?
+  expect_code 0 "$rc" "a delayed redraw should still clear on one press"$'\n'"$out"
+  [ "$(grep -cx 'C-u' "$dir/fake/keys")" = 1 ] \
+    || fail "a delayed redraw should not cost another press: $(cat "$dir/fake/keys")"
+  assert_grep "/exit" "$dir/fake/literal" "the exit command should follow the settled clear"
+
+  dir=$(new_case discard-read-breaks rl58)
+  add_ship_task "$dir" rl58 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(FM_FAKE_CLEAR_BREAKS_READ=1 run_control "$dir" rl58 exit --discard-composer); rc=$?
+  expect_code 1 "$rc" "an unreadable composer after a press must refuse"
+  assert_contains "$out" "after 1 press(es)" "the refusal should stop at the first unreadable read"
+  [ "$(grep -cx 'C-u' "$dir/fake/keys")" = 1 ] \
+    || fail "no further press may follow an unreadable read: $(cat "$dir/fake/keys")"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the agent must be left running"
+  assert_no_grep "/exit" "$dir/fake/literal" "no exit command may be typed after an unreadable read"
+  pass "fm-control --discard-composer: waits for the redraw and stops on an unreadable composer"
+}
+
+test_discard_composer_refuses_text_it_cannot_name() {
+  local dir out rc
+  dir=$(new_case discard-unnamed rl59)
+  add_ship_task "$dir" rl59 claude
+  printf 'i' > "$dir/fake/composer"
+  out=$(FM_FAKE_TEXT_CAPTURE_FAIL=1 run_control "$dir" rl59 exit --discard-composer); rc=$?
+  expect_code 1 "$rc" "pending text that cannot be named must refuse"
+  assert_contains "$out" "could not be captured to name it" "the refusal should say the text was not named"
+  ! grep -qx 'C-u' "$dir/fake/keys" || fail "no clear key may be sent for unnamed text"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the agent must be left running"
+  assert_no_grep "/exit" "$dir/fake/literal" "no exit command may be typed"
+  [ "$(cat "$dir/fake/composer")" = i ] || fail "the composer text must be left untouched"
+  pass "fm-control --discard-composer: refuses pending text it cannot capture and name"
 }
 
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven() {
@@ -1357,6 +1504,179 @@ test_exclude_tools_refusals_happen_before_the_agent_stops() {
   [ "$(cat "$dir/fake/command")" = pi ] || fail "an unhonorable exclusion list stopped the running agent"
   [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
   pass "fm-control relaunch: exclusion-list refusals happen before the running agent stops"
+}
+
+# config/crew-opt-in-tools (docs/configuration.md "Lean worker tools"): the
+# task's recorded opt-in rides every relaunch. These cases execute the launch
+# the stub received against an argv-capturing stand-in for the harness, kept
+# off the relaunch's own PATH so no probe can reach it.
+write_lean_list() {  # <case-dir>
+  mkdir -p "$1/home/config"
+  printf '%s\n' '# opt-in tools' 'mcp__claude-in-chrome' 'mcp__meta-ads' 'Artifact' 'claude.ai-connectors' \
+    > "$1/home/config/crew-opt-in-tools"
+}
+
+# relaunch_argv <case-dir> <harness>: execute the replacement launch the stub
+# received after the previous agent's exit and write its NUL-separated argv to
+# <case-dir>/argv.
+relaunch_argv() {
+  local dir=$1 harness=$2 launch
+  launch=$(awk '$0 == "/exit" || $0 == "/quit" { buf = ""; next } { buf = buf $0 "\n" } END { printf "%s", buf }' "$dir/fake/literal")
+  launch=$(fm_test_launch_unframe "${launch%$'\n'}")
+  mkdir -p "$dir/argvbin"
+  cat > "$dir/argvbin/$harness" <<'SH'
+#!/usr/bin/env bash
+printf '%s\0' "$@" > "$FM_ARGV_OUT"
+SH
+  chmod +x "$dir/argvbin/$harness"
+  : > "$dir/argv"
+  FM_ARGV_OUT="$dir/argv" PATH="$dir/argvbin:$PATH" bash -c "$launch" >/dev/null 2>&1 \
+    || fail "could not execute the replacement $harness launch"
+  [ -s "$dir/argv" ] || fail "the replacement launch never reached $harness"
+}
+
+relaunch_argv_after() {  # <case-dir> <flag>
+  tr '\0' '\n' < "$1/argv" | awk -v flag="$2" 'found { print; exit } $0 == flag { found = 1 }'
+}
+
+test_lean_tools_opt_in_follows_the_relaunch_and_a_harness_switch() {
+  local dir out rc id=rl-lean
+  dir=$(new_case lean "$id")
+  add_ship_task "$dir" "$id" claude
+  printf 'opt_in_tools=mcp__meta-ads\n' >> "$dir/home/state/$id.meta"
+  write_lean_list "$dir"
+  out=$(run_control "$dir" "$id" relaunch --note "keep the opt-in"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch with a recorded opt-in should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" opt_in_tools)" = mcp__meta-ads ] || fail "the relaunch dropped the recorded opt-in"
+  [ "$(grep -c '^opt_in_tools=' "$dir/home/state/$id.meta")" = 1 ] || fail "the relaunch duplicated the opt-in record"
+  relaunch_argv "$dir" claude
+  [ "$(relaunch_argv_after "$dir" --disallowedTools)" = 'mcp__claude-in-chrome,Artifact' ] \
+    || fail "the Claude replacement must hide the lean entries the task did not opt in to: $(relaunch_argv_after "$dir" --disallowedTools)"
+  printf '%s' "$(relaunch_argv_after "$dir" --settings)" | jq -e '.disableClaudeAiConnectors == true and .env.ENABLE_TOOL_SEARCH == "true"' >/dev/null \
+    || fail "the Claude replacement must switch connector loading off and pin tool search literally"
+  assert_grep 'Opted in for this task: mcp__meta-ads.' "$dir/home/data/$id/launch-brief.md" \
+    "the replacement's launch brief must name its opted-in tools"
+
+  # A runtime that cannot hide tools relaunches with its usual tools and a
+  # visible notice, and the record keeps the opt-in for a later switch back.
+  : > "$dir/fake/literal"
+  printf claude > "$dir/fake/command"
+  printf codex > "$dir/fake/becomes"
+  out=$(run_control "$dir" "$id" relaunch --harness codex --note "switch to codex"); rc=$?
+  expect_code 0 "$rc" "the lean list must not block a relaunch onto codex"$'\n'"$out"
+  assert_contains "$out" "notice: config/crew-opt-in-tools is not applied to this codex launch" \
+    "the skipped lean list must be visible on relaunch"
+  [ "$(meta_field "$dir" "$id" opt_in_tools)" = mcp__meta-ads ] || fail "a harness switch dropped the recorded opt-in"
+  relaunch_argv "$dir" codex
+  tr '\0' '\n' < "$dir/argv" | grep -q -e '--disallowedTools' -e 'disableClaudeAiConnectors' \
+    && fail "the codex replacement must receive no Claude tool flags"
+  assert_not_contains "$(cat "$dir/home/data/$id/launch-brief.md")" '# Worker tools' \
+    "a skipped lean list must not tell the codex worker tools are missing"
+
+  : > "$dir/fake/literal"
+  printf codex > "$dir/fake/command"
+  printf claude > "$dir/fake/becomes"
+  out=$(run_control "$dir" "$id" relaunch --harness claude --note "back to claude"); rc=$?
+  expect_code 0 "$rc" "a relaunch back onto Claude should succeed"$'\n'"$out"
+  relaunch_argv "$dir" claude
+  [ "$(relaunch_argv_after "$dir" --disallowedTools)" = 'mcp__claude-in-chrome,Artifact' ] \
+    || fail "switching back to Claude must restore the same opt-in"
+  pass "fm-control relaunch: the recorded opt-in follows the replacement, survives a codex switch with a notice, and applies again on Claude"
+}
+
+test_lean_tools_relaunch_refusals_and_unlisted_opt_in() {
+  local dir out rc id=rl-lean-refuse
+  dir=$(new_case lean-refuse "$id")
+  add_ship_task "$dir" "$id" claude
+  printf 'opt_in_tools=mcp__retired-server\n' >> "$dir/home/state/$id.meta"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' 'two words' > "$dir/home/config/crew-opt-in-tools"
+  out=$(run_control "$dir" "$id" relaunch --note "bad list"); rc=$?
+  expect_code 1 "$rc" "a malformed lean list must refuse the relaunch"
+  assert_contains "$out" "config/crew-opt-in-tools has a malformed entry" "the refusal must name the entry"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a malformed lean list stopped the running agent"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
+
+  # An opt-in entry the list no longer names is simply available, not a refusal.
+  write_lean_list "$dir"
+  out=$(run_control "$dir" "$id" relaunch --note "list changed"); rc=$?
+  expect_code 0 "$rc" "a recorded opt-in the list no longer names must not block the relaunch"$'\n'"$out"
+  relaunch_argv "$dir" claude
+  [ "$(relaunch_argv_after "$dir" --disallowedTools)" = 'mcp__claude-in-chrome,mcp__meta-ads,Artifact' ] \
+    || fail "the replacement must hide every current lean entry"
+  out=$(run_spawn "$dir" "$id" --relaunch --opt-in-tools mcp__meta-ads); rc=$?
+  expect_code 1 "$rc" "fm-spawn --relaunch must refuse a new opt-in"
+  assert_contains "$out" "--relaunch reuses the task's recorded opt-in tools" "the refusal must explain itself"
+
+  # A recorded single-connector opt-in the list no longer allows (the list now
+  # hides the other connectors only through claude.ai-connectors) keeps
+  # connector loading off and reports that connector as not loaded.
+  sed 's/^opt_in_tools=.*/opt_in_tools=mcp__claude_ai_Higgsfield/' "$dir/home/state/$id.meta" > "$dir/meta.tmp"
+  mv "$dir/meta.tmp" "$dir/home/state/$id.meta"
+  printf '%s\n' 'mcp__claude_ai_Higgsfield' >> "$dir/home/config/crew-opt-in-tools"
+  : > "$dir/fake/literal"
+  printf claude > "$dir/fake/command"
+  printf claude > "$dir/fake/becomes"
+  out=$(run_control "$dir" "$id" relaunch --note "connector no longer allowed"); rc=$?
+  expect_code 0 "$rc" "a recorded connector opt-in the list no longer allows must not block the relaunch"$'\n'"$out"
+  relaunch_argv "$dir" claude
+  printf '%s' "$(relaunch_argv_after "$dir" --settings)" | jq -e '.disableClaudeAiConnectors == true' >/dev/null \
+    || fail "an unallowed connector opt-in must leave connector loading off"
+  assert_grep 'Not loaded for this task: mcp__claude-in-chrome, mcp__meta-ads, Artifact, claude.ai-connectors (automatic claude.ai connector loading), mcp__claude_ai_Higgsfield.' \
+    "$dir/home/data/$id/launch-brief.md" "the replacement's brief must report the connector as not loaded"
+  pass "fm-control relaunch: a malformed lean list refuses before the agent stops, and a stale opt-in entry does not"
+}
+
+test_lean_tools_promotion_records_the_opt_in_for_the_relaunch() {
+  local dir home id=rl-lean-promote brief out
+  dir=$(new_case lean-promote "$id")
+  home="$dir/home"
+  fm_git_worktree "$dir/proj" "$dir/wt" "task-$id"
+  FM_HOME="$home" "$BRIEF" "$id" firstmate --scout >/dev/null || fail "could not scaffold the scout brief"
+  brief="$home/data/$id/brief.md"
+  sed 's/{TASK}/Check the lean tool opt-in on promotion./; s/{FIRSTMATE_SPEC}/Keep the opt-in for the ship./' \
+    "$brief" > "$brief.filled"
+  mv "$brief.filled" "$brief"
+  {
+    echo "window=fmses:fm-$id"
+    echo "endpoint_task_id=$id"
+    echo "worktree=$dir/wt"
+    echo "project=$dir/proj"
+    echo "harness=claude"
+    echo "kind=scout"
+    echo "tasktmp=/tmp/fm-$id"
+    echo "model=default"
+    echo "effort=default"
+    echo "opt_in_tools=mcp__claude-in-chrome"
+  } > "$home/state/$id.meta"
+  TASK_TMPS+=("/tmp/fm-$id")
+  printf '%s\n' "fm-$id" > "$dir/fake/windows"
+  printf '%s' "$dir/wt" > "$dir/fake/cwd"
+  write_lean_list "$dir"
+
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    "$PROMOTE" "$id" --mode no-mistakes --yolo off --opt-in-tools mcp__google-ads-ro 2>&1)
+  expect_code 1 "$?" "promotion must refuse an opt-in the lean list does not name"
+  assert_contains "$out" "config/crew-opt-in-tools does not list" "the promotion refusal must explain itself"
+  grep -qx 'kind=scout' "$home/state/$id.meta" || fail "a refused promotion changed the task record"
+
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    "$PROMOTE" "$id" --mode no-mistakes --yolo off --opt-in-tools mcp__meta-ads,mcp__claude-in-chrome 2>&1) \
+    || fail "promotion with a listed opt-in should succeed: $out"
+  [ "$(meta_field "$dir" "$id" opt_in_tools)" = mcp__meta-ads,mcp__claude-in-chrome ] \
+    || fail "promotion must replace the recorded opt-in"
+  [ "$(grep -c '^opt_in_tools=' "$home/state/$id.meta")" = 1 ] || fail "promotion duplicated the opt-in record"
+  assert_contains "$out" "the running worker keeps the tools it launched with" "promotion must say how the opt-in is adopted"
+  assert_contains "$out" "bin/fm-control.sh $id relaunch" "promotion must name the relaunch that adopts the opt-in"
+
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" "$id" --relaunch) || fail "the promoted relaunch should succeed: $out"
+  relaunch_argv "$dir" claude
+  [ "$(relaunch_argv_after "$dir" --disallowedTools)" = 'Artifact' ] \
+    || fail "the promoted replacement must hide only the entries the ship did not opt in to: $(relaunch_argv_after "$dir" --disallowedTools)"
+  assert_grep 'Opted in for this task: mcp__claude-in-chrome, mcp__meta-ads.' "$home/data/$id/launch-brief.md" \
+    "the promoted replacement's launch brief must name the ship's opt-in"
+  pass "fm-promote --opt-in-tools: the ship's opt-in is validated, recorded once, and adopted by the next relaunch"
 }
 
 test_explicit_model_wins_over_the_recorded_one() {
@@ -3492,7 +3812,13 @@ test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
+test_relaunch_drops_the_park_record
+test_direct_spawn_relaunch_drops_the_park_record
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
+test_discard_composer_clears_pending_text_before_exit
+test_discard_composer_refuses_what_it_cannot_clear
+test_discard_composer_waits_for_redraw_and_stops_on_unreadable
+test_discard_composer_refuses_text_it_cannot_name
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_accepts_a_standalone_clone_worktree
@@ -3523,6 +3849,9 @@ test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops
+test_lean_tools_opt_in_follows_the_relaunch_and_a_harness_switch
+test_lean_tools_relaunch_refusals_and_unlisted_opt_in
+test_lean_tools_promotion_records_the_opt_in_for_the_relaunch
 test_explicit_model_wins_over_the_recorded_one
 test_relaunch_onto_an_unverified_harness_is_refused
 test_prior_harness_turnend_registry_entry_is_cleared
