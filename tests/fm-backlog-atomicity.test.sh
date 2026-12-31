@@ -1374,6 +1374,106 @@ test_dispatch_leaves_no_record_when_the_transition_fails() {
   pass "a failed backlog transition fails the dispatch loudly and leaves no record"
 }
 
+# Model the terminal and pool at their CLI boundaries. Returning the lease
+# actually resets the test worktree, so a clean commit is still at risk.
+make_kept_hc_fixture() {
+  local fakebin=$1/fakebin
+  cat > "$fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+set -eu
+dir=$(dirname "$0")/..
+case "$1" in
+  --version) echo 'hc 0.1.15' ;;
+  server) echo '{}' ;;
+  connect) echo '{"jsonrpc":"2.0","id":1,"result":{"generation":1}}' ;;
+  ls) echo '{"terminals":[]}' ;;
+  run)
+    while [ "$#" -gt 1 ]; do
+      case "$1 $2" in
+        '--cwd '*) cwd=$2; shift ;;
+        '--label firstmate.task='*) task=${2#*=}; shift ;;
+        '--label firstmate.home='*) home=${2#*=}; shift ;;
+      esac
+      shift
+    done
+    jq -n --arg cwd "$cwd" --arg task "$task" --arg home "$home" '
+      {address:"t1", state:"live", cwd:$cwd,
+       labels:{"firstmate.task":$task, "firstmate.home":$home}}' > "$dir/terminal.json"
+    echo '{"address":"t1"}'
+    ;;
+  get) [ -f "$dir/terminal.json" ] || exit 3; cat "$dir/terminal.json" ;;
+  send)
+    case "${*: -1}" in
+      'cd -- '*) [ ! -e "$dir/refuse-cd" ] ;;
+      '. '*)
+        cd "$(jq -r .cwd "$dir/terminal.json")"
+        bash -c "${*: -1}"
+        git rev-parse HEAD > "$dir/worker-head"
+        ;;
+    esac
+    ;;
+  kill|keys) : ;;
+  rm) rm "$dir/terminal.json" ;;
+  *) exit 2 ;;
+esac
+SH
+  cat > "$fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+set -eu
+dir=$(cd "$(dirname "$0")/.." && pwd)
+case "$1 $2" in
+  'get --lease') printf '%s\n' "$4" > "$dir/holder"; echo "$dir/wt" ;;
+  'return --force')
+    [ "$3" = "$dir/wt" ]
+    [ ! -e "$dir/terminal.json" ]
+    git -C "$3" reset --hard origin/main
+    rm "$dir/holder"
+    ;;
+  *) exit 2 ;;
+esac
+SH
+  chmod +x "$fakebin/hc" "$fakebin/treehouse"
+}
+
+test_kept_hc_lease_after_failed_dispatch() {
+  local timing case_dir id out rc launch
+  launch="echo 'worker change' > README.md && git -c user.name=Worker -c user.email=worker@example.invalid commit -qam unpublished-worker"
+  for timing in before-launch after-launch; do
+    id=hc-abort-$timing
+    case_dir=$(make_home "$id" "$id")
+    add_item "$case_dir" "$id"
+    make_kept_hc_fixture "$case_dir"
+    case "$timing" in
+      before-launch) touch "$case_dir/refuse-cd" ;;
+      after-launch) break_verb "$case_dir" start ;;
+    esac
+
+    rc=0
+    out=$(FM_HC_BIN="$case_dir/fakebin/hc" HC_SESSION=fm-test FM_HC_KEEP_TASKS=1 \
+      run_spawn "$case_dir" "$id" "$case_dir/project" "$launch" --backend hc --mode no-mistakes --yolo off) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$timing: the kept spawn succeeded"
+    assert_absent "$(home_of "$case_dir")/state/$id.meta" "$timing: failed dispatch left a task record"
+    assert_equals queued "$(row_state "$case_dir" "$id")" "$timing: failed dispatch moved the backlog item"
+    assert_equals "" "$(git -C "$case_dir/wt" status --porcelain)" "$timing: fixture worktree must be clean"
+    if [ "$timing" = before-launch ]; then
+      assert_contains "$out" 'could not be moved into its recorded worktree' "spawn did not reach the pre-launch refusal: $out"
+      assert_absent "$case_dir/terminal.json" "pre-launch abort left the terminal open"
+      assert_absent "$case_dir/holder" "pre-launch abort did not return the lease"
+      assert_absent "$case_dir/worker-head" "worker ran before launch"
+    else
+      assert_contains "$out" 'its record was removed' "spawn did not reach late backlog rollback: $out"
+      assert_present "$case_dir/worker-head" "the terminal never ran the worker"
+      assert_equals unpublished-worker "$(git -C "$case_dir/wt" log origin/main..HEAD --format=%s)" \
+        "failed dispatch discarded the worker's unpublished commit"
+      assert_equals "$(cat "$case_dir/worker-head")" "$(git -C "$case_dir/wt" rev-parse HEAD)" \
+        "the worker's commit is no longer checked out"
+      assert_equals "$id" "$(cat "$case_dir/holder")" "failed dispatch lost the worker's lease"
+      assert_contains "$out" "stays leased to $id" "failed dispatch did not point to the retained lease"
+    fi
+  done
+  pass "kept hc dispatch returns a clean lease before launch and preserves unpublished work and its lease after launch"
+}
+
 test_dispatch_reports_an_incomplete_record_rollback() {
   local case_dir id meta out rc=0
   id=atomic-dispatch-remove-failure-b5
@@ -1622,6 +1722,32 @@ test_completion_closes_a_scout_with_its_report() {
   assert_grep "data/$id/report.md" "$(backlog_of "$case_dir")" \
     "a closed scout item did not record its report"
   pass "completion closes a scout item against its report"
+}
+
+test_forced_scout_discard_records_no_report() {
+  local case_dir id report out
+  for report in missing partial; do
+    id="atomic-discard-scout-$report"
+    case_dir=$(make_home "discard-scout-$report")
+    add_item "$case_dir" "$id" scout
+    start_item "$case_dir" "$id"
+    write_task_meta "$case_dir" "$id" scout '' "spawn_gen=spawn-discard-$report"
+    if [ "$report" = partial ]; then
+      mkdir -p "$(home_of "$case_dir")/data/$id"
+      printf 'unfinished findings\n' > "$(home_of "$case_dir")/data/$id/report.md"
+    fi
+
+    out=$(run_teardown "$case_dir" "$id" --force) \
+      || fail "forced scout discard failed for $report report: $out"
+    [ "$(row_state "$case_dir" "$id")" = "done" ] \
+      || fail "forced scout discard did not close the backlog item"
+    assert_grep 'discarded' "$(backlog_of "$case_dir")" \
+      "forced scout discard did not record its discarded outcome"
+    if grep -Fq "data/$id/report.md" "$(backlog_of "$case_dir")"; then
+      fail "forced scout discard recorded a report path for $report report"
+    fi
+  done
+  pass "forced scout discards record no report for missing or partial reports"
 }
 
 test_completion_refuses_a_legacy_record_without_an_incarnation() {
@@ -2057,6 +2183,27 @@ test_recovery_replays_a_close_an_interrupted_cleanup_left_open() {
   assert_not_contains "$out" "endpoint or local copy may remain" \
     "recovery claimed incomplete cleanup without task metadata"
   pass "session start finishes a close an interrupted cleanup recorded but never landed"
+}
+
+test_recovery_replays_a_discarded_scout_close_as_discarded() {
+  local case_dir id out
+  id=atomic-heal-discarded-scout-b9
+  case_dir=$(make_home heal-pending-discarded-scout)
+  add_item "$case_dir" "$id" scout
+  start_item "$case_dir" "$id"
+  printf 'id=%s\ndata=%s\nspawn_gen=spawn-heal-discard\narg=--note\narg=discarded\n' \
+    "$id" "$(home_of "$case_dir")/data" \
+    > "$(home_of "$case_dir")/state/$id.backlog-close"
+
+  out=$(run_bootstrap "$case_dir")
+  [ "$(row_state "$case_dir" "$id")" = "done" ] \
+    || fail "session start left a recorded scout discard at $(row_state "$case_dir" "$id"): $out"
+  tasks-axi show "$id" --file "$(backlog_of "$case_dir")" --full \
+    | grep -Fxq '  body: discarded' \
+    || fail "the replayed scout discard did not record discarded as its note"
+  assert_absent "$(home_of "$case_dir")/state/$id.backlog-close" \
+    "a replayed scout discard left its record behind"
+  pass "session start replays a recorded scout discard as discarded"
 }
 
 test_recovery_replays_a_gerrit_close_with_its_change_url_as_a_note() {
@@ -3090,6 +3237,7 @@ test_dispatch_reports_a_backlog_read_failure
 test_dispatch_refuses_a_closed_item
 test_dispatch_refuses_to_commit_without_a_published_record
 test_dispatch_leaves_no_record_when_the_transition_fails
+test_kept_hc_lease_after_failed_dispatch
 test_dispatch_reports_an_incomplete_record_rollback
 test_dispatch_reports_an_incomplete_busy_rollback
 test_dispatch_rolls_back_before_a_failed_launch_delivery
@@ -3106,6 +3254,7 @@ test_dispatch_does_not_resurrect_a_row_closed_after_preflight
 test_dispatch_fails_when_its_row_vanishes_after_preflight
 test_completion_closes_a_local_only_ship_before_reporting_success
 test_completion_closes_a_scout_with_its_report
+test_forced_scout_discard_records_no_report
 test_completion_refuses_a_legacy_record_without_an_incarnation
 test_completion_refuses_ambiguous_incarnation_metadata
 test_completion_records_a_relative_report_for_relocated_data
@@ -3124,6 +3273,7 @@ test_recovery_marks_an_owned_record_in_flight
 test_recovery_rejects_an_internal_worker_record_symlink
 test_recovery_ignores_a_symlinked_worker_record
 test_recovery_replays_a_close_an_interrupted_cleanup_left_open
+test_recovery_replays_a_discarded_scout_close_as_discarded
 test_recovery_replays_a_gerrit_close_with_its_change_url_as_a_note
 test_recovery_backfills_a_recorded_link_on_an_already_done_item
 test_recovery_preserves_a_close_when_the_backlog_cannot_be_read

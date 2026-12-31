@@ -30,8 +30,9 @@
 # there instead of asking firstmate to remember it.
 # no-mistakes-prod-only is a registry policy rather than a task mode and is refused.
 # A scout spawned on a named base records base_branch= in its meta; promotion
-# keeps that base as the ship's starting point and pull-request target, and
-# refuses a mode that cannot carry one (bin/fm-dod-lib.sh fm_base_branch_valid).
+# keeps that base as the ship's starting point and landing target (the pull
+# request's base, or the branch a local-only landing fast-forwards), and refuses
+# a forge that cannot carry one (bin/fm-dod-lib.sh fm_base_branch_valid).
 # In a home with config/spawn-base-primary-checkout, which can start a scout from
 # the primary checkout's default branch, a publishing mode without a named base
 # on a project with an origin remote is told to return to origin's default
@@ -48,11 +49,21 @@
 # no-mistakes mode only (bin/fm-project-mode.sh --pr; bin/fm-dod-lib.sh's
 # fm_pr_text_valid owns where it is accepted); the ship's Definition of done then
 # carries it.
-# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>]
+# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>] [--closes <issue>] [--opt-in-tools <list>]
 # --upstream-consent records the captain's one-off approval for this task to
 # publish to firstmate's own upstream repository; promotion applies the same
 # self-repository publication gate as bin/fm-spawn.sh (bin/fm-role-lib.sh), so
 # a promoted scout cannot gain authority a fresh ship spawn would be refused.
+# --closes names the one issue the promoted ship fixes, explicitly and never
+# inferred; it renders into the Definition of done and the task record exactly as
+# bin/fm-brief.sh --closes does (bin/fm-dod-lib.sh's fm_closes_valid owns where
+# it is accepted).
+# --opt-in-tools names the entries of config/crew-opt-in-tools the promoted ship
+# needs, validated exactly as bin/fm-spawn.sh --opt-in-tools validates them, and
+# replaces the task record's opt_in_tools= (docs/configuration.md "Lean worker
+# tools"); without it the scout's recorded opt-in stays. The running worker
+# keeps the tools it launched with, so a changed opt-in prints the relaunch
+# that adopts it.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -80,6 +91,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-secondmate-parent-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
+# shellcheck source=bin/fm-exclude-tools-lib.sh
+. "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
 
 MODE=
 YOLO=
@@ -90,6 +103,10 @@ FORGE=none
 PR_TEXT=auto
 UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
+CLOSES=
+CLOSES_SET=0
+OPT_IN_TOOLS=
+OPT_IN_TOOLS_SET=0
 POS=()
 want_value=
 for a in "$@"; do
@@ -102,6 +119,8 @@ for a in "$@"; do
       yolo) YOLO=$a; YOLO_SET=1 ;;
       branch-prefix) BRANCH_PREFIX=$a ;;
       upstream-consent) UPSTREAM_CONSENT=$a; UPSTREAM_CONSENT_SET=1 ;;
+      closes) CLOSES=$a; CLOSES_SET=1 ;;
+      opt-in-tools) OPT_IN_TOOLS=$a; OPT_IN_TOOLS_SET=1 ;;
     esac
     want_value=
     continue
@@ -113,8 +132,12 @@ for a in "$@"; do
     --yolo=*) YOLO=${a#--yolo=}; YOLO_SET=1 ;;
     --branch-prefix) want_value="branch-prefix" ;;
     --branch-prefix=*) BRANCH_PREFIX=${a#--branch-prefix=} ;;
+    --closes) want_value="closes" ;;
+    --closes=*) CLOSES=${a#--closes=}; CLOSES_SET=1 ;;
     --upstream-consent) want_value="upstream-consent" ;;
     --upstream-consent=*) UPSTREAM_CONSENT=${a#--upstream-consent=}; UPSTREAM_CONSENT_SET=1 ;;
+    --opt-in-tools) want_value="opt-in-tools" ;;
+    --opt-in-tools=*) OPT_IN_TOOLS=${a#--opt-in-tools=}; OPT_IN_TOOLS_SET=1 ;;
     *) POS+=("$a") ;;
   esac
 done
@@ -139,6 +162,10 @@ case "$YOLO" in
   on|off) ;;
   *) echo "error: --yolo must be on or off (got '$YOLO')" >&2; exit 1 ;;
 esac
+if [ "$OPT_IN_TOOLS_SET" -eq 1 ]; then
+  [ -n "$OPT_IN_TOOLS" ] || { echo "error: --opt-in-tools requires a non-empty comma-separated list" >&2; exit 1; }
+  OPT_IN_TOOLS=$(fm_opt_in_tools_request "$CONFIG" "$OPT_IN_TOOLS") || exit 1
+fi
 if [ "$UPSTREAM_CONSENT_SET" -eq 1 ]; then
   [ -n "$UPSTREAM_CONSENT" ] || { echo "error: --upstream-consent requires a non-empty <host>/<owner>/<repo> value" >&2; exit 1; }
   if [ "$MODE" = local-only ]; then
@@ -247,6 +274,10 @@ if [ -n "$PROMOTE_PROJECT" ]; then
 fi
 BASE_BRANCH=$(sed -n 's/^base_branch=//p' "$META" | head -n 1)
 fm_base_branch_valid "$BASE_BRANCH" "$MODE" "$FORGE" "fm-promote.sh $ID" || exit 1
+if [ "$CLOSES_SET" -eq 1 ]; then
+  [ -n "$CLOSES" ] || { echo "error: --closes requires a positive issue number" >&2; exit 1; }
+  fm_closes_valid "$CLOSES" "$MODE" "$FORGE" "fm-promote.sh $ID --closes" || exit 1
+fi
 # The same self-repository publication gate bin/fm-spawn.sh applies to a fresh
 # ship spawn runs here on the recorded project: a promoted scout reaches no
 # greater upstream authority than the spawn path would grant.
@@ -280,6 +311,7 @@ PROMOTE_PR_WORDS=
 [ "$PR_TEXT" = auto ] || PROMOTE_PR_WORDS=" pr=$PR_TEXT"
 PROMOTE_CONSENT_WORDS=
 [ -z "$UPSTREAM_CONSENT" ] || PROMOTE_CONSENT_WORDS=" upstream-consent=$UPSTREAM_CONSENT"
+[ -z "$CLOSES" ] || PROMOTE_CONSENT_WORDS="$PROMOTE_CONSENT_WORDS closes=$CLOSES"
 
 SCOUT_BRIEF="$DATA/$ID/brief.md"
 if fm_brief_task_placeholders_present "$SCOUT_BRIEF"; then
@@ -346,7 +378,7 @@ EOF
     printf '%s\n' "$PROMOTION_ASK_USER_BLOCK"
   fi
   printf '\n'
-  fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT"
+  fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES"
 }
 mkdir -p "$DATA/$ID"
 [ ! -d "$INSTRUCTIONS" ] || { echo "error: ship instructions path is a directory: $INSTRUCTIONS" >&2; exit 1; }
@@ -399,13 +431,17 @@ fi
 BRIEF_REPLACEMENT=
 
 TMP="$STATE/.$ID.meta.promote.${BASHPID:-$$}"
-grep -v -e '^kind=' -e '^mode=' -e '^yolo=' -e '^branch=' -e '^upstream_consent=' "$META" > "$TMP"
+PROMOTE_PRIOR_OPT_IN_TOOLS=$(sed -n 's/^opt_in_tools=//p' "$META" | head -n 1)
+[ "$OPT_IN_TOOLS_SET" -eq 1 ] || OPT_IN_TOOLS=$PROMOTE_PRIOR_OPT_IN_TOOLS
+grep -v -e '^kind=' -e '^mode=' -e '^yolo=' -e '^branch=' -e '^upstream_consent=' -e '^closes=' -e '^opt_in_tools=' "$META" > "$TMP"
 {
   echo "kind=ship"
   echo "mode=$MODE"
   echo "yolo=$YOLO"
   echo "branch=$BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
+  [ -z "$CLOSES" ] || echo "closes=$CLOSES"
+  [ -z "$OPT_IN_TOOLS" ] || echo "opt_in_tools=$OPT_IN_TOOLS"
 } >> "$TMP"
 if ! fm_backlog_atomic_transition publish "$TMP" "$META" "task record" "$STATE"; then
   rm -f -- "$TMP"
@@ -424,6 +460,9 @@ INSTRUCTIONS_Q=$(printf '%q' "$INSTRUCTIONS")
 echo "promoted $ID to ship mode=$MODE yolo=$YOLO$PROMOTE_FORGE_WORDS$PROMOTE_PR_WORDS (teardown protection restored)"
 echo "wrote ship instructions for mode=$MODE$PROMOTE_FORGE_WORDS$PROMOTE_PR_WORDS: $INSTRUCTIONS"
 echo "next: FM_HOME=$HOME_Q bin/fm-send.sh fm-$ID \"\$(cat $INSTRUCTIONS_Q)\""
+if [ "$OPT_IN_TOOLS" != "$PROMOTE_PRIOR_OPT_IN_TOOLS" ]; then
+  echo "opt-in tools recorded: ${OPT_IN_TOOLS:-none}; the running worker keeps the tools it launched with, so adopt them with: FM_HOME=$HOME_Q bin/fm-control.sh $ID relaunch --note <progress note>"
+fi
 
 promote_print_rechain_hint() {
   local consent_home=$1 work_home=$2 task_id=$3 id prefix

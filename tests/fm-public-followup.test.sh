@@ -426,7 +426,7 @@ test_restart_e2e_delivers_exactly_once() {
   [ "$receipt" = posted ] || fail "a validated posted receipt must be recorded, got '$receipt'"
   [ "$(task_state "$home" pf-restart)" = 'done' ] \
     || fail "the commitment must be Done only after the receipt"
-  assert_no_grep '^x_request=' "$child/state/work-code-q1.meta" \
+  assert_no_regex '^x_request=' "$child/state/work-code-q1.meta" \
     "typed delivery must clear the secondmate's legacy X link"
   pass "restart end-to-end: typed result reconciles from disk and delivers one reply to the original thread"
 }
@@ -637,7 +637,7 @@ test_late_receipt_closes_the_exact_attempt_without_reposting() {
   posts=$(followup_posts "$log")
   [ "$posts" -eq 0 ] || fail "recording a late receipt must post nothing, got $posts posts"
   [ "$(task_state "$home" pf-late)" = 'done' ] || fail "a validated late receipt must close the commitment"
-  assert_no_grep '^x_request=' "$home/state/work-late.meta" \
+  assert_no_regex '^x_request=' "$home/state/work-late.meta" \
     "a late receipt must clear the legacy X link"
 
   FAKE_CURL_LOG="$log" expect_failure "a receipt for a different attempt must be refused" \
@@ -657,9 +657,9 @@ test_typed_terminal_clear_only_removes_legacy_link() {
     || fail "the typed terminal clear transition must succeed"
   [ "$out" = work-clear ] || fail "the clear-only transition must identify the task"
   assert_grep 'status=working' "$meta" "clear-only transition must preserve unrelated task metadata"
-  assert_no_grep '^x_request=' "$meta" "clear-only transition must remove the request link"
-  assert_no_grep '^x_followups=' "$meta" "clear-only transition must remove the follow-up counter"
-  assert_no_grep '^x_platform=' "$meta" "clear-only transition must remove platform metadata"
+  assert_no_regex '^x_request=' "$meta" "clear-only transition must remove the request link"
+  assert_no_regex '^x_followups=' "$meta" "clear-only transition must remove the follow-up counter"
+  assert_no_regex '^x_platform=' "$meta" "clear-only transition must remove platform metadata"
   pass "typed terminal cleanup clears the legacy link without posting"
 }
 
@@ -718,7 +718,7 @@ test_outward_delivery_stays_with_the_owning_home() {
   [ "$(followup_posts "$log")" -eq 0 ] || fail "the refused delivery must post nothing"
   FAKE_CURL_LOG="$log" run_pf "$owner" deliver pf-own >/dev/null \
     || fail "the owning home must deliver the typed public reply"
-  assert_no_grep '^x_request=' "$child/state/work-child.meta" \
+  assert_no_regex '^x_request=' "$child/state/work-child.meta" \
     "typed delivery must clear the child task's legacy X link"
   pass "a child home reports typed results but can never become the outward-post owner"
 }
@@ -3799,8 +3799,10 @@ test_rejection_wake_survives_a_poll_that_cannot_write() {
   assert_present "$home/state/public-followup/rejection-wakes/$event_id" \
     "a refusal must queue a wake"
 
+  # Run through bash, not the shebang: uutils env reopens a closed stdout on
+  # /dev/null before exec, so the poll's write would succeed (issue #8443).
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
-    FM_STATE_OVERRIDE="$home/state" "$POLL" >&- 2>/dev/null || true
+    FM_STATE_OVERRIDE="$home/state" bash "$POLL" >&- 2>/dev/null || true
   assert_present "$home/state/public-followup/rejection-wakes/$event_id" \
     "a wake whose line could not be written must stay queued"
   assert_contains "$(run_poll "$home")" "public-followup rejected $event_id" \

@@ -106,6 +106,18 @@ enable_dispatch_profile() {
     > "$home/config/crew-dispatch.json"
 }
 
+# Writes the task record bin/fm-dispatch-resolve.sh leaves in data/<id>/ (its
+# documented shape: task, status, and profile with null for an unset axis).
+record_dispatch() {  # <home> <id> <status> [<harness> <model> <effort>]
+  local home=$1 id=$2 status=$3
+  mkdir -p "$home/data/$id"
+  jq -cn --arg id "$id" --arg status "$status" --arg h "${4:-}" --arg m "${5:-}" --arg e "${6:-}" '
+    def opt: if . == "" then null else . end;
+    {task: $id, status: $status,
+     profile: (if $status == "clear" then {harness: $h, model: ($m | opt), effort: ($e | opt)} else null end)}' \
+    > "$home/data/$id/dispatch-resolution.json"
+}
+
 make_seeded_secondmate_home() {
   local home=$1 id=$2
   mkdir -p "$home/bin" "$home/data"
@@ -176,7 +188,7 @@ test_no_profile_keeps_claude_profile_defaults() {
   assert_contains "$out" "spawned $id harness=claude" "spawn did not report claude"
   assert_meta_profile "$HOME_DIR/state/$id.meta" claude default default
 
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
   [ "$launch" = "$expected" ] || fail "no-profile claude launch did not use the canonical launch kind"$'\n'"expected: $expected"$'\n'"actual:   $launch"
   pass "no --model/--effort records defaults and types the claude launch instructions"
@@ -196,7 +208,7 @@ test_claude_launch_brief_publishes_record_doorbell() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude spawn for the doorbell check should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   doorbell=$(claude_launch_brief_arg "$launch")
   case "$doorbell" in
     *'⁣'*) fail "the doorbell carries the U+2063 marker Claude strips: $doorbell" ;;
@@ -231,7 +243,7 @@ test_claude_secondmate_launch_brief_publishes_into_its_own_home() {
     run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
   status=$?
   expect_code 0 "$status" "secondmate claude spawn for the doorbell check should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   doorbell=$(claude_launch_brief_arg "$launch")
   [ "$(printf '%s' "$doorbell" | "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] \
     || fail "the secondmate record does not hold a launch-brief envelope: $doorbell"
@@ -274,7 +286,7 @@ test_non_cursor_launch_clears_inherited_cursor_markers() {
     run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude spawn under Cursor markers should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI" \
     "non-cursor launch must clear both inherited Cursor identity markers"
   pass "non-cursor launches clear inherited Cursor identity markers"
@@ -301,7 +313,7 @@ test_relative_home_overrides_launch_with_absolute_cross_process_paths() {
   )
   status=$?
   expect_code 0 "$status" "spawn with relative home overrides should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "-e '$home_real/state/$id.pi-ext.ts'" \
     "relative FM_STATE_OVERRIDE leaked into Pi's cross-process extension path"
   assert_contains "$launch" "< '$home_real/data/$id/launch-brief.md'" \
@@ -330,7 +342,7 @@ test_home_defaults_preserve_absolute_or_resolve_relative_paths() {
   )
   status=$?
   expect_code 0 "$status" "spawn with relative FM_HOME defaults should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "-e '$home_real/state/$relative_id.pi-ext.ts'" \
     "relative FM_HOME leaked into Pi's default cross-process extension path"
   assert_contains "$launch" "< '$home_real/data/$relative_id/launch-brief.md'" \
@@ -350,7 +362,7 @@ test_home_defaults_preserve_absolute_or_resolve_relative_paths() {
   )
   status=$?
   expect_code 0 "$status" "spawn with absolute symlink-spelled FM_HOME defaults should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "-e '$linked_home/state/$absolute_id.pi-ext.ts'" \
     "absolute FM_HOME spelling changed in Pi's default cross-process extension path"
   assert_contains "$launch" "< '$linked_home/data/$absolute_id/launch-brief.md'" \
@@ -378,7 +390,7 @@ test_absolute_override_spelling_is_preserved_in_launch_paths() {
   )
   status=$?
   expect_code 0 "$status" "spawn with absolute symlink-spelled overrides should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "-e '$linked_home/state/$id.pi-ext.ts'" \
     "absolute FM_STATE_OVERRIDE spelling changed in Pi's cross-process extension path"
   assert_contains "$launch" "< '$linked_home/data/$id/launch-brief.md'" \
@@ -467,6 +479,7 @@ test_active_dispatch_profile_allows_explicit_harness() {
   enable_dispatch_profile "$HOME_DIR"
   jq '.preferred_provider = "claude"' "$HOME_DIR/config/crew-dispatch.json" > "$HOME_DIR/config/preferred.json"
   mv "$HOME_DIR/config/preferred.json" "$HOME_DIR/config/crew-dispatch.json"
+  record_dispatch "$HOME_DIR" "$id" ambiguous
 
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
     "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high)
@@ -474,10 +487,143 @@ test_active_dispatch_profile_allows_explicit_harness() {
   expect_code 0 "$status" "explicit harness should satisfy active dispatch-profile requirement"
   assert_contains "$out" "spawned $id harness=codex" "spawn did not report explicit codex harness"
   assert_meta_profile "$HOME_DIR/state/$id.meta" codex gpt-5 high
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "codex --model 'gpt-5' -c 'model_reasoning_effort=\"high\"' --dangerously-bypass-approvals-and-sandbox" \
     "explicit harness launch did not thread model, effort, and Codex bypass flag"
-  pass "active crew-dispatch profile allows an explicit resolved harness"
+  pass "a non-clear dispatch record accepts the explicit flags of the manual intake"
+}
+
+test_recorded_dispatch_selection_refuses_conflicting_flags() {
+  local rec id out status
+  id=profile-selected-conflict-z13
+  rec=$(make_spawn_case profile-selected-conflict claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear claude opus high
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+  status=$?
+  expect_code 1 "$status" "flags that differ from the recorded selection should be refused"
+  assert_contains "$out" 'launch flags do not match the clear dispatch selection --harness claude --model opus --effort high' "spawn did not name the recorded selection"
+  assert_absent "$HOME_DIR/state/$id.meta" "selection mismatch should refuse before task publication"
+  assert_equals '' "$(cat "$LAUNCH_LOG")" "selection mismatch must not create a worker"
+  pass "a recorded dispatch selection refuses conflicting explicit launch flags"
+}
+
+test_recorded_dispatch_selection_allows_matching_flags() {
+  local rec id out status
+  id=profile-selected-match-z13
+  rec=$(make_spawn_case profile-selected-match claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear codex gpt-5 high
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+  status=$?
+  expect_code 0 "$status" "flags equal to the recorded selection should launch: $out"
+  assert_meta_profile "$HOME_DIR/state/$id.meta" codex gpt-5 high
+  assert_no_grep 'dispatch_override=' "$HOME_DIR/state/$id.meta" "a matching launch should record no override"
+  pass "a recorded dispatch selection allows the matching launch flags"
+}
+
+test_recorded_dispatch_selection_allows_recorded_override() {
+  local rec id out status
+  id=profile-selected-override-z13
+  rec=$(make_spawn_case profile-selected-override claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear claude opus high
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high \
+    --dispatch-override 'authorized account test')
+  status=$?
+  expect_code 0 "$status" "a recorded task override should permit a different launch: $out"
+  assert_contains "$out" "spawned $id harness=codex" "spawn did not report the overridden Codex launch"
+  assert_grep 'dispatch_override=authorized account test' "$HOME_DIR/state/$id.meta" "task record omitted the override reason"
+  pass "a task override with its reason permits a different launch and is recorded"
+}
+
+test_recorded_dispatch_selection_leaves_unset_effort_unbound() {
+  local rec id out status
+  id=profile-selected-fallback-z13
+  rec=$(make_spawn_case profile-selected-fallback claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear codex gpt-5 ''
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort low)
+  status=$?
+  expect_code 0 "$status" "a fallback effort beside a selection with no effort should launch: $out"
+  assert_meta_profile "$HOME_DIR/state/$id.meta" codex gpt-5 low
+  assert_no_grep 'dispatch_override=' "$HOME_DIR/state/$id.meta" "the documented effort fallback should need no override"
+  pass "an effort the clear selection leaves unset is not bound"
+}
+
+# A raw command keeps its own options, so matching --harness/--model/--effort
+# beside it proves nothing about what the worker runs.
+test_recorded_dispatch_selection_refuses_raw_launch_without_override() {
+  local rec id out status
+  id=profile-selected-raw-z13
+  rec=$(make_spawn_case profile-selected-raw claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear claude haiku low
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" "claude --model opus --effort high" --model haiku --effort low)
+  status=$?
+  expect_code 1 "$status" "a raw command under a clear selection should be refused without an override"
+  assert_contains "$out" 'launch flags do not match the clear dispatch selection --harness claude --model haiku --effort low' "spawn did not name the recorded selection"
+  assert_absent "$HOME_DIR/state/$id.meta" "a refused raw launch should not publish the task"
+  assert_equals '' "$(cat "$LAUNCH_LOG")" "a refused raw launch must not create a worker"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" "claude --model opus --effort high" --dispatch-override 'captain asked for opus')
+  status=$?
+  expect_code 0 "$status" "a raw command with a recorded task override should launch: $out"
+  assert_grep 'dispatch_override=captain asked for opus' "$HOME_DIR/state/$id.meta" "task record omitted the override reason"
+  pass "a clear dispatch selection refuses a raw launch command unless a task override is recorded"
+}
+
+test_active_dispatch_without_task_record_is_refused() {
+  local rec id out status
+  id=profile-unrecorded-z13
+  rec=$(make_spawn_case profile-unrecorded claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+  status=$?
+  expect_code 1 "$status" "an active dispatch spawn with no task record should be refused"
+  assert_contains "$out" "has no recorded dispatch resolution; run bin/fm-dispatch-resolve.sh" "refusal did not name the resolver command"
+  assert_absent "$HOME_DIR/state/$id.meta" "an unrecorded dispatch should refuse before task publication"
+  assert_equals '' "$(cat "$LAUNCH_LOG")" "an unrecorded dispatch must not create a worker"
+  pass "active dispatch refuses a spawn whose task has no recorded resolution"
+}
+
+test_batch_checks_each_task_against_its_own_record() {
+  local rec id1 id2 out status
+  id1=profile-batch-own-a-z13
+  id2=profile-batch-own-b-z13
+  rec=$(make_spawn_case profile-batch-own claude "$id1" "$id2")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id1" clear codex gpt-5 high
+  record_dispatch "$HOME_DIR" "$id2" clear claude opus high
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id1=$PROJ_DIR" "$id2=$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+  status=$?
+  expect_code 1 "$status" "a batch with one conflicting task record should report failure"
+  assert_meta_profile "$HOME_DIR/state/$id1.meta" codex gpt-5 high
+  assert_absent "$HOME_DIR/state/$id2.meta" "the task whose record selects claude must not launch codex"
+  assert_contains "$out" "batch: FAILED to spawn $id2" "batch did not name the refused task"
+  pass "batch dispatch checks each task against its own recorded selection"
 }
 
 test_active_dispatch_profile_allows_positional_harness() {
@@ -486,6 +632,7 @@ test_active_dispatch_profile_allows_positional_harness() {
   rec=$(make_spawn_case profile-positional claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear codex gpt-5 high
 
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
     "$id" "$PROJ_DIR" codex --model gpt-5 --effort high)
@@ -513,7 +660,7 @@ test_launch_preserves_inherited_git_config() {
     "$id" "$PROJ_DIR" --harness 'echo WORKER-RAN >&2; git config --get-all credential.helper; git config --get core.hooksPath')
   status=$?
   expect_code 0 "$status" "Git configuration probe should spawn: $out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   launch_file="$CASE_DIR/git-config-launch.sh"
   printf '%s\n' "$launch" > "$launch_file"
   expected=$'\n!gh auth git-credential\n'"$(cd "$HOME_DIR/state" && pwd -P)/$id.git-hooks"
@@ -588,6 +735,7 @@ test_active_dispatch_profile_allows_raw_launch_command() {
   rec=$(make_spawn_case profile-raw claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" off
 
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
     "$id" "$PROJ_DIR" "custom-agent --flag")
@@ -595,12 +743,97 @@ test_active_dispatch_profile_allows_raw_launch_command() {
   expect_code 0 "$status" "raw launch command should satisfy active dispatch-profile requirement"
   assert_contains "$out" "spawned $id harness=custom-agent" "spawn did not report raw command harness"
   assert_meta_profile "$HOME_DIR/state/$id.meta" custom-agent default default
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   # The unverified-adapter escape hatch is still an agent this fleet launched,
   # so it carries the compact-adviser floor and the AI-trailer strip; nothing
   # else may rewrite the captain's own command.
-  [ "$launch" = "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$HOME_DIR" "$id")$(fm_test_launch_git_prefix "$launch")custom-agent --flag" ] || fail "raw launch command changed"$'\n'"actual: $launch"
+  [ "$launch" = "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$HOME_DIR" "$id")$(fm_test_launch_git_prefix "$launch")export FM_HOME='$HOME_DIR'; custom-agent --flag" ] || fail "raw launch command changed"$'\n'"actual: $launch"
   pass "active crew-dispatch profile allows the raw launch-command escape hatch"
+}
+
+# A raw launch may end in a shell separator or a comment. The staged launch
+# must still parse, start the worker, and retire this pane's OSC 7501 reporter
+# after it: the reporter's documented pidfile <state>/.osc7501watch-<tty>,
+# planted by the stand-in agent, must be gone once the launch returns. A
+# mistyped config/osc7501-status must warn on the pane rather than silently.
+test_raw_launch_trailing_separator_or_comment_keeps_disarm() {
+  local rec id out status launch raw n=0 agentbin result
+  for raw in 'custom-agent --flag;' 'custom-agent --flag # captain note'; do
+    n=$((n + 1))
+    id=raw-tail-$n-z15
+    rec=$(make_spawn_case "raw-tail-$n" claude "$id")
+    read_case_record "$rec"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" "$raw")
+    status=$?
+    expect_code 0 "$status" "raw launch '$raw' should spawn: $out"
+    launch=$(cat "$LAUNCH_LOG")
+    agentbin="$CASE_DIR/agentbin"
+    mkdir -p "$agentbin"
+    cat > "$agentbin/custom-agent" <<'SH'
+#!/bin/sh
+: > "${FM_TASK_INBOX%/*}/.osc7501watch-no-tty" && echo WORKER-RAN
+SH
+    chmod +x "$agentbin/custom-agent"
+    printf 'onn\n' > "$HOME_DIR/config/osc7501-status"
+    # Config warnings apply only after the writable, known-aware tty gates.
+    : > "$CASE_DIR/no-tty"
+    result=$(cd "$CASE_DIR" && isolated_pane_env REX_BLOCK=b1 PATH="$agentbin:$PATH" FM_OSC7501_TTY=no-tty \
+      /bin/sh -c "$launch" 2>&1)
+    status=$?
+    expect_code 0 "$status" "staged launch for raw '$raw' failed: $result"
+    assert_contains "$result" WORKER-RAN "staged launch for raw '$raw' never started the worker or planted its pidfile"
+    assert_contains "$result" 'osc7501-status: unknown value' "staged launch hid the reporter config warning"
+    [ ! -e "$HOME_DIR/state/.osc7501watch-no-tty" ] \
+      || fail "staged launch for raw '$raw' skipped the reporter disarm"
+  done
+  pass "a raw launch ending in a separator or a comment still runs the worker, its disarm, and config warnings"
+}
+
+# A raw launch's reporter follows the agent it establishes, while PATH holds
+# Claude 1.0.0 below the 2.1.295 native floor. A simple command naming a
+# harness by path is probed as itself: an absolute Claude 1.0.0 keeps its
+# reporter and an absolute Claude Code 2.1.316 reports natively, so it gets
+# none. A wrapper (`env claude`, harness word env), a prefix assignment, and a
+# compound command hide what runs, so they get no reporter either. The
+# stand-in agent reports whether a reporter pidfile <state>/.osc7501watch-*
+# exists while it runs.
+test_raw_launch_reporter_follows_established_agent() {
+  local rec id out status launch raw want n=0 oldbin newbin result
+  for raw in 'old|REPORTER-ARMED' 'new|NO-REPORTER' 'env claude --flag|NO-REPORTER' \
+    'FOO=1 claude --flag|NO-REPORTER' 'compound|NO-REPORTER'; do
+    want=${raw#*|}
+    raw=${raw%|*}
+    n=$((n + 1))
+    id=raw-native-$n-z15
+    rec=$(make_spawn_case "raw-native-$n" claude "$id")
+    read_case_record "$rec"
+    oldbin="$CASE_DIR/oldbin"
+    newbin="$CASE_DIR/newbin"
+    mkdir -p "$oldbin" "$newbin"
+    cat > "$oldbin/claude" <<'SH'
+#!/bin/sh
+[ "$1" = --version ] && { echo "1.0.0 (Claude Code)"; exit 0; }
+if ls "${FM_TASK_INBOX%/*}"/.osc7501watch-* >/dev/null 2>&1; then echo REPORTER-ARMED; else echo NO-REPORTER; fi
+SH
+    sed 's/1\.0\.0/2.1.316/' "$oldbin/claude" > "$newbin/claude"
+    chmod +x "$oldbin/claude" "$newbin/claude"
+    case "$raw" in
+      old) raw="$oldbin/claude --flag" ;;
+      new) raw="$newbin/claude --flag" ;;
+      compound) raw="$oldbin/claude --flag && true" ;;
+    esac
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" "$raw")
+    status=$?
+    expect_code 0 "$status" "raw launch '$raw' should spawn: $out"
+    launch=$(cat "$LAUNCH_LOG")
+    : > "$CASE_DIR/tty"
+    result=$(cd "$CASE_DIR" && isolated_pane_env REX_BLOCK=b1 \
+      PATH="$oldbin:$PATH" FM_OSC7501_TTY="$CASE_DIR/tty" /bin/sh -c "$launch" 2>&1)
+    status=$?
+    expect_code 0 "$status" "staged launch for raw '$raw' failed: $result"
+    assert_contains "$result" "$want" "raw '$raw' reporter state: $result"
+  done
+  pass "a raw launch keeps a reporter only for an established agent below its native floor"
 }
 
 test_chained_raw_launch_strips_ai_trailer_in_every_step() {
@@ -613,7 +846,7 @@ test_chained_raw_launch_strips_ai_trailer_in_every_step() {
     "$id" "$PROJ_DIR" "cd . && git commit -q --allow-empty --trailer 'Co-authored-by: Cursor <cursoragent@cursor.com>' -m 'fix: chained raw launch'")
   status=$?
   expect_code 0 "$status" "chained raw launch should spawn: $out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   (
     cd "$WT_DIR" || exit 1
     unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
@@ -636,7 +869,7 @@ test_claude_threads_model_and_effort() {
   status=$?
   expect_code 0 "$status" "claude spawn with profile flags should succeed"
   assert_meta_profile "$HOME_DIR/state/$id.meta" claude sonnet high
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "$CLAUDE_CONTROL_CHANNEL_FLAG --model 'sonnet' --effort 'high'" \
     "claude launch did not thread model and effort flags"
   assert_not_contains "$launch" "--tui-mode" "non-Pi launches must not receive Pi's TUI mode override"
@@ -653,7 +886,7 @@ test_codex_threads_model_and_effort() {
   status=$?
   expect_code 0 "$status" "codex spawn with profile flags should succeed"
   assert_meta_profile "$HOME_DIR/state/$id.meta" codex gpt-5 high
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "codex --model 'gpt-5' -c 'model_reasoning_effort=\"high\"' --dangerously-bypass-approvals-and-sandbox" \
     "codex launch did not thread model, reasoning effort config, and Codex bypass flag"
   pass "codex receives --model and model_reasoning_effort profile flags"
@@ -669,7 +902,7 @@ test_codex_threads_model_and_max_effort() {
   status=$?
   expect_code 0 "$status" "codex Luna spawn with max effort should succeed"
   assert_meta_profile "$HOME_DIR/state/$id.meta" codex gpt-5.6-luna max
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "codex --model 'gpt-5.6-luna' -c 'model_reasoning_effort=\"max\"' --dangerously-bypass-approvals-and-sandbox" \
     "codex launch did not thread Luna's max reasoning effort config and Codex bypass flag"
   pass "codex Luna receives --model and model_reasoning_effort max profile flags"
@@ -685,7 +918,7 @@ test_codex_omits_max_effort_for_unsupported_model() {
   status=$?
   expect_code 0 "$status" "codex spawn with an unsupported model max effort should omit the effort flag"
   assert_meta_profile "$HOME_DIR/state/$id.meta" codex gpt-5 max
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "codex --model 'gpt-5' --dangerously-bypass-approvals-and-sandbox" \
     "codex launch did not preserve the model flag and Codex bypass flag when max effort was omitted"
   assert_not_contains "$launch" "model_reasoning_effort" "codex launch must omit unsupported model max reasoning effort"
@@ -706,7 +939,7 @@ test_codex_crewmate_launch_disables_the_hook_layer() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "codex crewmate spawn should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "--disable hooks" \
     "codex crewmate launch did not disable the hook layer that blocks it on a trust modal"
   # The opposite posture: this flag RUNS the untrusted hooks instead of
@@ -736,7 +969,7 @@ test_codex_secondmate_launch_keeps_the_hook_layer() {
   out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
   status=$?
   expect_code 0 "$status" "codex secondmate spawn should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_not_contains "$launch" "--disable hooks" \
     "codex secondmate launch disabled the project hooks its own primary supervision depends on"
   assert_contains "$launch" "--approve-for-me" \
@@ -772,7 +1005,7 @@ test_codex_approval_mode_contract() {
         continue
       fi
       expect_code 0 "$status" "$id spawn failed: $out"
-      launch=$(cat "$LAUNCH_LOG")
+      launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
       if [ "$value" = approve-for-me ]; then
         assert_contains "$launch" '--approve-for-me' 'persistent fallback was not used directly'
         assert_not_contains "$launch" '--dangerously-bypass-approvals-and-sandbox' 'fallback retried bypass'
@@ -795,7 +1028,7 @@ test_grok_threads_model_and_reasoning_effort() {
   status=$?
   expect_code 0 "$status" "grok spawn with profile flags should succeed"
   assert_meta_profile "$HOME_DIR/state/$id.meta" grok grok-4 high
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "grok --always-approve --model 'grok-4' --reasoning-effort 'high'" \
     "grok launch did not thread model and reasoning-effort flags"
   assert_not_contains "$launch" "--effort" "grok launch must use --reasoning-effort, not --effort"
@@ -812,7 +1045,7 @@ test_grok_omits_invalid_max_reasoning_effort() {
   status=$?
   expect_code 0 "$status" "grok spawn with unsupported max reasoning effort should omit the effort flag"
   assert_meta_profile "$HOME_DIR/state/$id.meta" grok grok-4 max
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "grok --always-approve --model 'grok-4' \"\$('${ROOT}/bin/fm-operational-input.sh' encode launch-brief < " \
     "grok launch did not preserve the model flag and typed brief when max effort was omitted"
   assert_not_contains "$launch" "--reasoning-effort" "grok launch must omit unsupported max reasoning effort"
@@ -831,7 +1064,7 @@ test_grok_omits_invalid_xhigh_reasoning_effort() {
   status=$?
   expect_code 0 "$status" "grok spawn with unsupported xhigh reasoning effort should omit the effort flag"
   assert_meta_profile "$HOME_DIR/state/$id.meta" grok grok-4 xhigh
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "grok --always-approve --model 'grok-4' \"\$('${ROOT}/bin/fm-operational-input.sh' encode launch-brief < " \
     "grok launch did not preserve the model flag and typed brief when xhigh effort was omitted"
   assert_not_contains "$launch" "--reasoning-effort" "grok launch must omit unsupported xhigh reasoning effort"
@@ -850,7 +1083,7 @@ test_cursor_threads_model_workspace_and_omits_effort_axis() {
   status=$?
   expect_code 0 "$status" "cursor spawn with a model-qualified reasoning class should succeed"
   assert_meta_profile "$HOME_DIR/state/$id.meta" cursor cursor-grok-4.5-high high
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "--trust --yolo --model 'cursor-grok-4.5-high' --workspace '$WT_DIR'" \
     "cursor launch did not carry trust, autonomy, model, and exact workspace flags"
   # The executable is RESOLVED, never named: `cursor` is not the CLI, so a
@@ -902,7 +1135,7 @@ test_cursor_failed_catalog_probe_does_not_block_spawn() {
       --model cursor-catalog-unreachable)
   status=$?
   expect_code 0 "$status" "cursor spawn should fail open when the bounded catalog query fails"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "--model 'cursor-catalog-unreachable'" \
     "failed catalog lookup incorrectly removed the requested model"
   assert_meta_profile "$HOME_DIR/state/$id.meta" cursor cursor-catalog-unreachable default
@@ -921,7 +1154,7 @@ test_opencode_threads_model_and_effort_variant() {
   assert_meta_profile "$HOME_DIR/state/$id.meta" opencode anthropic/claude-sonnet-4-5 high
   assert_grep "opencode_version=2.0.21" "$HOME_DIR/state/$id.meta" \
     "opencode 2.x spawn must record the detected version in meta"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   # opencode 2.0.21 removed the interactive top-level --model flag. The
   # selected model and per-model reasoning effort ride the OPENCODE_CONFIG_CONTENT
   # JSON the launch already writes, keyed to the default build agent.
@@ -945,7 +1178,7 @@ test_opencode_without_effort_keeps_launch_config_unchanged() {
   status=$?
   expect_code 0 "$status" "opencode spawn without effort should succeed"
   assert_meta_profile "$HOME_DIR/state/$id.meta" opencode anthropic/claude-sonnet-4-5 default
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" \
     "OPENCODE_CONFIG_CONTENT='{\"permission\":{\"*\":\"allow\"},\"model\":\"anthropic/claude-sonnet-4-5\",\"agent\":{\"build\":{\"model\":\"anthropic/claude-sonnet-4-5\"}}}' '$FAKEBIN_DIR/opencode' --standalone --prompt" \
     "opencode launch without effort must still pin the model through config"
@@ -964,7 +1197,7 @@ test_opencode_emits_variant_for_openai_family_effort() {
   status=$?
   expect_code 0 "$status" "opencode spawn with an openai model and effort should succeed"
   assert_meta_profile "$HOME_DIR/state/$id.meta" opencode openai/gpt-5.6-sol xhigh
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" \
     "OPENCODE_CONFIG_CONTENT='{\"permission\":{\"*\":\"allow\"},\"model\":\"openai/gpt-5.6-sol\",\"agent\":{\"build\":{\"model\":\"openai/gpt-5.6-sol\",\"variant\":\"xhigh\"}}}' '$FAKEBIN_DIR/opencode' --standalone --prompt" \
     "opencode launch did not write the openai family effort as the build agent's variant"
@@ -982,7 +1215,7 @@ test_opencode_omits_variant_when_model_family_lacks_effort() {
   status=$?
   expect_code 0 "$status" "opencode spawn with an unsupported family effort should succeed"
   assert_meta_profile "$HOME_DIR/state/$id.meta" opencode anthropic/claude-sonnet-4-5 medium
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" \
     "OPENCODE_CONFIG_CONTENT='{\"permission\":{\"*\":\"allow\"},\"model\":\"anthropic/claude-sonnet-4-5\",\"agent\":{\"build\":{\"model\":\"anthropic/claude-sonnet-4-5\"}}}' '$FAKEBIN_DIR/opencode' --standalone --prompt" \
     "opencode must pin the model while omitting a variant the family lacks"
@@ -1008,7 +1241,7 @@ test_opencode1_passes_model_flag_and_variant_only_config() {
   assert_meta_profile "$HOME_DIR/state/$id.meta" opencode anthropic/claude-sonnet-4-5 high
   assert_grep "opencode_version=1.18.32" "$HOME_DIR/state/$id.meta" \
     "opencode 1.x spawn must record the detected version in meta"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" \
     "OPENCODE_CONFIG_CONTENT='{\"permission\":{\"*\":\"allow\"},\"agent\":{\"build\":{\"model\":\"anthropic/claude-sonnet-4-5\",\"variant\":\"high\"}}}' '$FAKEBIN_DIR/opencode' --model 'anthropic/claude-sonnet-4-5' --prompt" \
     "opencode 1.x launch must pass --model and carry the effort as the build agent's variant"
@@ -1030,7 +1263,7 @@ test_opencode1_without_effort_keeps_permission_only_config() {
     --model anthropic/claude-sonnet-4-5)
   status=$?
   expect_code 0 "$status" "opencode 1.x spawn without effort should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" \
     "OPENCODE_CONFIG_CONTENT='{\"permission\":{\"*\":\"allow\"}}' '$FAKEBIN_DIR/opencode' --model 'anthropic/claude-sonnet-4-5' --prompt" \
     "opencode 1.x launch without effort must keep the permission-only config and pass --model"
@@ -1061,7 +1294,7 @@ test_opencode_probe_and_launch_share_resolved_executable() {
   /*) ;;
   *) fail "probe resolved a non-absolute opencode path: $probed" ;;
   esac
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "}' '$probed' --standalone --prompt" \
     "opencode launch must run the exact executable the version probe resolved"
   assert_not_contains "$launch" "}' opencode --prompt" \
@@ -1158,7 +1391,7 @@ test_opencode_unknown_version_takes_1x_launch_path() {
   expect_code 0 "$status" "opencode spawn with an unparseable version should succeed: $out"
   assert_no_grep "opencode_version=" "$HOME_DIR/state/$id.meta" \
     "an unparseable opencode version must record no version, so fm-control falls back to /exit"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" \
     "OPENCODE_CONFIG_CONTENT='{\"permission\":{\"*\":\"allow\"},\"agent\":{\"build\":{\"model\":\"anthropic/claude-sonnet-4-5\",\"variant\":\"high\"}}}' '$FAKEBIN_DIR/opencode' --model 'anthropic/claude-sonnet-4-5' --prompt" \
     "an unparseable opencode version must take the 1.x launch (--model + variant-only config)"
@@ -1235,7 +1468,7 @@ test_native_pi_ultra_is_explicit_and_model_scoped() {
         --harness "$harness" --model codex-native/gpt-6-astra --effort ultra --mode "$mode" --yolo off)
       expect_code 0 "$?" "native Ultra spawn failed: $out"
       assert_meta_profile "$HOME_DIR/state/$id.meta" "$harness" codex-native/gpt-6-astra ultra
-      launch=$(cat "$LAUNCH_LOG")
+      launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
       assert_contains "$launch" "--model 'codex-native/gpt-6-astra' --codex-effort 'ultra'" "native Ultra flag missing"
       assert_not_contains "$launch" "--thinking" "native Ultra was converted into Pi thinking"
       assert_not_contains "$launch" "'max'" "native Ultra was aliased to max"
@@ -1269,12 +1502,14 @@ test_batch_preserves_native_ultra() {
   rec=$(make_spawn_case ultra-batch pi "$id1" "$id2")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id1" clear pi codex-native/gpt-6-astra ultra
+  record_dispatch "$HOME_DIR" "$id2" clear pi codex-native/gpt-6-astra ultra
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
     "$id1=$PROJ_DIR" "$id2=$PROJ_DIR" --harness pi --model codex-native/gpt-6-astra --effort ultra)
   expect_code 0 "$?" "native Ultra batch failed: $out"
   assert_meta_profile "$HOME_DIR/state/$id1.meta" pi codex-native/gpt-6-astra ultra
   assert_meta_profile "$HOME_DIR/state/$id2.meta" pi codex-native/gpt-6-astra ultra
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "--codex-effort 'ultra'" "batch dropped native effort"
   assert_not_contains "$launch" "--thinking 'ultra'" "batch passed an invalid Pi level"
   pass "batch dispatch preserves native Ultra in metadata and launch flags"
@@ -1308,7 +1543,7 @@ test_pi_threads_model_and_max_effort() {
   status=$?
   expect_code 0 "$status" "pi spawn with max effort should succeed"
   assert_meta_profile "$HOME_DIR/state/$id.meta" pi openai-codex/gpt-5.6-sol max
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "FM_PI_HARNESS=pi '$FAKEBIN_DIR/pi' --tui-mode regular --model 'openai-codex/gpt-5.6-sol' --thinking 'max' -e" \
     "pi launch did not force the regular TUI while threading the requested model and max thinking level"
   assert_not_contains "$launch" "FM_FIRSTMATE_PI_LAUNCH_BRIEF=" \
@@ -1330,7 +1565,7 @@ test_pi_signed_threads_shared_pi_profile_and_preserves_identity() {
   expect_code 0 "$status" "pi-signed spawn with max effort should succeed"
   assert_contains "$out" "spawned $id harness=pi-signed" "pi-signed spawn did not preserve its visible identity"
   assert_meta_profile "$HOME_DIR/state/$id.meta" pi-signed openai-codex/gpt-5.6-sol max
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "FM_PI_HARNESS=pi-signed '$FAKEBIN_DIR/pi-signed' --tui-mode regular --model 'openai-codex/gpt-5.6-sol' --thinking 'max' -e" \
     "pi-signed launch did not force the regular TUI with Pi's model, thinking, and extension semantics"
   assert_contains "$launch" "fm-operational-input.sh' encode launch-brief" \
@@ -1355,7 +1590,7 @@ test_pi_tui_mode_probe_is_safe_for_old_and_new_pi() {
         "$id" "$PROJ_DIR")
       status=$?
       expect_code 0 "$status" "$harness $version spawn should succeed"
-      launch=$(cat "$LAUNCH_LOG")
+      launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
       assert_contains "$launch" "'$FAKEBIN_DIR/$harness'" \
         "$harness $version launch must use the executable selected for probing"
       assert_not_contains "$launch" "FM_PI_HARNESS=$harness $harness" \
@@ -1416,7 +1651,7 @@ test_pi_signed_persistent_secondmate_uses_pi_extensions_and_identity() {
   cmp -s "$ROOT/AGENTS.md" "$sm/AGENTS.md" || fail "secondmate launch rewrote the supervisor contract"
   cmp -s "$CASE_DIR/charter-before" "$sm/data/charter.md" || fail "secondmate launch rewrote the charter"
   assert_absent "$HOME_DIR/data/$id/launch-brief.md" "secondmate launch received a worker overlay"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "< '$sm/data/charter.md'" "secondmate launch lost its original charter"
   assert_contains "$launch" "FM_PI_HARNESS=pi-signed '$FAKEBIN_DIR/pi-signed' --tui-mode regular --approve -e '$sm/.pi/extensions/fm-primary-turnend-guard.ts' -e '$sm/.pi/extensions/fm-primary-pi-watch.ts'" \
     "pi-signed secondmate did not force the regular TUI with Pi's primary extension launch shape and seeded-home --approve"
@@ -1443,7 +1678,7 @@ test_pi_seeded_secondmate_preapproves_project_trust() {
     out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
     status=$?
     expect_code 0 "$status" "$harness seeded secondmate spawn should succeed"
-    launch=$(cat "$LAUNCH_LOG")
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
     assert_contains "$launch" "'$FAKEBIN_DIR/$harness'" \
       "$harness secondmate must launch the probed executable"
     assert_contains "$launch" "--approve" \
@@ -1463,7 +1698,7 @@ test_pi_worker_launch_omits_seeded_home_approve() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "pi ship spawn should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "FM_PI_HARNESS=pi '$FAKEBIN_DIR/pi' --tui-mode regular" \
     "pi worker launch lost its regular TUI probe"
   assert_not_contains "$launch" "--approve" \
@@ -1486,7 +1721,7 @@ test_pi_approve_probe_omits_unsupported_flag() {
       run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
     status=$?
     expect_code 0 "$status" "$harness without --approve must still spawn"
-    launch=$(cat "$LAUNCH_LOG")
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
     assert_contains "$launch" "'$FAKEBIN_DIR/$harness'" \
       "$harness without --approve must still launch the probed executable"
     assert_not_contains "$launch" "--approve" \
@@ -1520,7 +1755,7 @@ test_pi_exclude_tools_reach_ship_and_scout_launches() {
       fi
       status=$?
       expect_code 0 "$status" "$harness $kindflag spawn with exclusions should succeed"$'\n'"$out"
-      launch=$(cat "$LAUNCH_LOG")
+      launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
       assert_contains "$launch" "--exclude-tools 'mcp__tracker__editIssue,mcp__tracker__createPage,mcp__other-srv__tool.v2' " \
         "$harness $kindflag launch must carry the comma-joined, quoted exclusion list"
     done
@@ -1651,6 +1886,57 @@ JS
   pass "Pi worker registries report unmatched and unverified exclusions without reporting exact matches"
 }
 
+# Claude Code removes a --disallowedTools entry's schema from every request
+# (docs/configuration.md "Worker tool exclusions"). The option is variadic, so
+# the launch must keep a later flag between it and the launch prompt.
+test_claude_exclude_tools_reach_ship_and_scout_launches() {
+  local rec id out status launch kindflag doorbell
+  for kindflag in --ship --scout; do
+    id="excl-claude-${kindflag#--}-z9k"
+    rec=$(make_spawn_case "excl-claude-${kindflag#--}" claude "$id")
+    read_case_record "$rec"
+    write_exclude_file "$HOME_DIR" '# hide the unused tool schemas' '' \
+      '  Workflow  ' 'mcp__other-srv' 'mcp__other-srv__tool.v2'
+    if [ "$kindflag" = --scout ]; then
+      out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+    else
+      out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    fi
+    status=$?
+    expect_code 0 "$status" "claude $kindflag spawn with exclusions should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    assert_contains "$launch" "--disallowedTools 'Workflow,mcp__other-srv,mcp__other-srv__tool.v2' --append-system-prompt " \
+      "claude $kindflag launch must carry the quoted list directly before the next flag"
+    assert_not_contains "$launch" "--exclude-tools" "claude must not receive the Pi flag"
+    doorbell=$(claude_launch_brief_arg "$launch")
+    [ -n "$doorbell" ] || fail "claude $kindflag launch lost its launch prompt after the exclusion flag"
+  done
+  pass "Claude ship and scout launches carry the configured tool exclusions ahead of the prompt"
+}
+
+test_claude_exclude_tools_leave_the_rest_of_the_launch_unchanged() {
+  local rec id out status launch with_list without_list
+  id=excl-claude-same-z9l
+  rec=$(make_spawn_case excl-claude-same claude "$id")
+  read_case_record "$rec"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  expect_code 0 "$?" "claude spawn without the file should succeed"$'\n'"$out"
+  without_list=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  assert_not_contains "$without_list" "--disallowedTools" "an absent file must add no Claude exclusions"
+
+  id=excl-claude-same-z9m
+  rec=$(make_spawn_case excl-claude-same2 claude "$id")
+  read_case_record "$rec"
+  write_exclude_file "$HOME_DIR" 'Workflow'
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  expect_code 0 "$?" "claude spawn with the file should succeed"$'\n'"$out"
+  with_list=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  assert_contains "$with_list" "--disallowedTools 'Workflow' --append-system-prompt " "the exclusion flag is missing"
+  assert_contains "$with_list" "--dangerously-skip-permissions" "the permission flag must survive the exclusion flag"
+  assert_contains "$with_list" "--settings " "the settings flag must survive the exclusion flag"
+  pass "a Claude exclusion list adds only its own flag to the launch"
+}
+
 test_pi_exclude_tools_absent_and_empty_lists() {
   local rec id out status launch
   id=excl-absent-z9b
@@ -1678,13 +1964,14 @@ test_pi_exclude_tools_absent_and_empty_lists() {
     status=$?
     expect_code 0 "$status" "$harness spawn with an empty exclusion list should succeed"$'\n'"$out"
     assert_not_contains "$(cat "$LAUNCH_LOG")" "--exclude-tools" "$harness must receive no exclusion flag"
+    assert_not_contains "$(cat "$LAUNCH_LOG")" "--disallowedTools" "$harness must receive no disallowed-tools flag"
   done
   pass "an absent or empty exclusion list leaves every runtime unaffected"
 }
 
 test_exclude_tools_non_pi_runtime_refuses_non_empty_list() {
   local harness rec id out status
-  for harness in claude codex grok; do
+  for harness in codex grok; do
     id="excl-refuse-${harness}-z9i"
     rec=$(make_spawn_case "excl-refuse-${harness}" "$harness" "$id")
     read_case_record "$rec"
@@ -1798,10 +2085,468 @@ test_pi_exclude_tools_do_not_leak_across_homes_or_to_secondmates() {
   out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id_a" "$sm" --secondmate)
   status=$?
   expect_code 0 "$status" "Pi secondmate spawn should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "fm-primary-turnend-guard.ts" "secondmate launch was not the Pi secondmate shape"
   assert_not_contains "$launch" "--exclude-tools" "a secondmate's own agent must not receive the worker exclusions"
+
+  # The same holds for a Claude secondmate's own agent.
+  id_a=excl-sm-claude-z9n
+  rec_a=$(make_spawn_case excl-sm-claude claude "$id_a")
+  read_case_record "$rec_a"
+  write_exclude_file "$HOME_DIR" 'Workflow'
+  sm="$CASE_DIR/secondmate-home"
+  make_seeded_secondmate_home "$sm" "$id_a"
+  sm=$(cd "$sm" && pwd -P)
+  out=$(FM_TEST_CLAUDE_CONFIG_DIR="$CASE_DIR/claude-work" \
+    run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id_a" "$sm" --secondmate)
+  status=$?
+  expect_code 0 "$status" "Claude secondmate spawn should succeed"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  assert_contains "$launch" "claude " "secondmate launch was not the Claude shape"
+  assert_not_contains "$launch" "--disallowedTools" "a Claude secondmate's own agent must not receive the worker exclusions"
   pass "exclusions stay in the home that configured them and skip secondmate agents"
+}
+
+# config/crew-opt-in-tools: lean worker tools with a per-task opt-in
+# (docs/configuration.md "Lean worker tools"). These cases execute the emitted
+# launch command against an argv-capturing stand-in for the harness, so the
+# assertions read the arguments the real runtime would receive.
+write_lean_file() {  # <home> <line>...
+  local home=$1
+  shift
+  printf '%s\n' "$@" > "$home/config/crew-opt-in-tools"
+}
+
+# exec_launch_argv <launch> <fakebin> <harness> <argv-out>: run the unframed
+# launch the way the destination pane's shell would, with <harness> replaced by
+# a stand-in that records its NUL-separated argv.
+exec_launch_argv() {
+  local launch=$1 fakebin=$2 harness=$3 out=$4
+  cat > "$fakebin/$harness" <<'SH'
+#!/usr/bin/env bash
+printf '%s\0' "$@" > "$FM_ARGV_OUT"
+SH
+  chmod +x "$fakebin/$harness"
+  : > "$out"
+  # ENABLE_TOOL_SEARCH is unset where the launch runs, as in a terminal
+  # daemon's fresh pane, so a value the worker sees arrives through the launch.
+  FM_ARGV_OUT="$out" PATH="$fakebin:$PATH" env -u ENABLE_TOOL_SEARCH bash -c "$launch" >/dev/null 2>&1 \
+    || fail "could not execute the emitted $harness launch command"
+  [ -s "$out" ] || fail "the emitted $harness launch command never reached $harness"
+}
+
+assert_line() {  # <file> <exact-line> <msg>
+  grep -qxF -- "$2" "$1" || fail "$3"
+}
+
+argv_has() {  # <argv-out> <arg>
+  tr '\0' '\n' < "$1" | grep -qxF -- "$2"
+}
+
+argv_after() {  # <argv-out> <flag> -> the argument following <flag>
+  tr '\0' '\n' < "$1" | awk -v flag="$2" 'found { print; exit } $0 == flag { found = 1 }'
+}
+
+argv_after2() {  # <argv-out> <flag> -> the second argument after <flag>
+  tr '\0' '\n' < "$1" | awk -v flag="$2" 'found == 2 { print; exit } found { found++ } $0 == flag { found = 1 }'
+}
+
+claude_lean_policy() {  # <home>
+  write_lean_file "$1" '# opt-in tools: a task gets one only when its dispatch names it' '' \
+    'mcp__claude-in-chrome' '  mcp__meta-ads  ' 'Artifact' 'claude.ai-connectors'
+}
+
+test_lean_tools_claude_launch_hides_the_list_and_restores_the_opt_in() {
+  local rec id out status launch argv settings kindflag brief tools_line intent_line
+  for kindflag in --ship --scout; do
+    id="lean-claude-${kindflag#--}-y1"
+    rec=$(make_spawn_case "lean-claude-${kindflag#--}" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    if [ "$kindflag" = --scout ]; then
+      out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout --opt-in-tools mcp__meta-ads 2>&1)
+    else
+      out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools ' mcp__meta-ads ' 2>&1)
+    fi
+    status=$?
+    expect_code 0 "$status" "claude $kindflag spawn with a lean list and an opt-in should succeed"$'\n'"$out"
+    assert_contains "$out" "opt_in_tools=mcp__meta-ads" "the spawned line must name the task's opt-in"
+    assert_line "$HOME_DIR/state/$id.meta" 'opt_in_tools=mcp__meta-ads' "the task record must carry the normalized opt-in"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    argv="$CASE_DIR/argv"
+    exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+    [ "$(argv_after "$argv" --disallowedTools)" = 'mcp__claude-in-chrome,Artifact' ] \
+      || fail "claude $kindflag must hide exactly the lean entries the task did not opt in to: $(argv_after "$argv" --disallowedTools)"
+    [ "$(argv_after2 "$argv" --disallowedTools)" = --append-system-prompt ] \
+      || fail "claude $kindflag must keep a flag between the variadic list and the launch prompt"
+    settings=$(argv_after "$argv" --settings)
+    printf '%s' "$settings" | jq -e '.disableClaudeAiConnectors == true and .env.ENABLE_TOOL_SEARCH == "true" and .feedbackDrafts == "off" and .attribution.commit == ""' >/dev/null \
+      || fail "claude $kindflag settings must switch connector loading off and pin tool search literally, keeping the session keys: $settings"
+    [ "$(printf '%s' "$(tr '\0' '\n' < "$argv" | tail -n 1)" | "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] \
+      || fail "claude $kindflag lost its launch prompt after the lean flags"
+    brief="$HOME_DIR/data/$id/launch-brief.md"
+    assert_line "$brief" '# Worker tools' "the launch brief must tell the worker which lean tools it has"
+    assert_line "$brief" 'Opted in for this task: mcp__meta-ads.' "the launch brief must name the opted-in tools"
+    assert_line "$brief" 'Not loaded for this task: mcp__claude-in-chrome, Artifact, claude.ai-connectors (automatic claude.ai connector loading).' \
+      "the launch brief must name the lean tools the worker does not have"
+    if [ "$kindflag" = --ship ]; then
+      tools_line=$(grep -n '^# Worker tools$' "$brief" | cut -d: -f1)
+      intent_line=$(grep -n '^# Current no-mistakes intent contract$' "$brief" | cut -d: -f1)
+      [ -n "$intent_line" ] && [ "$tools_line" -lt "$intent_line" ] \
+        || fail "the worker-tools section must precede the intent contract, which claims the rest of the brief"
+    fi
+  done
+  pass "Claude ship and scout launches hide the lean list, restore the opt-in, and switch connector loading off literally"
+}
+
+test_lean_tools_claude_opt_in_of_connectors_and_hard_exclusions() {
+  local rec id out status launch argv settings
+  id=lean-claude-hard-y2
+  rec=$(make_spawn_case lean-claude-hard claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  write_exclude_file "$HOME_DIR" 'Workflow' 'Artifact'
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+    --opt-in-tools claude.ai-connectors,mcp__claude-in-chrome,claude.ai-connectors 2>&1)
+  status=$?
+  expect_code 0 "$status" "claude spawn opting in to connector loading should succeed"$'\n'"$out"
+  assert_line "$HOME_DIR/state/$id.meta" 'opt_in_tools=claude.ai-connectors,mcp__claude-in-chrome' \
+    "a repeated opt-in entry must be recorded once"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  argv="$CASE_DIR/argv"
+  exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+  [ "$(argv_after "$argv" --disallowedTools)" = 'Workflow,Artifact,mcp__meta-ads' ] \
+    || fail "hard exclusions must join the lean entries once each: $(argv_after "$argv" --disallowedTools)"
+  settings=$(argv_after "$argv" --settings)
+  printf '%s' "$settings" | jq -e '(has("disableClaudeAiConnectors") | not) and .env.ENABLE_TOOL_SEARCH == "true"' >/dev/null \
+    || fail "an opted-in connector entry must leave connector loading on while the lean list keeps tool search pinned: $settings"
+  assert_line "$HOME_DIR/data/$id/launch-brief.md" 'Opted in for this task: mcp__claude-in-chrome, claude.ai-connectors.' \
+    "the launch brief must name both opted-in entries, in the lean list's order"
+
+  # A hard-excluded connector entry switches loading off with no lean list at all.
+  id=lean-claude-hard-y3
+  rec=$(make_spawn_case lean-claude-hard2 claude "$id")
+  read_case_record "$rec"
+  write_exclude_file "$HOME_DIR" 'claude.ai-connectors'
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  expect_code 0 "$?" "claude spawn with a hard connector exclusion should succeed"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+  argv_has "$argv" --disallowedTools && fail "the reserved entry must never reach --disallowedTools"
+  printf '%s' "$(argv_after "$argv" --settings)" | jq -e '.disableClaudeAiConnectors == true and (has("env") | not)' >/dev/null \
+    || fail "a hard connector exclusion must switch connector loading off without the lean list's tool-search pin"
+  assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" '# Worker tools' \
+    "a hard exclusion list alone must not add the lean-tools brief section"
+  pass "Claude launches join hard exclusions to the lean list and honor an opted-in connector entry"
+}
+
+test_lean_tools_absent_or_empty_list_leaves_claude_launch_unchanged() {
+  local rec id out status launch expected variant
+  for variant in absent empty; do
+    id="lean-claude-$variant-y4"
+    rec=$(make_spawn_case "lean-claude-$variant" claude "$id")
+    read_case_record "$rec"
+    [ "$variant" = absent ] || write_lean_file "$HOME_DIR" '# nothing opt-in yet' ''
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+    status=$?
+    expect_code 0 "$status" "claude spawn with an $variant lean list should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
+    [ "$launch" = "$expected" ] || fail "an $variant lean list changed the claude launch"$'\n'"expected: $expected"$'\n'"actual:   $launch"
+    assert_not_contains "$out" "crew-opt-in-tools" "an $variant lean list must print no notice"
+    assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" '# Worker tools' "an $variant lean list must add no brief section"
+    assert_no_grep 'opt_in_tools=' "$HOME_DIR/state/$id.meta" "an $variant lean list must record no opt-in"
+  done
+  pass "an absent or empty lean list leaves the Claude launch, brief, and task record unchanged"
+}
+
+test_lean_tools_codex_launch_skips_the_list_with_a_notice() {
+  local rec id out status launch argv baseline normalized
+  id=lean-codex-y5
+  rec=$(make_spawn_case lean-codex-base codex "$id")
+  read_case_record "$rec"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  expect_code 0 "$?" "codex baseline spawn should succeed"$'\n'"$out"
+  # Compare the harness command itself: the launch's Git configuration prefix
+  # names a per-launch generated file, so it differs between any two spawns.
+  baseline=$(fm_test_launch_command "$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")")
+  baseline=${baseline//"$CASE_DIR"/CASE}
+
+  rec=$(make_spawn_case lean-codex-list codex "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__meta-ads 2>&1)
+  status=$?
+  expect_code 0 "$status" "a codex spawn must not be blocked by the lean list"$'\n'"$out"
+  assert_contains "$out" "notice: config/crew-opt-in-tools is not applied to this codex launch" \
+    "the skipped lean list must be visible at launch"
+  assert_line "$HOME_DIR/state/$id.meta" 'opt_in_tools=mcp__meta-ads' \
+    "the opt-in is recorded even where it cannot apply, so a later relaunch onto Claude keeps it"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  normalized=$(fm_test_launch_command "$launch")
+  normalized=${normalized//"$CASE_DIR"/CASE}
+  [ "$normalized" = "$baseline" ] \
+    || fail "the lean list changed the codex launch"$'\n'"baseline: $baseline"$'\n'"actual:   $normalized"
+  argv="$CASE_DIR/argv"
+  exec_launch_argv "$launch" "$FAKEBIN_DIR" codex "$argv"
+  argv_has "$argv" --disallowedTools && fail "codex must receive no Claude exclusion flag"
+  tr '\0' '\n' < "$argv" | grep -q 'disableClaudeAiConnectors' && fail "codex must receive no Claude settings"
+  assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" '# Worker tools' \
+    "a skipped lean list must not tell the worker tools are missing"
+
+  # The hard exclusion list keeps its refusal on the same runtime.
+  id=lean-codex-hard-y6
+  rec=$(make_spawn_case lean-codex-hard codex "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  write_exclude_file "$HOME_DIR" 'mcp__srv__writeTool'
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  status=$?
+  expect_code 1 "$status" "a codex spawn with a hard exclusion list must still refuse"
+  assert_contains "$out" "config/crew-exclude-tools" "the hard refusal must name its file"
+  [ ! -s "$LAUNCH_LOG" ] || fail "codex launched despite an unhonorable hard exclusion list"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the hard refusal still wrote a task record"
+  pass "a codex launch skips the lean list with a visible notice, while a hard exclusion list still refuses"
+}
+
+test_lean_tools_opt_in_refusals_happen_before_anything_exists() {
+  local rec id out status sm
+  # refuse_case <label> <expected-text> <spawn args...>
+  refuse_case() {
+    local label=$1 want=$2
+    shift 2
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" "$@" 2>&1)
+    status=$?
+    expect_code 1 "$status" "$label must refuse"$'\n'"$out"
+    assert_contains "$out" "$want" "$label refusal must explain itself"
+    [ ! -s "$LAUNCH_LOG" ] || fail "$label still launched"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "$label still wrote a task record"
+  }
+  id=lean-refuse-y7
+  rec=$(make_spawn_case lean-refuse-nofile claude "$id")
+  read_case_record "$rec"
+  refuse_case "an opt-in in a home without the lean list" "config/crew-opt-in-tools does not list" --opt-in-tools mcp__meta-ads
+
+  rec=$(make_spawn_case lean-refuse-unlisted claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  refuse_case "an opt-in naming an unlisted tool" "'mcp__google-ads-ro', which config/crew-opt-in-tools does not list" \
+    --opt-in-tools mcp__meta-ads,mcp__google-ads-ro
+  refuse_case "a malformed opt-in entry" "--opt-in-tools has a malformed entry 'two words'" --opt-in-tools 'two words'
+  refuse_case "an empty opt-in entry" "--opt-in-tools has a malformed entry ''" --opt-in-tools 'mcp__meta-ads,'
+
+  rec=$(make_spawn_case lean-refuse-hard claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  write_exclude_file "$HOME_DIR" 'mcp__meta-ads'
+  refuse_case "an opt-in naming a hard exclusion" "an opt-in never restores a hard exclusion" --opt-in-tools mcp__meta-ads
+
+  # A malformed lean list refuses every runtime, including one it would skip.
+  rec=$(make_spawn_case lean-refuse-malformed codex "$id")
+  read_case_record "$rec"
+  write_lean_file "$HOME_DIR" 'mcp__meta-ads' 'bad*entry'
+  refuse_case "a malformed lean list" "config/crew-opt-in-tools has a malformed entry 'bad*entry'"
+
+  # The opt-in names one task's tools: a batch or a secondmate refuses it.
+  rec=$(make_spawn_case lean-refuse-batch claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id=$PROJ_DIR" --scout --opt-in-tools mcp__meta-ads 2>&1)
+  expect_code 1 "$?" "a batch with --opt-in-tools must refuse"
+  assert_contains "$out" "--opt-in-tools names one task's extra tools, so a batch refuses it" "the batch refusal must explain itself"
+  [ ! -s "$LAUNCH_LOG" ] || fail "a batch with --opt-in-tools still launched"
+  sm="$CASE_DIR/secondmate-home"
+  make_seeded_secondmate_home "$sm" "$id"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate --opt-in-tools mcp__meta-ads 2>&1)
+  expect_code 1 "$?" "a secondmate spawn with --opt-in-tools must refuse"
+  assert_contains "$out" "--opt-in-tools applies to ship and scout spawns" "the secondmate refusal must explain itself"
+  [ ! -s "$LAUNCH_LOG" ] || fail "a secondmate spawn with --opt-in-tools still launched"
+  pass "an opt-in that names an unlisted, malformed, or hard-excluded tool, a malformed lean list, a batch, or a secondmate refuses before anything exists"
+}
+
+test_lean_tools_pi_launch_hides_names_without_registry_warnings() {
+  local rec id out status launch
+  command -v node >/dev/null 2>&1 || fail "node is required to drive the Pi worker registry check"
+  id=lean-pi-y8
+  rec=$(make_spawn_case lean-pi pi "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__claude-in-chrome 2>&1)
+  status=$?
+  expect_code 0 "$status" "Pi spawn with a lean list should succeed"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  assert_contains "$launch" "--exclude-tools 'mcp__meta-ads,Artifact' " "Pi must hide the lean names, without the reserved connector entry"
+  assert_line "$HOME_DIR/data/$id/launch-brief.md" '# Worker tools' "the Pi launch brief must name its lean tools"
+  # The worker's unmatched-entry warning covers only the hard exclusion list, so a
+  # lean list naming tools a Pi worker never loads stays silent.
+  out=$(EXT_PATH="$HOME_DIR/state/$id.pi-ext.ts" STATUS_FILE="$HOME_DIR/state/$id.status" node --input-type=module 2>&1 <<'JS'
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const status = () => existsSync(process.env.STATUS_FILE) ? readFileSync(process.env.STATUS_FILE, "utf8") : "";
+const before = status();
+const handlers = {};
+const extension = await import(pathToFileURL(process.env.EXT_PATH).href);
+extension.default({ on: (name, handler) => { handlers[name] = handler; }, events: { on() {} }, getAllTools: () => [] });
+await handlers.agent_start();
+assert.equal(status(), before, "a lean list alone must not report unmatched exclusions");
+JS
+  )
+  expect_code 0 "$?" "the Pi worker registry check failed: $out"
+  pass "Pi launches hide the lean names and keep the registry warning to the hard exclusion list"
+}
+
+test_lean_tools_claude_single_connector_opt_in_loads_only_that_connector() {
+  local rec id out status launch argv settings brief
+  id=lean-connector-y9
+  rec=$(make_spawn_case lean-connector claude "$id")
+  read_case_record "$rec"
+  claude_lean_policy "$HOME_DIR"
+  printf '%s\n' 'mcp__claude_ai_Higgsfield' 'mcp__claude_ai_Gmail' >> "$HOME_DIR/config/crew-opt-in-tools"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
+  status=$?
+  expect_code 0 "$status" "claude spawn opting in to one claude.ai connector should succeed"$'\n'"$out"
+  assert_line "$HOME_DIR/state/$id.meta" 'opt_in_tools=mcp__claude_ai_Higgsfield' "the task record must carry the connector opt-in"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  argv="$CASE_DIR/argv"
+  exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+  [ "$(argv_after "$argv" --disallowedTools)" = 'mcp__claude-in-chrome,mcp__meta-ads,Artifact,mcp__claude_ai_Gmail' ] \
+    || fail "the other listed connector must stay hidden while the opted-in one is not: $(argv_after "$argv" --disallowedTools)"
+  settings=$(argv_after "$argv" --settings)
+  printf '%s' "$settings" | jq -e '(has("disableClaudeAiConnectors") | not) and .env.ENABLE_TOOL_SEARCH == "true"' >/dev/null \
+    || fail "a single-connector opt-in must turn connector loading on for this task: $settings"
+  brief="$HOME_DIR/data/$id/launch-brief.md"
+  assert_line "$brief" 'Opted in for this task: mcp__claude_ai_Higgsfield.' "the launch brief must name the opted-in connector"
+  assert_line "$brief" 'Not loaded for this task: mcp__claude-in-chrome, mcp__meta-ads, Artifact, mcp__claude_ai_Gmail.' \
+    "the launch brief must list the hidden connector and not claim connector loading is off"
+  pass "a single claude.ai connector opt-in turns connector loading on while the other listed connectors stay hidden"
+}
+
+test_lean_tools_claude_single_connector_opt_in_refusals() {
+  local rec id out status label
+  id=lean-connector-refuse-y10
+  for label in blanket-only hard-connectors; do
+    rec=$(make_spawn_case "lean-connector-$label" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    printf '%s\n' 'mcp__claude_ai_Higgsfield' >> "$HOME_DIR/config/crew-opt-in-tools"
+    if [ "$label" = hard-connectors ]; then
+      printf '%s\n' 'mcp__claude_ai_Gmail' >> "$HOME_DIR/config/crew-opt-in-tools"
+      write_exclude_file "$HOME_DIR" 'claude.ai-connectors'
+    fi
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
+    status=$?
+    expect_code 1 "$status" "a $label single-connector opt-in must refuse"$'\n'"$out"
+    if [ "$label" = hard-connectors ]; then
+      assert_contains "$out" "config/crew-exclude-tools hides claude.ai-connectors from every worker" "the hard refusal must name the exclusion"
+    else
+      assert_contains "$out" "list the account's connectors individually in config/crew-opt-in-tools" \
+        "the refusal must tell the operator to list connectors individually"
+    fi
+    [ ! -s "$LAUNCH_LOG" ] || fail "a $label single-connector opt-in still launched"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "a $label single-connector opt-in still wrote a task record"
+  done
+  pass "a single-connector opt-in refuses where loading would restore every connector or a hard exclusion hides them"
+}
+
+# commit_project_claude_settings <json> - lands <json> as the fixture project's
+# shared .claude/settings.json on its base branch, which is how project settings
+# reach a worker. The commit uses a fixed fixture identity so the test does not
+# depend on the runner's git config.
+commit_project_claude_settings() {
+  mkdir -p "$PROJ_DIR/.claude"
+  printf '%s\n' "$1" > "$PROJ_DIR/.claude/settings.json"
+  git -C "$PROJ_DIR" add .claude/settings.json
+  git -C "$PROJ_DIR" -c user.name=fixture -c user.email=fixture@example.invalid \
+    commit -qm 'project claude settings' || fail "could not commit the project's claude settings"
+  git -C "$PROJ_DIR" push -q origin HEAD || fail "could not push the project's claude settings"
+}
+
+test_lean_tools_claude_connector_opt_in_notes_an_operator_disable() {
+  local rec id out status launch argv variant cfg
+  for variant in unset user-true user-true-project-false; do
+    id="lean-connector-disable-$variant-y12"
+    rec=$(make_spawn_case "lean-connector-disable-$variant" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    printf '%s\n' 'mcp__claude_ai_Higgsfield' 'mcp__claude_ai_Gmail' >> "$HOME_DIR/config/crew-opt-in-tools"
+    cfg="$CASE_DIR/claude-config"
+    mkdir -p "$cfg"
+    [ "$variant" = unset ] || printf '%s\n' '{"disableClaudeAiConnectors":true}' > "$cfg/settings.json"
+    if [ "$variant" = user-true-project-false ]; then
+      # The project's shared settings outrank the worker's user settings.
+      commit_project_claude_settings '{"disableClaudeAiConnectors":false}'
+    fi
+    out=$(FM_TEST_CLAUDE_CONFIG_DIR="$cfg" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+      --opt-in-tools mcp__claude_ai_Higgsfield 2>&1)
+    status=$?
+    expect_code 0 "$status" "claude $variant connector opt-in spawn should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    argv="$CASE_DIR/argv"
+    exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+    printf '%s' "$(argv_after "$argv" --settings)" | jq -e 'has("disableClaudeAiConnectors") | not' >/dev/null \
+      || fail "claude $variant: the launch must leave the operator's disableClaudeAiConnectors in force"
+    if [ "$variant" = user-true ]; then
+      assert_contains "$out" "notice: this task opts in to claude.ai connectors, but the worker's Claude settings set disableClaudeAiConnectors to true" \
+        "an operator's disableClaudeAiConnectors=true must be named when a connector opt-in cannot take effect"
+    else
+      assert_not_contains "$out" "disableClaudeAiConnectors" "claude $variant: no connector notice expected"
+    fi
+  done
+  pass "a connector opt-in prints a notice when the worker's highest-precedence Claude settings disable connectors"
+}
+
+test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
+  local rec id out status launch argv settings variant cfg want
+  for variant in unset env-auto env-auto-n user-auto-n env-true env-false env-unsafe user-false project-false env-false-user-false user-false-project-auto; do
+    id="lean-search-$variant-y11"
+    rec=$(make_spawn_case "lean-search-$variant" claude "$id")
+    read_case_record "$rec"
+    claude_lean_policy "$HOME_DIR"
+    cfg="$CASE_DIR/claude-config"
+    mkdir -p "$cfg"
+    case "$variant" in
+    user-auto-n) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"auto:10"}}' > "$cfg/settings.json" ;;
+    user-false | env-false-user-false | user-false-project-auto) printf '%s\n' '{"env":{"ENABLE_TOOL_SEARCH":"false"}}' > "$cfg/settings.json" ;;
+    esac
+    want=
+    case "$variant" in
+    project-false) want=false ;;
+    user-false-project-auto) want=auto ;;
+    esac
+    if [ -n "$want" ]; then
+      # The project's shared settings reach the worker through its base branch,
+      # and they outrank the worker's user settings.
+      commit_project_claude_settings "{\"env\":{\"ENABLE_TOOL_SEARCH\":\"$want\"}}"
+    fi
+    case "$variant" in
+    env-auto) export FM_TEST_ENABLE_TOOL_SEARCH=auto ;;
+    env-auto-n) export FM_TEST_ENABLE_TOOL_SEARCH=auto:5 ;;
+    env-true) export FM_TEST_ENABLE_TOOL_SEARCH=true ;;
+    env-false | env-false-user-false) export FM_TEST_ENABLE_TOOL_SEARCH=false ;;
+    env-unsafe) export FM_TEST_ENABLE_TOOL_SEARCH="fa'lse" ;;
+    *) unset FM_TEST_ENABLE_TOOL_SEARCH ;;
+    esac
+    out=$(FM_TEST_CLAUDE_CONFIG_DIR="$cfg" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+    status=$?
+    unset FM_TEST_ENABLE_TOOL_SEARCH
+    expect_code 0 "$status" "claude $variant spawn with a lean list should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    argv="$CASE_DIR/argv"
+    exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
+    settings=$(argv_after "$argv" --settings)
+    case "$variant" in
+    env-false) want='.env.ENABLE_TOOL_SEARCH == "false"' ;;
+    env-unsafe | *-false) want='has("env") | not' ;;
+    *) want='.env.ENABLE_TOOL_SEARCH == "true"' ;;
+    esac
+    printf '%s' "$settings" | jq -e "$want" >/dev/null \
+      || fail "claude $variant: the inline settings must satisfy '$want': $settings"
+    if [ "$variant" = env-unsafe ]; then
+      assert_contains "$out" "notice: the launch environment's ENABLE_TOOL_SEARCH" "an uncarriable launch-environment value must print a notice"
+    fi
+  done
+  pass "the lean launch pins tool search under auto, carries an explicit launch-environment value, and leaves the highest-precedence settings-file value alone"
 }
 
 test_batch_forwards_shared_profile_flags() {
@@ -1811,6 +2556,8 @@ test_batch_forwards_shared_profile_flags() {
   rec=$(make_spawn_case profile-batch claude "$id1" "$id2")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id1" clear codex gpt-5 high
+  record_dispatch "$HOME_DIR" "$id2" escalate
 
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
     "$id1=$PROJ_DIR" "$id2=$PROJ_DIR" --harness codex --model gpt-5 --effort high)
@@ -1836,7 +2583,7 @@ test_claude_forwards_firstmate_config_dir_when_set() {
     run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude spawn with CLAUDE_CONFIG_DIR set should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "CLAUDE_CONFIG_DIR='$CASE_DIR/claude-work' env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --dangerously-skip-permissions $(claude_worker_add_dirs "$HOME_DIR" "$id")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false}}'" \
     "claude launch did not forward firstmate's CLAUDE_CONFIG_DIR to the crewmate pane"
   pass "claude forwards firstmate's CLAUDE_CONFIG_DIR so the crewmate uses the same credential store"
@@ -1851,7 +2598,7 @@ test_lavish_server_address_is_exported_to_worker_launch() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "a configured Lavish server address should allow the worker spawn"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "export LAVISH_AXI_HOST='100.99.161.42';" \
     "worker launch did not export the primary-owned Lavish server address"
   pass "the primary-owned Lavish server address reaches every worker launch"
@@ -1873,7 +2620,7 @@ SH
     run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "an absent Lavish host configuration should allow the worker spawn"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_not_contains "$launch" "LAVISH_AXI_HOST" \
     "an absent configuration changed the host in the worker launch"
   assert_not_contains "$(cat "$pane_log")" "LAVISH_AXI_HOST" \
@@ -1896,7 +2643,7 @@ test_claude_omits_config_dir_prefix_when_unset() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude spawn without CLAUDE_CONFIG_DIR should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_not_contains "$launch" "CLAUDE_CONFIG_DIR=" \
     "claude launch must not add a config-dir prefix when firstmate has no CLAUDE_CONFIG_DIR set"
   pass "claude omits the config-dir prefix when firstmate runs with the single-store default"
@@ -1912,7 +2659,7 @@ test_non_claude_harness_ignores_config_dir() {
     run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "codex spawn with CLAUDE_CONFIG_DIR set should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_not_contains "$launch" "CLAUDE_CONFIG_DIR=" \
     "non-claude harness launch must not receive the claude-specific config-dir prefix"
   pass "non-claude harnesses do not receive the claude CLAUDE_CONFIG_DIR prefix"
@@ -1945,7 +2692,7 @@ test_claude_task_launch_carries_control_channel_authority() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude crewmate spawn should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "--append-system-prompt 'You are a task worker launched by Firstmate" \
     "claude task launch did not establish Firstmate through the system-prompt channel"
   assert_contains "$launch" "launch-brief record named by the initial user message" \
@@ -1971,7 +2718,7 @@ test_claude_secondmate_launch_omits_task_control_channel_authority() {
     run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
   status=$?
   expect_code 0 "$status" "secondmate claude spawn should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_not_contains "$launch" "--append-system-prompt" \
     "persistent secondmate launch received a task-worker control-channel statement"
   pass "a persistent claude secondmate keeps its supervisor contract without a task-worker authority overlay"
@@ -1986,7 +2733,7 @@ test_claude_long_launch_is_delivered_intact() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "long Claude launch should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
   [ "${#expected}" -gt 1024 ] \
     || fail "Claude regression fixture is too short to cover the terminal line limit: ${#expected} bytes"
@@ -2006,7 +2753,7 @@ test_claude_crewmate_launch_carries_the_attribution_policy() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude crewmate spawn should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_attribution_policy "$launch" "claude crewmate"
   [ -d "$HOME_DIR/state/$id.git-hooks" ] || fail "default config did not install the AI trailer hooks"
   pass "a claude crewmate launch carries the attribution-off policy in its own settings"
@@ -2022,7 +2769,7 @@ test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude spawn with keep-ai-trailers should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_attribution_policy_absent "$launch" "opted-in claude"
   assert_not_contains "$launch" 'fm-git-strip-ai-trailers.sh' \
     "opted-in launch still overrides the repository hooksPath"
@@ -2052,7 +2799,7 @@ test_keep_ai_trailers_reaches_secondmate_crew_launches() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$crew_id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "secondmate crew spawn should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_attribution_policy_absent "$launch" "secondmate crew claude"
   assert_not_contains "$launch" 'fm-git-strip-ai-trailers.sh' \
     "secondmate crew launch still overrides the repository hooksPath"
@@ -2073,7 +2820,7 @@ test_claude_secondmate_launch_carries_the_attribution_policy() {
     run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
   status=$?
   expect_code 0 "$status" "secondmate claude spawn should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_attribution_policy "$launch" "claude secondmate"
   pass "a claude secondmate launch carries the attribution-off policy too"
 }
@@ -2124,7 +2871,7 @@ SH
       "$id" "$PROJ_DIR" --harness "/bin/sh '$probe'")
     status=$?
     expect_code 0 "$status" "allowlist=$setting spawn should succeed: $out"
-    launch=$(cat "$LAUNCH_LOG")
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
     for pane_shell in /bin/sh /bin/bash /bin/zsh; do
       [ -x "$pane_shell" ] || continue
       pane_path=$(env -i HOME="$HOME_DIR/user-home" PATH=/usr/bin:/bin TERM=xterm \
@@ -2359,7 +3106,7 @@ SH
       out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --mode "$kind" --yolo off)
     fi
     expect_code 0 "$?" "$kind worker spawn failed: $out"
-    launch=$(cat "$LAUNCH_LOG")
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
     envelope="$CASE_DIR/prompt-envelope"
     encoded="$CASE_DIR/encoded-prompt"
     prompt="$CASE_DIR/prompt"
@@ -2451,7 +3198,7 @@ claude_expected_launch() {  # <launch> <home> <id> <permission-flag>
   [ "$(printf '%s' "$doorbell" | "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] \
     || doorbell="not a launch-brief doorbell"
   quoted="'$(printf '%s' "$doorbell" | sed "s/'/'\\\\''/g")'"
-  printf '%s' "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$1")env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false}}' $CLAUDE_CONTROL_CHANNEL_FLAG $quoted"
+  printf '%s' "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$1")export FM_HOME='$2'; env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false}}' $CLAUDE_CONTROL_CHANNEL_FLAG $quoted"
 }
 
 test_claude_permission_mode_absent_defaults_to_bypass() {
@@ -2463,7 +3210,7 @@ test_claude_permission_mode_absent_defaults_to_bypass() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude spawn with no claude-permission-mode should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
   [ "$launch" = "$expected" ] || fail "absent config/claude-permission-mode did not default to bypass"$'\n'"expected: $expected"$'\n'"actual:   $launch"
   pass "absent config/claude-permission-mode defaults to --dangerously-skip-permissions"
@@ -2479,7 +3226,7 @@ test_claude_permission_mode_auto_opts_into_model_reviewed_launch() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude spawn with claude-permission-mode=auto should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" '--permission-mode auto')
   [ "$launch" = "$expected" ] || fail "explicit auto did not produce the model-reviewed launch"$'\n'"expected: $expected"$'\n'"actual:   $launch"
   pass "config/claude-permission-mode=auto opts into the model-reviewed launch"
@@ -2497,7 +3244,7 @@ test_claude_permission_mode_bypass_swaps_only_the_permission_flag() {
   status=$?
   expect_code 0 "$status" "claude spawn with claude-permission-mode=bypass should succeed"
   assert_contains "$out" "spawned $id harness=claude" "bypass spawn did not report claude"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
   [ "$launch" = "$expected" ] || fail "bypass changed more than the permission flag"$'\n'"expected: $expected"$'\n'"actual:   $launch"
   assert_not_contains "$launch" "--permission-mode auto" "bypass launch must not request auto mode"
@@ -2514,7 +3261,7 @@ test_claude_permission_mode_auto_reaches_scout_launch() {
   out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
   status=$?
   expect_code 0 "$status" "claude scout spawn with claude-permission-mode=auto should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "claude --permission-mode auto " "scout launch did not carry --permission-mode auto"
   assert_not_contains "$launch" "--dangerously-skip-permissions" "scout launch must not request bypass mode"
   pass "config/claude-permission-mode=auto reaches scout launches too"
@@ -2548,7 +3295,7 @@ test_claude_worker_launch_covers_task_channel_dirs() {
       fi
       status=$?
       expect_code 0 "$status" "claude $kind spawn under $mode should succeed"$'\n'"$out"
-      launch=$(cat "$LAUNCH_LOG")
+      launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
 
       eval_out=$(fm_eval_launch "$launch" "$WT_DIR" "$FAKEBIN_DIR" "FM_FAKE_CLAUDE_REQUIREMENTS=$reqs" 2>&1)
       eval_rc=$?
@@ -2587,7 +3334,7 @@ test_non_claude_harness_ignores_claude_permission_mode() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness codex)
   status=$?
   expect_code 0 "$status" "codex spawn under claude-permission-mode=auto should succeed"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" "codex " "codex launch did not run codex"
   assert_not_contains "$launch" "--permission-mode" "the claude permission flag must not leak into a codex launch"
   pass "config/claude-permission-mode changes claude launches only"
@@ -2619,7 +3366,7 @@ test_codex_permission_modes() {
         "${args[@]}" --model gpt-5 --effort high)
       status=$?
       expect_code 0 "$status" "Codex $kind spawn under $mode should succeed: $out"
-      launch=$(cat "$LAUNCH_LOG")
+      launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
       flags="codex --model 'gpt-5' -c 'model_reasoning_effort=\"high\"' "
       if [ "$mode" = restricted ]; then
         flags+='--sandbox workspace-write --ask-for-approval on-request '
@@ -2703,7 +3450,7 @@ test_codex_permission_does_not_change_other_harnesses() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "Claude spawn with Codex restriction should succeed: $out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_contains "$launch" 'claude --dangerously-skip-permissions ' "Codex setting changed Claude permissions"
   assert_not_contains "$launch" '--sandbox' "Codex sandbox flags leaked to Claude"
   assert_not_contains "$launch" '--ask-for-approval' "Codex approval flags leaked to Claude"
@@ -2727,8 +3474,17 @@ test_unresolvable_relative_overrides_fail_loudly
 test_active_dispatch_profile_requires_explicit_harness_for_ship
 test_active_dispatch_profile_requires_explicit_harness_for_scout
 test_active_dispatch_profile_allows_explicit_harness
+test_recorded_dispatch_selection_refuses_conflicting_flags
+test_recorded_dispatch_selection_allows_matching_flags
+test_recorded_dispatch_selection_allows_recorded_override
+test_recorded_dispatch_selection_leaves_unset_effort_unbound
+test_recorded_dispatch_selection_refuses_raw_launch_without_override
+test_active_dispatch_without_task_record_is_refused
+test_batch_checks_each_task_against_its_own_record
 test_active_dispatch_profile_allows_positional_harness
 test_active_dispatch_profile_allows_raw_launch_command
+test_raw_launch_trailing_separator_or_comment_keeps_disarm
+test_raw_launch_reporter_follows_established_agent
 test_chained_raw_launch_strips_ai_trailer_in_every_step
 test_claude_threads_model_and_effort
 test_codex_threads_model_and_effort
@@ -2771,12 +3527,24 @@ test_pi_seeded_secondmate_preapproves_project_trust
 test_pi_worker_launch_omits_seeded_home_approve
 test_pi_approve_probe_omits_unsupported_flag
 test_pi_exclude_tools_reach_ship_and_scout_launches
+test_claude_exclude_tools_reach_ship_and_scout_launches
+test_claude_exclude_tools_leave_the_rest_of_the_launch_unchanged
 test_pi_exclude_tools_worker_registry_reports
 test_pi_exclude_tools_absent_and_empty_lists
 test_exclude_tools_non_pi_runtime_refuses_non_empty_list
 test_pi_exclude_tools_malformed_entry_refuses_before_endpoint
 test_pi_exclude_tools_read_failure_refuses_before_launch
 test_pi_exclude_tools_do_not_leak_across_homes_or_to_secondmates
+test_lean_tools_claude_launch_hides_the_list_and_restores_the_opt_in
+test_lean_tools_claude_opt_in_of_connectors_and_hard_exclusions
+test_lean_tools_absent_or_empty_list_leaves_claude_launch_unchanged
+test_lean_tools_codex_launch_skips_the_list_with_a_notice
+test_lean_tools_opt_in_refusals_happen_before_anything_exists
+test_lean_tools_pi_launch_hides_names_without_registry_warnings
+test_lean_tools_claude_single_connector_opt_in_loads_only_that_connector
+test_lean_tools_claude_single_connector_opt_in_refusals
+test_lean_tools_claude_connector_opt_in_notes_an_operator_disable
+test_lean_tools_claude_tool_search_pin_respects_an_explicit_value
 test_batch_forwards_shared_profile_flags
 test_claude_forwards_firstmate_config_dir_when_set
 test_lavish_server_address_is_exported_to_worker_launch
