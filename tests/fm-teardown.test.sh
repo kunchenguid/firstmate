@@ -5771,13 +5771,14 @@ EOF
 test_person_shell_in_worktree_refuses_until_it_leaves() {
   local case_dir rc pane_shell person_shell person_tty leaked i
   case_dir=$(make_case person-shell-refusal)
+  : > "$case_dir/init rc.sh"
   write_meta "$case_dir" no-mistakes ship
   land_shippable_commit "$case_dir"
 
   start_in_terminal "$case_dir/wt" "$case_dir/pane.pid" bash --norc --noprofile -i
   pane_shell=$TERMINAL_PID
   fake_tmux_panes "$case_dir" "%3 /dev/$TERMINAL_TTY"
-  start_in_terminal "$case_dir/wt" "$case_dir/person.pid" bash --norc --noprofile -o pipefail -i
+  start_in_terminal "$case_dir/wt" "$case_dir/person.pid" bash --noprofile --init-file "$case_dir/init rc.sh" -o pipefail -i
   person_shell=$TERMINAL_PID
   person_tty=$TERMINAL_TTY
   # A later split of the task window is someone else's terminal too.
