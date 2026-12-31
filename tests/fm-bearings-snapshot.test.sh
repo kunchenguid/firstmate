@@ -3699,7 +3699,49 @@ test_quoted_answer_lines_are_not_reported_as_answers() {
   pass "quoted answer lines are not reported as answers"
 }
 
+# A summary from before the answered field has none, so absence is valid. Any other
+# wrong shape must cost only the home that published it.
+test_malformed_answers_make_only_their_home_unknown() {
+  local parent fakebin bad base json expected answered
+  parent=$(make_home malformed-answers)
+  make_remote_ledger_fleet "$parent" 2
+  fakebin=$(make_remote_ledger_ssh "$parent/remote-ssh")
+  bad="$TMP_ROOT/remote-ledger-home-1/state/home-summary.json"
+  base="$TMP_ROOT/remote-ledger-home-1/state/older-summary.json"
+  cp "$bad" "$base"
+  jq '.answered = [{id:"healthy-call",title:"Choose healthy-call",selected_answer:"On now.",completion:{date:"2026-08-30"},since:null}]' \
+    "$TMP_ROOT/remote-ledger-home-2/state/home-summary.json" > "$parent/healthy.json"
+  mv "$parent/healthy.json" "$TMP_ROOT/remote-ledger-home-2/state/home-summary.json"
+
+  json=$(run_remote_ledger_bearings "$parent" "$fakebin" 1100) \
+    || fail "an older summary without answered stopped Bearings"
+  printf '%s' "$json" | jq -e '
+    all(.secondmates[]; .freshness == "fresh")
+      and any(.decisions_open[]; .owner == "ledger-1")
+      and .answered == [{id:"healthy-call",what:"Choose healthy-call",answer:"On now.",owner:"ledger-2"}]
+  ' >/dev/null || fail "an older summary without answered must stay readable: $json"
+  expected=$(printf '%s' "$json" | jq -c '[.answered, (.secondmates[], .decisions_open[], .gates[] | select(.id == "ledger-2" or .owner == "ledger-2"))]')
+
+  for answered in '["bad-row"]' '[null]' '[{"selected_answer":"Go."}]' '[{"id":"a"}]' \
+    '[{"id":7,"selected_answer":"Go."}]' '[{"id":"a","selected_answer":7}]' \
+    '[{"id":"a","selected_answer":"Go."},"bad-row"]' \
+    '{"id":"a","selected_answer":"Go."}' '{"a":{"id":"a","selected_answer":"Go."}}' '"bad"' 'null' 'false'; do
+    jq --argjson answered "$answered" '.answered = $answered' "$base" > "$bad"
+    # Without this the valid copy from the previous read would hide the rejection.
+    rm -rf "$parent/state/summary-cache"
+    json=$(run_remote_ledger_bearings "$parent" "$fakebin" 1100) \
+      || fail "answered $answered in one home stopped Bearings for every home"
+    printf '%s' "$json" | jq -e --argjson expected "$expected" '
+      any(.secondmates[]; .id == "ledger-1" and .state == "unknown" and (.reason | contains("invalid")))
+        and (any(.decisions_open[]; .owner == "ledger-1") | not)
+        and [.answered, (.secondmates[], .decisions_open[], .gates[] | select(.id == "ledger-2" or .owner == "ledger-2"))] == $expected
+    ' >/dev/null || fail "answered $answered must make only its own home unknown: $json"
+  done
+  pass "malformed answers make only their own home unknown"
+}
+
 fm_test_run \
+  test_malformed_answers_make_only_their_home_unknown \
   test_quoted_answer_lines_are_not_reported_as_answers \
   test_released_answers_print_until_a_newer_hold \
   test_answered_calls_print_their_recorded_words \
