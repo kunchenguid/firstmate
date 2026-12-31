@@ -102,6 +102,7 @@ test_run_once_stops_at_the_check_timeout() {
   home=$(make_home run-once-timeout)
   write_check "$home" slow <<'SH'
 #!/usr/bin/env bash
+trap 'sleep 0.3; printf "cleaned up\n"; exit 7' TERM
 printf 'before the cut\n'
 sleep 30
 printf 'after the cut\n'
@@ -110,10 +111,98 @@ SH
   FM_HOME="$home" FM_CHECK_TIMEOUT=1 "$REGISTER" slow --run-once >"$home/out" 2>"$home/err" || status=$?
   expect_code 124 "$status" "run-once past the check timeout"
   assert_contains "$(cat "$home/out")" "before the cut" "run-once dropped output printed before the timeout"
+  assert_contains "$(cat "$home/out")" "cleaned up" "run-once cut the check's own cleanup short"
   assert_contains "$(cat "$home/out")" "exit code: 124" "run-once did not report the timeout"
   assert_not_contains "$(cat "$home/out")" "after the cut" "run-once let the check outlive the timeout"
   assert_no_snapshot_left "$home"
   pass "run-once stops a check at FM_CHECK_TIMEOUT"
+}
+
+process_is_running() {  # <pid>
+  case "$(ps -o stat= -p "$1" 2>/dev/null)" in ''|Z*) return 1 ;; esac
+}
+
+run_once_with_children() {  # <label> <PATH> <timeout> <expected-exit> <last-command>
+  local label=$1 path=$2 bound=$3 expected=$4 last=$5 home status bystander child left='' count=0
+  home=$(make_home "run-once-children-$label")
+  { cat <<'SH'; printf '%s\n' "$last"; } | write_check "$home" forks
+#!/usr/bin/env bash
+sleep 60 &
+printf '%s\n' "$!" > "$FM_HOME/children"
+bash -c 'trap "" TERM; : > "$FM_HOME/stubborn"; while :; do sleep 1; done' &
+printf '%s\n' "$!" >> "$FM_HOME/children"
+while [ ! -e "$FM_HOME/stubborn" ]; do sleep 0.01; done
+printf 'children up\n'
+SH
+  sleep 60 &
+  bystander=$!
+  status=0
+  PATH="$path" FM_HOME="$home" FM_CHECK_TIMEOUT="$bound" "$REGISTER" forks --run-once \
+    >"$home/out" 2>"$home/err" || status=$?
+  while read -r child; do
+    count=$((count + 1))
+    process_is_running "$child" || continue
+    left="$left $child"
+    kill -KILL "$child" 2>/dev/null || true
+  done < "$home/children"
+  process_is_running "$bystander" || fail "$label: run-once ended a process the check does not own"
+  kill "$bystander" 2>/dev/null || true
+  [ "$count" -eq 2 ] || fail "$label: the check did not start both children: $(cat "$home/err")"
+  [ -z "$left" ] || fail "$label: run-once left the check's children running:$left"
+  expect_code "$expected" "$status" "$label"
+  [ "$(cat "$home/out")" = $'registered: state/forks.check.sh\nchildren up\n\nexit code: '"$expected" ] \
+    || fail "$label: run-once printed: $(cat "$home/out")"
+  [ "$bound" -le 3 ] || [ ! -s "$home/err" ] || fail "$label: run-once wrote to stderr: $(cat "$home/err")"
+  assert_no_snapshot_left "$home"
+}
+
+test_run_once_ends_only_the_checks_children() {
+  local noperl=$TMP_ROOT/noperl dir
+  mkdir -p "$noperl"
+  while IFS= read -r dir; do
+    [ ! -d "$dir" ] || find "$dir" -maxdepth 1 ! -type d ! -name perl -exec ln -s {} "$noperl/" \; 2>/dev/null
+  done <<<"${PATH//:/$'\n'}"
+  ! PATH="$noperl" command -v perl >/dev/null 2>&1 || fail "perl is still reachable on the no-perl PATH"
+
+  run_once_with_children returned "$PATH" 30 4 'exit 4'
+  run_once_with_children timed-out "$PATH" 3 124 'trap "" TERM; while :; do sleep 1; done'
+  run_once_with_children returned-without-perl "$noperl" 30 4 'exit 4'
+  run_once_with_children timed-out-without-perl "$noperl" 3 124 'trap "" TERM; while :; do sleep 1; done'
+  pass "run-once ends the check's children, and nothing else, with and without perl"
+}
+
+test_run_once_reports_a_check_that_kills_its_runner() {
+  local home status=0
+  home=$(make_home run-once-killed-runner)
+  write_check "$home" nightly <<'SH'
+#!/usr/bin/env bash
+kill -KILL "$PPID"
+SH
+  FM_HOME="$home" "$REGISTER" nightly --run-once >"$home/out" 2>/dev/null || status=$?
+  expect_code 137 "$status" "run-once whose check killed its runner"
+  assert_contains "$(cat "$home/out")" "exit code: 137" "a killed runner was not reported"
+  assert_no_snapshot_left "$home"
+  pass "run-once does not report success when the check kills its runner"
+}
+
+test_run_once_refuses_without_proof_of_its_own_group() {
+  local home status
+  home=$(make_home run-once-unowned)
+  mkdir "$home/fakebin"
+  printf '#!/usr/bin/env bash\necho 1\n' > "$home/fakebin/ps"
+  chmod 0755 "$home/fakebin/ps"
+  write_check "$home" nightly <<'SH'
+#!/usr/bin/env bash
+printf 'ran\n' >> "$FM_HOME/runs"
+SH
+  status=0
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" "$REGISTER" nightly --run-once >"$home/out" 2>"$home/err" || status=$?
+  expect_code 1 "$status" "run-once without its own process group"
+  assert_contains "$(cat "$home/err")" "error: " "an unproved process group was not reported"
+  assert_not_contains "$(cat "$home/out")" "exit code:" "a check that never ran was given an exit code"
+  assert_absent "$home/runs" "run-once ran the check without proving its process group"
+  assert_no_snapshot_left "$home"
+  pass "run-once refuses to run a check whose process group it cannot prove"
 }
 
 test_run_once_refusals_and_default_never_run_the_check() {
@@ -310,6 +399,9 @@ test_unsafe_hardlink_or_symlink_is_refused() {
 
 test_run_once_shows_output_and_exit_code
 test_run_once_stops_at_the_check_timeout
+test_run_once_ends_only_the_checks_children
+test_run_once_reports_a_check_that_kills_its_runner
+test_run_once_refuses_without_proof_of_its_own_group
 test_run_once_refusals_and_default_never_run_the_check
 test_empty_id_and_empty_state_refuse_without_stray_rm
 test_empty_state_override_means_home_state

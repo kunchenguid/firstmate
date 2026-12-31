@@ -5,6 +5,7 @@
 # snapshot the watcher executes, bounded by FM_CHECK_TIMEOUT (default 30 seconds).
 # It shows the check's output, prints "exit code: <n>", and exits with that code
 # (124 when the bound was hit). The check stays registered whatever it returns.
+# Children the check leaves in its process group are ended, on return or timeout.
 # Retire with fm-check-unregister.sh <id>; do not hand-compose an rm.
 set -u
 
@@ -56,10 +57,54 @@ printf 'registered: state/%s.check.sh\n' "$ID"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 fm_custom_check_snapshot_prepare "$STATE" "$ID" \
   || { echo "error: registered check could not be prepared to run" >&2; exit 1; }
-RC=0
-# The check runs in a background process group, where reading a terminal would
-# stop it until the bound and report a false timeout.
-( umask "$CALLER_UMASK"; fm_exec_timed "${FM_CHECK_TIMEOUT:-30}" 1 bash "$FM_CUSTOM_CHECK_SNAPSHOT" </dev/null ) || RC=$?
+# The leader runs the check in a process group numbered by its own process ID.
+# Only the leader's descendants start in such a group, and the number cannot be
+# reused while the leader lives, so it proves that before the check starts and
+# then ends the group from inside. That KILL takes the leader too, so the exit
+# code travels on descriptor 3.
+# shellcheck disable=SC2016 # The leader expands its own variables.
+LEADER='
+  stopped=
+  trap "stopped=1" HUP INT TERM
+  group=$(ps -o pgid= -p "$$" | tr -d "[:space:]")
+  [ "$group" = "$$" ] || { printf unowned >&3; exit 1; }
+  bash "$1" 3>&- 4>&-
+  rc=$?
+  trap "" HUP INT TERM
+  [ -n "$stopped" ] || printf "%s" "$rc" >&3
+  kill -TERM -- "-$$"
+  sleep 0.2
+  kill -KILL -- "-$$"
+'
+# The supervisor stays outside that group, so the bound can still report 124 after
+# the group is gone. Bash resolves %1 to the group it created for the job. Its
+# one-second wait must stay below the grace given to fm_exec_timed.
+# shellcheck disable=SC2016 # The supervisor expands its own variables.
+SUPERVISOR='
+  stop() {
+    trap "" HUP INT TERM
+    [ -z "$(jobs -pr)" ] || kill -TERM %1
+    i=0
+    while [ -n "$(jobs -pr)" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i + 1)); done
+    [ -z "$(jobs -pr)" ] || kill -KILL %1
+    exit "$1"
+  }
+  trap "stop 129" HUP
+  trap "stop 130" INT
+  trap "stop 143" TERM
+  set -m
+  bash -c "$1" _ "$2" &
+  set +m
+  # Bash would announce the leader ending itself.
+  wait "$!" 2>/dev/null
+'
+STATUS=0
+# </dev/null: reading a terminal from a background group would stop the check.
+{ RC=$( ( umask "$CALLER_UMASK"
+  fm_exec_timed "${FM_CHECK_TIMEOUT:-30}" 3 \
+    bash -c "$SUPERVISOR" _ "$LEADER" "$FM_CUSTOM_CHECK_SNAPSHOT" </dev/null 3>&1 >&4 ) ) || STATUS=$?; } 4>&1
+[ "$RC" != unowned ] || { echo "error: check not run: its process group could not be proved" >&2; exit 1; }
+RC=${RC:-$STATUS}
 # The leading newline keeps this line whole when the output has no final newline.
 printf '\nexit code: %s\n' "$RC"
 exit "$RC"
