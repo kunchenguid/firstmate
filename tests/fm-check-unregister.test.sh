@@ -254,11 +254,50 @@ SH
   status=0
   PATH="$home/fakebin:$PATH" FM_HOME="$home" "$REGISTER" nightly --run-once >"$home/out" 2>"$home/err" || status=$?
   expect_code 1 "$status" "run-once without its own process group"
-  assert_contains "$(cat "$home/err")" "error: " "an unproved process group was not reported"
+  assert_contains "$(cat "$home/err")" "error: check not run" "an unproved process group was not reported"
   assert_not_contains "$(cat "$home/out")" "exit code:" "a check that never ran was given an exit code"
   assert_absent "$home/runs" "run-once ran the check without proving its process group"
   assert_no_snapshot_left "$home"
   pass "run-once refuses to run a check whose process group it cannot prove"
+}
+
+test_run_once_gives_no_exit_code_when_the_check_never_started() {
+  local home status case_name path bound code notool=$TMP_ROOT/no-bounding-tool
+  home=$(make_home run-once-not-started)
+  cp -RP "$NOPERL" "$notool"
+  rm -f "$notool/timeout" "$notool/gtimeout"
+  write_check "$home" nightly <<'SH'
+#!/usr/bin/env bash
+printf 'ran\n' >> "$FM_HOME/runs"
+SH
+  while read -r case_name path bound; do
+    status=0
+    PATH="$path" FM_HOME="$home" FM_CHECK_TIMEOUT="$bound" "$REGISTER" nightly --run-once \
+      >"$home/out" 2>"$home/err" </dev/null || status=$?
+    expect_code 1 "$status" "run-once with $case_name"
+    assert_contains "$(cat "$home/err")" "error: check not run" "$case_name was not reported as a check that never ran"
+    assert_not_contains "$(cat "$home/out")" "exit code:" "$case_name was given an exit code"
+    assert_absent "$home/runs" "$case_name still ran the check"
+    assert_no_snapshot_left "$home"
+  done <<EOF
+fractional-bound $PATH 0.5
+suffixed-bound $PATH 1m
+zero-bound $PATH 0
+no-bounding-tool $notool 30
+EOF
+
+  for code in 125 127; do
+    write_check "$home" nightly <<SH
+#!/usr/bin/env bash
+exit $code
+SH
+    status=0
+    FM_HOME="$home" "$REGISTER" nightly --run-once >"$home/out" 2>"$home/err" || status=$?
+    expect_code "$code" "$status" "run-once whose check exits $code"
+    assert_contains "$(cat "$home/out")" "exit code: $code" "the check's own $code was not shown"
+    [ ! -s "$home/err" ] || fail "the check's own $code was reported as an error: $(cat "$home/err")"
+  done
+  pass "run-once tells a check that never started from one that exits 125 or 127"
 }
 
 test_run_once_refusals_and_default_never_run_the_check() {
@@ -460,6 +499,7 @@ test_run_once_ends_only_the_checks_children
 test_run_once_keeps_143_apart_from_a_timeout
 test_run_once_reports_a_check_that_kills_its_runner
 test_run_once_refuses_without_proof_of_its_own_group
+test_run_once_gives_no_exit_code_when_the_check_never_started
 test_run_once_refusals_and_default_never_run_the_check
 test_empty_id_and_empty_state_refuse_without_stray_rm
 test_empty_state_override_means_home_state

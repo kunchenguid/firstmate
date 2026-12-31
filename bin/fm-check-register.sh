@@ -2,10 +2,11 @@
 # Bind an intentional custom watcher check to its current bytes.
 # Usage: fm-check-register.sh <id> [--run-once]
 # --run-once then runs the registered check once from the same verified private
-# snapshot the watcher executes, bounded by FM_CHECK_TIMEOUT (default 30 seconds).
+# snapshot the watcher executes, bounded by FM_CHECK_TIMEOUT (whole seconds, default 30).
 # It shows the check's output, prints "exit code: <n>", and exits with that code.
 # The code is 124 when the bound was hit, except with BusyBox timeout, used only
 # without perl: it gives 143, which a check ended by TERM or exiting 143 also gives.
+# If the check never started, it prints an error and no exit code, and exits 1.
 # The check stays registered whatever it returns.
 # On return or timeout it ends children still in the check's process group. A child
 # that moved to another group is left running, and so is every child if the check
@@ -65,13 +66,14 @@ fm_custom_check_snapshot_prepare "$STATE" "$ID" \
 # Only the leader's descendants start in such a group, and the number cannot be
 # reused while the leader lives, so it proves that before the check starts and
 # then ends the group from inside. That KILL takes the leader too, so the exit
-# code travels on descriptor 3.
+# code travels on descriptor 3, after a mark that the check was started.
 # shellcheck disable=SC2016 # The leader expands its own variables.
 LEADER='
   stopped=
   trap "stopped=1" HUP INT TERM
   group=$(ps -o pgid= -p "$$" | tr -d "[:space:]")
-  [ "$group" = "$$" ] || { printf unowned >&3; exit 1; }
+  [ "$group" = "$$" ] || { echo "error: process group could not be proved" >&2; exit 1; }
+  printf "started " >&3
   bash "$1" 3>&- 4>&-
   rc=$?
   trap "" HUP INT TERM
@@ -107,7 +109,8 @@ STATUS=0
 { RC=$( ( umask "$CALLER_UMASK"
   fm_exec_timed "${FM_CHECK_TIMEOUT:-30}" 3 \
     bash -c "$SUPERVISOR" _ "$LEADER" "$FM_CUSTOM_CHECK_SNAPSHOT" </dev/null 3>&1 >&4 ) ) || STATUS=$?; } 4>&1
-[ "$RC" != unowned ] || { echo "error: check not run: its process group could not be proved" >&2; exit 1; }
+[ -n "$RC" ] || { echo "error: check not run" >&2; exit 1; }
+RC=${RC#started }
 RC=${RC:-$STATUS}
 # The leading newline keeps this line whole when the output has no final newline.
 printf '\nexit code: %s\n' "$RC"
