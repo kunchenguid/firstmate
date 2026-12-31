@@ -323,8 +323,8 @@
 #     processes. Idempotent: nothing left to find is a silent no-op.
 #     The one thing a task folder can hold that is not the task's is a person's
 #     shell (issue #7420: a pane that inherited the worktree as its cwd). A
-#     shell without a -c command string, on a terminal other than the task
-#     endpoint's, REFUSES the reap, also under --force: nothing is signaled and
+#     shell running no command string or script, on a terminal other than the
+#     task endpoint's, REFUSES the reap, also under --force: nothing is signaled and
 #     the folders and records stay until it leaves. task_endpoint_terminal owns
 #     which backends can tell the task's terminal apart; the others reap as
 #     above. state/teardown-processes.log durably records each refusal and each
@@ -2571,38 +2571,49 @@ task_endpoint_terminal() {
 }
 
 process_is_person_shell() {  # <pid> <task-terminal>
-  local tty comm arg
+  local tty comm arg value=0
   local -a argv
   tty=$(LC_ALL=C ps -p "$1" -o tty= 2>/dev/null | tr -d '[:space:]') || return 1
   case "$tty" in ''|'?'|'??'|"$2") return 1 ;; esac
   comm=$(LC_ALL=C ps -p "$1" -o comm= 2>/dev/null) || return 1
   comm=${comm##*/}
   case "${comm#-}" in
-    sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|nu|pwsh) ;;
+    sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|nu) ;;
     *) return 1 ;;
   esac
   read -r -a argv <<< "$(LC_ALL=C ps -p "$1" -o args= 2>/dev/null)"
   for arg in ${argv[@]+"${argv[@]:1}"}; do
+    if [ "$value" = 1 ]; then
+      value=0
+      continue
+    fi
     case "$arg" in
-      --*) ;;
-      -*c*) return 1 ;;
-      -*) ;;
-      *) break ;;
+      -C|--init-command*) return 0 ;;
+      --command=*) return 1 ;;
+      --rcfile|--init-file|-rcfile|-init-file|[-+][oO]|-[!-]*[oO]) value=1 ;;
+      -*|+*) ;;
+      *) return 1 ;;
     esac
   done
+  return 0
 }
 
 refuse_person_shells() {  # <pid-list>
-  local task_tty pid found=
+  local task_tty pid found tries=0
   task_tty=$(task_endpoint_terminal) || return 0
-  while IFS= read -r pid; do
-    process_is_person_shell "$pid" "$task_tty" || continue
+  while :; do
+    found=
+    for pid in $1; do
+      process_is_person_shell "$pid" "$task_tty" && found="$found $pid"
+    done
+    [ -n "$found" ] || return 0
+    [ -z "$task_tty" ] && [ "$tries" -lt 20 ] || break
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+  for pid in $found; do
     log_teardown_process refused "$pid"
-    found="$found $pid"
-  done <<EOF
-$1
-EOF
-  [ -n "$found" ] || return 0
+  done
   echo "REFUSED: a shell on another terminal stands in a task folder of $ID (pid$found). Teardown signals nothing and keeps the folders and records while it is there; cd out of it or close that terminal, then rerun teardown." >&2
   return 1
 }
@@ -2648,6 +2659,7 @@ reap_task_backend_process_group() {  # <label>
      && [ "$(ps -o pgid= -p "$leader" 2>/dev/null | tr -d '[:space:]')" = "$pgid" ] \
      && kill -0 -- "-$pgid" 2>/dev/null; then
     echo "teardown: force-killing leaked $label process group for $ID: $pgid" >&2
+    log_teardown_process force-killed-group "$leader"
     kill -KILL -- "-$pgid" 2>/dev/null || true
   fi
 }
@@ -3126,6 +3138,7 @@ EOF
 # home, before it is returned or removed; without lsof nothing can prove the
 # home is quiet, and the home and its records are kept.
 t3code_secondmate_home_shutdown_barrier() {  # <home> <task-id>
+  local BACKEND=t3code
   t3code_secondmate_lsof_check "$2" "$1" || return 1
   reap_task_worktree_processes "secondmate home" "$1"
 }

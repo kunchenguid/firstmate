@@ -5777,7 +5777,7 @@ test_person_shell_in_worktree_refuses_until_it_leaves() {
   start_in_terminal "$case_dir/wt" "$case_dir/pane.pid" bash --norc --noprofile -i
   pane_shell=$TERMINAL_PID
   fake_tmux_panes "$case_dir" "%3 /dev/$TERMINAL_TTY"
-  start_in_terminal "$case_dir/wt" "$case_dir/person.pid" bash --norc --noprofile -i
+  start_in_terminal "$case_dir/wt" "$case_dir/person.pid" bash --norc --noprofile -o pipefail -i
   person_shell=$TERMINAL_PID
   person_tty=$TERMINAL_TTY
   # A later split of the task window is someone else's terminal too.
@@ -5820,13 +5820,16 @@ test_person_shell_in_worktree_refuses_until_it_leaves() {
 }
 
 test_command_shells_and_programs_on_other_terminals_are_reaped() {
-  local case_dir rc runner program
+  local case_dir rc runner program script
   case_dir=$(make_case other-terminal-leaks)
   write_meta "$case_dir" no-mistakes ship
   land_shippable_commit "$case_dir"
 
-  start_in_terminal "$case_dir/wt" "$case_dir/runner.pid" bash -c 'sleep 300; :'
+  start_in_terminal "$case_dir/wt" "$case_dir/runner.pid" bash -o pipefail -c 'sleep 300; :'
   runner=$TERMINAL_PID
+  printf '%s\n' 'sleep 300; :' > "$case_dir/dev.sh"
+  start_in_terminal "$case_dir/wt" "$case_dir/script.pid" bash "$case_dir/dev.sh"
+  script=$TERMINAL_PID
   start_in_terminal "$case_dir/wt" "$case_dir/program.pid" sleep 300
   program=$TERMINAL_PID
 
@@ -5834,11 +5837,11 @@ test_command_shells_and_programs_on_other_terminals_are_reaped() {
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
   expect_code 0 "$rc" "other-terminal-leaks: teardown should succeed"
-  if kill -0 "$runner" 2>/dev/null || kill -0 "$program" 2>/dev/null; then
-    kill -KILL "$runner" "$program" 2>/dev/null || true
+  if kill -0 "$runner" 2>/dev/null || kill -0 "$script" 2>/dev/null || kill -0 "$program" 2>/dev/null; then
+    kill -KILL "$runner" "$script" "$program" 2>/dev/null || true
     fail "other-terminal-leaks: a leaked command on its own terminal survived"
   fi
-  pass "a leaked command shell or program on its own terminal is still reaped"
+  pass "a leaked command shell, script, or program on its own terminal is still reaped"
 }
 
 test_lsof_absent_reaps_tmux_process_group() {
