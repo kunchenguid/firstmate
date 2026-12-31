@@ -3709,7 +3709,10 @@ test_malformed_answers_make_only_their_home_unknown() {
   bad="$TMP_ROOT/remote-ledger-home-1/state/home-summary.json"
   base="$TMP_ROOT/remote-ledger-home-1/state/older-summary.json"
   cp "$bad" "$base"
-  jq '.answered = [{id:"healthy-call",title:"Choose healthy-call",selected_answer:"On now.",completion:{date:"2026-08-30"},since:null}]' \
+  jq '.answered = [{id:"healthy-call",title:"Choose healthy-call",selected_answer:"On now.",completion:{date:"2026-08-30"},since:null},
+      {id:"released-call",title:"Choose released-call",selected_answer:"Merge now.",completion:{verb:null,date:null},since:"2026-08-29"},
+      {id:"null-completion",title:"Choose null-completion",selected_answer:"Wait.",completion:null,since:"2026-08-28"},
+      {id:"no-completion",title:"Choose no-completion",selected_answer:"Skip.",since:"2026-08-27"}]' \
     "$TMP_ROOT/remote-ledger-home-2/state/home-summary.json" > "$parent/healthy.json"
   mv "$parent/healthy.json" "$TMP_ROOT/remote-ledger-home-2/state/home-summary.json"
 
@@ -3718,13 +3721,18 @@ test_malformed_answers_make_only_their_home_unknown() {
   printf '%s' "$json" | jq -e '
     all(.secondmates[]; .freshness == "fresh")
       and any(.decisions_open[]; .owner == "ledger-1")
-      and .answered == [{id:"healthy-call",what:"Choose healthy-call",answer:"On now.",owner:"ledger-2"}]
+      and .answered == [{id:"healthy-call",what:"Choose healthy-call",answer:"On now.",owner:"ledger-2"},
+        {id:"released-call",what:"Choose released-call",answer:"Merge now.",owner:"ledger-2"},
+        {id:"null-completion",what:"Choose null-completion",answer:"Wait.",owner:"ledger-2"},
+        {id:"no-completion",what:"Choose no-completion",answer:"Skip.",owner:"ledger-2"}]
   ' >/dev/null || fail "an older summary without answered must stay readable: $json"
   expected=$(printf '%s' "$json" | jq -c '[.answered, (.secondmates[], .decisions_open[], .gates[] | select(.id == "ledger-2" or .owner == "ledger-2"))]')
 
   for answered in '["bad-row"]' '[null]' '[{"selected_answer":"Go."}]' '[{"id":"a"}]' \
     '[{"id":7,"selected_answer":"Go."}]' '[{"id":"a","selected_answer":7}]' \
     '[{"id":"a","selected_answer":"Go."},"bad-row"]' \
+    '[{"id":"a","selected_answer":"Go.","completion":"2026-08-30"}]' '[{"id":"a","selected_answer":"Go.","completion":7}]' \
+    '[{"id":"a","selected_answer":"Go.","completion":false}]' '[{"id":"a","selected_answer":"Go.","completion":["2026-08-30"]}]' \
     '{"id":"a","selected_answer":"Go."}' '{"a":{"id":"a","selected_answer":"Go."}}' '"bad"' 'null' 'false'; do
     jq --argjson answered "$answered" '.answered = $answered' "$base" > "$bad"
     # Without this the valid copy from the previous read would hide the rejection.

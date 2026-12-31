@@ -1535,7 +1535,8 @@ length == 1 and (.[0] |
   and (.landed | type) == "array" and (.endpoints | type) == "array"
   and (.counts | type) == "object" and (.omitted | type) == "array"
   and ((has("answered") | not) or ((.answered | type) == "array"
-    and all(.answered[]; type == "object" and (.id | type) == "string" and (.selected_answer | type) == "string")))
+    and all(.answered[]; type == "object" and (.id | type) == "string" and (.selected_answer | type) == "string"
+      and (.completion | type | . == "null" or . == "object"))))
 )
 JQ
   snapshot_cache_prepare || true
