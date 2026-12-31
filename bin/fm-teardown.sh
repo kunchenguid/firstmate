@@ -4237,7 +4237,9 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   # signals for a dead task or hand a t3code env block or channel statement to
   # its next holder.
   rm -f "$WT/.claude/settings.local.json" "$WT/.opencode/plugins/fm-turn-end.js" \
-    "$WT/.opencode/plugins/fm-busy-state.js" "$WT/.fm-grok-turnend" "$WT/.fm-kimi-turnend"
+    "$WT/.fm-grok-turnend" "$WT/.fm-kimi-turnend"
+  # A busy plugin left in a returned slot keeps touching turn-end markers.
+  [ ! -e "$CONFIG/paused-turnend-bound" ] || rm -f "$WT/.opencode/plugins/fm-busy-state.js"
   remove_harness_worktree_wiring "$WT"
   if [ "$BACKEND" = t3code ]; then
     "$SCRIPT_DIR/fm-t3code-codex-env.sh" cleanup "$WT" || exit 1

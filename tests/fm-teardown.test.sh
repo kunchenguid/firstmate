@@ -3685,21 +3685,37 @@ test_teardown_missing_busy_sidecar_completes() {
   pass "teardown completes when an exact busy-state sidecar is already absent"
 }
 
-test_teardown_retires_opencode_busy_plugin_on_pool_return() {
-  local case_dir rc plugin
-  case_dir=$(make_case opencode-busy-wiring)
+# Runs a forced pool-return teardown over a leftover opencode busy plugin and
+# leaves the plugin's path in OPENCODE_PLUGIN. <switch> is on or off.
+teardown_with_opencode_busy_plugin() {  # <case-name> <switch>
+  local case_dir rc
+  case_dir=$(make_case "$1")
   write_meta "$case_dir" local-only ship
   printf 'harness=opencode\n' >> "$case_dir/state/task-x1.meta"
+  [ "$2" = off ] || : > "$case_dir/config/paused-turnend-bound"
   # Keep scratch cleanup from removing the file independently of hook retirement.
   printf '.opencode/\n' >> "$(git -C "$case_dir/wt" rev-parse --git-path info/exclude)"
-  plugin="$case_dir/wt/.opencode/plugins/fm-busy-state.js"
-  mkdir -p "$(dirname "$plugin")"
-  printf 'prior busy plugin\n' > "$plugin"
+  OPENCODE_PLUGIN="$case_dir/wt/.opencode/plugins/fm-busy-state.js"
+  mkdir -p "$(dirname "$OPENCODE_PLUGIN")"
+  printf 'prior busy plugin\n' > "$OPENCODE_PLUGIN"
   rc=0
   run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 0 "$rc" "opencode-busy-wiring: teardown should succeed ($(cat "$case_dir/stderr"))"
-  assert_absent "$plugin" "opencode-busy-wiring: pool return left the busy plugin"
-  pass "teardown retires opencode's busy plugin before pool return"
+  expect_code 0 "$rc" "$1: teardown should succeed ($(cat "$case_dir/stderr"))"
+}
+
+test_teardown_preserves_opencode_busy_plugin_on_pool_return() {
+  teardown_with_opencode_busy_plugin opencode-busy-wiring off
+  [ -f "$OPENCODE_PLUGIN" ] || fail "opencode-busy-wiring: pool return must retain the busy plugin as on main"
+  assert_contains "$(cat "$OPENCODE_PLUGIN")" "prior busy plugin" \
+    "opencode-busy-wiring: pool return must leave the plugin unchanged"
+  pass "teardown leaves opencode's busy plugin in the returned pool worktree as on main"
+}
+
+# Intent: issue #8097's second noise source, for a home that opts in.
+test_teardown_retires_opencode_busy_plugin_with_paused_turnend_bound() {
+  teardown_with_opencode_busy_plugin opencode-busy-retired on
+  assert_absent "$OPENCODE_PLUGIN" "opencode-busy-retired: pool return left the busy plugin"
+  pass "with config/paused-turnend-bound teardown retires opencode's busy plugin before pool return"
 }
 
 seed_polytoken_wiring() {
@@ -6224,7 +6240,8 @@ test_retained_sources_still_reach_the_ordinary_refusal() {
   pass "present required sources still reach the ordinary teardown refusal"
 }
 
-test_teardown_retires_opencode_busy_plugin_on_pool_return
+test_teardown_preserves_opencode_busy_plugin_on_pool_return
+test_teardown_retires_opencode_busy_plugin_with_paused_turnend_bound
 
 # An orphan status log archived by record hygiene must survive status-archive
 # retention: the prune counts 30 days from archive time, not the log's last write.

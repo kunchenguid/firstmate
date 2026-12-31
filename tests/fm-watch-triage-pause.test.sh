@@ -2592,14 +2592,24 @@ paused_turnend_case() {
     fi
     printf '%s' "$sig" > "$state/.seen-held_turn-ended"
   fi
-  watch_bg "$state" "$fakebin" "$out" env FM_PAUSE_RESURFACE_SECS=240
+  mkdir -p "$dir/config"
+  [ "$mode" = off ] || : > "$dir/config/paused-turnend-bound"
+  watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_PAUSE_RESURFACE_SECS=240
   pid=$!
+  if [ "$mode" = off ]; then
+    wait_for_exit "$pid" 200 || { reap "$pid"; fail "without the switch a paused turn-end did not wake"; }
+    grep -F 'held.turn-ended' "$out" >/dev/null || fail "without the switch the wake lost the turn-end"
+    [ ! -e "$state/.paused-resurfaced-turnend-held" ] \
+      || fail "without the switch the watcher recorded a turn-end throttle"
+    pass "without config/paused-turnend-bound a paused worker's turn-end wakes at once"
+    return
+  fi
   if [ "$mode" = bounded ]; then
     wait_for_exit "$pid" 200 || { reap "$pid"; fail "old pause did not re-surface its turn-end"; }
     grep -F 'held.turn-ended' "$out" >/dev/null || fail "bounded recheck lost the turn-end"
     ack_stopped_cycle "$state" || fail "cannot acknowledge bounded turn-end recheck"
     printf 'second turn\n' >> "$state/held.turn-ended"
-    watch_bg "$state" "$fakebin" "$out" env FM_PAUSE_RESURFACE_SECS=240
+    watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_PAUSE_RESURFACE_SECS=240
     pid=$!
   fi
   if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
@@ -2633,6 +2643,9 @@ paused_turnend_case() {
   pass "$mode: declared waits bound turn-end wakes and preserve real events"
 }
 
+# Intent: fewer wake-ups from paused workers (issue #8097) only for a home that
+# opts in; every other home wakes as before.
+test_paused_turnend_off_wakes() { paused_turnend_case off; }
 test_paused_turnend_absorbed() { paused_turnend_case absorb; }
 test_paused_turnend_bounded_resurface() { paused_turnend_case bounded; }
 test_paused_turnend_expiry_wakes() { paused_turnend_case expiry; }
@@ -2838,6 +2851,7 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
 fi
 
 fm_test_run \
+  test_paused_turnend_off_wakes \
   test_paused_turnend_absorbed \
   test_paused_turnend_bounded_resurface \
   test_paused_turnend_expiry_wakes \

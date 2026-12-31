@@ -17,7 +17,8 @@
 # while an away record (state/.afk-contract, never quiet mode's) exists an
 # item held for the captain is never rechecked at all, in either posture.
 # While state/.afk exists, the daemon owns triage and this watcher queues and exits
-# on every wake except a bounded paused turn-end. Printed reason lines:
+# on every wake. config/paused-turnend-bound (docs/configuration.md) exempts a
+# paused task's turn-end inside its bound. Printed reason lines:
 #   signal: <file>...      status/turn-end signals, surfaced when a listed status
 #                          span has a captain-relevant event OR a no-verb signal lacks
 #                          positive execution evidence, unless afk is active
@@ -3574,10 +3575,13 @@ age_of() {  # seconds since file mtime; "due immediately" if missing
   echo $(( now - m ))
 }
 
+# Off without config/paused-turnend-bound (docs/configuration.md): every caller
+# then behaves as if no pause were declared.
 turnend_pause_bound() {  # <turn-ended-file>
   local task last until now age key
   task=${1##*/}; task=${task%.turn-ended}
   STALE_WAIT_DECLARATION=
+  [ -e "$CONFIG/paused-turnend-bound" ] || return 1
   last=$(status_declared_wait_line "$STATE/$task.status")
   status_is_paused "$last" || return 1
   STALE_WAIT_DECLARATION=$(stale_wait_declaration "$task")
@@ -3604,7 +3608,8 @@ turnend_pause_bound() {  # <turn-ended-file>
 # bookkeeping appends; fm_wake_signal_seen_current (bin/fm-wake-lib.sh) owns that
 # rule and every other signature change still reads as unreported.
 # Pure read: prints one "<seen-file>\t<sig>\t<file>" line per changed file.
-# Declared pauses bound turn-ends by status age and a declaration-scoped throttle.
+# With config/paused-turnend-bound, declared pauses bound turn-ends by status age
+# and a declaration-scoped throttle.
 # Only a changed turn-end signature is bounded; rechecks of a reported one stay with
 # handle_paused_stale.
 # The caller records reported state only after surfacing or intentional absorption,
