@@ -220,8 +220,9 @@
 #
 # `present` is the read-only view to read before an open call is put to the
 # captain again. It prints the call's recorded title and hold reason unchanged,
-# the newest recorded resolution, each distinct structured link or URL in the
-# hold reason with the current state of a github.com issue or pull request (read
+# the newest recorded resolution and its words (cut at 1000 bytes, or named
+# unavailable when they do not match their digest), each distinct structured
+# link or URL in the hold reason with the current state of a github.com issue or pull request (read
 # live through gh, 20 seconds each, at most 10 links; other hosts are named but
 # never contacted), and the captain's inbox notes stamped at or after the
 # hold-set time (newest 5, each cut at 1000 bytes). Chat is not read. Recorded
@@ -2500,6 +2501,13 @@ present_quote() {  # <text>
   printf '%s\n' "$1" | sed 's/^/    > /'
 }
 
+present_quote_bounded() {  # <text>
+  local head
+  head=$(printf '%s' "$1" | head -c "$PRESENT_NOTE_BYTES")
+  present_quote "$head"
+  [ "$head" = "$1" ] || printf '    [truncated at %s bytes]\n' "$PRESENT_NOTE_BYTES"
+}
+
 # The newest record comes first, so only its own Selected answer line counts.
 newest_selected_answer() {  # <decoded-body>
   printf '%s\n' "$1" | awk '
@@ -2508,15 +2516,39 @@ newest_selected_answer() {  # <decoded-body>
   '
 }
 
+# The newest record's label line, then its words. Nothing marks where the words
+# end and the older body begins, so the recorded digest decides it.
+newest_recorded_words() {  # <decoded-body>
+  printf '%s\n' "$1" | perl -MDigest::SHA=sha256_hex -0777 -ne '
+    my ($record) = /^Resolution recorded by fm-(?:captain|decision)-hold\.\n(.*)/ms or exit 1;
+    my ($digest, $label, $rest) = $record =~
+      /\ADecision digest: ([0-9a-f]{64})\n.*?^(Captain decision:|Reconciliation evidence:)\n(.*)/ms or exit 1;
+    while ($rest =~ /\n/g) {
+      my $words = substr($rest, 0, pos($rest) - 1);
+      next unless sha256_hex($words) eq $digest;
+      print "$label\n$words";
+      exit 0;
+    }
+    exit 1;
+  '
+}
+
 present_resolution() {  # <shown-body>
-  local count mode answer
+  local count mode decoded answer words
   count=$(resolution_record_count "$1")
   printf 'recorded answers on this task: %s\n' "${count:-0}"
   [ "${count:-0}" -gt 0 ] || return 0
   mode=$(recorded_resolution_mode "$1" || true)
   printf 'newest resolution: %s\n' "${mode:-unlabelled}"
-  answer=$(newest_selected_answer "$(decode_shown_value "$1")")
-  [ -z "$answer" ] || { printf 'newest selected answer (recorded):\n'; present_quote "$answer"; }
+  decoded=$(decode_shown_value "$1")
+  answer=$(newest_selected_answer "$decoded")
+  [ -z "$answer" ] || { printf 'newest selected answer (recorded):\n'; present_quote_bounded "$answer"; }
+  if words=$(newest_recorded_words "$decoded"); then
+    printf 'newest recorded words - %s\n' "${words%%$'\n'*}"
+    present_quote_bounded "${words#*$'\n'}"
+  else
+    printf 'newest recorded words: unavailable: none match the recorded digest; read the task body itself\n'
+  fi
 }
 
 present_forge_state() {  # <url>
@@ -2527,7 +2559,7 @@ present_forge_state() {  # <url>
     return 0
   fi
   command -v gh >/dev/null 2>&1 || { printf 'unavailable: gh is not installed\n'; return 0; }
-  json=$(fm_run_timed 20 gh api "repos/${BASH_REMATCH[1]}/issues/${BASH_REMATCH[3]}" 2>/dev/null </dev/null) || rc=$?
+  json=$(fm_run_timed 20 gh api --hostname github.com "repos/${BASH_REMATCH[1]}/issues/${BASH_REMATCH[3]}" 2>/dev/null </dev/null) || rc=$?
   [ "$rc" -eq 0 ] || { printf 'unavailable: the forge read failed (exit %s)\n' "$rc"; return 0; }
   printf '%s' "$json" | jq -r '
     if .pull_request.merged_at then "merged \(.pull_request.merged_at)"
@@ -2537,23 +2569,31 @@ present_forge_state() {  # <url>
     || printf 'unavailable: the forge reply could not be read\n'
 }
 
-# Every URL in the recorded reason, one `reason:<url>` per line, with a
-# github.com issue or pull-request URL cut back to the subject it names.
+# Every URL in the recorded reason, one `reason:<url>` per line.
 present_reason_links() {  # <hold-reason>
   printf '%s\n' "$1" | perl -ne '
     while (m{(https?://[A-Za-z0-9._~:/?#\@!\$&\x27()*+=%-]+)}g) {
-      my $url = $1;
-      $url =~ s{^(https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/(?:pull|issues)/[1-9][0-9]*)(?![\w-]).*}{$1}
-        or $url =~ s{[.:!?\x27)*]+$}{};
+      (my $url = $1) =~ s{[.:!?\x27)*]+$}{};
       print "reason:$url\n";
     }
+  '
+}
+
+# Cut each github.com issue or pull-request URL back to the subject it names,
+# then keep the first link to each subject.
+present_distinct_subjects() {  # stdin: <kind>:<url> lines
+  perl -ne '
+    next unless /\S/;
+    s{^([^:]*:https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/(?:pull|issues)/[1-9][0-9]*)(?![\w-]).*}{$1};
+    (my $url = $_) =~ s/^[^:]*://;
+    print unless $seen{$url}++;
   '
 }
 
 # Inbox notes are the captain's only durable words outside chat; chat is not
 # read here, as everywhere in this script.
 present_captain_notes() {  # <hold-set>
-  local since=$1 inbox="$STATE/inbox" dir f at full body matches='' unreadable=0 total shown=0
+  local since=$1 inbox="$STATE/inbox" dir f at full matches='' unreadable=0 total shown=0
   local -a files=()
   if [ -z "$since" ]; then
     printf 'captain notes: unavailable: the call records no hold-set time\n'
@@ -2594,9 +2634,7 @@ present_captain_notes() {  # <hold-set>
     printf '  note %s at %s\n' "$(basename "$f" .note)" "$at"
     full=$(awk 'found { print; next } /^--$/ { found = 1 }' "$f" 2>/dev/null) \
       || { printf '    unavailable: the note could not be read\n'; continue; }
-    body=$(printf '%s' "$full" | head -c "$PRESENT_NOTE_BYTES")
-    present_quote "$body"
-    [ "$body" = "$full" ] || printf '    [truncated at %s bytes]\n' "$PRESENT_NOTE_BYTES"
+    present_quote_bounded "$full"
   done <<EOF
 $(printf '%s' "$matches" | LC_ALL=C sort -r | head -n "$PRESENT_NOTE_LIMIT")
 EOF
@@ -2648,7 +2686,7 @@ command_present() {  # <task-id>
   links=$(show_field_value "$show" links)
   [ "$links" != none ] || links=''
   links=$({ printf '%s\n' "$links" | tr ',' '\n'; present_reason_links "$reason"; } \
-    | awk 'NF { url = $0; sub(/^[^:]*:/, "", url); if (!seen[url]++) print }')
+    | present_distinct_subjects)
   printf 'subjects (structured links and URLs in the hold reason) read at %s:\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   [ -n "$links" ] || printf '  none recorded\n'
   while IFS= read -r link; do
