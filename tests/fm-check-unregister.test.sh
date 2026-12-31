@@ -6,6 +6,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$ROOT/bin/fm-timeout-lib.sh"
 
 UNREGISTER="$ROOT/bin/fm-check-unregister.sh"
 REGISTER="$ROOT/bin/fm-check-register.sh"
@@ -127,28 +129,30 @@ run_once_with_children() {  # <label> <PATH> <timeout> <expected-exit> <last-com
   home=$(make_home "run-once-children-$label")
   { cat <<'SH'; printf '%s\n' "$last"; } | write_check "$home" forks
 #!/usr/bin/env bash
+printf '%s\n' "$$" "$PPID" > "$FM_HOME/owned"
 sleep 60 &
-printf '%s\n' "$!" > "$FM_HOME/children"
+printf '%s\n' "$!" >> "$FM_HOME/owned"
 bash -c 'trap "" TERM; : > "$FM_HOME/stubborn"; while :; do sleep 1; done' &
-printf '%s\n' "$!" >> "$FM_HOME/children"
+printf '%s\n' "$!" >> "$FM_HOME/owned"
 while [ ! -e "$FM_HOME/stubborn" ]; do sleep 0.01; done
 printf 'children up\n'
 SH
   sleep 60 &
   bystander=$!
   status=0
-  PATH="$path" FM_HOME="$home" FM_CHECK_TIMEOUT="$bound" "$REGISTER" forks --run-once \
+  # The outer bound turns a hung --run-once into a failure instead of a hung suite.
+  fm_run_timed 60 env PATH="$path" FM_HOME="$home" FM_CHECK_TIMEOUT="$bound" "$REGISTER" forks --run-once \
     >"$home/out" 2>"$home/err" || status=$?
   while read -r child; do
     count=$((count + 1))
     process_is_running "$child" || continue
     left="$left $child"
     kill -KILL "$child" 2>/dev/null || true
-  done < "$home/children"
+  done < "$home/owned"
   process_is_running "$bystander" || fail "$label: run-once ended a process the check does not own"
   kill "$bystander" 2>/dev/null || true
-  [ "$count" -eq 2 ] || fail "$label: the check did not start both children: $(cat "$home/err")"
-  [ -z "$left" ] || fail "$label: run-once left the check's children running:$left"
+  [ "$count" -eq 4 ] || fail "$label: the check did not start both children: $(cat "$home/err")"
+  [ -z "$left" ] || fail "$label: run-once left the check's processes running:$left"
   expect_code "$expected" "$status" "$label"
   [ "$(cat "$home/out")" = $'registered: state/forks.check.sh\nchildren up\n\nexit code: '"$expected" ] \
     || fail "$label: run-once printed: $(cat "$home/out")"
@@ -194,9 +198,12 @@ test_run_once_ends_only_the_checks_children() {
   run_once_with_children timed-out "$PATH" 3 124 "$ignore_term"
   run_once_with_children returned-without-perl "$NOPERL" 30 4 'exit 4'
   run_once_with_children timed-out-without-perl "$NOPERL" 3 124 "$ignore_term"
+  run_once_with_children stopped "$PATH" 3 124 'kill -STOP 0'
+  run_once_with_children stopped-without-perl "$NOPERL" 3 124 'kill -STOP 0'
   for path in "${BUSYBOX_PATHS[@]}"; do
     n=$((n + 1))
     run_once_with_children "timed-out-busybox-$n" "$path" 3 143 "$ignore_term"
+    run_once_with_children "stopped-busybox-$n" "$path" 3 143 'kill -STOP 0'
   done
   pass "run-once ends the check's children, and nothing else, on every timeout backend"
 }
