@@ -40,9 +40,6 @@ fm_control_harness_supports_kind vibe scout || fail 'scout refused'
 pass 'worker-only Vibe lifecycle'
 
 rule=$(printf '─%.0s' $(seq 1 80))
-screen_302() {
-  printf '%s\n' "$rule accept edits · auto-approve ─" "> $1" '' '' "$rule" '/project [PID 123] 15k/800k tokens (2%)'
-}
 screen_324() {
   local prefix='← sessions · '
   [ -z "$1" ] || prefix=''
@@ -53,7 +50,7 @@ screen_324_compact() {
   printf '%s\n' "$rule Mistral 5 Flash (Preview)[low] · auto approve ─" "> $1" "$rule Ctrl+X navigate ─" '← sessions · /project ctx ▁ 4%'
 }
 caps=$'styled=1\ncursor=0\nidentity=1\nvibe=ask'
-for fn in screen_302 screen_324 screen_324_compact; do
+for fn in screen_324 screen_324_compact; do
   [ "$(fm_composer_classify_screen "$caps" "$($fn '')")" = need-identity ] || fail "$fn: Vibe shape did not require identity"
   [ "$(fm_composer_classify_screen "$caps" "$($fn '')" '' $'vibe\tidle')" = empty ] || fail "$fn: Vibe ruled empty composer lost"
   [ "$(fm_composer_classify_screen "$caps" "$($fn 'unsent draft')" '' $'vibe\tidle')" = pending ] || fail "$fn: Vibe draft not preserved"
@@ -65,9 +62,9 @@ for fn in screen_302 screen_324 screen_324_compact; do
   done
   [ "$(fm_vibe_composer_state "$(printf '⠋ Generating… (2s Esc/Ctrl+C to interrupt)\n'; $fn '')")" = empty ] || fail "$fn: delivery busy hint obscured the composer"
 done
-for fn in screen_302 screen_324; do
+for fn in screen_324 screen_324_compact; do
   for label in 'auto-approve' 'auto approve' 'accept edits' 'smart approve' 'ask' 'Mistral 5 Flash (Preview)[low] · auto approve'; do
-    for draft in '' 'unsent draft' $'draft\n────\n/project ctx 1k/400k' $'draft\n────\n/project [PID 123] 1k/400k tokens'; do
+    for draft in '' 'unsent draft' $'draft\n────\n/project ctx 1k/400k'; do
       nested_screen=$($fn "$(printf '%s\n%s\n> ' "$draft" "── $label ──")")
       [ "$(fm_vibe_composer_state "$nested_screen")" = unknown ] || fail "$fn: nested $label header discarded a draft"
       [ "$(fm_composer_classify_screen $'vibe=1' "$nested_screen")" = unknown ] || fail "$fn: nested $label header authorized delivery"
@@ -118,7 +115,7 @@ multiline_rule_draft=$(printf '%s\n' \
 [ "$(fm_composer_classify_screen $'vibe=1' "$multiline_rule_draft")" = pending ] || fail 'classified multiline draft with ─ separator as non-pending'
 [ "$(fm_composer_blocking_dialog "$update_modal")" = 'Vibe update prompt' ] || fail 'Vibe update modal not detected'
 [ "$(fm_composer_classify_screen $'vibe=1' "$update_modal")" = unknown ] || fail 'Vibe update modal not refused'
-pass 'Vibe 3.0.2/3.2.4 ruled composer, pending draft, padding, update modal and delivery busy shape'
+pass 'Vibe 3.2.4 ruled composer, pending draft, padding, update modal and delivery busy shape'
 
 (
   # shellcheck source=bin/fm-tmux-lib.sh
@@ -246,7 +243,7 @@ fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
 # Fake packaged Python interpreter that simulates Vibe 3.2.4's config loader.
 cat > "$case_dir/fake-vibe-python" <<'PY'
 #!/usr/bin/env python3
-import fnmatch, json, os, sys, types
+import copy, fnmatch, json, os, sys, types
 from pathlib import Path
 # Provide minimal stub modules for fm-vibe-config.py --installed
 models = {
@@ -254,11 +251,13 @@ models = {
         alias="mistral-5-0-flash",
         name="mistral-5-0-flash",
         thinking_levels=["low", "high", "max"],
+        thinking="low",
     ),
     "mistral-large-4": types.SimpleNamespace(
         alias="mistral-large-4",
         name="mistral/mistral-large-4",
         thinking_levels=["off", "low", "medium", "high", "max"],
+        thinking="low",
     ),
 }
 aliases = {"mistral-5-flash": "mistral-5-0-flash"}
@@ -280,24 +279,18 @@ def configured_model(cwd=None, trusted=False):
 class FakeConfig:
     def __init__(self, requested):
         resolved = aliases.get(requested, requested)
+        self.models = copy.deepcopy(models)
         settings = {name.upper(): value for name, value in os.environ.items()}
-        allowed = json.loads(settings.get("VIBE_ALLOWED_MODELS", '["*"]'))
-        available = {name: model for name, model in models.items() if any(fnmatch.fnmatch(name, pattern) for pattern in allowed)}
-        if resolved in models and resolved not in available:
-            resolved = next(iter(available), "")
-        if not requested:
-            self.active_model = "mistral-5-0-flash"
-            self._missing_pin = ""
-        elif resolved in models:
-            self.active_model = resolved
-            self._missing_pin = ""
-        else:
-            self.active_model = ""
-            self._missing_pin = requested
+        self.allowed = json.loads(settings.get("VIBE_ALLOWED_MODELS", '["*"]'))
+        self.active_model = resolved or "mistral-5-0-flash"
+        self.pinned_thinking = set()
     def resolve_model_name(self, name):
         return aliases.get(name, name)
     def get_active_model(self):
-        return models[self.active_model or "mistral-5-0-flash"]
+        if self.active_model not in self.models:
+            raise ValueError("unknown model")
+        available = {name: model for name, model in self.models.items() if any(fnmatch.fnmatch(name, pattern) for pattern in self.allowed)}
+        return available.get(self.active_model) or next(iter(available.values()))
 
 if os.environ.get("FM_VIBE_MISSING_RESOLVER"):
     del FakeConfig.resolve_model_name
@@ -311,6 +304,43 @@ class FakeHarnessFiles:
     def trusting(self, root):
         return FakeHarnessFiles(self.cwd, root)
 
+def record_config(config):
+    if os.environ.get("FM_VIBE_CONFIG_LOG"):
+        with open(os.environ["FM_VIBE_CONFIG_LOG"], "w") as fh:
+            json.dump({"home": os.environ.get("VIBE_HOME"), "model": config.get_active_model().alias, "cwd": os.getcwd()}, fh)
+
+class AgentManager:
+    def __init__(self, orchestrator, *, harness_files, initial_policy):
+        assert initial_policy == "auto-approve"
+        config = orchestrator.config
+        roots = [Path(os.environ["VIBE_HOME"])]
+        if harness_files.cwd == harness_files.trusted_root and harness_files.cwd is not None:
+            roots.append(Path(harness_files.cwd) / ".vibe")
+        for kind in ("agent", "policy"):
+            for root in roots:
+                model_file = root / (kind + "-model")
+                if model_file.is_file():
+                    config.active_model = model_file.read_text().strip()
+                thinking_file = root / (kind + "-thinking")
+                if thinking_file.is_file():
+                    model = config.get_active_model()
+                    model.thinking = thinking_file.read_text().strip()
+                    config.pinned_thinking.add(model.alias)
+        record_config(config)
+
+async def set_session_active_model_override(orch, alias, *, reason):
+    orch.config.active_model = orch.config.resolve_model_name(alias)
+    if orch.config.active_model not in orch.config.models:
+        return [ValueError("unknown model")]
+    return []
+
+async def set_session_reasoning_effort_override(orch, effort, *, reason):
+    model = orch.config.get_active_model()
+    if model.alias not in orch.config.pinned_thinking:
+        model.thinking = effort
+    record_config(orch.config)
+    return []
+
 if os.path.basename(sys.argv[1]) == "vibe":
     args = sys.argv[2:]
     if "--version" in args:
@@ -319,17 +349,22 @@ if os.path.basename(sys.argv[1]) == "vibe":
         requested = os.environ.get("VIBE_ACTIVE_MODEL") or configured_model(Path.cwd(), "--trust" in args)
         if "--model" in args:
             requested = args[args.index("--model") + 1]
-        model = FakeConfig(requested).get_active_model()
+        config = FakeConfig(requested)
+        AgentManager(types.SimpleNamespace(config=config), harness_files=FakeHarnessFiles(Path.cwd(), Path.cwd()), initial_policy="auto-approve")
+        model = config.get_active_model()
         thinking = args[args.index("--thinking") + 1] if "--thinking" in args else ""
         if thinking and thinking not in model.thinking_levels:
             sys.exit("unsupported thinking level at launch")
+        if thinking and model.alias not in config.pinned_thinking:
+            model.thinking = thinking
         with open(str(Path(sys.argv[1]).with_suffix(".executed")), "w") as fh:
             json.dump({"home": os.environ.get("VIBE_HOME"), "env_model": os.environ.get("VIBE_ACTIVE_MODEL"), "model": model.alias, "thinking": thinking, "cwd": os.getcwd(), "settings": {name: value for name, value in os.environ.items() if name.upper().startswith("VIBE_") and name not in ("VIBE_HOME", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR")}, "credential": os.environ.get("MISTRAL_API_KEY"), "updates": os.environ.get("VIBE_ENABLE_UPDATE_CHECKS"), "sessions": os.environ.get("VIBE_SESSION_LOGGING__SAVE_DIR")}, fh)
     sys.exit(0)
 
 for name in (
     "vibe", "vibe.app_server", "vibe.app_server._cached_layers",
-    "vibe.app_server._model_catalog_service", "vibe.app_server._org_config_service",
+    "vibe.app_server._model_catalog_service", "vibe.app_server._org_config_service", "vibe.app_server._session_model",
+    "vibe.core.agents", "vibe.core.agents.manager",
     "vibe.core", "vibe.core.config", "vibe.core.config.default_orchestrator",
     "vibe.core.config.harness_files",
 ):
@@ -341,14 +376,14 @@ async def build_default_orchestrator(*, harness_files=None):
     manager = harness_files or FakeHarnessFiles()
     trusted = manager.cwd is not None and manager.cwd == manager.trusted_root
     config = FakeConfig(os.environ.get("VIBE_ACTIVE_MODEL") or configured_model(manager.cwd, trusted))
-    if os.environ.get("FM_VIBE_CONFIG_LOG"):
-        with open(os.environ["FM_VIBE_CONFIG_LOG"], "w") as fh:
-            json.dump({"home": os.environ.get("VIBE_HOME"), "model": config.get_active_model().alias, "cwd": os.getcwd()}, fh)
     return types.SimpleNamespace(config=config)
 
 sys.modules["vibe.app_server._cached_layers"].apply_cached_layers = apply_cached_layers
 sys.modules["vibe.app_server._model_catalog_service"].ModelCatalogService = object
 sys.modules["vibe.app_server._org_config_service"].OrgConfigService = object
+sys.modules["vibe.app_server._session_model"].set_session_active_model_override = set_session_active_model_override
+sys.modules["vibe.app_server._session_model"].set_session_reasoning_effort_override = set_session_reasoning_effort_override
+sys.modules["vibe.core.agents.manager"].AgentManager = AgentManager
 sys.modules["vibe.core.config.default_orchestrator"].build_default_orchestrator = build_default_orchestrator
 sys.modules["vibe.core.config.harness_files"].init_harness_files_manager = lambda *a, **k: None
 sys.modules["vibe.core.config.harness_files"].get_harness_files_manager = FakeHarnessFiles
@@ -363,21 +398,22 @@ chmod +x "$case_dir/fake-vibe-python"
 printf '#!%s\nimport sys\nprint("vibe 3.2.4")\n' "$case_dir/fake-vibe-python" > "$fakebin/vibe"
 chmod +x "$fakebin/vibe"
 check_vibe_launch() {
-  local launch_file=$1 expected_home=$2 expected_model=$3 expected_thinking=$4 validation_log=${5:-} worker=${6:-$wt} expected_credential=${7-destination-credential} emitted capture
+  local launch_file=$1 expected_home=$2 expected_model=$3 expected_thinking=$4 validation_log=${5:-} worker=${6:-$wt} expected_credential=${7-destination-credential} ambient_filter=${8-'["*"]'} expected_filter=${9-'["*"]'} emitted capture
   capture="$fakebin/vibe.executed"
   emitted=$(fm_test_launch_unframe "$(cat "$launch_file")")
   (cd "$worker" && env -i PATH="$fakebin:$PATH" HOME="$case_dir/backend-home" \
     VIBE_HOME="$case_dir/vibe-home-blocked" VIBE_ACTIVE_MODEL=mistral-large-4 \
-    VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' VIBE_ENABLE_UPDATE_CHECKS=true \
+    VIBE_ALLOWED_MODELS="$ambient_filter" VIBE_ENABLE_UPDATE_CHECKS=true \
     VIBE_SESSION_LOGGING__SAVE_DIR="$case_dir/foreign-sessions" MISTRAL_API_KEY=destination-credential \
     /bin/sh -c "$emitted") || fail 'emitted Vibe command failed in a pre-existing backend environment'
-  python3 - "$capture" "$expected_home" "$expected_model" "$expected_thinking" "$validation_log" "$worker" "$expected_credential" "$home/state" <<'PY'
+  python3 - "$capture" "$expected_home" "$expected_model" "$expected_thinking" "$validation_log" "$worker" "$expected_credential" "$home/state" "$expected_filter" <<'PY'
 import json, sys
 with open(sys.argv[1]) as fh:
     actual = json.load(fh)
 sessions = actual.pop("sessions")
 assert sessions.startswith(sys.argv[8] + "/") and ".vibe-sessions/" in sessions, sessions
-assert actual == {"home": sys.argv[2], "env_model": None, "model": sys.argv[3], "thinking": sys.argv[4], "cwd": sys.argv[6], "settings": {}, "credential": sys.argv[7] or None, "updates": "false"}, actual
+settings = {"VIBE_ALLOWED_MODELS": sys.argv[9]} if sys.argv[9] else {}
+assert actual == {"home": sys.argv[2], "env_model": None, "model": sys.argv[3], "thinking": sys.argv[4], "cwd": sys.argv[6], "settings": settings, "credential": sys.argv[7] or None, "updates": "false"}, actual
 if sys.argv[5]:
     with open(sys.argv[5]) as fh:
         validated = json.load(fh)
@@ -418,15 +454,16 @@ for filtering in absent empty allowed; do
   esac
   id="vibe-env-$filtering"
   fm_test_spawn_brief "$home" "$id"
-  if out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort medium --backend tmux); then
-    fail "$filtering: caller-only Vibe filter approved an unsupported thinking level"
-  fi
-  assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" "$filtering: wrong environment-based pin refusal"
-  assert_absent "$home/state/$id.meta" "$filtering: invalid environment pin left a task record"
-  out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' MISTRAL_API_KEY=caller-credential FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort low --backend tmux) || fail "$filtering: valid environment pin refused: $out"
+  out=$(MISTRAL_API_KEY=caller-credential FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --backend tmux) || fail "$filtering: unpinned environment launch refused: $out"
   credential=destination-credential
-  [ "$filtering" != empty ] || credential=
-  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" mistral-5-0-flash low '' "$wt" "$credential"
+  expected_filter='["*large-4*"]'
+  model=mistral-large-4
+  if [ "$filtering" = empty ]; then
+    credential=
+    expected_filter=
+    model=mistral-5-0-flash
+  fi
+  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" "$model" '' '' "$wt" "$credential" '["*large-4*"]' "$expected_filter"
 done
 rm -f "$home/config/launch-env-allowlist"
 
@@ -531,19 +568,68 @@ if out=$(VIBE_HOME="$case_dir/vibe-home-clean" FM_HOME="$home" PATH="$fakebin:$P
 fi
 assert_contains "$out" 'does not support effort' 'wrong fm-control unsupported Vibe --effort off refusal'
 
-for filtering in absent empty allowed; do
-  case "$filtering" in
-    absent) rm -f "$home/config/launch-env-allowlist" ;;
-    empty) : > "$home/config/launch-env-allowlist" ;;
-    allowed) printf 'VIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
-  esac
-  if out=$(VIBE_HOME="$case_dir/vibe-home-clean" VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/control-env.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort medium 2>&1); then
-    fail "$filtering: replacement accepted a caller-only Vibe filter"
-  fi
-  assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" "$filtering: replacement used a caller-only Vibe filter"
-  assert_absent "$case_dir/control-env.enter" "$filtering: replacement sent input before rejecting its invalid pin"
+printf '.vibe/*-model\n.vibe/*-thinking\n' >> "$proj/.git/info/exclude"
+for profile in agent policy; do
+  for scope in home project; do
+    profile_home="$case_dir/profile-$profile-$scope"
+    mkdir -p "$profile_home"
+    profile_root=$profile_home
+    [ "$scope" != project ] || profile_root="$wt/.vibe"
+    mkdir -p "$profile_root"
+    printf 'mistral-5-0-flash\n' > "$profile_root/$profile-model"
+    id="vibe-$profile-$scope"
+    fm_test_spawn_brief "$home" "$id"
+    if out=$(VIBE_HOME="$profile_home" FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --model mistral-large-4 --effort low --backend tmux); then
+      fail "$profile $scope: spawn accepted an overridden model pin"
+    fi
+    assert_contains "$out" 'overridden by native startup configuration' "$profile $scope: wrong model override refusal"
+    assert_absent "$case_dir/$id.launch" "$profile $scope: overridden pin reached launch"
+    assert_absent "$home/state/$id.meta" "$profile $scope: overridden pin left a task record"
+    if out=$(VIBE_HOME="$profile_home" FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/profile-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model mistral-large-4 --effort low 2>&1); then
+      fail "$profile $scope: replacement accepted an overridden model pin"
+    fi
+    assert_contains "$out" 'overridden by native startup configuration' "$profile $scope: wrong replacement model refusal"
+    assert_absent "$case_dir/profile-control.enter" "$profile $scope: replacement sent input before rejecting its pin"
+    printf 'mistral-large-4\n' > "$profile_root/$profile-model"
+    printf 'high\n' > "$profile_root/$profile-thinking"
+    if out=$(VIBE_HOME="$profile_home" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --model mistral-large-4 --effort low --backend tmux); then
+      fail "$profile $scope: spawn accepted an overridden thinking pin"
+    fi
+    assert_contains "$out" 'overridden by native startup configuration' "$profile $scope: wrong thinking override refusal"
+    if out=$(VIBE_HOME="$profile_home" FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/profile-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model mistral-large-4 --effort low 2>&1); then
+      fail "$profile $scope: replacement accepted an overridden thinking pin"
+    fi
+    assert_contains "$out" 'overridden by native startup configuration' "$profile $scope: wrong replacement thinking refusal"
+    assert_absent "$case_dir/profile-control.enter" "$profile $scope: replacement stopped the old agent"
+    out=$(VIBE_HOME="$profile_home" FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --model mistral-large-4 --effort high --backend tmux) || fail "$profile $scope: matching pins refused: $out"
+    check_vibe_launch "$case_dir/$id.launch" "$profile_home" mistral-large-4 high
+    rm -f "$profile_root/$profile-model" "$profile_root/$profile-thinking"
+  done
 done
-rm -f "$home/config/launch-env-allowlist"
+
+native_vibe=$(command -v vibe || true)
+if [ -n "$native_vibe" ] && [ "$("$native_vibe" --version 2>/dev/null)" = 'vibe 3.2.4' ]; then
+  native_home="$case_dir/native-vibe"
+  mkdir -p "$native_home/agents"
+  printf 'default_agent = "flash"\nactive_model = "oracle-large"\nenable_auto_approve = true\nagent_paths = ["%s/agents"]\n[models.oracle-large]\nname = "mistral-large-4"\nprovider = "mistral"\nthinking_levels = ["low", "high"]\n[models.oracle-flash]\nname = "mistral-5-0-flash"\nprovider = "mistral"\nthinking_levels = ["low", "high"]\n' "$native_home" > "$native_home/config.toml"
+  printf 'active_model = "oracle-flash"\n' > "$native_home/agents/flash.toml"
+  if out=$(HOME="$native_home" VIBE_HOME="$native_home" python3 "$ROOT/bin/fm-vibe-config.py" "$native_vibe" "$wt" oracle-large low 2>&1); then
+    fail 'native AgentManager silently changed the requested model'
+  fi
+  assert_contains "$out" 'overridden by native startup configuration' 'native agent override was not validated'
+  out=$(HOME="$native_home" VIBE_HOME="$native_home" python3 "$ROOT/bin/fm-vibe-config.py" "$native_vibe" "$wt" oracle-flash low) || fail "native matching model pin refused: $out"
+  [ "$out" = oracle-flash ] || fail 'native matching pin returned the wrong model'
+  printf '[models.oracle-flash]\nthinking = "high"\n' > "$native_home/agents/auto-approve.toml"
+  if out=$(HOME="$native_home" VIBE_HOME="$native_home" python3 "$ROOT/bin/fm-vibe-config.py" "$native_vibe" "$wt" oracle-flash low 2>&1); then
+    fail 'native approval policy silently changed the requested thinking level'
+  fi
+  assert_contains "$out" 'overridden by native startup configuration' 'native policy thinking override was not validated'
+  out=$(HOME="$native_home" VIBE_HOME="$native_home" python3 "$ROOT/bin/fm-vibe-config.py" "$native_vibe" "$wt" oracle-flash high) || fail "native matching thinking pin refused: $out"
+  [ "$out" = oracle-flash ] || fail 'native matching thinking pin returned the wrong model'
+  pass 'native Vibe 3.2.4 agent and policy pin overrides without model requests'
+else
+  printf 'skip - native Vibe 3.2.4 profile oracle unavailable\n'
+fi
 
 printf '[update_cache]\nlatest_version = "3.2.9"\ndismissed_version = "3.2.7"\n' > "$tilde_home/cache.toml"
 if out=$(HOME="$home/user-home" VIBE_HOME='~/.vibe' FM_HOME="$home" PATH="$fakebin:$PATH" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort medium 2>&1); then

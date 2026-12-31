@@ -11,7 +11,6 @@ Use Vibe's own configured model alias or catalog alias (such as `mistral-5-flash
 The packaged Python entrypoint and its interpreter must remain installed beside the Rust TUI.
 A stale or unavailable account catalog can therefore require opening Vibe normally to refresh its configuration before retrying.
 Omitting the model or effort uses Vibe's configured default.
-Worker configuration comes from the pinned Vibe home and trusted project files; inherited `VIBE_*` settings are cleared by the shared validation and launch boundary in `fm-vibe-config.py`.
 
 Thinking levels ride Vibe 3.2.4's session-only `--thinking <LEVEL>` flag after validation against the resolved model's `thinking_levels` (for example, `mistral-5-0-flash` supports `low`, `high`, and `max`, while `medium` and `xhigh` refuse before launch).
 Authentication stays in Vibe's own credential sources; inspect presence or login status without printing keys or reading credential values.
@@ -34,7 +33,7 @@ Native `--continue`, `--session-id`, and `--resume` exist but are not verified r
 
 `../../../../../bin/fm-vibe-state.py` reads the current launch generation's unique work-directory-bound session and replays journal envelope updates after its checkpoint.
 Missing, malformed, partial, or ambiguous state is unknown.
-`../../../../../bin/fm-composer-lib.sh` owns the ruled `>` composer with Vibe's status footer (3.0.2 PID/tokens and 3.2.4 `ctx` footers, plus `Ctrl+X navigate` bottom-rule hints) and recognizes Vibe's blocking startup update modal; pending text remains pending.
+`../../../../../bin/fm-composer-lib.sh` owns the ruled `>` composer with Vibe's 3.2.4 `ctx` footers and `Ctrl+X navigate` bottom-rule hints and recognizes Vibe's blocking startup update modal; pending text remains pending.
 Rendered generation hints acknowledge delivery only, never semantic completion.
 
 Vibe loads repo `AGENTS.md` files (root and lazy subdirectory reads) and `$VIBE_HOME/AGENTS.md` for user-level rules; it does not read `~/.claude/CLAUDE.md` automatically, so global Claude-only rules must be mirrored into `$VIBE_HOME/AGENTS.md` or placed in the task brief.

@@ -10,8 +10,8 @@ The packaged Python entrypoint is required; no config or credential is printed.
 Validation and launch must use the same absolute VIBE_HOME (default ~/.vibe),
 worker directory, and invocation-only project trust so project defaults cannot
 change the model after an effort pin was accepted.
-Inherited VIBE_* settings are ignored in validation and launch; configuration
-comes from the pinned home, worker files, and native invocation flags.
+Adapter-owned home, update checks, and journal location are bound explicitly.
+Other VIBE_* settings follow the worker launch environment policy.
 Every explicit effort, including off, must belong to the resolved model's
 thinking_levels; default leaves Vibe's configured thinking level unchanged.
 """
@@ -60,12 +60,11 @@ def vibe_home():
     return Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe")).expanduser().resolve()
 
 
-def vibe_environment(home, alias="", sessions_dir=""):
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("VIBE_")}
+def vibe_environment(home, sessions_dir=""):
+    owned = {"VIBE_HOME", "VIBE_ACTIVE_MODEL", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR"}
+    env = {key: value for key, value in os.environ.items() if key.upper() not in owned}
     env["VIBE_HOME"] = str(home)
     env["VIBE_ENABLE_UPDATE_CHECKS"] = "false"
-    if alias and alias != "default":
-        env["VIBE_ACTIVE_MODEL"] = alias
     if sessions_dir:
         env["VIBE_SESSION_LOGGING__SAVE_DIR"] = sessions_dir
     return env
@@ -101,6 +100,8 @@ async def validate(alias, effort):
         from vibe.app_server._cached_layers import apply_cached_layers
         from vibe.app_server._model_catalog_service import ModelCatalogService
         from vibe.app_server._org_config_service import OrgConfigService
+        from vibe.app_server._session_model import set_session_active_model_override, set_session_reasoning_effort_override
+        from vibe.core.agents.manager import AgentManager
         from vibe.core.config.default_orchestrator import build_default_orchestrator
         from vibe.core.config.harness_files import get_harness_files_manager, init_harness_files_manager
 
@@ -112,18 +113,28 @@ async def validate(alias, effort):
             OrgConfigService(),
             model_catalog=ModelCatalogService(),
         )
+        requested_model = ""
+        if alias and alias != "default":
+            requested_model = orchestrator.config.resolve_model_name(alias)
+            failures = await set_session_active_model_override(orchestrator, alias, reason="worker model pin")
+            if failures:
+                raise ValidationError(f"error: Vibe model '{alias}' is not available in the installed configuration; refusing fallback")
+        await asyncio.to_thread(AgentManager, orchestrator, harness_files=manager, initial_policy="auto-approve")
+        if effort and effort != "default":
+            failures = await set_session_reasoning_effort_override(orchestrator, effort.strip().lower(), reason="worker thinking pin")
+            if failures:
+                raise ValidationError(f"error: Vibe effort '{effort}' could not be applied to the native startup configuration")
         config = orchestrator.config
         model = config.get_active_model()
 
     if alias and alias != "default":
-        resolved = config.resolve_model_name(alias)
-        if getattr(config, "_missing_pin", None) or config.active_model != model.alias:
+        if config.active_model != model.alias:
             raise ValidationError(
                 f"error: Vibe model '{alias}' is not available in the installed configuration; refusing fallback"
             )
-        if alias not in (model.alias, model.name) and resolved != model.alias:
+        if requested_model != model.alias:
             raise ValidationError(
-                f"error: Vibe model '{alias}' resolved unexpectedly to '{model.alias}'; refusing fallback"
+                f"error: Vibe model '{alias}' is overridden by native startup configuration (effective: '{model.alias}'); refusing fallback"
             )
 
     if effort and effort != "default":
@@ -133,6 +144,10 @@ async def validate(alias, effort):
             supported = ", ".join(levels) if levels else "none"
             raise ValidationError(
                 f"error: Vibe model '{model.alias}' does not support effort '{effort}' (supported: {supported})"
+            )
+        if model.thinking != requested:
+            raise ValidationError(
+                f"error: Vibe effort '{effort}' is overridden by native startup configuration (effective: '{model.thinking}')"
             )
 
     print(model.alias)
@@ -160,7 +175,7 @@ def main():
         alias = sys.argv[2]
         effort = sys.argv[3] if len(sys.argv) > 3 else ""
         try:
-            env = vibe_environment(vibe_home(), alias)
+            env = vibe_environment(vibe_home())
             os.environ.clear()
             os.environ.update(env)
             asyncio.run(validate(alias, effort))
@@ -185,7 +200,7 @@ def main():
         interpreter = shebang.removeprefix("#!")
         if not shebang.startswith("#!/") or not Path(interpreter).is_file():
             raise ValueError("not a packaged Python entrypoint")
-        env = vibe_environment(vibe_home(), alias)
+        env = vibe_environment(vibe_home())
         result = subprocess.run(
             [interpreter, str(Path(__file__).resolve()), "--installed", alias or "default", effort or "default"],
             cwd=worktree,

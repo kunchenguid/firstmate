@@ -2463,7 +2463,7 @@ _fm_composer_hermes_state() {  # <screen> <styled>
     }'
 }
 
-# Vibe 3 delivery shapes (3.0.2 PID/tokens and 3.2.4 ctx ratio/percent footers).
+# Vibe 3.2.4 delivery shapes (ctx ratio/percent footers).
 # fm_vibe_composer_state <plain-screen> -> empty|pending|unknown
 # The capture must have one approval header and its ruled > region immediately
 # above Vibe's status footer as the last non-blank row. The bottom rule may be
@@ -2477,7 +2477,7 @@ fm_vibe_composer_state() {
       footer=NR
       while (footer>0 && rows[footer] ~ /^[[:space:]]*$/) footer--
       bottom=footer-1
-      if (footer<4 || (rows[footer] !~ /\[PID [0-9]+\].*tokens/ && rows[footer] !~ /ctx[[:space:]]+.*([0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?|[0-9]+(\.[0-9]+)?%)[[:space:]]*$/) ||
+      if (footer<4 || rows[footer] !~ /ctx[[:space:]]+.*([0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?|[0-9]+(\.[0-9]+)?%)[[:space:]]*$/ ||
           rows[bottom] !~ /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/) { print "unknown"; exit }
       for (i=bottom-1; i>0; i--) {
         if (rows[i] ~ /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/) {
@@ -2550,7 +2550,7 @@ EOF
     fm_vibe_composer_state "$plain"
     return 0
   elif [ "$vibe_ask" = 1 ] && [ "$has_identity" = 1 ] && [ -z "$identity" ] \
-       && printf '%s\n' "$plain" | grep -qE '(\[PID [0-9]+\].*tokens|ctx[[:space:]]+.*([0-9]+(\.[0-9]+)?[kKmM]?/[0-9]+(\.[0-9]+)?[kKmM]?|[0-9]+(\.[0-9]+)?%)[[:space:]]*$)'; then
+       && printf '%s\n' "$plain" | grep -qE 'ctx[[:space:]]+.*([0-9]+(\.[0-9]+)?[kKmM]?/[0-9]+(\.[0-9]+)?[kKmM]?|[0-9]+(\.[0-9]+)?%)[[:space:]]*$'; then
     printf 'need-identity'
     return 0
   fi
