@@ -99,7 +99,6 @@
 #                                run does not cover or already skipped, because a
 #                                later restart does not put a skipped home on the
 #                                new bytes
-# Records older than 30 days are removed when a new run starts.
 #
 # Exit status: 0 every covered mate has an outcome; 4 unfinished; 1 invalid use,
 # a refused config, an unwritable record, or --status with no recorded run.
@@ -252,7 +251,6 @@ malformed_entry_id() {  # <registry-line>
 open_update_run() {
   local id home root_real
   mkdir -p "$UPDATE_RUNS" || return 1
-  find "$UPDATE_RUNS" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf -- {} + || true
   UPDATE_RUN=$(mktemp -d "$UPDATE_RUNS/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX") || return 1
   UPDATE_RUN=${UPDATE_RUN##*/}
   root_real=$(resolve_path "$FM_ROOT")
