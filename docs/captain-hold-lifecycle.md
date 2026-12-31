@@ -583,6 +583,7 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
   This includes the `release` mode, mode-matched replay idempotence, and the refusal of drifted, mode-mismatched, absent, unheld, and already-closed keys.
 - The chat channel reaches the same intake.
 - `test_one_open_hold_per_origin_is_opt_in` verifies that an unconfigured home accepts a second hold for one origin, and that an opted-in home refuses it unchanged while allowing a re-hold, a declared separate gate, a shared hold, and a new hold after the answer.
+- `test_hold_answered_during_the_origin_check_does_not_refuse` verifies that a hold answered after the listing but before its row is read does not block a new hold.
 - `test_concurrent_holds_for_one_origin_keep_one` verifies that concurrent holds for one origin accept exactly one.
 - `test_answer_words_are_opt_in` verifies default intake and records, both without configuration and with pre-existing settings only.
 - With answer words enabled, `test_option_answers_keep_their_displayed_words` exercises the option-word guard: `answer` refuses a decision file that is only an option selection, the intake skips an option selection with an empty or blank label and closes it once the label arrives, a blank label on a free-text answer is not recorded as displayed words, the record keeps the raw selection with its displayed meaning, each answered fixture exposes one `Selected answer:` field cut at the first newline of a multi-line decision, and a reconciled close exposes none.

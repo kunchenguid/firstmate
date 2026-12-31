@@ -2874,6 +2874,37 @@ SH
   pass "an opted-in home keeps one open hold per origin unless a separate gate is declared"
 }
 
+test_hold_answered_during_the_origin_check_does_not_refuse() {
+  local home mode
+  for mode in close release; do
+    home=$(make_home "one-per-origin-answered-$mode")
+    touch "$home/config/hold-one-per-origin" "$home/answer-once"
+    run_captain "$home" hold call-a --title "Call call-a" --reason "captain must decide" \
+      --repo sample --origin review-x >/dev/null || fail "the first hold for an origin was refused"
+    printf 'Go ahead.\n' > "$home/answer.txt"
+    # Answers the open hold after the listing is read and before its row is.
+    cat > "$home/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+"\$REAL_TASKS_AXI" "\$@"
+status=\$?
+if [ "\${1:-}" = list ] && [ "\${2:-}" != --help ] && [ -e "$home/answer-once" ]; then
+  mv "$home/answer-once" "$home/answer-started"
+  "$ROOT/bin/fm-captain-hold.sh" answer call-a --decision-file "$home/answer.txt" \
+    $([ "$mode" = close ] || printf '%s' --release) >/dev/null 2> "$home/answer.err" \
+    && touch "$home/answer-recorded"
+fi
+exit "\$status"
+SH
+    chmod +x "$home/fakebin/tasks-axi"
+    run_captain "$home" hold call-b --title "Call call-b" --reason "captain must decide" \
+      --repo sample --origin review-x >/dev/null 2> "$home/hold.err" \
+      || fail "a hold answered during the check ($mode) still refused a new one: $(cat "$home/hold.err")"
+    [ -e "$home/answer-recorded" ] || fail "the open hold was not answered during the check ($mode)"
+    run_captain "$home" open call-b || fail "the new hold is not open"
+  done
+  pass "a hold answered during the origin check does not refuse a new hold"
+}
+
 test_concurrent_holds_for_one_origin_keep_one() {
   local home id pids='' pid accepted=0
   home=$(make_home one-per-origin-race)
@@ -2890,6 +2921,7 @@ test_concurrent_holds_for_one_origin_keep_one() {
 
 test_answer_words_are_opt_in
 test_one_open_hold_per_origin_is_opt_in
+test_hold_answered_during_the_origin_check_does_not_refuse
 test_concurrent_holds_for_one_origin_keep_one
 test_hold_reason_round_trips_awkward_characters
 test_uninventoried_report_decision_refuses_completion
