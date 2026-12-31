@@ -47,7 +47,7 @@ Vibe 3.2.4 checks `$VIBE_HOME/cache.toml`'s `[update_cache]` on interactive star
 
 The exact foreground process name is `vibe-rs`; an unrelated `vibe-rs-helper` is not an agent.
 On Rex, `vibe-rs` also emits OSC 7501 `program_status` records (`state=working` while a turn runs and `state=done` on completion) with owner `vibe-rs`.
-Herdr's native agent catalog does not recognize Vibe, so endpoints recorded as Vibe use the shared pane-process classifier for liveness; a failed or foreign process read is unknown.
+Herdr's [backend process classifier](../../bin/backends/herdr.sh) owns fallback liveness verdicts for recorded Vibe endpoints when its native agent catalog has no Vibe registration.
 The [shared classifier](../../bin/fm-composer-lib.sh) owns Vibe's composer geometry and ambiguous-region refusal.
 Its screen verdict requires Vibe identity from the foreground process on tmux or Rex, or from the exact recorded endpoint on Herdr; a Vibe-shaped screen in another runtime falls through to the ordinary classifier.
 The portable guard checks 3.2.4 composer shapes, ratio and percentage footers, trailing viewport padding, bottom-rule hints, nested draft headers and footer text, blocking update modal detection, Rex identity/OSC-7501 classification, and non-Vibe lookalike fallthrough.

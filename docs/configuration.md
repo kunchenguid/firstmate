@@ -2531,7 +2531,8 @@ It retains `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` 
 Other ambient names must be listed explicitly, including custom credential-store locations, proxy settings, and certificate overrides when required by the selected tools.
 The command shell and worker may still create their own variables.
 
-Vibe binds its `VIBE_*` configuration and `HOME` from the invoking Firstmate process after applying this allowlist, using its private staged launch command so preflight and execution agree.
+Vibe binds its filtered `VIBE_*` configuration and `HOME` from the invoking Firstmate process in its private staged launch command; [`fm-vibe-config.py`](../bin/fm-vibe-config.py) owns the adapter overrides that keep validation and execution on the same Vibe settings.
+An allowlist naming `MISTRAL_API_KEY` (case-insensitive) refuses Vibe launches and replacements before starting a new worker or stopping the old one, because destination-pane credentials cannot be verified in preflight.
 Other allowed values come from the destination pane at execution time, unless the Orca environment source below is configured.
 Listing other names does not provision them in a daemon's environment or transfer credentials to another machine.
 
