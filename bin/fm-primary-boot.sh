@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Restore an opted-in Linux home's Claude primary in an explicit Herdr session.
-# Usage: fm-primary-boot.sh <absolute-home> <herdr-session>
+# Restore an opted-in Linux home's Claude primary in an explicit Herdr or hc session.
+# Usage: fm-primary-boot.sh <absolute-home> <session>
 # Internal pane entry: fm-primary-boot.sh --pane <absolute-home>
 # Install a private copy under <home>/config/monitoring-autostart/launch.sh.
 # Run from a user oneshot service with KillMode=process and TimeoutStartSec=360.
-# A live primary is an immediate successful stand-down, before any Herdr call.
+# A live primary is an immediate successful stand-down, before any backend call.
 # Unknown locks fail closed. Only fm-session-start.sh acquires the primary lock.
 # The boot-id attempt record prevents a failed/ambiguous launch from being
 # repeated in the same boot; inspect it manually before authorizing a retry.
@@ -15,7 +15,7 @@
 set -eu
 
 [ "$#" -eq 2 ] || {
-  printf 'usage: %s <absolute-home> <herdr-session>\n       %s --pane <absolute-home>\n' "$0" "$0" >&2
+  printf 'usage: %s <absolute-home> <session>\n       %s --pane <absolute-home>\n' "$0" "$0" >&2
   exit 2
 }
 pane_mode=0
@@ -24,7 +24,7 @@ if [ "$1" = --pane ]; then
   shift
 else
   session=$2
-  [[ "$session" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || { echo 'invalid Herdr session' >&2; exit 2; }
+  [[ "$session" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || { echo 'invalid session' >&2; exit 2; }
 fi
 case "$1" in /*) ;; *) echo 'home must be absolute' >&2; exit 2 ;; esac
 FM_HOME=$(cd -P -- "$1" && pwd -P)
@@ -43,7 +43,11 @@ fi
 fm_primary_scope_matches "$FM_HOME" "$STATE" || { echo 'not a primary home' >&2; exit 1; }
 # shellcheck source=bin/fm-backend.sh
 . "$FM_HOME/bin/fm-backend.sh"
-[ "$(fm_backend_explicit_name)" = herdr ] || { echo 'home backend must be herdr' >&2; exit 1; }
+backend=$(fm_backend_explicit_name || true)
+case "$backend" in
+  herdr|hc) ;;
+  *) echo 'home backend must be herdr or hc' >&2; exit 1 ;;
+esac
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$FM_HOME/bin/fm-session-lock-lib.sh"
 
@@ -81,18 +85,35 @@ if [ -f "$private/attempt" ] && [ "$(head -n 1 "$private/attempt")" = "$boot_id"
   exit 1
 fi
 
-# shellcheck source=bin/backends/herdr.sh
-. "$FM_HOME/bin/backends/herdr.sh"
-fm_backend_herdr_server_ensure "$session" 9>&-
+fm_backend_source "$backend"
+if [ "$backend" = hc ]; then
+  export HC_SESSION="$session"
+  fm_backend_hc_container_ensure 9>&- >/dev/null
+else
+  fm_backend_herdr_server_ensure "$session" 9>&-
+fi
 stand_down_or_refuse
 # Publish before the first endpoint mutation, including an ambiguous response.
 (umask 077; printf '%s\nstarted=%s\nsession=%s\n' "$boot_id" "$(date -Is)" "$session" > "$private/attempt")
-created=$(fm_backend_herdr_cli "$session" workspace create --cwd "$FM_HOME" \
-  --label firstmate-boot --env "FM_HOME=$FM_HOME" --no-focus)
-pane=$(printf '%s' "$created" | jq -er '.result.root_pane.pane_id')
-printf 'pane=%s\n' "$pane" >> "$private/attempt"
-printf -v launch '%q --pane %q' "$self" "$FM_HOME"
-fm_backend_herdr_cli "$session" pane run "$pane" "$launch" >/dev/null
+if [ "$backend" = hc ]; then
+  # Start the launcher as the terminal program. Never send input to an
+  # address that might have been reassigned after a core restart.
+  home=$(fm_backend_hometag)
+  created=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
+    --cwd "$FM_HOME" --label "firstmate.home=$home" \
+    --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$home-boot" \
+    -- "$self" --pane "$FM_HOME" 9>&-)
+  pane=$(printf '%s' "$created" | jq -er '.address')
+  fm_backend_hc_address_valid "$pane" || { echo 'invalid hc terminal address' >&2; exit 1; }
+  printf 'terminal=%s\n' "$pane" >> "$private/attempt"
+else
+  created=$(fm_backend_herdr_cli "$session" workspace create --cwd "$FM_HOME" \
+    --label firstmate-boot --env "FM_HOME=$FM_HOME" --no-focus)
+  pane=$(printf '%s' "$created" | jq -er '.result.root_pane.pane_id')
+  printf 'pane=%s\n' "$pane" >> "$private/attempt"
+  printf -v launch '%q --pane %q' "$self" "$FM_HOME"
+  fm_backend_herdr_cli "$session" pane run "$pane" "$launch" >/dev/null
+fi
 
 # shellcheck source=bin/fm-wake-lib.sh
 . "$FM_HOME/bin/fm-wake-lib.sh"

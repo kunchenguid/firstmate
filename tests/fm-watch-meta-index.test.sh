@@ -5,8 +5,9 @@
 # A home with ~75 records made every per-window lookup rescan every meta, so one
 # watcher cycle outlasted the liveness grace. The cases pin that an indexed
 # lookup returns what a scan returns, falls back to the scan whenever the
-# snapshot no longer matches the home, and answers a hit without reading any
-# other meta.
+# snapshot no longer matches the home (including an earlier meta written in the
+# stamp's mtime tick, or with an mtime older than the stamp), and answers a hit
+# without reading any other meta, in time linear in the number of records.
 set -u
 
 # shellcheck source=tests/wake-helpers.sh
@@ -139,13 +140,14 @@ test_index_hit_reads_no_other_meta() {
   fm_write_meta "$state/november.meta" window=sess:w8:p8 terminal=term-november
   fm_write_meta "$state/oscar.meta" window=sess:w9:p9 t3_thread_id=thread-oscar
   fm_write_meta "$state/papa.meta" window=sess:w10:p10 terminal=term-papa t3_thread_id=thread-papa
-  fm_backend_meta_index_build "$state"
   # A FIFO meta that sorts first blocks any scan that opens it, so a lookup
-  # that finishes proves it never walked the other records.
+  # that finishes proves it never walked the other records. It has to exist
+  # at build so the index glob knows it; a post-build earlier path is a
+  # create and falls back to the scan.
   fifo="$state/0-block.meta"
   mkfifo "$fifo" || fail "could not create the blocking meta"
-  # Older than the build, so the lookup trusts it by mtime without opening it.
   touch -t 200001010000 "$fifo"
+  fm_backend_meta_index_build "$state"
 
   ( fm_backend_meta_for_window sess:w5:p5 "$state" > "$out" ) &
   pid=$!
@@ -190,8 +192,106 @@ test_index_yields_to_earlier_changed_meta() {
   pass "an earlier meta created after the build wins over the cached hit"
 }
 
+# Filesystems with 1-second (or otherwise coarse) mtime resolution make a meta
+# written in the stamp's tick compare equal, not newer, so `[ file -nt stamp ]`
+# cannot see it. Force that tick with touch -r so the case does not depend on
+# the clock.
+test_index_yields_to_same_tick_earlier_meta() {
+  local state="$TMP_ROOT/sametick/state" want stamp
+  mkdir -p "$state"
+  fm_write_meta "$state/bravo.meta" window=sess:w1:p1
+  fm_backend_meta_index_build "$state"
+  # shellcheck disable=SC2153 # stamp is set by fm_backend_meta_index_build.
+  stamp=$FM_BACKEND_META_INDEX_STAMP
+  [ -n "$stamp" ] && [ -e "$stamp" ] || fail "the build did not leave a stamp"
+  fm_write_meta "$state/alpha.meta" window=sess:w1:p1
+  touch -r "$stamp" "$state/alpha.meta" \
+    || fail "could not force the new meta into the stamp's mtime tick"
+  want=$(scan_meta sess:w1:p1 "$state")
+  [ "$(fm_backend_meta_for_window sess:w1:p1 "$state")" = "$want" ] \
+    || fail "a same-tick earlier meta did not win over the cached hit"
+  [ "$(window_to_task sess:w1:p1 "$state")" = alpha ] \
+    || fail "window_to_task kept the cached later meta after a same-tick create"
+  fm_backend_meta_index_clear
+  pass "an earlier meta written in the stamp's mtime tick wins over the cached hit"
+}
+
+# A coarser state-dir mtime can round a new meta down so the stamp looks newer.
+# Lookup decides creates by path (not in the build glob), not by -nt.
+test_index_yields_to_rounded_down_earlier_meta() {
+  local state="$TMP_ROOT/rounded/state" want stamp
+  mkdir -p "$state"
+  fm_write_meta "$state/bravo.meta" window=sess:w1:p1
+  fm_backend_meta_index_build "$state"
+  # shellcheck disable=SC2153 # stamp is set by fm_backend_meta_index_build.
+  stamp=$FM_BACKEND_META_INDEX_STAMP
+  [ -n "$stamp" ] && [ -e "$stamp" ] || fail "the build did not leave a stamp"
+  fm_write_meta "$state/alpha.meta" window=sess:w1:p1
+  touch -t 200001010000 "$state/alpha.meta" \
+    || fail "could not force the new meta older than the stamp"
+  [ "$stamp" -nt "$state/alpha.meta" ] \
+    || fail "the fixture did not make the stamp newer than the rounded-down meta"
+  want=$(scan_meta sess:w1:p1 "$state")
+  [ "$(fm_backend_meta_for_window sess:w1:p1 "$state")" = "$want" ] \
+    || fail "a rounded-down earlier meta did not win over the cached hit"
+  [ "$(window_to_task sess:w1:p1 "$state")" = alpha ] \
+    || fail "window_to_task kept the cached later meta after a rounded-down create"
+  fm_backend_meta_index_clear
+  pass "an earlier meta older than the stamp wins over the cached hit"
+}
+
+# A removed record stays in the build's path list, so the create check has to
+# pass over it rather than read every later path as new and rescan.
+test_index_hit_survives_an_earlier_removal() {
+  local state="$TMP_ROOT/removed/state"
+  mkdir -p "$state"
+  fm_write_meta "$state/alpha.meta" window=sess:w1:p1
+  fm_write_meta "$state/bravo.meta" window=sess:w1:p2
+  fm_write_meta "$state/charlie.meta" window=sess:w1:p3
+  fm_backend_meta_index_build "$state"
+  rm -f "$state/alpha.meta"
+  fm_backend_meta_index_lookup sess:w1:p3 "$state" \
+    || fail "removing an earlier meta dropped the cached hit for a later one"
+  [ "$FM_BACKEND_META_INDEX_HIT" = "$state/charlie.meta" ] \
+    || fail "the cached hit after a removal was '$FM_BACKEND_META_INDEX_HIT'"
+  fm_backend_meta_index_clear
+  pass "removing an earlier meta keeps later cached hits"
+}
+
+# timed <command...>: runs it in this shell, so an index it builds survives, and
+# sets ELAPSED_MS to its wall time.
+timed() {
+  local TIMEFORMAT=%3R status=0 seconds
+  { time "$@" >/dev/null 2>&1 || status=$?; } 2> "$TMP_ROOT/elapsed"
+  seconds=$(cat "$TMP_ROOT/elapsed")
+  seconds=${seconds/[.,]/}
+  ELAPSED_MS=$((10#$seconds))
+  return "$status"
+}
+
+# Issue 8963: each earlier path was searched for from the start of the build's
+# path list, so one cached lookup grew with the square of the record count.
+# The build reads every record once, so it is the linear yardstick on the same
+# machine under the same load: the quadratic search cost over 30 builds, one pass under one.
+test_index_lookup_stays_linear_in_records() {
+  local state="$TMP_ROOT/linear/state" i build lookup
+  mkdir -p "$state"
+  for ((i = 1000; i < 2000; i++)); do
+    printf 'window=sess:w:p%s\n' "$i" > "$state/t$i.meta"
+  done
+  timed fm_backend_meta_index_build "$state" || fail "the build failed"
+  build=$ELAPSED_MS
+  timed fm_backend_meta_index_lookup sess:w:p1999 "$state" \
+    || fail "the last record was not a cached hit"
+  lookup=$ELAPSED_MS
+  [ "$lookup" -le "$((build * 5))" ] \
+    || fail "one cached lookup took ${lookup}ms against a ${build}ms build of 1000 records"
+  fm_backend_meta_index_clear
+  pass "a cached lookup costs a linear pass over the records"
+}
+
 # A wake-and-rearm cycle builds the index, so the watcher's exit must drop the
-# stamp it created or every wake leaves one fm-meta-index.* file in TMPDIR.
+# stamp it created next to the metas (and must not leave one in TMPDIR).
 test_watcher_exit_removes_index_stamp() {
   local dir pid left
   dir=$(make_case stamp-cleanup)
@@ -205,13 +305,17 @@ test_watcher_exit_removes_index_stamp() {
     "$ROOT/bin/fm-watch.sh" > "$dir/watch.out" 2>&1 &
   pid=$!
   wait_for_exit "$pid" 150 || true
-  left=$(find "$dir/tmp" -name 'fm-meta-index.*' 2>/dev/null)
+  left=$(find "$dir/tmp" "$dir/state" \( -name 'fm-meta-index.*' -o -name '.fm-meta-index.*' \) 2>/dev/null)
   [ -z "$left" ] || fail "the watcher left its index stamp behind: $left"
-  pass "a watcher exit leaves no index stamp in TMPDIR"
+  pass "a watcher exit leaves no index stamp"
 }
 
 test_index_matches_scan
 test_index_yields_to_earlier_changed_meta
+test_index_yields_to_same_tick_earlier_meta
+test_index_yields_to_rounded_down_earlier_meta
 test_index_falls_back_when_home_changes
+test_index_hit_survives_an_earlier_removal
+test_index_lookup_stays_linear_in_records
 test_index_hit_reads_no_other_meta
 test_watcher_exit_removes_index_stamp

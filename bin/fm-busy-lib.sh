@@ -48,6 +48,19 @@
 #   cortex-hook      Cortex Code per-task plugin hooks (UserPromptSubmit opens;
 #                    Stop, which also fires on an Escape interrupt, and
 #                    SessionEnd close)
+#   abacusai-hook    Abacus AI CLI per-task --settings hooks (UserPromptSubmit
+#                    and PostToolUse open; Stop, StopFailure, and SessionEnd
+#                    close). An
+#                    interrupt fires no hook, so after its own interrupt
+#                    fm-control writes:
+#   abacusai-screen  the idle close read from the version-pinned interrupt
+#                    screen check in bin/fm-abacusai-lib.sh, or unknown when
+#                    that check cannot prove the turn ended
+#   hermes-hook      Hermes Agent native TUI hooks (pre_llm_call opens a turn;
+#                    on_session_end closes every platform=tui turn)
+#   quarscope-hook   QuarScope Harness interactive turn lifecycle (turn_start
+#                    opens; complete/cancelled/error turn_end closes, and a
+#                    completed turn touches turn-ended)
 #   kiro-hook        Kiro V2 agent-config hooks (userPromptSubmit opens; stop
 #                    closes) - kiro's ONLY state source; its per-turn stop hook
 #                    also keeps the turn-ended notification touch
@@ -340,6 +353,8 @@ fm_busy_sources_for_harness() {  # <harness>
     devin) adapter=devin-hook ;;
     cortex) adapter=cortex-hook ;;
     hermes) adapter=hermes-hook ;;
+    quarscope) adapter=quarscope-hook ;;
+    abacusai) adapter='abacusai-hook abacusai-screen' ;;
     commandcode) adapter=commandcode-mod ;;
     polytoken) adapter=polytoken-hook ;;
     kiro) adapter=kiro-hook ;;
@@ -1133,13 +1148,14 @@ fm_busy_launch_prompt_parked() {  # <harness>
 # caller has already established as present. Prints "<verdict> <source>":
 # busy|idle|unknown plus the producing source (see header). Never probes
 # process state. <tail40> is optional pre-captured plain output: the grok,
-# rovo, and agy arms capture it themselves through fm_backend_capture when it
-# is absent (or report unknown capture-failed if that is unavailable too),
-# while the launch-prompt backstop below has no capture fallback of its own -
+# rovo, and agy arms capture it themselves when it is absent (or report
+# unknown capture-failed if capture is unavailable). On Orca, agy reads the
+# screen even if a tail is supplied, unless the caller marks it as rendered.
+# The launch-prompt backstop below has no capture fallback of its own -
 # without a supplied tail40 it is skipped entirely and a record still pinned
 # at the fm-spawn seed keeps reading busy fm-spawn, unchanged.
-fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
-  local backend=$1 target=$2 harness=$3 id=$4 state=$5 tail40=${6-}
+fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [rendered]
+  local backend=$1 target=$2 harness=$3 id=$4 state=$5 tail40=${6-} tail_source=${7-}
   local out rc r_state r_source native log
   # t3code first: the T3 server reports the session status for claude and
   # codex alike. Native uncertainty must not fall through to a stale idle
@@ -1286,9 +1302,9 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
       return 0
       ;;
     agy)
-      if [ -z "$tail40" ]; then
-        if command -v fm_backend_capture >/dev/null 2>&1; then
-          tail40=$(fm_backend_capture "$backend" "$target" 40 2>/dev/null) || {
+      if [ -z "$tail40" ] || { [ "$backend" = orca ] && [ "$tail_source" != rendered ]; }; then
+        if command -v fm_backend_rendered_capture >/dev/null 2>&1; then
+          tail40=$(fm_backend_rendered_capture "$backend" "$target" 40 2>/dev/null) || {
             printf 'unknown capture-failed'
             return 0
           }

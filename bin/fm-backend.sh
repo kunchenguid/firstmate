@@ -288,15 +288,9 @@ except OSError:
 PY
 }
 
-# fm_backend_detect_hc_usable: an hc selection can only succeed when the
-# adapter's own binary gate passes - fm_backend_hc_version_check
-# (bin/backends/hc.sh, loaded through fm_backend_source exactly as spawn
-# loads it) resolves FM_HC_BIN or herdr-core/hc on PATH and requires a
-# self-identifying `hc x.y.z` at or above FM_BACKEND_HC_MIN_VERSION, since
-# unrelated tools ship an `hc` name and an older core would only be refused
-# by the spawn's container gate later - plus jq, which every adapter
-# surface needs. Checking here keeps a detected app signal from silently
-# steering a spawn into an hc the adapter would abort on.
+# fm_backend_detect_hc_usable: check the base toolchain before selecting hc.
+# The binary gate rejects unrelated tools that also ship as `hc`. Spawn's
+# container check owns the stricter floor for kept terminals.
 fm_backend_detect_hc_usable() {
   command -v jq >/dev/null 2>&1 || return 1
   fm_backend_source hc >/dev/null 2>&1 || return 1
@@ -547,8 +541,9 @@ fm_backend_validate_spawn() {  # <name>
 #   secondmate         flag: bin/fm-spawn.sh accepts a --secondmate spawn.
 #   remote-secondmate  flag: a remote secondmate's endpoint can run on it
 #                      (bin/fm-remote-secondmate-control.sh says why).
-#   supervisor         flag: the away-mode daemon can supervise a firstmate
-#                      pane on it (bin/fm-supervise-daemon.sh says why).
+#   supervisor         flag: shared declaration for away-mode supervision.
+#                      bin/fm-supervise-daemon.sh also accepts hc through its
+#                      own transport with a live-core guard.
 #   required-tools     list: the backend-specific CLI tools a home on it needs
 #                      (fm_backend_required_tools says why each is).
 #
@@ -1107,13 +1102,17 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 # discarded); command substitutions started afterwards inherit it. A lookup
 # trusts an indexed hit only after re-reading that one meta and confirming it
 # still records the target, and anything else - no index, a different state
-# dir, an unindexed target, or a meta rewritten or removed since the build -
-# falls back to the full scan, so the index can only make a lookup cheaper,
-# never different from a scan of a home that has not changed since the build.
+# dir, an unindexed target, a meta rewritten or removed since the build, or an
+# earlier meta created after the build - falls back to the full scan, so the
+# index can only make a lookup cheaper, never different from a scan of a home
+# that has not changed since the build.
 FM_BACKEND_META_INDEX=()
 FM_BACKEND_META_INDEX_STATE=''
 FM_BACKEND_META_INDEX_HIT=''
 FM_BACKEND_META_INDEX_STAMP=''
+# Paths the last build globbed, in glob order. Lookup treats any earlier path
+# not in this list as a post-build create, independent of mtime precision.
+FM_BACKEND_META_INDEX_SCANNED=()
 
 # fm_meta_last_target_fields: sets FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL
 # to the last window= and terminal= (else t3_thread_id=) values of <meta-file>, in one read,
@@ -1146,11 +1145,14 @@ fm_meta_last_target_fields() {  # <meta-file>
 fm_backend_meta_index_build() {  # <state-dir>
   local state=$1 meta tab=$'\t'
   FM_BACKEND_META_INDEX=()
-  # The stamp predates the scan, so any meta written after it reads as newer.
+  FM_BACKEND_META_INDEX_SCANNED=()
+  # Stamp lives next to the metas so -nt rewrite checks share one filesystem's
+  # mtime precision. Creates are decided against SCANNED, not this stamp.
   [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
-  FM_BACKEND_META_INDEX_STAMP=$(mktemp "${TMPDIR:-/tmp}/fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
+  FM_BACKEND_META_INDEX_STAMP=$(mktemp "$state/.fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
+    FM_BACKEND_META_INDEX_SCANNED+=("$meta")
     fm_meta_last_target_fields "$meta" || continue
     [ -z "$FM_META_LAST_WINDOW" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_WINDOW$tab$meta")
     [ -z "$FM_META_LAST_TERMINAL" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_TERMINAL$tab$meta")
@@ -1166,6 +1168,7 @@ fm_backend_meta_index_clear() {
   [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
   FM_BACKEND_META_INDEX_STAMP=''
   FM_BACKEND_META_INDEX=()
+  FM_BACKEND_META_INDEX_SCANNED=()
   FM_BACKEND_META_INDEX_STATE=''
 }
 
@@ -1197,9 +1200,19 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
   [ -n "$meta" ] || return 1
   # A scan returns the first matching meta, so an earlier meta created or
   # rewritten since the build could beat the cached one: scan instead.
+  # A path this build never globbed is a create, even when a coarser mtime
+  # makes it look older than the stamp. A globbed path is trusted unless it
+  # is strictly newer (a rewrite). An in-glob FIFO is not opened.
   [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+  # SCANNED and this glob share one sort order, so one forward walk decides
+  # membership; a search from the start per path is quadratic in records.
+  # shift, not an array subscript: bash 3.2 seeks a subscript from the head.
+  set -- "${FM_BACKEND_META_INDEX_SCANNED[@]}"
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
+    # Paths removed since the build are passed over.
+    while [ -n "${1-}" ] && [ "$1" != "$entry" ]; do shift; done
+    [ -n "${1-}" ] || return 1
     [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
   done
   fm_meta_last_target_fields "$meta" || return 1
@@ -1301,10 +1314,10 @@ fm_backend_source() {  # <name>
   # word-split an unquoted expansion, so a space-separated string is one path.
   case "$name" in
     tmux)
-      set -- fm-tmux-lib.sh fm-composer-lib.sh fm-cursor-lib.sh fm-session-lock-lib.sh fm-agent-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh
+      set -- fm-tmux-lib.sh fm-composer-lib.sh fm-cursor-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-agent-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-quarscope-process-lib.sh
       ;;
     herdr)
-      set -- fm-composer-lib.sh fm-transition-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh
+      set -- fm-composer-lib.sh fm-transition-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-quarscope-process-lib.sh
       ;;
     zellij)
       set -- fm-backend-hometag-lib.sh fm-composer-lib.sh
@@ -1316,16 +1329,16 @@ fm_backend_source() {  # <name>
       set -- fm-backend-hometag-lib.sh fm-composer-lib.sh
       ;;
     rex)
-      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh
+      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-quarscope-process-lib.sh
       ;;
     t3code)
       set -- fm-composer-lib.sh fm-transition-lib.sh
       ;;
     tern)
-      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-timeout-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh
+      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-timeout-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh fm-quarscope-process-lib.sh
       ;;
     hc)
-      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh
+      set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-agy-process-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh fm-quarscope-process-lib.sh
       ;;
     *)
       return 1
@@ -1488,6 +1501,17 @@ fm_backend_capture() {  # <backend> <target> <lines> [expected-label]
   esac
 }
 
+# Capture for callers that depend on rendered rows, such as agy's pinned
+# footer. Orca's default read is the output stream; use its screen mode here.
+fm_backend_rendered_capture() {  # <backend> <target> <lines> [expected-label]
+  if [ "$1" = orca ]; then
+    fm_backend_source orca || return 1
+    fm_backend_orca_screen_capture "$2"
+  else
+    fm_backend_capture "$@"
+  fi
+}
+
 # fm_backend_visible_capture_supported: whether <backend> can read the visible
 # viewport WITHOUT scrollback. Callers that must not mistake a scrolled-away
 # frame for the live screen ask this first and fail closed on a no.
@@ -1497,8 +1521,8 @@ fm_backend_capture() {  # <backend> <target> <lines> [expected-label]
 # question and the dispatch, so they cannot disagree. cmux answers no
 # pending live verification: its `read-screen` without `--scrollback` plausibly
 # reads only the viewport, but that has not been observed on a real cmux, and
-# the adapter's own capture opts into history with `--scrollback`. orca's
-# `terminal read --limit` is a history read with no viewport mode. rex has no
+# the adapter's own capture opts into history with `--scrollback`. Orca's
+# `terminal read --screen` is used by fm_backend_rendered_capture. rex has no
 # viewport-only read either; its viewport is DERIVED as the last size.rows rows
 # of the styled capture, which always ends with the full screen grid
 # (bin/backends/rex.sh's header owns the derivation and its verified basis).
