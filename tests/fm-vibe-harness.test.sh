@@ -381,7 +381,7 @@ wt="$case_dir/worker"
 fm_test_spawn_home "$home" vibe
 fm_git_worktree "$proj" "$wt" fm/vibe-default
 fm_test_spawn_brief "$home" vibe-default
-out=$(VIBE_HOME= VIBE_ACTIVE_MODEL=mistral-large-4 FM_FAKE_LAUNCH_LOG="$case_dir/launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-default "$proj" --scout --harness vibe --backend tmux) || fail "default spawn refused: $out"
+out=$(VIBE_HOME='' VIBE_ACTIVE_MODEL=mistral-large-4 FM_FAKE_LAUNCH_LOG="$case_dir/launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-default "$proj" --scout --harness vibe --backend tmux) || fail "default spawn refused: $out"
 launch=$(cat "$case_dir/launch")
 assert_contains "$launch" '--trust --auto-approve' 'native trust/approval missing'
 assert_contains "$launch" 'VIBE_ENABLE_UPDATE_CHECKS=false' 'update check suppression missing'
