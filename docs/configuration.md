@@ -1121,6 +1121,7 @@ This never touches a secondmate home's own pool, a slot leased by another task, 
 ## PR author write guard (config/pr-author-write-guard)
 
 The optional local, gitignored `config/pr-author-write-guard` presence flag makes `bin/fm-pr-write.sh` check who authored a PR before it runs a write on it.
+With the flag present, the session-start digest tells the first mate to run every non-merge GitHub PR write through `bin/fm-pr-write.sh` and to park a refusal as a captain decision.
 With the flag present, a write runs only on a PR that a task of this home recorded as `pr=`, or on a GitHub PR whose author is the account `gh` is signed in as on that host.
 Any other PR, including one whose author or account cannot be read, is refused with exit 3, and the refusal is an owner decision to park.
 With the file absent, `bin/fm-pr-write.sh` runs the same actions (`edit`, `comment`, `review`, `resolve-thread`) without the author check.

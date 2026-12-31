@@ -807,6 +807,36 @@ EOF
   pass 'follow instructions add exactly one digest line only while the home opts in'
 }
 
+# Intent: without config/pr-author-write-guard a home's instructions stay as they
+# were; with it, this digest line is what routes PR writes through the wrapper.
+test_pr_write_guard_guidance_is_opt_in() {
+  local rec root home fakebin holder_pid disabled enabled restored guidance
+  rec=$(new_world pr-write-guard-guidance)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  sleep 300 &
+  holder_pid=$!
+  printf '%s\n' "$holder_pid" > "$home/state/.lock"
+
+  disabled=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  touch "$home/config/pr-author-write-guard"
+  enabled=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  rm "$home/config/pr-author-write-guard"
+  restored=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  kill "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+
+  guidance="PR author write guard is enabled: run every non-merge write on a GitHub PR - a review-thread resolve, a body or title edit, a comment, or a review - through $root/bin/fm-pr-write.sh <pr-url> edit|comment|review|resolve-thread, and park its refusal as a captain decision rather than retrying the write another way; writes on other forges keep their existing path."
+  assert_not_contains "$disabled" "fm-pr-write.sh" "an unconfigured home gained write-guard instructions"
+  [ "$(printf '%s\n' "$enabled" | grep -Fxc "$guidance")" = 1 ] || fail 'an opted-in home did not get the routing line exactly once'
+  [ "$(printf '%s\n' "$enabled" | grep -Fxv "$guidance")" = "$disabled" ] || fail 'opting in changed unrelated digest bytes'
+  [ "$restored" = "$disabled" ] || fail 'removing the opt-in did not restore the original digest bytes'
+  pass 'write-guard routing adds exactly one digest line only while the home opts in'
+}
+
 test_context_digest_absent_empty_present() {
   local rec root home fakebin out
   rec=$(new_world context-digest)
@@ -3243,6 +3273,7 @@ EOF
 }
 
 test_pr_follow_guidance_is_opt_in
+test_pr_write_guard_guidance_is_opt_in
 test_context_digest_absent_empty_present
 test_lock_refusal_read_only_path
 test_lock_write_failure_read_only_path
