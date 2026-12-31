@@ -447,16 +447,15 @@ fm_test_spawn_brief "$home" vibe-effort-only
 out=$(VIBE_ACTIVE_MODEL=mistral-large-4 FM_VIBE_CONFIG_LOG="$case_dir/config-effort" FM_FAKE_LAUNCH_LOG="$case_dir/launch-effort" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-effort-only "$proj" --scout --harness vibe --effort low --backend tmux) || fail "effort-only spawn refused: $out"
 check_vibe_launch "$case_dir/launch-effort" "$VIBE_HOME" mistral-5-0-flash low "$case_dir/config-effort"
 
-for filtering in absent empty allowed; do
+for filtering in absent empty; do
   case "$filtering" in
     absent) rm -f "$home/config/launch-env-allowlist" ;;
     empty) : > "$home/config/launch-env-allowlist" ;;
-    allowed) printf 'MISTRAL_API_KEY\nVIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
   esac
   id="vibe-env-$filtering"
   fm_test_spawn_brief "$home" "$id"
   out=$(MISTRAL_API_KEY=caller-credential FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --backend tmux) || fail "$filtering: unpinned environment launch refused: $out"
-  credential=destination-credential
+  credential='destination-credential'
   expected_filter=
   model=mistral-5-0-flash
   if [ "$filtering" = empty ]; then
@@ -468,11 +467,10 @@ for filtering in absent empty allowed; do
 done
 rm -f "$home/config/launch-env-allowlist"
 
-for filtering in absent empty allowed; do
+for filtering in absent empty; do
   case "$filtering" in
     absent) rm -f "$home/config/launch-env-allowlist" ;;
     empty) : > "$home/config/launch-env-allowlist" ;;
-    allowed) printf '# Native model restriction\n\nVIBE_ALLOWED_MODELS\nMISTRAL_API_KEY\n' > "$home/config/launch-env-allowlist" ;;
   esac
   for model_axis in omitted default; do
     id="vibe-filter-$filtering-$model_axis"
@@ -495,7 +493,7 @@ for filtering in absent empty allowed; do
       effort=medium
       expected_model=mistral-large-4
       expected_filter='["*large-4*"]'
-      credential=destination-credential
+      credential='destination-credential'
     fi
     out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort "$effort" --backend tmux ${args[@]+"${args[@]}"}) || fail "$filtering: valid filtered pin refused: $out"
     check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" "$expected_model" "$effort" '' "$wt" "$credential" '["*flash*"]' "$expected_filter"
@@ -503,30 +501,18 @@ for filtering in absent empty allowed; do
 done
 rm -f "$home/config/launch-env-allowlist"
 
-printf 'VIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist"
-fm_test_spawn_brief "$home" vibe-filter-flash
-out=$(VIBE_ALLOWED_MODELS='["*flash*"]' FM_FAKE_LAUNCH_LOG="$case_dir/vibe-filter-flash.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-filter-flash "$proj" --scout --harness vibe --effort low --backend tmux) || fail "validated Flash restriction refused: $out"
-check_vibe_launch "$case_dir/vibe-filter-flash.launch" "$VIBE_HOME" mistral-5-0-flash low '' "$wt" '' '["*large-4*"]' '["*flash*"]'
-fm_test_spawn_brief "$home" vibe-filter-absent
-out=$(FM_FAKE_LAUNCH_LOG="$case_dir/vibe-filter-absent.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-filter-absent "$proj" --scout --harness vibe --effort low --backend tmux) || fail "absent validated restriction refused: $out"
-check_vibe_launch "$case_dir/vibe-filter-absent.launch" "$VIBE_HOME" mistral-5-0-flash low '' "$wt" '' '["*large-4*"]' ''
-printf 'vibe_allowed_models\n' > "$home/config/launch-env-allowlist"
-fm_test_spawn_brief "$home" vibe-filter-case
-out=$(vibe_allowed_models='["*large-4*"]' FM_FAKE_LAUNCH_LOG="$case_dir/vibe-filter-case.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-filter-case "$proj" --scout --harness vibe --effort medium --backend tmux) || fail "case-insensitive Vibe setting refused: $out"
-check_vibe_launch "$case_dir/vibe-filter-case.launch" "$VIBE_HOME" mistral-large-4 medium '' "$wt" '' '["*flash*"]' '' '{"vibe_allowed_models":"[\"*large-4*\"]"}'
-rm -f "$home/config/launch-env-allowlist"
-
-printf 'VIBE_ALLOWED_MODELS\nVIBE_AGENT\nVIBE_NOTE\n' > "$home/config/launch-env-allowlist"
-literal_setting="quote ' and literal \$(touch $case_dir/configuration-must-not-execute)"
-literal_setting="$literal_setting"$'\n''__BRIEF__ and __VIBECONFIG__'
-for note_value in "$literal_setting" ''; do
-  id=vibe-config-literal
-  [ -n "$note_value" ] || id=vibe-config-empty
+# Forwarding MISTRAL_API_KEY or any VIBE_* variable through launch-env-allowlist
+# is refused before launch because destination-pane overrides cannot be verified.
+for forbidden_entry in MISTRAL_API_KEY VIBE_ALLOWED_MODELS vibe_allowed_models; do
+  printf '%s\n' "$forbidden_entry" > "$home/config/launch-env-allowlist"
+  id="vibe-forbid-${forbidden_entry//_/-}"
   fm_test_spawn_brief "$home" "$id"
-  out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' VIBE_AGENT=validated-worker VIBE_NOTE="$note_value" FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort medium --backend tmux) || fail "bound configuration refused: $out"
-  expected_settings=$(VIBE_NOTE="$note_value" python3 -c 'import json, os; print(json.dumps({"VIBE_AGENT": "validated-worker", "VIBE_NOTE": os.environ["VIBE_NOTE"]}))')
-  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" mistral-large-4 medium '' "$wt" '' '["*flash*"]' '["*large-4*"]' "$expected_settings"
-  assert_absent "$case_dir/configuration-must-not-execute" 'Vibe configuration was evaluated as shell code'
+  if out=$(FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --backend tmux); then
+    fail "allowlist forwarding $forbidden_entry was accepted on spawn"
+  fi
+  assert_contains "$out" "config/launch-env-allowlist forwards $forbidden_entry" "wrong allowlist refusal for $forbidden_entry"
+  assert_absent "$case_dir/$id.launch" "forbidden allowlist $forbidden_entry reached launch"
+  assert_absent "$home/state/$id.meta" "forbidden allowlist $forbidden_entry left a task record"
 done
 rm -f "$home/config/launch-env-allowlist"
 
@@ -541,16 +527,17 @@ tilde_home="$home/user-home/.vibe"
 mkdir -p "$tilde_home"
 printf 'mistral-large-4\n' > "$tilde_home/active-model"
 printf '[update_cache]\nlatest_version = "3.2.9"\ndismissed_version = "3.2.7"\n' > "$tilde_home/cache.toml"
-[ "$(HOME="$home/user-home" VIBE_HOME='~/.vibe' python3 "$ROOT/bin/fm-vibe-config.py" --home)" = "$tilde_home" ] || fail 'Vibe home did not expand the native tilde path'
+tilde='~'
+[ "$(HOME="$home/user-home" VIBE_HOME="$tilde/.vibe" python3 "$ROOT/bin/fm-vibe-config.py" --home)" = "$tilde_home" ] || fail 'Vibe home did not expand the native tilde path'
 ln -s "$tilde_home" "$home/user-home/vibe-link"
-[ "$(HOME="$home/user-home" VIBE_HOME='~/vibe-link' python3 "$ROOT/bin/fm-vibe-config.py" --home)" = "$tilde_home" ] || fail 'Vibe home did not resolve the native symlink path'
+[ "$(HOME="$home/user-home" VIBE_HOME="$tilde/vibe-link" python3 "$ROOT/bin/fm-vibe-config.py" --home)" = "$tilde_home" ] || fail 'Vibe home did not resolve the native symlink path'
 fm_test_spawn_brief "$home" vibe-tilde
-if out=$(VIBE_HOME='~/.vibe' fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-tilde "$proj" --scout --harness vibe --effort medium --backend tmux); then
+if out=$(VIBE_HOME="$tilde/.vibe" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-tilde "$proj" --scout --harness vibe --effort medium --backend tmux); then
   fail 'tilde Vibe home skipped its cached update modal'
 fi
 assert_contains "$out" "$tilde_home/cache.toml" 'tilde Vibe home checked the wrong update cache'
 printf '[update_cache]\nlatest_version = "3.2.9"\ndismissed_version = "3.2.9"\n' > "$tilde_home/cache.toml"
-out=$(VIBE_HOME='~/vibe-link' FM_VIBE_CONFIG_LOG="$case_dir/config-tilde" FM_FAKE_LAUNCH_LOG="$case_dir/launch-tilde" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-tilde "$proj" --scout --harness vibe --effort medium --backend tmux) || fail "native tilde Vibe home refused: $out"
+out=$(VIBE_HOME="$tilde/vibe-link" FM_VIBE_CONFIG_LOG="$case_dir/config-tilde" FM_FAKE_LAUNCH_LOG="$case_dir/launch-tilde" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-tilde "$proj" --scout --harness vibe --effort medium --backend tmux) || fail "native tilde Vibe home refused: $out"
 check_vibe_launch "$case_dir/launch-tilde" "$tilde_home" mistral-large-4 medium "$case_dir/config-tilde"
 
 project_slots="$case_dir/project-slots"
@@ -631,20 +618,22 @@ if out=$(VIBE_HOME="$case_dir/vibe-home-clean" FM_HOME="$home" PATH="$fakebin:$P
 fi
 assert_contains "$out" 'does not support effort' 'wrong fm-control unsupported Vibe --effort off refusal'
 
-for filtering in absent empty allowed; do
+for filtering in absent empty forbidden-vibe forbidden-key; do
   case "$filtering" in
     absent) rm -f "$home/config/launch-env-allowlist" ;;
     empty) : > "$home/config/launch-env-allowlist" ;;
-    allowed) printf 'VIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
+    forbidden-vibe) printf 'VIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
+    forbidden-key) printf 'MISTRAL_API_KEY\n' > "$home/config/launch-env-allowlist" ;;
   esac
   if out=$(VIBE_HOME="$case_dir/vibe-home-clean" VIBE_ALLOWED_MODELS='["*large-4*"]' FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/filter-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model default --effort medium 2>&1); then
     fail "$filtering: replacement proceeded without its required note"
   fi
-  if [ "$filtering" = empty ]; then
-    assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" 'replacement used a filtered-out caller setting'
-  else
-    assert_contains "$out" 'requires --note' "$filtering: replacement discarded a permitted model restriction"
-  fi
+  case "$filtering" in
+    empty) assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" 'replacement used a filtered-out caller setting' ;;
+    forbidden-vibe) assert_contains "$out" 'config/launch-env-allowlist forwards VIBE_ALLOWED_MODELS' 'replacement accepted forbidden VIBE_* allowlist entry' ;;
+    forbidden-key) assert_contains "$out" 'config/launch-env-allowlist forwards MISTRAL_API_KEY' 'replacement accepted forbidden MISTRAL_API_KEY allowlist entry' ;;
+    absent) assert_contains "$out" 'requires --note' "$filtering: replacement discarded a permitted model restriction" ;;
+  esac
   assert_absent "$case_dir/filter-control.enter" 'replacement sent input before finishing preflight'
 done
 printf 'VIBE_ALLOWED_MODELS=value\n' > "$home/config/launch-env-allowlist"
@@ -719,12 +708,12 @@ else
 fi
 
 printf '[update_cache]\nlatest_version = "3.2.9"\ndismissed_version = "3.2.7"\n' > "$tilde_home/cache.toml"
-if out=$(HOME="$home/user-home" VIBE_HOME='~/.vibe' FM_HOME="$home" PATH="$fakebin:$PATH" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort medium 2>&1); then
+if out=$(HOME="$home/user-home" VIBE_HOME="$tilde/.vibe" FM_HOME="$home" PATH="$fakebin:$PATH" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort medium 2>&1); then
   fail 'replacement skipped the tilde home update cache'
 fi
 assert_contains "$out" "$tilde_home/cache.toml" 'replacement checked the wrong tilde home'
 printf '[update_cache]\nlatest_version = "3.2.9"\ndismissed_version = "3.2.9"\n' > "$tilde_home/cache.toml"
-if out=$(HOME="$home/user-home" VIBE_HOME='~/vibe-link' FM_HOME="$home" PATH="$fakebin:$PATH" FM_VIBE_CONFIG_LOG="$case_dir/control-tilde.config" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort medium 2>&1); then
+if out=$(HOME="$home/user-home" VIBE_HOME="$tilde/vibe-link" FM_HOME="$home" PATH="$fakebin:$PATH" FM_VIBE_CONFIG_LOG="$case_dir/control-tilde.config" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort medium 2>&1); then
   fail 'replacement proceeded without its required note'
 fi
 assert_contains "$out" 'requires --note' 'replacement lost the tilde home model'

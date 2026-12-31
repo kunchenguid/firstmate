@@ -7,10 +7,7 @@ Session metadata, not rendered output, owns busy/idle classification.
 """
 import json
 from pathlib import Path
-import re
 import sys
-
-_HEAD_SEQ_RE = re.compile(r'^\{\s*"sequence"\s*:\s*(\d+)\s*[,}]')
 
 
 def _last_nonempty_line(path):
@@ -73,9 +70,6 @@ def classify(root, work):
                         return "unknown"
                     line = raw_line.rstrip("\r\n")
                     if not line:
-                        continue
-                    head_seq = _HEAD_SEQ_RE.match(line)
-                    if head_seq and int(head_seq.group(1)) <= sequence:
                         continue
                     record = json.loads(line)
                     if record["sequence"] <= sequence:

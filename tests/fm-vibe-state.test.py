@@ -103,7 +103,7 @@ class VibeStateTest(unittest.TestCase):
         journal.write_text("")
         self.assertEqual(self.verdict(), "idle")
 
-    def test_covered_journal_segments_and_lines_are_skipped(self):
+    def test_covered_journal_segments_are_skipped(self):
         self.write(self.projection, {"snapshot_sequence": 5, "snapshot": {"latestTurn": {"status": "completed"}}})
         journal_dir = self.session / "journal"
         journal_dir.mkdir()
@@ -114,11 +114,12 @@ class VibeStateTest(unittest.TestCase):
             + json.dumps({"sequence": 5, "payload": {"delta": []}})
             + "\n"
         )
-        # Active segment: covered prefix line is skipped without JSON decoding,
-        # while uncovered sequence 6 is decoded and applied.
+        # Active segment: covered record <= snapshot_sequence is ignored while
+        # uncovered sequence 6 is applied.
         (journal_dir / "0002.jsonl").write_text(
-            '{"sequence": 4, not-valid-json\n'
-            + json.dumps({"sequence": 6, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "in_progress"}}}]}})
+            json.dumps({"payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "failed"}}}]}, "sequence": 4})
+            + "\n"
+            + json.dumps({"payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": "in_progress"}}}]}, "sequence": 6})
             + "\n"
         )
         self.assertEqual(self.verdict(), "busy")
