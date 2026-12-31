@@ -11,7 +11,7 @@ set -eu
 . "$ROOT/bin/fm-agent-process-lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-vibe-harness)
 export VIBE_HOME="$TMP_ROOT/vibe-home"
-unset VIBE_ACTIVE_MODEL
+unset VIBE_ACTIVE_MODEL VIBE_ALLOWED_MODELS vibe_allowed_models VIBE_AGENT VIBE_DEFAULT_AGENT VIBE_NOTE
 HARNESS="$ROOT/bin/fm-harness.sh"
 mkdir -p "$TMP_ROOT/names"
 ln -s /bin/bash "$TMP_ROOT/names/vibe-rs"
@@ -358,7 +358,7 @@ if os.path.basename(sys.argv[1]) == "vibe":
         if thinking and model.alias not in config.pinned_thinking:
             model.thinking = thinking
         with open(str(Path(sys.argv[1]).with_suffix(".executed")), "w") as fh:
-            json.dump({"home": os.environ.get("VIBE_HOME"), "env_model": os.environ.get("VIBE_ACTIVE_MODEL"), "model": model.alias, "thinking": thinking, "cwd": os.getcwd(), "settings": {name: value for name, value in os.environ.items() if name.upper().startswith("VIBE_") and name not in ("VIBE_HOME", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR")}, "credential": os.environ.get("MISTRAL_API_KEY"), "updates": os.environ.get("VIBE_ENABLE_UPDATE_CHECKS"), "sessions": os.environ.get("VIBE_SESSION_LOGGING__SAVE_DIR")}, fh)
+            json.dump({"home": os.environ.get("VIBE_HOME"), "user_home": os.environ.get("HOME"), "env_model": os.environ.get("VIBE_ACTIVE_MODEL"), "model": model.alias, "thinking": thinking, "cwd": os.getcwd(), "settings": {name: value for name, value in os.environ.items() if name.upper().startswith("VIBE_") and name not in ("VIBE_HOME", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR")}, "credential": os.environ.get("MISTRAL_API_KEY"), "updates": os.environ.get("VIBE_ENABLE_UPDATE_CHECKS"), "sessions": os.environ.get("VIBE_SESSION_LOGGING__SAVE_DIR")}, fh)
     sys.exit(0)
 
 for name in (
@@ -398,22 +398,23 @@ chmod +x "$case_dir/fake-vibe-python"
 printf '#!%s\nimport sys\nprint("vibe 3.2.4")\n' "$case_dir/fake-vibe-python" > "$fakebin/vibe"
 chmod +x "$fakebin/vibe"
 check_vibe_launch() {
-  local launch_file=$1 expected_home=$2 expected_model=$3 expected_thinking=$4 validation_log=${5:-} worker=${6:-$wt} expected_credential=${7-destination-credential} ambient_filter=${8-'["*"]'} expected_filter=${9-'["*"]'} emitted capture
+  local launch_file=$1 expected_home=$2 expected_model=$3 expected_thinking=$4 validation_log=${5:-} worker=${6:-$wt} expected_credential=${7-destination-credential} ambient_filter=${8-'["*flash*"]'} expected_filter=${9-} expected_settings=${10-'{}'} emitted capture
   capture="$fakebin/vibe.executed"
   emitted=$(fm_test_launch_unframe "$(cat "$launch_file")")
   (cd "$worker" && env -i PATH="$fakebin:$PATH" HOME="$case_dir/backend-home" \
     VIBE_HOME="$case_dir/vibe-home-blocked" VIBE_ACTIVE_MODEL=mistral-large-4 \
-    VIBE_ALLOWED_MODELS="$ambient_filter" VIBE_ENABLE_UPDATE_CHECKS=true \
+    VIBE_ALLOWED_MODELS="$ambient_filter" VIBE_AGENT=destination-worker VIBE_DEFAULT_AGENT=destination-mode VIBE_NOTE=destination-note VIBE_ENABLE_UPDATE_CHECKS=true \
     VIBE_SESSION_LOGGING__SAVE_DIR="$case_dir/foreign-sessions" MISTRAL_API_KEY=destination-credential \
     /bin/sh -c "$emitted") || fail 'emitted Vibe command failed in a pre-existing backend environment'
-  python3 - "$capture" "$expected_home" "$expected_model" "$expected_thinking" "$validation_log" "$worker" "$expected_credential" "$home/state" "$expected_filter" <<'PY'
+  python3 - "$capture" "$expected_home" "$expected_model" "$expected_thinking" "$validation_log" "$worker" "$expected_credential" "$home/state" "$expected_filter" "$expected_settings" "$home/user-home" <<'PY'
 import json, sys
 with open(sys.argv[1]) as fh:
     actual = json.load(fh)
 sessions = actual.pop("sessions")
 assert sessions.startswith(sys.argv[8] + "/") and ".vibe-sessions/" in sessions, sessions
 settings = {"VIBE_ALLOWED_MODELS": sys.argv[9]} if sys.argv[9] else {}
-assert actual == {"home": sys.argv[2], "env_model": None, "model": sys.argv[3], "thinking": sys.argv[4], "cwd": sys.argv[6], "settings": settings, "credential": sys.argv[7] or None, "updates": "false"}, actual
+settings.update(json.loads(sys.argv[10]))
+assert actual == {"home": sys.argv[2], "user_home": sys.argv[11], "env_model": None, "model": sys.argv[3], "thinking": sys.argv[4], "cwd": sys.argv[6], "settings": settings, "credential": sys.argv[7] or None, "updates": "false"}, actual
 if sys.argv[5]:
     with open(sys.argv[5]) as fh:
         validated = json.load(fh)
@@ -456,8 +457,8 @@ for filtering in absent empty allowed; do
   fm_test_spawn_brief "$home" "$id"
   out=$(MISTRAL_API_KEY=caller-credential FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --backend tmux) || fail "$filtering: unpinned environment launch refused: $out"
   credential=destination-credential
-  expected_filter='["*large-4*"]'
-  model=mistral-large-4
+  expected_filter=
+  model=mistral-5-0-flash
   if [ "$filtering" = empty ]; then
     credential=
     expected_filter=
@@ -497,8 +498,35 @@ for filtering in absent empty allowed; do
       credential=destination-credential
     fi
     out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort "$effort" --backend tmux ${args[@]+"${args[@]}"}) || fail "$filtering: valid filtered pin refused: $out"
-    check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" "$expected_model" "$effort" '' "$wt" "$credential" '["*large-4*"]' "$expected_filter"
+    check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" "$expected_model" "$effort" '' "$wt" "$credential" '["*flash*"]' "$expected_filter"
   done
+done
+rm -f "$home/config/launch-env-allowlist"
+
+printf 'VIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist"
+fm_test_spawn_brief "$home" vibe-filter-flash
+out=$(VIBE_ALLOWED_MODELS='["*flash*"]' FM_FAKE_LAUNCH_LOG="$case_dir/vibe-filter-flash.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-filter-flash "$proj" --scout --harness vibe --effort low --backend tmux) || fail "validated Flash restriction refused: $out"
+check_vibe_launch "$case_dir/vibe-filter-flash.launch" "$VIBE_HOME" mistral-5-0-flash low '' "$wt" '' '["*large-4*"]' '["*flash*"]'
+fm_test_spawn_brief "$home" vibe-filter-absent
+out=$(FM_FAKE_LAUNCH_LOG="$case_dir/vibe-filter-absent.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-filter-absent "$proj" --scout --harness vibe --effort low --backend tmux) || fail "absent validated restriction refused: $out"
+check_vibe_launch "$case_dir/vibe-filter-absent.launch" "$VIBE_HOME" mistral-5-0-flash low '' "$wt" '' '["*large-4*"]' ''
+printf 'vibe_allowed_models\n' > "$home/config/launch-env-allowlist"
+fm_test_spawn_brief "$home" vibe-filter-case
+out=$(vibe_allowed_models='["*large-4*"]' FM_FAKE_LAUNCH_LOG="$case_dir/vibe-filter-case.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-filter-case "$proj" --scout --harness vibe --effort medium --backend tmux) || fail "case-insensitive Vibe setting refused: $out"
+check_vibe_launch "$case_dir/vibe-filter-case.launch" "$VIBE_HOME" mistral-large-4 medium '' "$wt" '' '["*flash*"]' '' '{"vibe_allowed_models":"[\"*large-4*\"]"}'
+rm -f "$home/config/launch-env-allowlist"
+
+printf 'VIBE_ALLOWED_MODELS\nVIBE_AGENT\nVIBE_NOTE\n' > "$home/config/launch-env-allowlist"
+literal_setting="quote ' and literal \$(touch $case_dir/configuration-must-not-execute)"
+literal_setting="$literal_setting"$'\n''__BRIEF__ and __VIBECONFIG__'
+for note_value in "$literal_setting" ''; do
+  id=vibe-config-literal
+  [ -n "$note_value" ] || id=vibe-config-empty
+  fm_test_spawn_brief "$home" "$id"
+  out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' VIBE_AGENT=validated-worker VIBE_NOTE="$note_value" FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort medium --backend tmux) || fail "bound configuration refused: $out"
+  expected_settings=$(VIBE_NOTE="$note_value" python3 -c 'import json, os; print(json.dumps({"VIBE_AGENT": "validated-worker", "VIBE_NOTE": os.environ["VIBE_NOTE"]}))')
+  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" mistral-large-4 medium '' "$wt" '' '["*flash*"]' '["*large-4*"]' "$expected_settings"
+  assert_absent "$case_dir/configuration-must-not-execute" 'Vibe configuration was evaluated as shell code'
 done
 rm -f "$home/config/launch-env-allowlist"
 
@@ -747,23 +775,26 @@ with open(sys.argv[1]) as fh:
 assert validated == {"home": sys.argv[2], "model": "mistral-5-0-flash", "cwd": sys.argv[3]}, validated
 PY
 
-for kind in bad-effort bad-model secondmate bad-backend version; do
+for kind in bad-effort bad-model secondmate bad-backend raw-launch version; do
   id="vibe-$kind"
   fm_test_spawn_brief "$home" "$id"
   backend=tmux
+  requested_harness=vibe
   case "$kind" in
     bad-effort) args=(--scout --model mistral-5-flash --effort xhigh) ;;
     bad-model) args=(--scout --model nonexistent-model) ;;
     secondmate) args=(--secondmate) ;;
     bad-backend) backend=zellij; args=(--scout) ;;
+    raw-launch) requested_harness='vibe --trust --auto-approve'; args=(--scout) ;;
     version) printf '#!/bin/sh\nprintf "vibe 9.0.0\\n"\n' > "$fakebin/vibe"; args=(--scout) ;;
   esac
-  if out=$(fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --harness vibe --backend "$backend" "${args[@]}"); then fail "$kind accepted"; fi
+  if out=$(fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --harness "$requested_harness" --backend "$backend" "${args[@]}"); then fail "$kind accepted"; fi
   case "$kind" in
     bad-effort) assert_contains "$out" 'does not support effort' 'wrong effort refusal' ;;
     bad-model) assert_contains "$out" 'not available in the installed configuration' 'wrong model refusal' ;;
     secondmate) assert_contains "$out" 'crewmate/scout adapter only' 'wrong secondmate refusal' ;;
     bad-backend) assert_contains "$out" 'tmux, herdr, and rex backends only' 'wrong backend refusal' ;;
+    raw-launch) assert_contains "$out" 'requires its verified launch template' 'raw Vibe launch bypassed the verified configuration boundary' ;;
     version) assert_contains "$out" 'requires live adapter verification' 'wrong version refusal' ;;
   esac
 done

@@ -18,6 +18,7 @@ Authentication stays in Vibe's own credential sources; inspect presence or login
 ## Launch and control
 
 Launch uses invocation-only trust (`--trust`), automatic tool approval (`--auto-approve`), `VIBE_ENABLE_UPDATE_CHECKS=false`, and the typed task instructions as the initial positional prompt.
+Raw Vibe launch commands are refused; the verified template owns configuration binding and native pin validation.
 Firstmate owns the isolated project copy; Vibe's native worktree option is not used.
 An exact foreground `vibe-rs` process establishes identity even under inherited foreign harness markers.
 If `$VIBE_HOME/cache.toml` holds an undismissed `update_cache.latest_version` newer than the installed Vibe, `fm-vibe-config.py --check-update-modal` refuses before launch because Vibe 3.2.4 renders a blocking startup upgrade modal that `VIBE_ENABLE_UPDATE_CHECKS=false` does not bypass; dismiss it once interactively with `Continue with current version`.

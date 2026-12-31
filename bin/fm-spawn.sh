@@ -467,7 +467,8 @@
 #   Spawn refuses an unsafe pre-existing task temp root or launch namespace, and
 #   task teardown removes only the current home's launch namespace.
 # Launch environment (config/launch-env-allowlist):
-#   Absent means unchanged ambient inheritance. A present readable regular file
+#   Absent leaves ambient inheritance unfiltered apart from Vibe's configuration
+#   binding below. A present readable regular file
 #   opts every supported command-line launch (ship, scout, secondmate, raw
 #   command, and relaunch) into /usr/bin/env -i followed by /bin/sh -c of the
 #   existing launch command. T3 Code refuses the file because T3 owns the
@@ -476,9 +477,10 @@
 #   blank lines and lines beginning with # are ignored. Invalid input refuses
 #   before launch, as do path inspection errors such as inaccessible config
 #   directories. An empty file retains only the operational floor below.
-#   Names are read once per spawn; unless the Orca source below applies, values
-#   are expanded in the destination pane, not copied from the invoking process
-#   or written into the launch text.
+#   Names are validated before launch.
+#   Vibe binds its filtered VIBE_* configuration and HOME from the invoking
+#   process in the private launch file. Other values expand in the destination
+#   pane and are not copied into the launch text.
 #   Unset names stay unset and empty values stay empty.
 #   The fixed operational floor is HOME PATH USER LOGNAME SHELL TERM COLORTERM
 #   LANG LC_ALL LC_CTYPE TMPDIR TMP TEMP GOTMPDIR, plus backend identity/routing:
@@ -3330,7 +3332,7 @@ launch_template() {
   # Vibe 3.2.4 uses its Rust TUI with invocation-only trust and tool approval.
   # Model and thinking-level pins are validated upfront via fm-vibe-config.py
   # and passed natively as session-only --model/--thinking flags.
-  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI python3 __VIBECONFIG__ --launch __VIBEHOME__ __VIBESESSIONS__ __VIBEBIN__ --trust --auto-approve __MODELFLAG____EFFORTFLAG__-- "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI python3 __VIBECONFIG__ --launch __VIBEENV__ __VIBESESSIONS__ __VIBEBIN__ --trust --auto-approve __MODELFLAG____EFFORTFLAG__-- "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
   # only an absolute brief pointer after the TUI readiness gate below.
   # Its turn-end signal is a globally configured Stop hook plus a guarded
@@ -3604,6 +3606,10 @@ fi
 
 case "$HARNESS" in
 vibe)
+  [ "$RAW_LAUNCH" = 0 ] || {
+    echo "error: vibe requires its verified launch template; raw launch commands are unsupported" >&2
+    exit 1
+  }
   VIBE_BIN=$(command -v vibe) || {
     echo "error: vibe executable not found on PATH" >&2
     exit 1
@@ -6773,10 +6779,13 @@ fi
 spawn_enter_recorded_worktree
 spawn_assert_agent_worktree
 
-if [ "$HARNESS" = vibe ] && { { [ -n "$MODEL" ] && [ "$MODEL" != default ]; } || { [ -n "$EFFORT" ] && [ "$EFFORT" != default ]; }; }; then
+if [ "$HARNESS" = vibe ]; then
   vibe_allowlist=
   [ "$LAUNCH_ENV_ENABLED" != 1 ] || vibe_allowlist="$CONFIG/launch-env-allowlist"
-  VIBE_MODEL_ALIAS=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" "$VIBE_BIN" "$WT" "${MODEL:-default}" "${EFFORT:-default}" "$vibe_allowlist") || exit 1
+  FM_VIBE_LAUNCH_CONFIG=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" --environment "$vibe_allowlist") || exit 1
+  if { [ -n "$MODEL" ] && [ "$MODEL" != default ]; } || { [ -n "$EFFORT" ] && [ "$EFFORT" != default ]; }; then
+    VIBE_MODEL_ALIAS=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" "$VIBE_BIN" "$WT" "${MODEL:-default}" "${EFFORT:-default}" "$vibe_allowlist" "$FM_VIBE_LAUNCH_CONFIG") || exit 1
+  fi
 fi
 
 # Pre-register Claude's workspace trust for the directory this launch starts in,
@@ -8290,7 +8299,6 @@ cortex)
 vibe)
   LAUNCH=${LAUNCH//__VIBEBIN__/"$(shell_quote "$VIBE_BIN")"}
   LAUNCH=${LAUNCH//__VIBECONFIG__/"$(shell_quote "$SCRIPT_DIR/fm-vibe-config.py")"}
-  LAUNCH=${LAUNCH//__VIBEHOME__/"$(shell_quote "$VIBE_HOME")"}
   LAUNCH=${LAUNCH//__VIBESESSIONS__/"$(shell_quote "$STATE_REAL/$ID.vibe-sessions/${SPAWN_GEN}")"}
   ;;
 abacusai)
@@ -8667,6 +8675,9 @@ if [ -n "$SPAWN_TRACEPARENT" ]; then
     LAUNCH="unset TRACEPARENT; $LAUNCH"
   fi
 fi
+fi
+if [ "$HARNESS" = vibe ]; then
+  LAUNCH=${LAUNCH//__VIBEENV__/"$(shell_quote "$FM_VIBE_LAUNCH_CONFIG")"}
 fi
 if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   LAUNCH_ENV_PREFIX='/usr/bin/env -i'

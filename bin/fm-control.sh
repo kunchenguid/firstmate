@@ -1273,11 +1273,12 @@ resolve_relaunch_profile() {
        || { [ -n "$TARGET_EFFORT" ] && [ "$TARGET_EFFORT" != default ]; }; then
       # shellcheck source=bin/fm-config-inherit-lib.sh
       . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
-      local vibe_allowlist vibe_allowlist_present
+      local vibe_allowlist vibe_allowlist_present vibe_configuration
       vibe_allowlist=
       vibe_allowlist_present=$(fm_config_source_present "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/launch-env-allowlist") || return 1
       [ "$vibe_allowlist_present" != 1 ] || vibe_allowlist="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/launch-env-allowlist"
-      python3 "$SCRIPT_DIR/fm-vibe-config.py" "$vibe_bin" "$WT" "${TARGET_MODEL:-default}" "${TARGET_EFFORT:-default}" "$vibe_allowlist" >/dev/null || return 1
+      vibe_configuration=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" --environment "$vibe_allowlist") || return 1
+      python3 "$SCRIPT_DIR/fm-vibe-config.py" "$vibe_bin" "$WT" "${TARGET_MODEL:-default}" "${TARGET_EFFORT:-default}" "$vibe_allowlist" "$vibe_configuration" >/dev/null || return 1
     fi
   fi
   # Likewise polytoken's launch profile and wiring refusals

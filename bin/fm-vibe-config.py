@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Validate a Vibe 3.2.4 model and thinking-level pin using its config loader.
 
-Usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default] [launch-env-allowlist]
+Usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default] [launch-env-allowlist] [configuration-json]
        fm-vibe-config.py --check-update-modal <installed-version>
        fm-vibe-config.py --home
-       fm-vibe-config.py --launch <home> <sessions-dir> <vibe-executable> [args...]
-Print the canonical Vibe model alias only after both pins resolve cleanly.
-The packaged Python entrypoint is required; no config or credential is printed.
+       fm-vibe-config.py --environment [launch-env-allowlist]
+       fm-vibe-config.py --launch <configuration-json> <sessions-dir> <vibe-executable> [args...]
+Validation prints the canonical Vibe model alias only after both pins resolve cleanly.
+The packaged Python entrypoint is required; validation prints no configuration
+or credential. --environment emits configuration for the private launch file.
 Validation and launch must use the same absolute VIBE_HOME (default ~/.vibe),
 worker directory, and invocation-only project trust so project defaults cannot
 change the model after an effort pin was accepted.
@@ -18,6 +20,7 @@ thinking_levels; default leaves Vibe's configured thinking level unchanged.
 import asyncio
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -60,8 +63,22 @@ def vibe_home():
     return Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe")).expanduser().resolve()
 
 
-def vibe_environment(home, sessions_dir="", allowlist=None):
+def read_configuration(raw):
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not {"HOME", "VIBE_HOME"} <= data.keys() or any(
+        not isinstance(key, str) or not isinstance(value, str)
+        or (key != "HOME" and not key.upper().startswith("VIBE_"))
+        for key, value in data.items()
+    ):
+        raise ValueError("invalid Vibe launch configuration")
+    return data
+
+
+def vibe_environment(home, sessions_dir="", allowlist=None, configuration=None):
     env = dict(os.environ)
+    if configuration is not None:
+        env = {key: value for key, value in env.items() if key != "HOME" and not key.upper().startswith("VIBE_")}
+        env.update(configuration)
     if allowlist:
         path = Path(allowlist)
         if not path.is_file():
@@ -75,6 +92,7 @@ def vibe_environment(home, sessions_dir="", allowlist=None):
     owned = {"VIBE_HOME", "VIBE_ACTIVE_MODEL", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR"}
     env = {key: value for key, value in env.items() if key.upper() not in owned}
     env["VIBE_HOME"] = str(home)
+    env.setdefault("HOME", str(Path.home()))
     env["VIBE_ENABLE_UPDATE_CHECKS"] = "false"
     if sessions_dir:
         env["VIBE_SESSION_LOGGING__SAVE_DIR"] = sessions_dir
@@ -168,15 +186,27 @@ def main():
     if sys.argv[1:] == ["--home"]:
         print(vibe_home())
         return 0
+    if sys.argv[1:2] == ["--environment"]:
+        try:
+            env = vibe_environment(vibe_home(), allowlist=sys.argv[2] if len(sys.argv) > 2 else None)
+            print(json.dumps({key: value for key, value in env.items() if key == "HOME" or key.upper().startswith("VIBE_")}, sort_keys=True))
+        except ValidationError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        except (OSError, ValueError):
+            print("error: Vibe launch configuration could not be bound", file=sys.stderr)
+            return 1
+        return 0
     if sys.argv[1:2] == ["--launch"]:
         if len(sys.argv) < 5:
-            print("usage: fm-vibe-config.py --launch <home> <sessions-dir> <vibe-executable> [args...]", file=sys.stderr)
+            print("usage: fm-vibe-config.py --launch <configuration-json> <sessions-dir> <vibe-executable> [args...]", file=sys.stderr)
             return 2
-        home, sessions_dir, executable = sys.argv[2:5]
-        os.execve(executable, sys.argv[4:], vibe_environment(home, sessions_dir=sessions_dir))
+        raw_configuration, sessions_dir, executable = sys.argv[2:5]
+        configuration = read_configuration(raw_configuration)
+        os.execve(executable, sys.argv[4:], vibe_environment(configuration["VIBE_HOME"], sessions_dir=sessions_dir, configuration=configuration))
     if len(sys.argv) < 3 or (sys.argv[1] not in ("--installed", "--check-update-modal") and len(sys.argv) < 4):
         print(
-            "usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default] [launch-env-allowlist]",
+            "usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default] [launch-env-allowlist] [configuration-json]",
             file=sys.stderr,
         )
         return 2
@@ -212,7 +242,9 @@ def main():
         interpreter = shebang.removeprefix("#!")
         if not shebang.startswith("#!/") or not Path(interpreter).is_file():
             raise ValueError("not a packaged Python entrypoint")
-        env = vibe_environment(vibe_home(), allowlist=allowlist)
+        configuration = read_configuration(sys.argv[6]) if len(sys.argv) > 6 else None
+        home = configuration["VIBE_HOME"] if configuration is not None else vibe_home()
+        env = vibe_environment(home, allowlist=allowlist, configuration=configuration)
         result = subprocess.run(
             [interpreter, str(Path(__file__).resolve()), "--installed", alias or "default", effort or "default"],
             cwd=worktree,
