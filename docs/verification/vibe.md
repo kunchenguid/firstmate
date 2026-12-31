@@ -1,7 +1,5 @@
 # Mistral Vibe worker verification
 
-Audience: maintainer verification.
-
 Verified 2026-12-26 on Linux x86_64 with `vibe 3.2.4`, its bundled `vibe-rs` TUI, `rex 1.0.1` (API revision 31), and Mistral-hosted `mistral-5-flash` (`mistral-5-0-flash`, `thinking=low`).
 Prior 2026-10-26 verification covered `vibe 3.0.2` on macOS arm64 with tmux and a guarded non-default Herdr lab.
 The [adapter reference](../../.agents/skills/harness-adapters/references/harness/vibe.md) owns operating guidance and supported limits.
@@ -34,8 +32,12 @@ Both paths verify a new journal generation after replacement and preserve a pend
 
 `vibe 3.2.4 --help` exposes `--trust` (invocation only), `--auto-approve` (alias `--yolo`), `--model <ALIAS>` (session only), `--thinking <LEVEL>` (session only), `--session-id <UUID>`, `--continue`, `--resume`, `--add-dir`, and `--workdir`.
 `fm-vibe-config.py` invokes Vibe's own Python config orchestrator with `OrgConfigService()` and `ModelCatalogService()` via `apply_cached_layers(orchestrator, org_svc, model_catalog=cat_svc)`, resolving catalog aliases (`mistral-5-flash` -> `mistral-5-0-flash`) and validating requested `--effort` against the model's curated `thinking_levels`.
-For `mistral-5-0-flash`, `thinking_levels` is `['low', 'high', 'max']`; passing `medium` or `xhigh` produces an HTTP 400 from the API, so `fm-vibe-config.py` refuses unsupported levels before spawn.
+For `mistral-5-0-flash`, `thinking_levels` is `['low', 'high', 'max']`; passing `medium` or `xhigh` produces an HTTP 400 from the API, so `fm-vibe-config.py` refuses unsupported levels before the agent launches.
 Passing an unknown `--model` alias is also refused upfront without accepting Vibe's native fallback.
+The [validator's header](../../bin/fm-vibe-config.py) owns the shared home, trusted worker-directory, and omitted-model invariants.
+For a fresh spawn, explicit pin validation follows worktree allocation; the [spawn abort contract](../../bin/fm-spawn.sh) owns cleanup when validation refuses before launch.
+Replacement preflight validates against the recorded worker directory before stopping the old agent.
+The portable guard covers project-default versus user-default models, explicit overrides, model-scoped `off`, incompatible loaders, and retry after a refused fresh spawn.
 
 Vibe 3.2.4 checks `$VIBE_HOME/cache.toml`'s `[update_cache]` on interactive startup and renders a blocking modal (`A new Vibe release is available`) whenever `latest_version > installed` and `dismissed_version != latest_version`, even when `VIBE_ENABLE_UPDATE_CHECKS=false` is set.
 `VIBE_ENABLE_UPDATE_CHECKS=false` suppresses background update fetches, and `fm-vibe-config.py --check-update-modal 3.2.4` refuses launch before opening a pane when an undismissed newer cached version would park startup.
@@ -45,9 +47,9 @@ Vibe 3.2.4 checks `$VIBE_HOME/cache.toml`'s `[update_cache]` on interactive star
 The exact foreground process name is `vibe-rs`; an unrelated `vibe-rs-helper` is not an agent.
 On Rex, `vibe-rs` also emits OSC 7501 `program_status` records (`state=working` while a turn runs and `state=done` on completion) with owner `vibe-rs`.
 Herdr's native agent catalog does not recognize Vibe, so endpoints recorded as Vibe use the shared pane-process classifier for liveness; a failed or foreign process read is unknown.
-The composer is a ruled `>` region below the approval label (`auto-approve` or `auto approve`, `accept edits`, `smart approve`, `ask`), optionally carrying a bottom-rule navigation hint (`Ctrl+X navigate`), and above Vibe's status footer (3.0.2 `[PID ...] ... tokens` or 3.2.4 `ctx ... <used>/<limit>`).
+The [shared classifier](../../bin/fm-composer-lib.sh) owns Vibe's composer geometry and ambiguous-region refusal.
 Its screen verdict requires Vibe identity from the foreground process on tmux or Rex, or from the exact recorded endpoint on Herdr; a Vibe-shaped screen in another runtime falls through to the ordinary classifier.
-The portable guard checks both 3.0.2 and 3.2.4 composer shapes, trailing viewport padding, bottom-rule hints, blocking update modal detection, Rex identity/OSC-7501 classification, and non-Vibe lookalike fallthrough.
+The portable guard checks both 3.0.2 and 3.2.4 composer shapes, ratio and percentage footers, trailing viewport padding, bottom-rule hints, nested draft headers and footer text, blocking update modal detection, Rex identity/OSC-7501 classification, and non-Vibe lookalike fallthrough.
 The busy hint `Generating… (Ns Esc/Ctrl+C to interrupt)` is delivery evidence only, matched only for endpoints recorded as Vibe.
 
 Semantic state comes from the task's launch-generation journal directory (`VIBE_SESSION_LOGGING__SAVE_DIR`) and a unique session whose `origin_directory` matches the worker worktree.
@@ -57,9 +59,8 @@ Malformed, missing, ambiguous, or partial data returns unknown rather than idle.
 
 ## Workflow compatibility
 
-Vibe 3.2.4 loads project `AGENTS.md` files (walked from cwd up to trust root, plus lazy subdirectory injection) and user-level `$VIBE_HOME/AGENTS.md`.
-It does not automatically read `~/.claude/CLAUDE.md`; global operator instructions stored only there must be mirrored into `~/.vibe/AGENTS.md` or carried in the task brief.
-Vibe 3.2.4 discovers skills from `.agents/skills/`, `.vibe/skills/`, `~/.agents/skills/`, and `~/.vibe/skills/`; both `/demo-skill` slash invocation and discovery of `~/.agents/skills/no-mistakes` were verified live in headless runs against `vibe 3.2.4`.
+The [adapter reference](../../.agents/skills/harness-adapters/references/harness/vibe.md#state-instructions-and-scope) owns instruction-file compatibility and skill discovery.
+Both `/demo-skill` slash invocation and discovery of `~/.agents/skills/no-mistakes` were verified live in headless runs against `vibe 3.2.4`.
 
 ## Unverified boundaries
 

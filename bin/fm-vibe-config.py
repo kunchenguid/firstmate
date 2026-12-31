@@ -6,6 +6,12 @@ Usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [
        fm-vibe-config.py --home
 Print the canonical Vibe model alias only after both pins resolve cleanly.
 The packaged Python entrypoint is required; no config or credential is printed.
+Validation and launch must use the same absolute VIBE_HOME (default ~/.vibe),
+worker directory, and invocation-only project trust so project defaults cannot
+change the model after an effort pin was accepted.
+An omitted/default model ignores inherited VIBE_ACTIVE_MODEL in both paths.
+Every explicit effort, including off, must belong to the resolved model's
+thinking_levels; default leaves Vibe's configured thinking level unchanged.
 """
 import asyncio
 import contextlib

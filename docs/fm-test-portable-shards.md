@@ -29,7 +29,7 @@ The 2026-12-02 `tests/fm-abacusai-harness.test.sh` serial hint of 15000 ms is pr
 The 2026-11-30 `tests/fm-abacusai-signals-live-e2e.test.sh` hint of 345 ms is the slowest of three skipped opt-in runs (328-345 ms) on a macOS arm64 host.
 The 2026-12-18 `tests/fm-quarscope-harness.test.sh` serial hint of 12000 ms is provisional pending a Linux CI measurement; one local Linux WSL run measured 11643 ms.
 The 2026-12-18 `tests/fm-quarscope-signals-live-e2e.test.sh` hint of 400 ms is the measured skipped opt-in run (394 ms) on that host.
-The 2026-10-26 Vibe adapter tests carry provisional local measurements - 8800 ms for `tests/fm-vibe-harness.test.sh` and 72 ms for the `tests/fm-vibe-signals-live-e2e.test.sh` skip - until the next CI refresh replaces them with Ubuntu timing-artifact measurements.
+The Vibe adapter entries in [`tests/fm-test-ci-timings.tsv`](../tests/fm-test-ci-timings.tsv) remain provisional hints from the 2026-10-26 measurements pending the next Ubuntu timing-artifact refresh.
 Replace these provisional hints with Ubuntu timing-artifact maxima at the next CI refresh; this is not whole-shard CI timing evidence.
 
 ## Parallel lanes

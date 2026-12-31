@@ -48,8 +48,12 @@ screen_324() {
   [ -z "$1" ] || prefix=''
   printf '%s\n' "$rule Mistral 5 Flash (Preview)[low] · auto approve ─" "> $1" "$rule" "${prefix}/project   ctx ▏      11.5k/400k"
 }
+screen_324_compact() {
+  # Native 3.2.4 output at 140 columns with a long worktree path uses ctx 4%.
+  printf '%s\n' "$rule Mistral 5 Flash (Preview)[low] · auto approve ─" "> $1" "$rule Ctrl+X navigate ─" '← sessions · /project ctx ▁ 4%'
+}
 caps=$'styled=1\ncursor=0\nidentity=1\nvibe=ask'
-for fn in screen_302 screen_324; do
+for fn in screen_302 screen_324 screen_324_compact; do
   [ "$(fm_composer_classify_screen "$caps" "$($fn '')")" = need-identity ] || fail "$fn: Vibe shape did not require identity"
   [ "$(fm_composer_classify_screen "$caps" "$($fn '')" '' $'vibe\tidle')" = empty ] || fail "$fn: Vibe ruled empty composer lost"
   [ "$(fm_composer_classify_screen "$caps" "$($fn 'unsent draft')" '' $'vibe\tidle')" = pending ] || fail "$fn: Vibe draft not preserved"

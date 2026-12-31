@@ -2463,12 +2463,13 @@ _fm_composer_hermes_state() {  # <screen> <styled>
     }'
 }
 
-# Vibe 3 rendered delivery shapes (3.0.2 PID/tokens footer and 3.2.4 ctx footer).
+# Vibe 3 delivery shapes (3.0.2 PID/tokens and 3.2.4 ctx ratio/percent footers).
 # fm_vibe_composer_state <plain-screen> -> empty|pending|unknown
-# The composer must be the final ruled > region followed by Vibe's status
-# footer as the last non-blank row. The bottom rule may be solid or carry a
-# right-aligned navigation hint such as `Ctrl+X navigate`. Missing or changed
-# shapes stay unknown.
+# The capture must have one approval header and its ruled > region immediately
+# above Vibe's status footer as the last non-blank row. The bottom rule may be
+# solid or carry a right-aligned navigation hint such as `Ctrl+X navigate`.
+# Missing or changed shapes stay unknown. Multiple headers stay unknown so pasted header/footer
+# text cannot discard an earlier draft and authorize injection.
 fm_vibe_composer_state() {
   printf '%s\n' "$1" | awk '
     { rows[NR]=$0 }
@@ -2476,7 +2477,7 @@ fm_vibe_composer_state() {
       footer=NR
       while (footer>0 && rows[footer] ~ /^[[:space:]]*$/) footer--
       bottom=footer-1
-      if (footer<4 || (rows[footer] !~ /\[PID [0-9]+\].*tokens/ && rows[footer] !~ /ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$/) ||
+      if (footer<4 || (rows[footer] !~ /\[PID [0-9]+\].*tokens/ && rows[footer] !~ /ctx[[:space:]]+.*([0-9]+(\.[0-9]+)?[kKmM]?\/[0-9]+(\.[0-9]+)?[kKmM]?|[0-9]+(\.[0-9]+)?%)[[:space:]]*$/) ||
           rows[bottom] !~ /^(─)+([[:space:]]+[^─]+[[:space:]]+(─)+)?[[:space:]]*$/) { print "unknown"; exit }
       for (i=bottom-1; i>0; i--) {
         if (rows[i] ~ /^(─)+ ([^─]+ · )?(auto-approve|auto approve|accept edits|smart approve|ask) (─)+[[:space:]]*$/) {
@@ -2549,7 +2550,7 @@ EOF
     fm_vibe_composer_state "$plain"
     return 0
   elif [ "$vibe_ask" = 1 ] && [ "$has_identity" = 1 ] && [ -z "$identity" ] \
-       && printf '%s\n' "$plain" | grep -qE '(\[PID [0-9]+\].*tokens|ctx[[:space:]]+.*[0-9]+(\.[0-9]+)?[kKmM]?/[0-9]+(\.[0-9]+)?[kKmM]?[[:space:]]*$)'; then
+       && printf '%s\n' "$plain" | grep -qE '(\[PID [0-9]+\].*tokens|ctx[[:space:]]+.*([0-9]+(\.[0-9]+)?[kKmM]?/[0-9]+(\.[0-9]+)?[kKmM]?|[0-9]+(\.[0-9]+)?%)[[:space:]]*$)'; then
     printf 'need-identity'
     return 0
   fi
