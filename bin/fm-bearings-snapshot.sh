@@ -79,10 +79,12 @@
 # waste capacity, and --all-landed switches back to the complete global newest-first
 # order. Which closed rows either side contributes is bin/fm-landed-lib.sh's rule.
 #
-# Answered captain calls are neither open nor landed, so they get their own answered
-# rows, carrying the words recorded with each answer. They share the landed caps,
-# balancing, and --all-landed, and are absent when no home has recorded words
-# (config/hold-answer-words, docs/configuration.md "Answer words").
+# Answered captain calls are neither open calls nor landed work, so they get their own
+# answered rows, carrying the words recorded with each answer. An answer that released
+# held work is listed too, while the work keeps its own row. They share the landed
+# caps, balancing, and --all-landed, and are absent when no home has recorded words
+# (config/hold-answer-words, docs/configuration.md "Answer words"). A released call has
+# no recorded answer date, so it is ordered by filing date until its work closes.
 #
 # Flags:
 #   (default)        compact projection with bounded remote-ledger collection, TOON
@@ -172,7 +174,7 @@ landed merges this home's Done with registered secondmate homes' Done, bounded b
   with omitted[] disclosure. Default selection is balanced across deterministic home
   order while preserving each home's internal newest-first order; sparse homes do
   not waste capacity. --all-landed reveals the full global newest-first set.
-answered lists closed captain calls with the answer words recorded under
+answered lists closed and released captain calls with the answer words recorded under
   config/hold-answer-words, under the same caps, order, and --all-landed as landed.
 For every registered secondmate, readable structured facts from its own home are
   authoritative, including independently trustworthy surfaces from a partial summary.
@@ -488,7 +490,9 @@ MODEL=$(printf '%s' "$SNAP" | jq \
   | ([ $all_landed_rows | group_by(.home_id)[] | select(length > $landed_per_home_n) ] | length) as $home_cap_dropped
   | ($per_home_groups | balanced) as $done
   | ([ .backlog.records[] | select(.selected_answer) | . + {home_id:"(main)"} ]
-     + [ (.secondmate_current.records // [])[] as $m | $m.answered[]? | . + {home_id:$m.id} ]) as $answered_all
+     + [ (.secondmate_current.records // [])[] as $m | $m.answered[]? | . + {home_id:$m.id} ]
+     # A released call has no answer date, so its filing date orders it.
+     | map(.completion.date //= .since)) as $answered_all
   | ($answered_all | per_home_newest | balanced) as $answered
   | (($answered_all | length)
      + ([ (.secondmate_current.records // [])[].omitted[]? | select(.surface == "answered") | .count ] | add // 0)) as $answered_total

@@ -59,7 +59,9 @@
 #     Aging is a projection safety net only: the durable deferral remains
 #     re-holding with --until.
 #     selected_answer is present only while config/hold-answer-words is enabled,
-#     on a Done captain call whose newest resolution record has that field.
+#     on a row whose newest resolution record has that field and whose captain
+#     hold is closed or released, with no newer hold since. A released row keeps
+#     its open work state.
 #     Renderers keep every non-live bucket out of the default Captain's Call,
 #     project it as a Charted Next gate stating why, and disclose it in
 #     omitted[]; --all-decisions reveals every captain hold available within the
@@ -613,7 +615,8 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
                     and .hold_age_days >= $age_days then "aged"
                else "live" end)
           | .captain_actionable = (.hold_bucket == "live")
-          | (if $answer_words and .state == "done" and (.kind == "captain" or .hold_kind == "captain")
+          # A hold stamp above the newest record means a later question, even once closed.
+          | (if $answer_words and .hold_set == null and (.state == "done" or .hold_kind != "captain")
              then newest_selected_answer else null end) as $answer
           | if $answer == null then . else .selected_answer = $answer end
         else . end)
@@ -1136,8 +1139,8 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
             local_note:((.local_note // null) | if . == null then null else trunc(120) end),completion} ]
        | sort_by([(.completion.date // ""), .id]) | reverse) as $landed_all
     | ([ $backlog.records[]? | select(.selected_answer)
-         | {id:(.id | trunc(120)),title:(.title | trunc(120)),selected_answer,completion} ]
-       | sort_by([(.completion.date // ""), .id]) | reverse) as $answered_all
+         | {id:(.id | trunc(120)),title:(.title | trunc(120)),selected_answer,completion,since} ]
+       | sort_by([(.completion.date // .since // ""), .id]) | reverse) as $answered_all
     | ([ $tasks[] | select(.current_state.state == "unknown") ]) as $unknown_children
     | ([ $owned_in_flight[]
          | select(.requires_child_metadata)

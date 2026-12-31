@@ -3598,7 +3598,62 @@ test_answered_calls_print_their_recorded_words() {
   pass "answered calls print their recorded words, bounded like landed work"
 }
 
+test_released_answers_print_until_a_newer_hold() {
+  local home mate fakebin json id target
+  [ -n "$TASKS_AXI_BIN" ] || fail "tasks-axi is required for the released-answer regression"
+  fm_tasks_axi_compatible || {
+    echo "skip: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so the real answers this regression needs are refused"
+    return 0
+  }
+  home=$(make_home released-answers)
+  mate="$TMP_ROOT/released-answers-mate"
+  make_valid_secondmate_home words "$mate"
+  append_secondmate_registry "$home" words "$mate"
+  fakebin=$(make_fakebin "$home")
+  printf '## In flight\n\n## Queued\n%s\n%s\n\n## Done\n' \
+    '- [ ] older-work - Older work (repo: sample) (kind: ship) (since 2026-07-01)' \
+    '- [ ] newer-work - Newer work (repo: sample) (kind: ship) (since 2026-07-09)' > "$home/data/backlog.md"
+  printf '## In flight\n\n## Queued\n%s\n\n## Done\n' \
+    '- [ ] mate-work - Mate work (repo: sample) (kind: ship) (since 2026-07-05)' > "$mate/data/backlog.md"
+  touch "$home/config/hold-answer-words" "$mate/config/hold-answer-words"
+
+  for id in older-work newer-work mate-work; do
+    target=$home
+    [ "$id" != mate-work ] || target=$mate
+    run_captain "$target" "$fakebin" hold "$id" --reason "A: Wait. B: Go." >/dev/null \
+      || fail "could not hold $id"
+    printf 'B / Go with %s.\n' "$id" > "$home/answer"
+    run_captain "$target" "$fakebin" answer "$id" --release --decision-file "$home/answer" >/dev/null \
+      || fail "could not release $id"
+  done
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    .answered == [
+      {id:"newer-work",what:"Newer work",answer:"B / Go with newer-work.",owner:"(main)"},
+      {id:"mate-work",what:"Mate work",answer:"B / Go with mate-work.",owner:"words"},
+      {id:"older-work",what:"Older work",answer:"B / Go with older-work.",owner:"(main)"}]
+    and ([.gates[].id] | sort) == ["mate-work", "newer-work", "older-work"]
+    and .decisions_open == [] and .landed == []
+  ' >/dev/null || fail "released answers must be listed while their work stays queued: $json"
+
+  run_captain "$home" "$fakebin" hold older-work --reason "Which date?" >/dev/null \
+    || fail "could not hold older-work again"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    [.answered[].id] == ["newer-work", "mate-work"] and [.decisions_open[].id] == ["older-work"]
+  ' >/dev/null || fail "an open hold must not inherit an earlier answer: $json"
+
+  "$TASKS_AXI_BIN" 'done' older-work --file "$home/data/backlog.md" >/dev/null || fail "could not close older-work"
+  "$TASKS_AXI_BIN" 'done' newer-work --note "local main" --file "$home/data/backlog.md" >/dev/null || fail "could not land newer-work"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    [.answered[].id] == ["newer-work", "mate-work"] and [.landed[].id] == ["newer-work"]
+  ' >/dev/null || fail "a hold closed without an answer must not show the earlier one: $json"
+  pass "released answers print beside their unfinished work until a newer hold"
+}
+
 fm_test_run \
+  test_released_answers_print_until_a_newer_hold \
   test_answered_calls_print_their_recorded_words \
   test_full_captain_questions_survive_local_and_secondmate_projection \
   test_supplied_secondmate_questions_and_legacy_optional_fields \
