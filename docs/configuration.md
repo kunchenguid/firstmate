@@ -1424,7 +1424,10 @@ The same flag covers a gate that opens after a worker already reported `done:` o
 - When an idle ship's run parks at a new gate, the watcher queues one `check: validation gate after <done|paused>: <task> <gate detail>` wake, with or without an `ask-user` finding.
 - It reads that state at most once per window per `FM_STALE_ESCALATE_SECS` and keeps the gate identity in `state/.wait-gate-*` markers, which are watcher internals.
 - A gate the `ask-user` notice already reported does not wake a second time until it reopens.
-- [`config/paused-wait-supersession`](#superseded-declared-wait-wake-configpaused-wait-supersession) also turns this wake off for `paused:` tasks, so only that section's conditions surface their gates; the wake for `done:` tasks is unchanged.
+- With [`config/paused-wait-supersession`](#superseded-declared-wait-wake-configpaused-wait-supersession) present and away mode off, this wake skips a `paused:` task whose run is parked at an `ask-user` gate with no open decision, because that section reports it. Every other parked gate of a paused task wakes, and so does every gate in away mode.
+- It stays quiet while the status file has an open `needs-decision` for the run, and it records that opening as reported, so closing the decision does not wake for the same opening. A closed decision key alone never suppresses a later reopening.
+- A wake for a gate with an `ask-user` findings checksum also records that gate for the `ask-user` notice, so the notice does not repeat it.
+- A read that is not a run-step answer, or a run-step answer that is not parked, never clears a gate identity that carries an opening stamp; a real reopening moves the stamp.
 
 `bin/fm-watch.sh`'s `wait_gate_check` owns that wake and `bin/fm-nm-run-lib.sh`'s `fm_nm_run_manages_task_pr` the binding.
 

@@ -192,9 +192,12 @@
 #                          ship whose newest status says done or paused has its
 #                          no-mistakes run parked at a new gate; one wake per
 #                          distinct gate (wait_gate_check); with
-#                          config/paused-wait-supersession present, never for
-#                          paused; a gate the ask-user notice above already
-#                          reported does not wake again until it reopens
+#                          config/paused-wait-supersession present and not in
+#                          away mode, not for a paused ship whose run is parked
+#                          at a human-owed gate with no open decision (that
+#                          check reports it); not while the run has an open
+#                          needs-decision; a gate the ask-user notice above
+#                          already reported does not wake again until it reopens
 #   check: inactive-outcome bounded poll-loop reconciliation found a suspicious
 #                          inactive terminal outcome that still lacks its durable
 #                          upstream receipt
@@ -2794,7 +2797,8 @@ handle_paused_stale() {  # <window> <task> <hash>
 # identical line, but its stamp moves. An unreadable stamp never wakes by itself.
 wait_gate_check() {  # <window> <task>
   local win=$1 task=$2 key statusf wait gate_file checked_file line state src reason
-  local run worktree opened saved_line saved_opened
+  local run worktree opened saved_line saved_opened rest part step checksum
+  run=
   [ -e "$CONFIG/parked-gate-wake" ] || return 0
   key=$(window_key "$win")
   gate_file="$STATE/.wait-gate-$key"
@@ -2804,10 +2808,10 @@ wait_gate_check() {  # <window> <task>
   if [ "$(status_line_verb "$(last_status_line "$statusf")")" = "done" ]; then
     wait="done"
   elif status_is_paused "$(status_declared_wait_line "$statusf")"; then
-    [ ! -e "$CONFIG/paused-wait-supersession" ] || return 0
     wait=paused
   else
-    rm -f "$gate_file" "$checked_file"
+    wait_gate_busy_clear "$key"
+    rm -f "$checked_file"
     return 0
   fi
   [ "$(age_of "$checked_file")" -ge "$STALE_ESCALATE_SECS" ] || return 0
@@ -2816,7 +2820,12 @@ wait_gate_check() {  # <window> <task>
   state=${line#state: }; state=${state%% *}
   src=${line#*source: }; src=${src%% *}
   if [ "$state" != parked ] || [ "$src" != run-step ]; then
-    case "$state" in ''|unknown) ;; *) rm -f "$gate_file" ;; esac
+    case "$state" in ''|unknown) ;; *) [ "$src" != run-step ] || wait_gate_busy_clear "$key" ;; esac
+    return 0
+  fi
+  if [ "$wait" = paused ] && [ -e "$CONFIG/paused-wait-supersession" ] && ! afk_present \
+    && run=$(crew_gate_awaits_human_decision "$task" "$line") \
+    && ! status_has_open_needs_decision "$statusf" "$run"; then
     return 0
   fi
   opened=''
@@ -2837,13 +2846,31 @@ wait_gate_check() {  # <window> <task>
     [ -z "$opened" ] || [ -n "$saved_opened" ] || printf '%s\n%s\n' "$line" "$opened" > "$gate_file"
     return 0
   fi
-  if wait_gate_take_parked_report "$key" "$task" "$line" "$opened"; then
+  if { [ -n "$run" ] && status_has_open_needs_decision "$statusf" "$run"; } \
+    || wait_gate_take_parked_report "$key" "$task" "$line" "$opened"; then
     printf '%s\n%s\n' "$line" "$opened" > "$gate_file"
     return 0
   fi
   reason="check: validation gate after $wait: $task ${line#*source: run-step · }"
   fm_wake_append check "wait-gate-$task" "$reason" || exit 1
   printf '%s\n%s\n' "$line" "$opened" > "$gate_file"
+  step='' checksum=''
+  rest="$line · "
+  while [ -n "$rest" ]; do
+    part=${rest%% · *}
+    rest=${rest#* · }
+    case "$part" in
+      "parked at "?*) step=${part#parked at }; step=${step%%:*} ;;
+      "$FM_GATE_FINDINGS_CHECKSUM_PREFIX"?*) checksum=${part#"$FM_GATE_FINDINGS_CHECKSUM_PREFIX"} ;;
+    esac
+  done
+  case "$run|$step|$checksum" in
+    *[[:space:]]*|*"||"*|"|"*|*"|") ;;
+    *)
+      printf '%s\n' "$run|$step|$checksum" > "$STATE/.parked-gate-wake-$task"
+      printf '%s\n' "$run|$step|$checksum" > "$STATE/.wait-gate-taken-$key"
+      ;;
+  esac
   wake "$reason"
 }
 
