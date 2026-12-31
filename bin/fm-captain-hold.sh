@@ -2508,14 +2508,6 @@ present_quote_bounded() {  # <text>
   [ "$head" = "$1" ] || printf '    [truncated at %s bytes]\n' "$PRESENT_NOTE_BYTES"
 }
 
-# The newest record comes first, so only its own Selected answer line counts.
-newest_selected_answer() {  # <decoded-body>
-  printf '%s\n' "$1" | awk '
-    /^Resolution recorded by fm-(captain|decision)-hold\.$/ { n++; next }
-    n == 1 && sub(/^Selected answer: /, "") { print; exit }
-  '
-}
-
 # The newest record's label line, then its words. Nothing marks where the words
 # end and the older body begins, so the recorded digest decides it.
 newest_recorded_words() {  # <decoded-body>
@@ -2534,15 +2526,13 @@ newest_recorded_words() {  # <decoded-body>
 }
 
 present_resolution() {  # <shown-body>
-  local count mode decoded answer words
+  local count mode decoded words
   count=$(resolution_record_count "$1")
   printf 'recorded answers on this task: %s\n' "${count:-0}"
   [ "${count:-0}" -gt 0 ] || return 0
   mode=$(recorded_resolution_mode "$1" || true)
   printf 'newest resolution: %s\n' "${mode:-unlabelled}"
   decoded=$(decode_shown_value "$1")
-  answer=$(newest_selected_answer "$decoded")
-  [ -z "$answer" ] || { printf 'newest selected answer (recorded):\n'; present_quote_bounded "$answer"; }
   if words=$(newest_recorded_words "$decoded"); then
     printf 'newest recorded words - %s\n' "${words%%$'\n'*}"
     present_quote_bounded "${words#*$'\n'}"

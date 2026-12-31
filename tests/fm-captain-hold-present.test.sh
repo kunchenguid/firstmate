@@ -114,7 +114,7 @@ test_present_refuses_an_answered_call() {
   assert_equals "$rc" 1 "present did not exit 1 for an answered call: $out"
   assert_contains "$out" 'status: not open' "present did not report the answered call as not open"
   assert_contains "$out" 'newest resolution: answered' "present did not name the recorded resolution"
-  assert_contains "$out" '    > merge now' "present did not quote the recorded selected answer"
+  assert_contains "$out" '    > Answer: merge now' "present did not quote the recorded answer"
   assert_not_contains "$out" 'wait for review' "present showed an answered question as if open"
 
   rc=0
@@ -207,7 +207,7 @@ test_present_recognizes_an_archived_answer() {
   assert_equals "$rc" 1 "present did not exit 1 for an archived call: $out"
   assert_not_contains "$out" 'no such task' "present called an archived answer absent"
   assert_contains "$out" 'newest resolution: answered' "present did not name the archived resolution"
-  assert_contains "$out" '    > merge now' "present did not quote the archived answer"
+  assert_contains "$out" '    > Answer: merge now' "present did not quote the archived answer"
   assert_not_contains "$out" 'wait for review' "present showed an archived question as if open"
 
   if [ "$(id -u)" -ne 0 ]; then
@@ -267,6 +267,24 @@ test_present_quotes_the_newest_recorded_words() {
   pass "present quotes only the newest recorded words, bounded, without opt-in configuration"
 }
 
+test_present_quotes_a_one_line_answer_once() {
+  local home out words rc
+  for words in off on; do
+    home=$(make_home "present-once-$words")
+    [ "$words" = off ] || : > "$home/config/hold-answer-words"
+    held_call "$home"
+    printf 'merge now\n' > "$home/decision.txt"
+    run_captain "$home" answer sample-call --decision-file "$home/decision.txt" >/dev/null \
+      || fail "could not answer the sample call with answer words $words"
+    rc=0
+    out=$(run_captain "$home" present sample-call 2>&1) || rc=$?
+    assert_equals "$rc" 1 "present did not exit 1 for an answered call: $out"
+    assert_equals "$(printf '%s\n' "$out" | grep -c 'merge now')" 1 \
+      "present did not quote the answer exactly once with answer words $words: $out"
+  done
+  pass "present quotes a one-line answer once, with or without hold-answer-words"
+}
+
 test_present_labels_evidence_and_unverifiable_words() {
   local home out digest
   home=$(make_home present-evidence)
@@ -319,6 +337,7 @@ test_present_reads_subjects_named_in_the_reason
 test_present_recognizes_an_archived_answer
 test_present_reports_a_timed_out_read_as_undetermined
 test_present_quotes_the_newest_recorded_words
+test_present_quotes_a_one_line_answer_once
 test_present_labels_evidence_and_unverifiable_words
 test_present_reads_a_subject_linked_by_subpage
 test_present_reads_github_com_whatever_gh_host_says
