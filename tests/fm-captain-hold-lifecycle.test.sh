@@ -2831,6 +2831,30 @@ test_one_open_hold_per_origin_is_opt_in() {
   assert_contains "$(tasks_in "$home" show call-b --full)" "Captain hold separate gate: yes" \
     "re-holding the task lost its separate gate record"
 
+  # The record outlives a release, for this task and this origin only.
+  printf 'Not yet.\n' > "$home/release.txt"
+  for phase in explicit inherited; do
+    run_captain "$home" answer call-b --decision-file "$home/release.txt" --release >/dev/null \
+      || fail "could not release the separate gate"
+    if hold_for call-other review-x; then fail "a released separate gate admitted another task"; fi
+    if [ "$phase" = explicit ]; then
+      hold_for call-b review-x || fail "re-holding a released separate gate was refused"
+    else
+      run_captain "$home" hold call-b --reason "ask again" >/dev/null \
+        || fail "re-holding a released separate gate by its recorded origin was refused"
+    fi
+    run_captain "$home" open call-b || fail "the re-held separate gate is not open ($phase)"
+    assert_contains "$(tasks_in "$home" show call-b --full)" "Captain hold separate gate: yes" \
+      "a released separate gate lost its record when re-held ($phase)"
+  done
+  hold_for call-w review-w || fail "a hold for a third origin was refused"
+  hold_for call-moved review-x --separate-gate || fail "a second separate gate was refused"
+  if hold_for call-moved review-w; then fail "a separate gate record carried over to another origin"; fi
+  assert_grep "call-w" "$home/hold.err" "the refusal does not name the other origin's open hold"
+  hold_for call-moved review-v || fail "a separate gate could not move to a free origin"
+  assert_not_contains "$(tasks_in "$home" show call-moved --full)" "Captain hold separate gate: yes" \
+    "moving to another origin kept the separate gate record"
+
   # An existing work item and a call held for another origin are second holds too.
   tasks_in "$home" add work-item "Call work-item" --kind ship --repo sample >/dev/null \
     || fail "could not create the work item"

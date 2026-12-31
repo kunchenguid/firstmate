@@ -61,7 +61,9 @@
 # Re-holding a task already open for that origin is never refused.
 # `--separate-gate` (needs `--origin`) allows a genuinely separate question and
 # records `Captain hold separate gate: yes` below the origin line, with or
-# without the config file. If the open holds cannot be read, `hold` refuses.
+# without the config file. The record outlives a release: re-holding that task
+# for that origin needs no flag, while moving it to another origin drops it.
+# If the open holds cannot be read, `hold` refuses.
 # The reason may hold parentheses and line breaks:
 # tasks-axi refuses them, so `hold` escapes them where it writes the reason and
 # readers decode them (bin/fm-hold-reason-lib.sh owns the encoding).
@@ -996,11 +998,6 @@ write_hold_origin() {  # <task-id> <shown-body> <origin> <separate-gate-0-or-1>
   stamp=$(printf '%s\n' "$body" | sed -n 1p)
   [ -n "$(body_hold_set_timestamp "$body")" ] \
     || fail "task $id lost its hold-set stamp before its origin was recorded"
-  # The gate record belongs to its origin, so moving to another origin drops it.
-  if [ "$(body_hold_origin "$body")" = "$origin" ] \
-    && printf '%s\n' "$body" | grep -qx 'Captain hold separate gate: yes'; then
-    separate=1
-  fi
   rest=$(printf '%s\n' "$body" | sed 1d | awk '!/^Captain hold (origin: |separate gate: yes$)/' \
     | awk 'NF || started { started = 1; print }')
   new_body=$(printf '%s\nCaptain hold origin: %s' "$stamp" "$origin")
@@ -1225,6 +1222,7 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0 separate=0
+  local stored_origin origin_id stored_id
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1275,8 +1273,20 @@ command_hold() {
       existing_title=$(show_field_value "$show" title)
       [ "$existing_title" = "$title" ] || fail "existing task $id has a different title"
     fi
-    refuse_second_origin_hold "$id" \
-      "${origin:-$(body_hold_origin "$(show_field_value "$show" body)")}" "$separate"
+    body=$(show_field_value "$show" body)
+    stored_origin=$(body_hold_origin "$body")
+    # The gate record belongs to its origin, so moving to another origin drops it.
+    if [ -n "$stored_origin" ] \
+      && printf '%s\n' "$body" | grep -qx 'Captain hold separate gate: yes'; then
+      if [ -z "$origin" ] || [ "$origin" = "$stored_origin" ]; then
+        separate=1
+      else
+        origin_id=$(task_identity "$origin") || exit $?
+        stored_id=$(task_identity "$stored_origin") || exit $?
+        [ "$origin_id" != "$stored_id" ] || separate=1
+      fi
+    fi
+    refuse_second_origin_hold "$id" "${origin:-$stored_origin}" "$separate"
   else
     [ -n "$title" ] || fail "--title is required to create task $id"
     validate_one_line title "$title"
