@@ -134,9 +134,14 @@ wait_for 30 captured_model_is 'phase marker alpha' sonnet \
   || unusable "the launch request did not reach the capture server on sonnet: '$(captured_request 'phase marker alpha')'"
 
 # Stop it the way a crash would, so its session file may be left behind.
+LAUNCH_PID=$(jq -r --arg s "$SESSION" 'select(.sessionId == $s) | input_filename' "$CFG"/sessions/*.json 2>/dev/null \
+  | head -n 1 | sed 's#.*/##; s#\.json$##')
+case "$LAUNCH_PID" in
+  '' | *[!0-9]*) fail "claude $CLAUDE_VERSION: no session file under $CFG/sessions names its pid for $SESSION" ;;
+esac
 tmux -L "$SOCKET" kill-session -t launch
-wait_for 15 sh -c "! pgrep -f -- 'session-id $SESSION' >/dev/null" \
-  || fail "the launch-profile claude did not stop with its tmux session"
+wait_for 15 sh -c "! kill -0 $LAUNCH_PID 2>/dev/null" \
+  || fail "the launch-profile claude (pid $LAUNCH_PID) did not stop with its tmux session"
 
 # 2. The landing profile: the same conversation reopened on another model.
 launch landing --resume "$SESSION" --model haiku --effort low
