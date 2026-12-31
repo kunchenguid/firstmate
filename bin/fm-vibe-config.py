@@ -4,12 +4,14 @@
 Usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default]
        fm-vibe-config.py --check-update-modal <installed-version>
        fm-vibe-config.py --home
+       fm-vibe-config.py --launch <home> <sessions-dir> <vibe-executable> [args...]
 Print the canonical Vibe model alias only after both pins resolve cleanly.
 The packaged Python entrypoint is required; no config or credential is printed.
 Validation and launch must use the same absolute VIBE_HOME (default ~/.vibe),
 worker directory, and invocation-only project trust so project defaults cannot
 change the model after an effort pin was accepted.
-An omitted/default model ignores inherited VIBE_ACTIVE_MODEL in both paths.
+Inherited VIBE_* settings are ignored in validation and launch; configuration
+comes from the pinned home, worker files, and native invocation flags.
 Every explicit effort, including off, must belong to the resolved model's
 thinking_levels; default leaves Vibe's configured thinking level unchanged.
 """
@@ -55,7 +57,18 @@ def _read_update_cache(cache_path):
 
 
 def vibe_home():
-    return Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe")).absolute()
+    return Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe")).expanduser().resolve()
+
+
+def vibe_environment(home, alias="", sessions_dir=""):
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("VIBE_")}
+    env["VIBE_HOME"] = str(home)
+    env["VIBE_ENABLE_UPDATE_CHECKS"] = "false"
+    if alias and alias != "default":
+        env["VIBE_ACTIVE_MODEL"] = alias
+    if sessions_dir:
+        env["VIBE_SESSION_LOGGING__SAVE_DIR"] = sessions_dir
+    return env
 
 
 def check_update_modal(installed_version):
@@ -129,6 +142,12 @@ def main():
     if sys.argv[1:] == ["--home"]:
         print(vibe_home())
         return 0
+    if sys.argv[1:2] == ["--launch"]:
+        if len(sys.argv) < 5:
+            print("usage: fm-vibe-config.py --launch <home> <sessions-dir> <vibe-executable> [args...]", file=sys.stderr)
+            return 2
+        home, sessions_dir, executable = sys.argv[2:5]
+        os.execve(executable, sys.argv[4:], vibe_environment(home, sessions_dir=sessions_dir))
     if len(sys.argv) < 3 or (sys.argv[1] not in ("--installed", "--check-update-modal") and len(sys.argv) < 4):
         print(
             "usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default]",
@@ -141,6 +160,9 @@ def main():
         alias = sys.argv[2]
         effort = sys.argv[3] if len(sys.argv) > 3 else ""
         try:
+            env = vibe_environment(vibe_home(), alias)
+            os.environ.clear()
+            os.environ.update(env)
             asyncio.run(validate(alias, effort))
         except ValidationError as exc:
             print(str(exc), file=sys.stderr)
@@ -163,12 +185,7 @@ def main():
         interpreter = shebang.removeprefix("#!")
         if not shebang.startswith("#!/") or not Path(interpreter).is_file():
             raise ValueError("not a packaged Python entrypoint")
-        env = dict(os.environ)
-        env["VIBE_HOME"] = str(vibe_home())
-        if alias and alias != "default":
-            env["VIBE_ACTIVE_MODEL"] = alias
-        else:
-            env.pop("VIBE_ACTIVE_MODEL", None)
+        env = vibe_environment(vibe_home(), alias)
         result = subprocess.run(
             [interpreter, str(Path(__file__).resolve()), "--installed", alias or "default", effort or "default"],
             cwd=worktree,

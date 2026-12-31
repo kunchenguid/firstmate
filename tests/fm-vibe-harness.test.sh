@@ -246,7 +246,7 @@ fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
 # Fake packaged Python interpreter that simulates Vibe 3.2.4's config loader.
 cat > "$case_dir/fake-vibe-python" <<'PY'
 #!/usr/bin/env python3
-import json, os, sys, types
+import fnmatch, json, os, sys, types
 from pathlib import Path
 # Provide minimal stub modules for fm-vibe-config.py --installed
 models = {
@@ -280,6 +280,11 @@ def configured_model(cwd=None, trusted=False):
 class FakeConfig:
     def __init__(self, requested):
         resolved = aliases.get(requested, requested)
+        settings = {name.upper(): value for name, value in os.environ.items()}
+        allowed = json.loads(settings.get("VIBE_ALLOWED_MODELS", '["*"]'))
+        available = {name: model for name, model in models.items() if any(fnmatch.fnmatch(name, pattern) for pattern in allowed)}
+        if resolved in models and resolved not in available:
+            resolved = next(iter(available), "")
         if not requested:
             self.active_model = "mistral-5-0-flash"
             self._missing_pin = ""
@@ -318,8 +323,8 @@ if os.path.basename(sys.argv[1]) == "vibe":
         thinking = args[args.index("--thinking") + 1] if "--thinking" in args else ""
         if thinking and thinking not in model.thinking_levels:
             sys.exit("unsupported thinking level at launch")
-        with open(os.environ["FM_VIBE_EXECUTION_LOG"], "w") as fh:
-            json.dump({"home": os.environ.get("VIBE_HOME"), "env_model": os.environ.get("VIBE_ACTIVE_MODEL"), "model": model.alias, "thinking": thinking, "cwd": os.getcwd()}, fh)
+        with open(str(Path(sys.argv[1]).with_suffix(".executed")), "w") as fh:
+            json.dump({"home": os.environ.get("VIBE_HOME"), "env_model": os.environ.get("VIBE_ACTIVE_MODEL"), "model": model.alias, "thinking": thinking, "cwd": os.getcwd(), "settings": {name: value for name, value in os.environ.items() if name.upper().startswith("VIBE_") and name not in ("VIBE_HOME", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR")}, "credential": os.environ.get("MISTRAL_API_KEY"), "updates": os.environ.get("VIBE_ENABLE_UPDATE_CHECKS"), "sessions": os.environ.get("VIBE_SESSION_LOGGING__SAVE_DIR")}, fh)
     sys.exit(0)
 
 for name in (
@@ -358,17 +363,21 @@ chmod +x "$case_dir/fake-vibe-python"
 printf '#!%s\nimport sys\nprint("vibe 3.2.4")\n' "$case_dir/fake-vibe-python" > "$fakebin/vibe"
 chmod +x "$fakebin/vibe"
 check_vibe_launch() {
-  local launch_file=$1 expected_home=$2 expected_model=$3 expected_thinking=$4 validation_log=${5:-} worker=${6:-$wt} emitted capture
-  capture="$launch_file.executed"
+  local launch_file=$1 expected_home=$2 expected_model=$3 expected_thinking=$4 validation_log=${5:-} worker=${6:-$wt} expected_credential=${7-destination-credential} emitted capture
+  capture="$fakebin/vibe.executed"
   emitted=$(fm_test_launch_unframe "$(cat "$launch_file")")
   (cd "$worker" && env -i PATH="$fakebin:$PATH" HOME="$case_dir/backend-home" \
     VIBE_HOME="$case_dir/vibe-home-blocked" VIBE_ACTIVE_MODEL=mistral-large-4 \
-    FM_VIBE_EXECUTION_LOG="$capture" /bin/sh -c "$emitted") || fail 'emitted Vibe command failed in a pre-existing backend environment'
-  python3 - "$capture" "$expected_home" "$expected_model" "$expected_thinking" "$validation_log" "$worker" <<'PY'
+    VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' VIBE_ENABLE_UPDATE_CHECKS=true \
+    VIBE_SESSION_LOGGING__SAVE_DIR="$case_dir/foreign-sessions" MISTRAL_API_KEY=destination-credential \
+    /bin/sh -c "$emitted") || fail 'emitted Vibe command failed in a pre-existing backend environment'
+  python3 - "$capture" "$expected_home" "$expected_model" "$expected_thinking" "$validation_log" "$worker" "$expected_credential" "$home/state" <<'PY'
 import json, sys
 with open(sys.argv[1]) as fh:
     actual = json.load(fh)
-assert actual == {"home": sys.argv[2], "env_model": None, "model": sys.argv[3], "thinking": sys.argv[4], "cwd": sys.argv[6]}, actual
+sessions = actual.pop("sessions")
+assert sessions.startswith(sys.argv[8] + "/") and ".vibe-sessions/" in sessions, sessions
+assert actual == {"home": sys.argv[2], "env_model": None, "model": sys.argv[3], "thinking": sys.argv[4], "cwd": sys.argv[6], "settings": {}, "credential": sys.argv[7] or None, "updates": "false"}, actual
 if sys.argv[5]:
     with open(sys.argv[5]) as fh:
         validated = json.load(fh)
@@ -384,9 +393,9 @@ fm_test_spawn_brief "$home" vibe-default
 out=$(VIBE_HOME='' VIBE_ACTIVE_MODEL=mistral-large-4 FM_FAKE_LAUNCH_LOG="$case_dir/launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-default "$proj" --scout --harness vibe --backend tmux) || fail "default spawn refused: $out"
 launch=$(cat "$case_dir/launch")
 assert_contains "$launch" '--trust --auto-approve' 'native trust/approval missing'
-assert_contains "$launch" 'VIBE_ENABLE_UPDATE_CHECKS=false' 'update check suppression missing'
+assert_contains "$launch" '--launch' 'shared Vibe launch boundary missing'
 assert_contains "$launch" 'encode launch-brief' 'typed launch brief missing'
-assert_contains "$launch" 'VIBE_SESSION_LOGGING__SAVE_DIR=' 'generation-local journal missing'
+assert_contains "$launch" '.vibe-sessions/' 'generation-local journal missing'
 case "$launch" in *--worktree*) fail 'Vibe-owned worktree requested' ;; esac
 check_vibe_launch "$case_dir/launch" "$home/user-home/.vibe" mistral-5-0-flash ''
 
@@ -401,6 +410,26 @@ fm_test_spawn_brief "$home" vibe-effort-only
 out=$(VIBE_ACTIVE_MODEL=mistral-large-4 FM_VIBE_CONFIG_LOG="$case_dir/config-effort" FM_FAKE_LAUNCH_LOG="$case_dir/launch-effort" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-effort-only "$proj" --scout --harness vibe --effort low --backend tmux) || fail "effort-only spawn refused: $out"
 check_vibe_launch "$case_dir/launch-effort" "$VIBE_HOME" mistral-5-0-flash low "$case_dir/config-effort"
 
+for filtering in absent empty allowed; do
+  case "$filtering" in
+    absent) rm -f "$home/config/launch-env-allowlist" ;;
+    empty) : > "$home/config/launch-env-allowlist" ;;
+    allowed) printf 'MISTRAL_API_KEY\nVIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
+  esac
+  id="vibe-env-$filtering"
+  fm_test_spawn_brief "$home" "$id"
+  if out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort medium --backend tmux); then
+    fail "$filtering: caller-only Vibe filter approved an unsupported thinking level"
+  fi
+  assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" "$filtering: wrong environment-based pin refusal"
+  assert_absent "$home/state/$id.meta" "$filtering: invalid environment pin left a task record"
+  out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' MISTRAL_API_KEY=caller-credential FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort low --backend tmux) || fail "$filtering: valid environment pin refused: $out"
+  credential=destination-credential
+  [ "$filtering" != empty ] || credential=
+  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" mistral-5-0-flash low '' "$wt" "$credential"
+done
+rm -f "$home/config/launch-env-allowlist"
+
 configured_home="$case_dir/vibe home 'configured'"
 mkdir -p "$configured_home"
 printf 'mistral-large-4\n' > "$configured_home/active-model"
@@ -408,6 +437,21 @@ fm_test_spawn_brief "$home" vibe-configured-off
 out=$(VIBE_HOME="$configured_home" VIBE_ACTIVE_MODEL=mistral-5-0-flash FM_VIBE_CONFIG_LOG="$case_dir/config-off" FM_FAKE_LAUNCH_LOG="$case_dir/launch-configured-off" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-configured-off "$proj" --scout --harness vibe --model default --effort off --backend tmux) || fail "configured effort=off spawn refused: $out"
 check_vibe_launch "$case_dir/launch-configured-off" "$configured_home" mistral-large-4 off "$case_dir/config-off"
 [ "$(VIBE_HOME=relative-vibe-home python3 "$ROOT/bin/fm-vibe-config.py" --home)" = "$PWD/relative-vibe-home" ] || fail 'relative Vibe home did not bind to the preflight directory'
+tilde_home="$home/user-home/.vibe"
+mkdir -p "$tilde_home"
+printf 'mistral-large-4\n' > "$tilde_home/active-model"
+printf '[update_cache]\nlatest_version = "3.2.9"\ndismissed_version = "3.2.7"\n' > "$tilde_home/cache.toml"
+[ "$(HOME="$home/user-home" VIBE_HOME='~/.vibe' python3 "$ROOT/bin/fm-vibe-config.py" --home)" = "$tilde_home" ] || fail 'Vibe home did not expand the native tilde path'
+ln -s "$tilde_home" "$home/user-home/vibe-link"
+[ "$(HOME="$home/user-home" VIBE_HOME='~/vibe-link' python3 "$ROOT/bin/fm-vibe-config.py" --home)" = "$tilde_home" ] || fail 'Vibe home did not resolve the native symlink path'
+fm_test_spawn_brief "$home" vibe-tilde
+if out=$(VIBE_HOME='~/.vibe' fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-tilde "$proj" --scout --harness vibe --effort medium --backend tmux); then
+  fail 'tilde Vibe home skipped its cached update modal'
+fi
+assert_contains "$out" "$tilde_home/cache.toml" 'tilde Vibe home checked the wrong update cache'
+printf '[update_cache]\nlatest_version = "3.2.9"\ndismissed_version = "3.2.9"\n' > "$tilde_home/cache.toml"
+out=$(VIBE_HOME='~/vibe-link' FM_VIBE_CONFIG_LOG="$case_dir/config-tilde" FM_FAKE_LAUNCH_LOG="$case_dir/launch-tilde" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-tilde "$proj" --scout --harness vibe --effort medium --backend tmux) || fail "native tilde Vibe home refused: $out"
+check_vibe_launch "$case_dir/launch-tilde" "$tilde_home" mistral-large-4 medium "$case_dir/config-tilde"
 
 project_slots="$case_dir/project-slots"
 project_wt="$project_slots/1/project"
@@ -486,6 +530,37 @@ if out=$(VIBE_HOME="$case_dir/vibe-home-clean" FM_HOME="$home" PATH="$fakebin:$P
   fail 'fm-control relaunch accepted --effort off on unsupported Vibe model'
 fi
 assert_contains "$out" 'does not support effort' 'wrong fm-control unsupported Vibe --effort off refusal'
+
+for filtering in absent empty allowed; do
+  case "$filtering" in
+    absent) rm -f "$home/config/launch-env-allowlist" ;;
+    empty) : > "$home/config/launch-env-allowlist" ;;
+    allowed) printf 'VIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
+  esac
+  if out=$(VIBE_HOME="$case_dir/vibe-home-clean" VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/control-env.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort medium 2>&1); then
+    fail "$filtering: replacement accepted a caller-only Vibe filter"
+  fi
+  assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" "$filtering: replacement used a caller-only Vibe filter"
+  assert_absent "$case_dir/control-env.enter" "$filtering: replacement sent input before rejecting its invalid pin"
+done
+rm -f "$home/config/launch-env-allowlist"
+
+printf '[update_cache]\nlatest_version = "3.2.9"\ndismissed_version = "3.2.7"\n' > "$tilde_home/cache.toml"
+if out=$(HOME="$home/user-home" VIBE_HOME='~/.vibe' FM_HOME="$home" PATH="$fakebin:$PATH" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort medium 2>&1); then
+  fail 'replacement skipped the tilde home update cache'
+fi
+assert_contains "$out" "$tilde_home/cache.toml" 'replacement checked the wrong tilde home'
+printf '[update_cache]\nlatest_version = "3.2.9"\ndismissed_version = "3.2.9"\n' > "$tilde_home/cache.toml"
+if out=$(HOME="$home/user-home" VIBE_HOME='~/vibe-link' FM_HOME="$home" PATH="$fakebin:$PATH" FM_VIBE_CONFIG_LOG="$case_dir/control-tilde.config" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --effort medium 2>&1); then
+  fail 'replacement proceeded without its required note'
+fi
+assert_contains "$out" 'requires --note' 'replacement lost the tilde home model'
+python3 - "$case_dir/control-tilde.config" "$tilde_home" "$wt" <<'PY'
+import json, sys
+with open(sys.argv[1]) as fh:
+    actual = json.load(fh)
+assert actual == {"home": sys.argv[2], "model": "mistral-large-4", "cwd": sys.argv[3]}, actual
+PY
 
 # Undismissed cached update in VIBE_HOME/cache.toml refuses before launch; dismissed passes.
 mkdir -p "$case_dir/vibe-home-blocked" "$case_dir/vibe-home-dismissed"

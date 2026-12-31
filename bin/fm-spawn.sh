@@ -3330,7 +3330,7 @@ launch_template() {
   # Vibe 3.2.4 uses its Rust TUI with invocation-only trust and tool approval.
   # Model and thinking-level pins are validated upfront via fm-vibe-config.py
   # and passed natively as session-only --model/--thinking flags.
-  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_ACTIVE_MODEL VIBE_HOME=__VIBEHOME__ VIBE_ENABLE_UPDATE_CHECKS=false __VIBEBIN__ --trust --auto-approve __MODELFLAG____EFFORTFLAG__-- "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI python3 __VIBECONFIG__ --launch __VIBEHOME__ __VIBESESSIONS__ __VIBEBIN__ --trust --auto-approve __MODELFLAG____EFFORTFLAG__-- "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
   # only an absolute brief pointer after the TUI readiness gate below.
   # Its turn-end signal is a globally configured Stop hook plus a guarded
@@ -8287,8 +8287,9 @@ cortex)
   ;;
 vibe)
   LAUNCH=${LAUNCH//__VIBEBIN__/"$(shell_quote "$VIBE_BIN")"}
+  LAUNCH=${LAUNCH//__VIBECONFIG__/"$(shell_quote "$SCRIPT_DIR/fm-vibe-config.py")"}
   LAUNCH=${LAUNCH//__VIBEHOME__/"$(shell_quote "$VIBE_HOME")"}
-  LAUNCH="VIBE_SESSION_LOGGING__SAVE_DIR=$(shell_quote "$STATE_REAL/$ID.vibe-sessions/${SPAWN_GEN}") $LAUNCH"
+  LAUNCH=${LAUNCH//__VIBESESSIONS__/"$(shell_quote "$STATE_REAL/$ID.vibe-sessions/${SPAWN_GEN}")"}
   ;;
 abacusai)
   LAUNCH=${LAUNCH//__ABACUSEXEC__/"$(shell_quote "$SCRIPT_DIR/fm-abacusai-exec.sh")"}

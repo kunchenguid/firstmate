@@ -11,6 +11,7 @@ Use Vibe's own configured model alias or catalog alias (such as `mistral-5-flash
 The packaged Python entrypoint and its interpreter must remain installed beside the Rust TUI.
 A stale or unavailable account catalog can therefore require opening Vibe normally to refresh its configuration before retrying.
 Omitting the model or effort uses Vibe's configured default.
+Worker configuration comes from the pinned Vibe home and trusted project files; inherited `VIBE_*` settings are cleared by the shared validation and launch boundary in `fm-vibe-config.py`.
 
 Thinking levels ride Vibe 3.2.4's session-only `--thinking <LEVEL>` flag after validation against the resolved model's `thinking_levels` (for example, `mistral-5-0-flash` supports `low`, `high`, and `max`, while `medium` and `xhigh` refuse before launch).
 Authentication stays in Vibe's own credential sources; inspect presence or login status without printing keys or reading credential values.
