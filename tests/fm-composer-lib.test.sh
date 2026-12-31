@@ -223,6 +223,26 @@ test_matrix_claude_named_session_titled_rule() {
   out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$typed")
   [ "$out" = 'fix the login bug' ] \
     || fail "named claude composer content should extract the typed text, got '$out'"
+  # Typed text longer than the pane wraps onto rows below the glyph row, so the
+  # glyph no longer sits directly on the closing rule. The composer still
+  # reads pending and its whole text reads back, or a backend that proves its
+  # own typed payload before Enter withholds Enter on every narrow named pane.
+  wrapped="transcript line"$'\n'"$titled"$'\n'"❯ list the inbox, read each msg"$'\n'"in numeric order, then mv it"$'\n'"into handled/"$'\n'"$rule"$'\n  ⏵⏵ auto mode on (shift+tab to cycle)'
+  assert_screen "named claude wrapped typed on herdr" pending "$CAPS_STYLED" "$wrapped" '' "$claude_idle"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$wrapped")
+  [ "$out" = 'list the inbox, read each msg in numeric order, then mv it into handled/' ] \
+    || fail "named claude wrapped composer should extract the whole typed text, got '$out'"
+  # Different pending text in the same composer reads back as itself, so a
+  # payload comparison still refuses Enter on it.
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "${wrapped/in numeric order/captain draft}")
+  [ "$out" = 'list the inbox, read each msg captain draft, then mv it into handled/' ] \
+    || fail "named claude wrapped composer should extract other pending text as-is, got '$out'"
+  # A glyph under a titled rule with a blank row, or more rows than a composer
+  # holds, before the next rule is not proven to be that rule's composer.
+  assert_screen "named claude glyph over a blank row stays unknown" unknown "$CAPS_STYLED" \
+    "transcript line"$'\n'"$titled"$'\n'"❯ old prompt"$'\n\n'"reply"$'\n'"$rule" '' "$claude_idle"
+  assert_screen "named claude glyph over a long region stays unknown" unknown "$CAPS_STYLED" \
+    "transcript line"$'\n'"$titled"$'\n'"❯ old prompt"$'\n'"r1"$'\n'"r2"$'\n'"r3"$'\n'"r4"$'\n'"r5"$'\n'"r6"$'\n'"r7"$'\n'"r8"$'\n'"$rule" '' "$claude_idle"
   # Pi non-regression: a titled rule over a blank row never proves a pi
   # composer, even with a live idle pi identity.
   assert_screen "titled pair over a blank row is not pi" unknown "$CAPS_STYLED" \
@@ -654,6 +674,28 @@ test_matrix_omp_status_row_bounds_bare_composer() {
     && fail "typed text opening 'pi ·' must not be mistaken for omp status furniture"
   _fm_composer_row_is_omp_status ' ⣾ 3s  · ◔ GPT-6-Astra' \
     || fail "the status-set omp spinner row must be recognized as furniture"
+  # Live omp v19.2.1 footers on a 1M-context model (minimal and compact
+  # presets, captured in a tmux pane): the usage cell is `%/1M`, so only the
+  # leading identity cell proves furniture.
+  local row omp_minimal omp_compact
+  omp_minimal='  ·  …fa/01M8FT5SXKYCGT67EZA5GYEXHR ·  detached                                        4.2%/1M 󰁨'
+  omp_compact='  ·  Opus 5.5 ·  detached                                                              4.2%/1M 󰁨'
+  for row in "$omp_minimal" "$omp_compact" ' π  · ◔ GPT-6-Astra · ◫ 7%/1M'; do
+    _fm_composer_row_is_omp_status "$row" \
+      || fail "a live omp 1M footer must be recognized as furniture: '$row'"
+    assert_screen "idle omp with 1M footer '$row'" empty "$CAPS_STYLED" $'transcript line\n\n❯\n'"$row"
+  done
+  assert_screen "typed omp text above a 1M footer is pending" pending "$CAPS_STYLED" $'transcript line\n\n❯ ship it\n'"$omp_compact"
+  _fm_composer_row_is_omp_status 'deploy · eta 50%/3m' \
+    && fail "a draft line with a lowercase minutes cell must not be mistaken for omp status furniture"
+  # A wrapped draft whose continuation row merely contains `%/1M` is typed
+  # input, not the 1M footer: the whole draft must read back, or a backend
+  # proving its payload before Enter refuses to submit it.
+  _fm_composer_row_is_omp_status 'usage · 7%/1M' \
+    && fail "a draft line carrying '%/1M' must not be mistaken for omp status furniture"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" $'transcript line\n\n❯ please document\nusage · 7%/1M')
+  [ "$out" = 'please document usage · 7%/1M' ] \
+    || fail "a wrapped draft ending in '%/1M' should extract whole, got '$out'"
   assert_screen "idle omp (unicode preset)" empty "$CAPS_STYLED" "$idle_unicode"
   assert_screen "idle omp (nerd preset)" empty "$CAPS_STYLED" "$idle_nerd"
   assert_screen "busy omp keeps an empty composer" empty "$CAPS_STYLED" "$busy"
@@ -1241,6 +1283,125 @@ test_matrix_claude_titled_top_rule() {
   pass "matrix: claude's titled top rule proves an idle composer empty and a draft pending (#5601, #5558)"
 }
 
+test_matrix_claude_fast_badge_top_rule() {
+  # Claude Code 2.1.327-2.1.329 sessions started with fast mode enabled
+  # (`"fastMode": true` in Claude Code settings; with it off the rule stays
+  # solid) burn a fast-mode badge into an unnamed composer's TOP rule
+  # (captured live through Herdr 0.9.0 at 119 columns): `───…─── ↯ /fast ─`
+  # while idle and
+  # `───…─── ↯ ─` once text is typed, the `↯` (U+21AF) in truecolor orange and
+  # `/fast` dim. The rule no longer opened the separator pair, the closing rule
+  # read as an unmatched separator, and every cursorless read was `unknown`, so
+  # the Herdr payload proof refused every doorbell to such a Claude worker.
+  # A typed doorbell also wraps onto a second composer row at that width.
+  #
+  # The badge is read only on a pane the caller names claude (the same
+  # FM_COMPOSER_HARNESS boundary the abacusai status-line title sits behind),
+  # which is what fm-send, fm-watch, fm-procevent and fm-control each name
+  # from the task's recorded harness; the refusals below pin the other
+  # direction.
+  local rule idle_top typed_top bottom footer idle ansi typed out line claude_idle
+  local stranded wide_badge other_glyph h
+  local FM_COMPOSER_HARNESS=claude
+  claude_idle=$(printf 'claude\tidle')
+  rule=$(printf '─%.0s' $(seq 1 109))
+  bottom="$rule"'──────────'
+  idle_top="$rule"' ↯ /fast ─'
+  typed_top="$rule"'────── ↯ ─'
+  footer=$'  firstmate on HEAD | Opus 5.5\n  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+  line=": Firstmate instruction waiting: list \"\$FM_TASK_INBOX\"/*.msg in your 't.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/."
+  idle=$'\n'"$(printf '%100s' '')◉ xhigh · /effort"$'\n'"$idle_top"$'\n'"❯$NBSP"$'\n'"$bottom"$'\n'"$footer"
+  ansi=$'\n'"${ESC}[0m${ESC}[38;2;136;136;136m${rule} ${ESC}[0m${ESC}[38;2;255;120;20m↯ ${ESC}[0m${ESC}[2m/fast ${ESC}[0m${ESC}[38;2;136;136;136m─${ESC}[0m"$'\r\n'
+  ansi+="❯$NBSP"$'\r\n'"${ESC}[0m${ESC}[38;2;136;136;136m${bottom}${ESC}[0m"$'\r\n'"$footer"
+  assert_screen "fast-badge claude idle on herdr" empty "$CAPS_STYLED" "$idle" '' "$claude_idle"
+  assert_screen "fast-badge claude idle on herdr (ansi)" empty "$CAPS_STYLED" "$ansi" '' "$claude_idle"
+  assert_screen "fast-badge claude idle on zellij" empty "$CAPS_STYLED_NOID" "$ansi"
+  assert_screen "fast-badge claude idle on cmux/orca" empty "$CAPS_PLAIN" "$idle"
+  assert_screen "fast-badge claude idle on tmux" empty "$CAPS_TMUX" "$idle" 3 "$claude_idle"
+  # The typed doorbell, wrapped exactly as Claude wrapped it at 119 columns.
+  typed="$typed_top"$'\n'"❯$NBSP${line:0:115}"$'\n'"  ${line:115}"$'\n'"$bottom"$'\n'"$footer"
+  assert_screen "fast-badge claude wrapped draft on herdr" pending "$CAPS_STYLED" "$typed" '' "$claude_idle"
+  assert_screen "fast-badge claude wrapped draft on tmux" pending "$CAPS_TMUX" "$typed" 1 "$claude_idle"
+  out=$(FM_COMPOSER_GHOST_LUMA_MAX=0 fm_composer_extract_selected_content "$CAPS_STYLED" "$typed")
+  [ "$out" = "$line" ] \
+    || fail "fast-badge claude wrapped draft should extract the whole doorbell, got '$out'"
+  # A blank or whitespace-only row is not a wrapped continuation row, and
+  # neither is a structural row such as a transcript box edge.
+  stranded="$idle_top"$'\n'"❯ fix the login bug"$'\n\n'"$bottom"
+  assert_screen "fast-badge sandwich over a blank row" unknown "$CAPS_STYLED_NOID" "$stranded"
+  stranded="$idle_top"$'\n'"❯ fix the login bug"$'\n    \n'"$bottom"
+  assert_screen "fast-badge sandwich over a whitespace row" unknown "$CAPS_STYLED_NOID" "$stranded"
+  stranded="$idle_top"$'\n'"❯ fix the login bug"$'\n  │ boxed transcript output │\n'"$bottom"
+  assert_screen "fast-badge sandwich over an indented edge row" unknown "$CAPS_STYLED_NOID" "$stranded"
+  # Width is still proven: one badge glyph is one column, never a wildcard.
+  wide_badge="$rule"' ↯ /fast ──'$'\n'"❯$NBSP"$'\n'"$bottom"
+  assert_screen "fast-badge rule wider than its closing rule" unknown "$CAPS_STYLED_NOID" "$wide_badge"
+  # Only that one glyph is accepted; another non-ASCII glyph still refuses.
+  other_glyph="$rule"' ✳ /fast ─'$'\n'"❯$NBSP"$'\n'"$bottom"
+  assert_screen "other non-ASCII badge glyph" unknown "$CAPS_STYLED_NOID" "$other_glyph"
+  # The other direction: claude is the ONLY harness that reads the badge. On
+  # any other named harness, and on a read that names no harness at all, the
+  # glyph still leaves residue and the shape is refused.
+  for h in codex ''; do
+    FM_COMPOSER_HARNESS=$h assert_screen "fast-badge idle rule, harness '${h:-none}'" \
+      unknown "$CAPS_STYLED" "$idle" '' "$claude_idle"
+    FM_COMPOSER_HARNESS=$h assert_screen "fast-badge wrapped draft, harness '${h:-none}'" \
+      unknown "$CAPS_STYLED" "$typed" '' "$claude_idle"
+  done
+  pass "matrix: claude's fast-mode badge top rule proves an idle composer empty and a wrapped doorbell pending"
+}
+
+test_matrix_claude_titled_envelope_lower_candidates() {
+  local prefix bottom top typed_top footer screen wrapped popup stranded caps want out claude_idle transcript popup_footer
+  # The fast-mode badge arm reads as a composer only on a pane the caller
+  # names claude; the plain ASCII title needs no harness named.
+  local FM_COMPOSER_HARNESS=
+  claude_idle=$(printf 'claude\tidle')
+  prefix=$(printf '─%.0s' $(seq 1 22))
+  bottom="${prefix}──────────"
+  footer=$'\n  → repo git:(main)\n  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+  for top in "${prefix} ↯ /fast ─" "${prefix} Andrew ──"; do
+    typed_top=$top
+    FM_COMPOSER_HARNESS=
+    if [ "$top" = "${prefix} ↯ /fast ─" ]; then
+      typed_top="${prefix}────── ↯ ─"
+      FM_COMPOSER_HARNESS=claude
+    fi
+    screen="$top"$'\n❯'"$NBSP"$'\n'"$bottom$footer"
+    wrapped="$typed_top"$'\n❯ fix the login\n  bug\n'"$bottom$footer"
+    stranded="$top"$'\n❯'"$NBSP"$'\n'"$bottom"$'\nlater transcript output\n'"$bottom"
+    for caps in "$CAPS_STYLED" "$CAPS_STYLED_NOID" "$CAPS_PLAIN"; do
+      want=pending
+      [ "$caps" != "$CAPS_PLAIN" ] || want=unknown
+      for transcript in '' "$bottom"$'\n❯ old prompt\nresponse text\n'; do
+        assert_screen "titled/badge idle under a statusline" empty "$caps" "$transcript$screen" '' "$claude_idle"
+        out=$(fm_composer_extract_selected_content "$caps" "$transcript$screen")
+        [ -z "$out" ] || fail "an idle titled/badge composer must not extract its footer or transcript, got '$out'"
+        assert_screen "titled/badge wrapped draft under a statusline" "$want" "$caps" "$transcript$wrapped" '' "$claude_idle"
+        out=$(fm_composer_extract_selected_content "$caps" "$transcript$wrapped")
+        [ "$out" = 'fix the login bug' ] || fail "the wrapped draft must exclude its footer and transcript, got '$out'"
+        for popup_footer in '' "$footer"; do
+          popup="$transcript$typed_top"$'\n❯ /exit\n'"$bottom$popup_footer"$'\n  ❯ /exit    Exit the CLI\n    /context    Visualize context'
+          assert_screen "titled/badge slash popup" "$want" "$caps" "$popup" '' "$claude_idle"
+          out=$(fm_composer_extract_selected_content "$caps" "$popup")
+          [ "$out" = /exit ] || fail "the typed command must exclude its popup and transcript, got '$out'"
+          out=$(LC_ALL=C fm_composer_extract_selected_content "$caps" "$popup")
+          [ "$out" = /exit ] || fail "the typed command must exclude its popup and transcript under LC_ALL=C, got '$out'"
+        done
+        assert_screen "titled/badge lower live draft keeps winning" "$want" "$caps" \
+          "$transcript$screen"$'\n❯ my typed draft' '' "$claude_idle"
+        out=$(fm_composer_extract_selected_content "$caps" "$transcript$screen"$'\n❯ my typed draft')
+        [ "$out" = 'my typed draft' ] || fail "the lower live draft must remain selected, got '$out'"
+        out=$(fm_composer_extract_selected_content "$caps" \
+          "$transcript$top"$'\n❯'"$NBSP"$'\n'"$bottom"$'\n  ❯ /exit    Exit the CLI')
+        [ "$out" = '/exit Exit the CLI' ] || fail "an empty envelope must not demote a popup-shaped draft, got '$out'"
+      done
+      assert_screen "titled/badge sandwich stranded above transcript" unknown "$caps" "$stranded" '' "$claude_idle"
+    done
+  done
+  pass "matrix: titled/badge envelopes prove footer and popup ownership before candidate selection"
+}
+
 test_matrix_grok_144_approval_titled_bottom_border() {
   # Grok 1.0.44 draws the title inside a bottom border exactly as wide as the
   # top border and appends its approval mode (` · always-approve`). The mid-dot
@@ -1301,6 +1462,33 @@ test_matrix_grok_144_approval_titled_bottom_border() {
   bottom=$(_grok_titled_bottom 74 'Grok 4.6 (xhigh)')
   assert_screen "grok typed title at equal width" empty "$CAPS_TMUX" "$top"$'\n'"$empty_row"$'\n'"$bottom" 1
   pass "matrix: grok 1.0.44's approval-titled equal-width bottom is empty while typed and unknown titles stay safe"
+}
+
+test_matrix_grok_1077_fast_model_title() {
+  # Grok 1.0.77 (50ca579fa996) launched with --always-approve --model
+  # grok-4.7-build-fast, captured live on 2026-11-12 through the Rex adapter's
+  # styled viewport read (24 rows, cursor row 19) after one turn and a Ctrl+C
+  # interrupt. Its bottom title `Grok 4.7 Fast (medium) · always-approve`
+  # carries a two-word model name, which read unknown, so exit and relaunch
+  # refused the idle pane (#8388).
+  local fixtures idle typed top empty_row bottom
+  fixtures="$ROOT/tests/fixtures/rex-grok-1.0.77"
+  idle=$(<"$fixtures/grok-1.0.77-fast-idle-after-interrupt.vt")
+  typed=$(<"$fixtures/grok-1.0.77-fast-typed.vt")
+  assert_screen "grok 1.0.77 fast idle with cursor" empty "$CAPS_TMUX" "$idle" 19
+  assert_screen "grok 1.0.77 fast idle cursorless" empty "$CAPS_STYLED" "$idle"
+  assert_screen "grok 1.0.77 fast idle plain" empty "$CAPS_PLAIN" "$(printf '%s' "$idle" | fm_composer_strip_ansi)"
+  assert_screen "grok 1.0.77 fast typed with cursor" pending "$CAPS_TMUX" "$typed" 19
+  assert_screen "grok 1.0.77 fast typed cursorless" pending "$CAPS_STYLED" "$typed"
+  top='  ╭'$(_grok_rule 74)'╮'
+  empty_row='  │ ❯'"$(printf '%*s' 72 '')"'│'
+  bottom=$(_grok_titled_bottom 74 'Grok 4.7 Fast Mini (medium) · always-approve')
+  assert_screen "grok second model word after Fast" unknown "$CAPS_TMUX" "$top"$'\n'"$empty_row"$'\n'"$bottom" 1
+  bottom=$(_grok_titled_bottom 74 'Grok 4.7 Turbo (medium) · always-approve')
+  assert_screen "grok model word other than Fast" unknown "$CAPS_TMUX" "$top"$'\n'"$empty_row"$'\n'"$bottom" 1
+  bottom=$(_grok_titled_bottom 77 'Grok 4.7 Fast (medium)')
+  assert_screen "grok Fast title with 1.0.5 overhang" unknown "$CAPS_TMUX" "$top"$'\n'"$empty_row"$'\n'"$bottom" 1
+  pass "matrix: grok 1.0.77's Fast-model approval title is empty while typed and unobserved titles stay safe"
 }
 
 # <count> box-drawing rule glyphs, one glyph per iteration so the emitted width
@@ -1704,7 +1892,10 @@ test_matrix_opencode_leftbar_cwd_furniture
 test_matrix_opencode_leftbar_abs_cwd_furniture
 test_matrix_grok_titled_bottom_border
 test_matrix_claude_titled_top_rule
+test_matrix_claude_fast_badge_top_rule
+test_matrix_claude_titled_envelope_lower_candidates
 test_matrix_grok_144_approval_titled_bottom_border
+test_matrix_grok_1077_fast_model_title
 test_matrix_kimi_bordered_shell_glyph_box
 test_matrix_claude_inside_zellij_ansi_dump
 test_strict_blank_row_divergence
@@ -1848,15 +2039,12 @@ test_dialog_heading_and_footer_must_be_the_recorded_lines() {
   pass "a buried heading or a different last line is not the exit picker"
 }
 
-test_dialog_note_skips_the_match_when_no_sink_is_set() {
-  local screen out rc before after
+test_dialog_classification_without_a_sink() {
+  local screen out before after
   screen=$(exit_picker_screen)
   unset FM_COMPOSER_DIALOG_SINK
-  out=$(fm_composer_note_blocking_dialog "$screen"); rc=$?
-  [ "$rc" -eq 1 ] || fail "a note without a sink should return 1, got $rc"
-  [ -z "$out" ] || fail "a note without a sink should print nothing, got '$out'"
-  [ -z "${FM_COMPOSER_DIALOG_SINK:-}" ] || fail "a note without a sink must not create one"
   out=$(fm_composer_classify_screen 'styled=1' "$screen" 1)
+  [ -z "${FM_COMPOSER_DIALOG_SINK:-}" ] || fail "a classify without a sink must not create one"
   [ "$out" = pending ] || fail "classify without a sink should stay pending, got '$out'"
   trap 'true' RETURN
   before=$(trap -p RETURN)
@@ -1865,7 +2053,7 @@ test_dialog_note_skips_the_match_when_no_sink_is_set() {
   after=$(trap -p RETURN)
   trap - RETURN
   [ "$before" = "$after" ] || fail "release replaced the caller RETURN trap: $after"
-  pass "a dialog note without a sink skips the match, and release leaves a caller RETURN trap"
+  pass "classifying a Claude picker without a sink preserves its verdict, and release leaves a caller RETURN trap"
 }
 
 test_quoted_exit_picker_text_is_not_a_dialog() {
@@ -1900,9 +2088,61 @@ test_quoted_exit_picker_text_is_not_a_dialog() {
   pass "picker text quoted above a normal composer is not read as a live picker"
 }
 
+test_codex_hook_screens_hide_the_composer() {
+  local FM_COMPOSER_DIALOG_SINK='' screen capture name view caps cy hidden
+  local fixtures="$ROOT/tests/fixtures/codex-0.172.0-hooks"
+  # The captured panes above the overlay may hold a draft. The overlay is
+  # not proof of an empty composer, with or without a caller's dialog sink.
+  hidden='› a draft the operator has not submitted'
+  assert_screen 'Codex draft without an overlay' pending "$CAPS_STYLED_NOID" "$hidden"
+  for view in picker browser event; do
+    capture=$(<"$fixtures/$view.txt")
+    case "$view" in
+      picker) name='Codex hook review picker' ;;
+      *) name='Codex hook browser' ;;
+    esac
+    screen=${capture/›/$'\033[1;7m›\033[0m'}
+    assert_screen "Codex styled $view without a sink" unknown "$CAPS_STYLED_NOID" "$screen"
+    fm_composer_dialog_sink_prepare || fail 'could not prepare the dialog sink'
+    for caps in "$CAPS_STYLED_NOID" "$CAPS_PLAIN"; do
+      assert_screen "Codex $view over an unsubmitted draft" unknown "$caps" "$hidden"$'\n\n'"$screen"
+      [ "$(fm_composer_blocking_dialog_noted)" = "$name" ] || fail "did not name Codex $view"
+    done
+    cy=$(printf '%s\n' "$capture" | awk '/^›/ { print NR - 1; exit }')
+    assert_screen "Codex $view with the cursor on the selected row" unknown "$CAPS_STYLED_NOID"$'\ncursor=1' "$screen" "$cy"
+    assert_screen "Codex $view quoted above an idle composer" empty "$CAPS_STYLED_NOID" "$screen"$'\n\n› '
+    [ ! -s "$FM_COMPOSER_DIALOG_SINK" ] || fail "quoted Codex $view left a stale dialog note"
+    fm_composer_dialog_sink_release
+  done
+
+  # The published Codex 0.170.0 snapshot wraps the last item at 40 columns.
+  fm_composer_dialog_sink_prepare || fail 'could not prepare the dialog sink'
+  screen=$(printf '%s\n' '  Hooks need review' '  2 hooks are new or changed.' \
+    '  Hooks can run outside the sandbox' '  after you trust them.' '' \
+    '  1. Review hooks' '› 2. Trust all and continue' \
+    '  3. Continue without trusting (hooks' "     won't run)" '' \
+    '  enter confirm · esc skip')
+  assert_screen 'narrow multi-hook picker with another option selected' unknown "$CAPS_STYLED_NOID" "$screen"
+  [ "$(fm_composer_blocking_dialog_noted)" = 'Codex hook review picker' ] || fail 'did not name the narrow picker'
+  screen=$(printf '%s\n' '  Hooks need review' '  12 hooks are new or changed.' \
+    '> 1. Review hooks' '  2. Trust all and continue' "  3. Continue without trusting (hooks won't run)" \
+    'Press enter to confirm or esc to go back')
+  assert_screen 'classic Codex startup picker' unknown "$CAPS_PLAIN" "$screen"
+  [ "$(fm_composer_blocking_dialog_noted)" = 'Codex hook review picker' ] || fail 'did not name the classic picker'
+  screen=$(printf '%s\n' '  Hooks' '  Lifecycle hooks from config and' '  enabled plugins.' '' \
+    '  Event               Active/Installed' '› PostModelRequest    0/0' '' '  enter details · esc close')
+  assert_screen 'compact Codex hook browser' unknown "$CAPS_STYLED_NOID" "$screen"
+  [ "$(fm_composer_blocking_dialog_noted)" = 'Codex hook browser' ] || fail 'did not name the compact browser'
+  assert_screen 'ordinary Codex draft whose text resembles a menu selection' pending "$CAPS_STYLED_NOID" '› 1. Review hooks'
+  [ ! -s "$FM_COMPOSER_DIALOG_SINK" ] || fail 'a normal Codex draft was noted as a dialog'
+  fm_composer_dialog_sink_release
+  pass 'Codex hook review and browser selections do not classify as composer input or empty'
+}
+
 test_background_exit_picker_stays_pending_and_blocks_retry
+test_codex_hook_screens_hide_the_composer
 test_dialog_heading_and_footer_must_be_the_recorded_lines
-test_dialog_note_skips_the_match_when_no_sink_is_set
+test_dialog_classification_without_a_sink
 test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive

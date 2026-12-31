@@ -13,6 +13,11 @@ composer:
   # already reads; the shipped default `band` and six other shapes are not in
   # its catalogue, and the shape is otherwise a captain-level setting.
   shape: borderless
+  # After every completed turn omp asks the model for the user's likely next
+  # message and draws it as ghost text in the empty composer. A style-less
+  # terminal capture cannot tell that suggestion from a typed draft, and no
+  # unattended worker needs the extra billed request.
+  predictions: false
 plan:
   # `plan.defaultOnStartup: true` opens every session read-only; a worker that
   # cannot edit files sits on its brief forever.
