@@ -321,6 +321,15 @@
 #     roots are unique per task and never
 #     shared, so this can never reach another task's or the primary's
 #     processes. Idempotent: nothing left to find is a silent no-op.
+#     The one thing a task folder can hold that is not the task's is a person's
+#     shell (issue #7420: a pane that inherited the worktree as its cwd). A
+#     shell without a -c command string, on a terminal other than the task
+#     endpoint's, REFUSES the reap, also under --force: nothing is signaled and
+#     the folders and records stay until it leaves. task_endpoint_terminal owns
+#     which backends can tell the task's terminal apart; the others reap as
+#     above. state/teardown-processes.log durably records each refusal and each
+#     signal (time, task, verdict, pid, ppid, terminal, command), because the
+#     caller's output can die with what was killed.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
 #     being reachable by Fix 2, because its working directory is wherever it
@@ -2534,6 +2543,70 @@ $dir_pids"
   TASK_PIDS=$(printf '%s\n' "$pids" | grep -E '^[0-9]+$' | sort -un || true)
 }
 
+log_teardown_process() {  # <verdict> <pid>
+  local ppid tty comm
+  read -r ppid tty comm <<< "$(LC_ALL=C ps -p "$2" -o ppid= -o tty= -o comm= 2>/dev/null)" || true
+  printf '%s\t%s\t%s\tpid=%s\tppid=%s\ttty=%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$ID" "$1" "$2" "$ppid" "$tty" "$comm" >> "$STATE/teardown-processes.log" 2>/dev/null || true
+}
+
+# Print the terminal the task endpoint still holds, as ps names it, or nothing
+# when it holds none. Fails where the backend cannot tell, since the task's own
+# pane shell would then pass for a person's.
+task_endpoint_terminal() {
+  local tty
+  [ "$TEARDOWN_WINDOWLESS" != 1 ] || return 0
+  case "$BACKEND" in
+    # A herdr pane is confirmed gone before the reap; t3code never has one.
+    herdr|t3code) ;;
+    hc) [ "$HC_KEEP_CLOSED" = 1 ] ;;
+    tmux)
+      # The lowest pane id is the task's: later splits are someone else's.
+      tty=$(tmux list-panes -t "$T" -F '#{pane_id} #{pane_tty}' 2>/dev/null \
+        | sort -k1.2n | awk 'NR == 1 { print $2 }') || tty=
+      printf '%s' "${tty#/dev/}"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+process_is_person_shell() {  # <pid> <task-terminal>
+  local tty comm arg
+  local -a argv
+  tty=$(LC_ALL=C ps -p "$1" -o tty= 2>/dev/null | tr -d '[:space:]') || return 1
+  case "$tty" in ''|'?'|'??'|"$2") return 1 ;; esac
+  comm=$(LC_ALL=C ps -p "$1" -o comm= 2>/dev/null) || return 1
+  comm=${comm##*/}
+  case "${comm#-}" in
+    sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|nu|pwsh) ;;
+    *) return 1 ;;
+  esac
+  read -r -a argv <<< "$(LC_ALL=C ps -p "$1" -o args= 2>/dev/null)"
+  for arg in ${argv[@]+"${argv[@]:1}"}; do
+    case "$arg" in
+      --*) ;;
+      -*c*) return 1 ;;
+      -*) ;;
+      *) break ;;
+    esac
+  done
+}
+
+refuse_person_shells() {  # <pid-list>
+  local task_tty pid found=
+  task_tty=$(task_endpoint_terminal) || return 0
+  while IFS= read -r pid; do
+    process_is_person_shell "$pid" "$task_tty" || continue
+    log_teardown_process refused "$pid"
+    found="$found $pid"
+  done <<EOF
+$1
+EOF
+  [ -n "$found" ] || return 0
+  echo "REFUSED: a shell on another terminal stands in a task folder of $ID (pid$found). Teardown signals nothing and keeps the folders and records while it is there; cd out of it or close that terminal, then rerun teardown." >&2
+  return 1
+}
+
 reap_task_backend_process_group() {  # <label>
   local label=$1 leader leader_start pgid current_pgid own_pgid
   if [ "$BACKEND" != tmux ]; then
@@ -2568,6 +2641,7 @@ reap_task_backend_process_group() {  # <label>
   current_pgid=$(printf '%s' "$current_pgid" | tr -d '[:space:]')
   [ "$current_pgid" = "$pgid" ] || return 0
   echo "teardown: reaping leaked $label process group for $ID: $pgid" >&2
+  log_teardown_process killed-group "$leader"
   kill -TERM -- "-$pgid" 2>/dev/null || true
   sleep 1
   if task_process_identity_matches "$leader" "$leader_start" \
@@ -2599,6 +2673,7 @@ reap_task_worktree_processes() {  # <label> <dir>...
     fi
     pids=$TASK_PIDS
     [ -n "$pids" ] || return 0
+    refuse_person_shells "$pids" || return 1
     tracked_pids=()
     tracked_identities=()
     while IFS= read -r pid; do
@@ -2634,6 +2709,7 @@ EOF
       identity=${tracked_identities[$i]}
       if task_pid_list_contains "$current_pids" "$pid" \
          && task_process_identity_matches "$pid" "$identity"; then
+        log_teardown_process killed "$pid"
         kill -TERM "$pid" 2>/dev/null || true
       fi
     done
@@ -2666,6 +2742,7 @@ EOF
         identity=${remaining_identities[$i]}
         if task_pid_list_contains "$current_pids" "$pid" \
            && task_process_identity_matches "$pid" "$identity"; then
+          log_teardown_process force-killed "$pid"
           kill -KILL "$pid" 2>/dev/null || true
         fi
       done

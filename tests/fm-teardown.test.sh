@@ -5720,6 +5720,127 @@ test_leaked_tasktmp_process_is_reaped() {
   pass "a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too"
 }
 
+# Issue #7420: a person's shell that inherited the task worktree as its cwd must
+# survive teardown. The terminals are real, so tty and argv read as they do on a
+# live host; only tmux's answer about the task pane is stood in for.
+# Sets TERMINAL_PID and TERMINAL_TTY.
+start_in_terminal() {  # <dir> <pid-file> <command...>
+  local dir=$1 pidfile=$2 i
+  shift 2
+  python3 - "$dir" "$pidfile" "$@" >/dev/null 2>&1 <<'PY' &
+import os, pty, sys
+directory, pidfile, *command = sys.argv[1:]
+pid, master = pty.fork()
+if pid == 0:
+    os.chdir(directory)
+    os.execvp(command[0], command)
+with open(pidfile + ".tmp", "w") as out:
+    out.write(str(pid))
+os.rename(pidfile + ".tmp", pidfile)
+try:
+    while os.read(master, 1024):
+        pass
+except OSError:
+    pass
+PY
+  disown
+  TERMINAL_PID=
+  for ((i = 0; i < 100; i++)); do
+    if [ -s "$pidfile" ]; then
+      TERMINAL_PID=$(cat "$pidfile")
+      case "$(ps -p "$TERMINAL_PID" -o args= 2>/dev/null)" in *"$1"*) break ;; esac
+    fi
+    sleep 0.1
+  done
+  [ -n "$TERMINAL_PID" ] || fail "terminal fixture did not start: $*"
+  TERMINAL_TTY=$(ps -p "$TERMINAL_PID" -o tty= | tr -d '[:space:]')
+}
+
+fake_tmux_panes() {  # <case-dir> <"%id /dev/tty" lines...>
+  local case_dir=$1
+  shift
+  printf '%s\n' "$@" > "$case_dir/panes"
+  cat > "$case_dir/fakebin/tmux" <<EOF
+#!/usr/bin/env bash
+[ "\${1:-}" != list-panes ] || cat "$case_dir/panes"
+exit 0
+EOF
+  chmod +x "$case_dir/fakebin/tmux"
+}
+
+test_person_shell_in_worktree_refuses_until_it_leaves() {
+  local case_dir rc pane_shell person_shell person_tty leaked i
+  case_dir=$(make_case person-shell-refusal)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  start_in_terminal "$case_dir/wt" "$case_dir/pane.pid" bash --norc --noprofile -i
+  pane_shell=$TERMINAL_PID
+  fake_tmux_panes "$case_dir" "%3 /dev/$TERMINAL_TTY"
+  start_in_terminal "$case_dir/wt" "$case_dir/person.pid" bash --norc --noprofile -i
+  person_shell=$TERMINAL_PID
+  person_tty=$TERMINAL_TTY
+  # A later split of the task window is someone else's terminal too.
+  printf '%s\n' "%12 /dev/$person_tty" >> "$case_dir/panes"
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  leaked=$!
+  disown
+  sleep 0.3
+
+  rc=0
+  run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "person-shell-refusal: teardown should refuse, also under --force"
+  kill -0 "$person_shell" 2>/dev/null || fail "person-shell-refusal: the person's shell was killed"
+  kill -0 "$pane_shell" 2>/dev/null || fail "person-shell-refusal: a process was signaled despite the refusal"
+  kill -0 "$leaked" 2>/dev/null || fail "person-shell-refusal: a process was signaled despite the refusal"
+  assert_grep "(pid $person_shell)." "$case_dir/stderr" \
+    "person-shell-refusal: the refusal did not name the person's shell alone"
+  assert_grep "refused	pid=$person_shell	" "$case_dir/state/teardown-processes.log" \
+    "person-shell-refusal: the refusal was not logged"
+  assert_present "$case_dir/wt" "person-shell-refusal: teardown removed the worktree"
+  assert_present "$case_dir/state/task-x1.meta" "person-shell-refusal: teardown removed task metadata"
+
+  kill -KILL "$person_shell"
+  for ((i = 0; i < 50; i++)); do
+    kill -0 "$person_shell" 2>/dev/null || break
+    sleep 0.1
+  done
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "person-shell-refusal: the rerun should succeed once the shell left"
+  if kill -0 "$pane_shell" 2>/dev/null || kill -0 "$leaked" 2>/dev/null; then
+    kill -KILL "$pane_shell" "$leaked" 2>/dev/null || true
+    fail "person-shell-refusal: the task's own pane shell or leaked process survived"
+  fi
+  assert_grep "force-killed	pid=$pane_shell	" "$case_dir/state/teardown-processes.log" \
+    "person-shell-refusal: the kill was not logged"
+  pass "a person's shell standing in the task worktree refuses teardown, and only the task's processes are reaped once it leaves"
+}
+
+test_command_shells_and_programs_on_other_terminals_are_reaped() {
+  local case_dir rc runner program
+  case_dir=$(make_case other-terminal-leaks)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  start_in_terminal "$case_dir/wt" "$case_dir/runner.pid" bash -c 'sleep 300; :'
+  runner=$TERMINAL_PID
+  start_in_terminal "$case_dir/wt" "$case_dir/program.pid" sleep 300
+  program=$TERMINAL_PID
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "other-terminal-leaks: teardown should succeed"
+  if kill -0 "$runner" 2>/dev/null || kill -0 "$program" 2>/dev/null; then
+    kill -KILL "$runner" "$program" 2>/dev/null || true
+    fail "other-terminal-leaks: a leaked command on its own terminal survived"
+  fi
+  pass "a leaked command shell or program on its own terminal is still reaped"
+}
+
 test_lsof_absent_reaps_tmux_process_group() {
   local case_dir rc pid path_without_lsof
   case_dir=$(make_case lsof-absent-process-group-reap)
@@ -7018,6 +7139,8 @@ test_another_branchs_parked_run_is_never_touched
 test_own_autonomous_run_is_left_alone
 test_leaked_worktree_process_is_reaped
 test_leaked_tasktmp_process_is_reaped
+test_person_shell_in_worktree_refuses_until_it_leaves
+test_command_shells_and_programs_on_other_terminals_are_reaped
 test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed
