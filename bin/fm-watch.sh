@@ -187,6 +187,14 @@
 #                          at least once per run, step and findings checksum;
 #                          a crash during marker commit may repeat one notice
 #                          (parked_gate_tick)
+#   check: validation gate after <done|paused>: <task> <gate detail>
+#                          only where config/parked-gate-wake arms it: an idle
+#                          ship whose newest status says done or paused has its
+#                          no-mistakes run parked at a new gate; one wake per
+#                          distinct gate (wait_gate_check); with
+#                          config/paused-wait-supersession present, never for
+#                          paused; a gate the ask-user notice above already
+#                          reported does not wake again until it reopens
 #   check: inactive-outcome bounded poll-loop reconciliation found a suspicious
 #                          inactive terminal outcome that still lacks its durable
 #                          upstream receipt
@@ -224,13 +232,6 @@
 #                          budget and is parked until a probe reads it live
 #                          again (FM_SECONDMATE_LIVENESS_MAX_ATTEMPTS and
 #                          FM_SECONDMATE_LIVENESS_WINDOW_SECS)
-#   check: validation gate after <done|paused>: <task> <gate detail>
-#                          an idle ship whose newest status says done or paused
-#                          has its no-mistakes run parked at a new gate; one
-#                          wake per distinct gate (wait_gate_check); with
-#                          config/paused-wait-supersession present, never for
-#                          paused; a gate the ask-user notice above already
-#                          reported does not wake again until it reopens
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock. A live holder whose beacon is stale
@@ -2794,6 +2795,7 @@ handle_paused_stale() {  # <window> <task> <hash>
 wait_gate_check() {  # <window> <task>
   local win=$1 task=$2 key statusf wait gate_file checked_file line state src reason
   local run worktree opened saved_line saved_opened
+  [ -e "$CONFIG/parked-gate-wake" ] || return 0
   key=$(window_key "$win")
   gate_file="$STATE/.wait-gate-$key"
   checked_file="$STATE/.wait-gate-checked-$key"
@@ -2846,14 +2848,13 @@ wait_gate_check() {  # <window> <task>
 }
 
 # 0 once for each gate parked_gate_tick already reported, so one opening wakes
-# once in a home that armed config/parked-gate-wake. A later reopening of the
+# once. A later reopening of the
 # same gate wakes from wait_gate_check, because parked_gate_tick stays quiet for
 # an unchanged run, step and findings checksum. A report covers only an opening
 # stamped no later than the report was written; without a stamp, it is taken once.
 wait_gate_take_parked_report() {  # <key> <task> <state-line> <opened>
   local taken="$STATE/.wait-gate-taken-$1" marker="$STATE/.parked-gate-wake-$2"
   local line="$3" opened=$4 report run step checksum
-  [ -e "$CONFIG/parked-gate-wake" ] || return 1
   report=$(cat "$marker" 2>/dev/null) || return 1
   [ -z "$opened" ] || [ "$opened" -le "$(stat_mtime "$marker")" ] || return 1
   IFS='|' read -r run step checksum <<EOF

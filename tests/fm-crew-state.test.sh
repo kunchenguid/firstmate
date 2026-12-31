@@ -5868,6 +5868,8 @@ make_delivered_pr_gate_case() {  # <name> <run-head: rebased|unfetched> <recorde
     unfetched) head=$(mint_unfetched_fix_head "$d/wt") ;;
   esac
   make_fakebin "$d" >/dev/null
+  mkdir -p "$d/config"
+  : > "$d/config/parked-gate-wake"
   fm_write_meta "$d/state/dlv.meta" "window=fm:fm-dlv" "worktree=$d/wt" "kind=ship" "harness=claude" \
     ${recorded:+"pr=$recorded"}
   FM_FAKE_RUN_HEAD=$head
@@ -5930,6 +5932,36 @@ test_gate_on_another_pr_run_keeps_the_strict_head_rule() {
   out=$(run_crew_state "$d" dlv)
   assert_not_contains "$out" "source: run-step" "a finished run on the delivered PR at a diverged head is history"
   pass "a run on another PR, or a finished one, keeps the strict head rule"
+}
+
+# Intent: binding a delivered PR's parked run is a new default, so without
+# config/parked-gate-wake the strict head rule still decides.
+test_gate_on_delivered_pr_run_is_not_bound_without_the_flag() {
+  local d shape recorded status out name n=0
+  for shape in rebased unfetched; do
+    for recorded in https://github.com/o/r/pull/7 https://github.com/o/r/pull/8 ''; do
+      n=$((n + 1))
+      make_delivered_pr_gate_case "dlv-unarmed-$n" "$shape" "$recorded"
+      d=$DLV_CASE
+      rm "$d/config/parked-gate-wake"
+      for status in 'done: PR https://github.com/o/r/pull/7 checks green' \
+        'paused: PR https://github.com/o/r/pull/7 green, waits on the maintainer until 2099-01-01T00:00Z' \
+        'working: addressing review feedback' 'blocked: waiting on a credential' \
+        'needs-decision: which base branch'; do
+        printf '%s\n' "$status" > "$d/state/dlv.status"
+        out=$(run_crew_state "$d" dlv)
+        name="unarmed $shape head, pr='$recorded', ${status%%:*}"
+        assert_not_contains "$out" "parked at test" "$name: its gate is not reported as this task's"
+        case "$shape:${status%%:*}" in
+          rebased:done | rebased:paused)
+            assert_contains "$out" "source: status-log" "$name: the status line still answers" ;;
+          unfetched:done | unfetched:paused)
+            assert_contains "$out" "state: unknown" "$name: a head that cannot be checked stays unknown" ;;
+        esac
+      done
+    done
+  done
+  pass "without config/parked-gate-wake a diverged parked run's gate is never reported, whatever the status or recorded PR"
 }
 
 # The crew observed the refused socket itself. The ledger anchor BINDS a record
@@ -7293,6 +7325,7 @@ test_ordinary_blocked_tip_survives_the_dead_daemon_verdict
 test_parked_gate_survives_a_dead_daemon
 test_selected_run_diverged_head_does_not_bind_an_unproven_record
 test_gate_on_delivered_pr_run_reports_parked_over_done_and_paused
+test_gate_on_delivered_pr_run_is_not_bound_without_the_flag
 test_gate_on_another_pr_run_keeps_the_strict_head_rule
 test_live_record_at_diverged_head_binds_while_daemon_answers
 test_anchored_continuation_binds_while_daemon_answers

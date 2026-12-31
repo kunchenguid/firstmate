@@ -76,8 +76,9 @@
 #      route is deliberately OUTSIDE the daemon rule below: while the pipeline
 #      holds custody its own attribution is the attribution, and second-guessing
 #      it here is a change to a route this fix does not otherwise touch.
-#      A run PARKED at a gate on the PR this task recorded as delivered (meta
-#      pr=) also binds without head equality (fm_nm_run_manages_task_pr in
+#      Where config/parked-gate-wake is present, a run PARKED at a gate on the
+#      PR this task recorded as delivered (meta pr=) also binds without head
+#      equality (fm_nm_run_manages_task_pr in
 #      bin/fm-nm-run-lib.sh): a ci-monitoring rebase moves the run head off the
 #      task's history after the task reported done, and the gate the run then
 #      opens is still this task's, so it outranks a done or paused status line.
@@ -1117,9 +1118,10 @@ nm_run_head_matches_worktree() {
 }
 
 # 0 if the active axi-status run is parked at a gate on the PR this task
-# recorded as delivered. Rule owned by fm_nm_run_manages_task_pr in
-# bin/fm-nm-run-lib.sh.
+# recorded as delivered, in a home that armed config/parked-gate-wake. Rule
+# owned by fm_nm_run_manages_task_pr in bin/fm-nm-run-lib.sh.
 nm_run_parked_on_task_pr() {
+  [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/parked-gate-wake" ] || return 1
   fm_nm_run_is_parked "$RUN_OUT" || return 1
   [ "$(status_line_verb "$(last_status_line "$LOG")")" = "done" ] \
     || status_is_paused "$(status_declared_wait_line "$LOG")" || return 1

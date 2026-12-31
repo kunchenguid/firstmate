@@ -460,7 +460,8 @@ fm_nm_run_is_pipeline_owned_active() {  # <toon-output>
   fm_nm_run_is_active "$1"
 }
 
-# The delivered-PR exemption to the head rule: an ACTIVE run whose own `pr`
+# The delivered-PR exemption to the head rule, which fm-crew-state.sh applies
+# only where config/parked-gate-wake is present: an ACTIVE run whose own `pr`
 # is exactly the task's recorded pr= (bin/fm-pr-check.sh writes it only after
 # the delivery gate accepted that PR) is the run that manages this task's
 # delivered PR, even after a ci-monitoring rebase moved its head off the task
