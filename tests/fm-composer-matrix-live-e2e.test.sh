@@ -77,9 +77,26 @@ harness_version() {  # <binary>
   "$1" --version 2>/dev/null | head -1 || printf 'version-unknown'
 }
 
+# Claude Code's fast-mode badge, `↯` (U+21AF), burned into the composer's TOP
+# rule: `───…─── ↯ /fast ─` idle, `───…─── ↯ ─` once text is typed. A rule row
+# is the only place it appears, so this requires the badge on a row that also
+# opens with the 8-column dash run the classifier's rule predicate requires.
+pane_top_rule_has_badge() {  # <target>
+  tmux -L "$SOCKET" capture-pane -p -t "$1" 2>/dev/null \
+    | grep -q '^[[:space:]]*────────.*↯'
+}
+
+# A harness-scoped composer shape (claude's fast-mode badge, abacusai's
+# status-line title) is read only on a pane whose harness the caller names
+# through FM_COMPOSER_HARNESS, which is what fm-send, fm-watch, fm-procevent
+# and fm-control each do from the task's recorded harness. Each arm's launch
+# binary IS that harness name (bin/fm-harness.sh prints the same strings), so
+# naming it here reads every pane the way the real steering paths read it.
 check_harness_idle_empty() {  # <name> <launch-cmd...>
   local name=$1 win="hx-$1" verdict='' i=0 budget=${FM_COMPOSER_MATRIX_LIVE_POLLS:-45} version dismissed=0 startup_screen
   shift
+  # shellcheck disable=SC2034
+  local FM_COMPOSER_HARNESS=$1
   version=$(harness_version "$1")
   tmux -L "$SOCKET" new-window -d -t "$SESSION:" -n "$win" -c "$ROOT" -- "$@" \
     || fail "$name ($version): could not launch in the isolated tmux server"
@@ -112,6 +129,13 @@ check_harness_idle_empty() {  # <name> <launch-cmd...>
     FAILED=1
     printf 'not ok - %s (%s): idle composer never classified empty (last verdict: %s)\n' \
       "$name" "$version" "${verdict:-unreadable}" >&2
+  elif [ "${CMX_REQUIRE_FAST_BADGE:-0}" = 1 ] && ! pane_top_rule_has_badge "$SESSION:$win"; then
+    # An arm that exists only to prove the fast-mode badge shape must see that
+    # badge in the real pane. Claude refuses fast mode on a login without the
+    # capability and falls back to the solid rule the plain `claude` arm
+    # already covers, so this is reported unverified rather than counted: a
+    # pass here would hide a later badge regression.
+    note "$name ($version): fast mode unavailable (no ↯ badge in the composer's top rule); the badge shape is NOT verified here"
   else
     CHECKED=$((CHECKED + 1))
     pass "$name ($version): real idle composer classifies empty"
@@ -168,9 +192,17 @@ check_harness_idle_cursorless() {  # <name> <version> <target>
 }
 
 # --- 1. Every installed verified harness must reach a proven-empty composer --
+# Claude's unnamed composer must also prove itself cursorless: a cursorless
+# `unknown` there refuses every Herdr doorbell to the worker. The plain arm
+# reads whatever the operator's own settings render; the claude-fast arm below
+# forces the fast-mode badge shape.
 for h in claude codex opencode pi grok kimi muse; do
   if command -v "$h" >/dev/null 2>&1; then
-    check_harness_idle_empty "$h" "$h"
+    if [ "$h" = claude ]; then
+      CMX_REQUIRE_CURSORLESS_EMPTY=1 check_harness_idle_empty "$h" "$h"
+    else
+      check_harness_idle_empty "$h" "$h"
+    fi
   else
     note "harness absent, not verified here: $h"
   fi
@@ -182,6 +214,18 @@ if command -v claude >/dev/null 2>&1; then
   CMX_REQUIRE_CURSORLESS_EMPTY=1 check_harness_idle_empty claude-named claude -n fm-cmx-named
 else
   note "harness absent, not verified here: claude-named"
+fi
+# Fast mode (`"fastMode": true` in Claude Code settings) makes Claude Code
+# 2.1.327+ burn a `↯ /fast` badge into the unnamed composer's top rule; with it
+# off the rule stays solid. Force it on so the badge shape is proven whatever
+# the operator's own settings say, and require the badge in the real pane
+# (CMX_REQUIRE_FAST_BADGE) so a login that cannot run fast mode is reported
+# unavailable instead of passing this arm on the solid rule.
+if command -v claude >/dev/null 2>&1; then
+  CMX_REQUIRE_FAST_BADGE=1 CMX_REQUIRE_CURSORLESS_EMPTY=1 \
+    check_harness_idle_empty claude-fast claude --settings '{"fastMode":true}'
+else
+  note "harness absent, not verified here: claude-fast"
 fi
 
 # --- 2. The strict blank-row posture, live ----------------------------------

@@ -85,10 +85,10 @@ Auto-detected hc spawns carry the same `herdr.space`/`herdr.tab` labels an expli
 The app is local GUI presentation only; detection reads the terminal's core-side label without requiring a live app window, so a surviving labeled terminal can still select hc after the GUI closes.
 Nothing here changes the remote `herdr` path.
 
-Two limits apply to auto-detection specifically:
+An automatically selected hc backend still refuses `--secondmate` spawns.
+Set `config/backend` explicitly to a backend that supports secondmates if the home spawns them.
 
-- A `--secondmate` spawn under an auto-detected hc fails the existing refusal rather than silently choosing another backend; set `config/backend` explicitly for a home that spawns secondmates.
-- Away-mode supervisor discovery and hc refusal are owned by [Away-mode supervisor backend](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target).
+For the daemon's independent target discovery, core identity check, and launch requirements, see [Away-mode supervisor backend](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target).
 
 ## Task shape and metadata
 
@@ -165,6 +165,7 @@ Firstmate never names a space, and the app calls an unnamed space after its firs
   `bin/fm-spawn.sh` pastes and submits the spawn launch line with `hc send` and consumes the Enter that follows it.
 - Submitting a message uses one bounded `hc send --wait`.
   A started turn or a still-working wait confirms it natively; otherwise the adapter falls back to the composer screen, with Enter retries only for a proven pending composer.
+  When the terminal already read `working` before the send, only the composer screen confirms it, because hc reports a started turn there even when none starts.
   A blocked terminal (exit 9) returns `unknown` without typing or retrying and is never forced.
 - hc reports one foreground process per terminal.
   When that process is a launcher, the adapter also reads the rest of its process group from `ps`, which works only for terminals on the local machine.
@@ -176,15 +177,21 @@ Firstmate never names a space, and the app calls an unnamed space after its firs
 - Naming a Herdr.app space needs the running app and is not done; see [Herdr.app spaces](#herdrapp-spaces) for the name the app chooses.
   The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
 - hc has no event stream this adapter consumes; supervision polls like tmux.
+- The away-mode daemon judges a Claude primary on hc busy from its rendered busy line, not from `status.state`, which stays `working` while a finished Claude turn still has a background shell.
+- On an hc primary, away-mode and quiet-mode messages wait while the harness shows placeholder or suggestion text in its input line, because hc returns unstyled text.
+  No message is lost, because it stays buffered and the existing delay alarm still applies.
+  For Claude, starting the primary with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` turns off prompt suggestions.
 
 ## Tests
 
 `tests/fm-backend-hc.test.sh` pins the adapter against a fake `hc`.
+`tests/fm-hc-lab.test.sh` verifies the fleet-state tripwire, including live holders whose lock-table device differs from `stat` and foreign holders with colliding inode numbers.
 `tests/fm-backend-hc-liveness-live-e2e.test.sh` is the default-on live guard: it launches every installed harness bare in a private core and requires `alive`.
 `tests/fm-backend-hc-smoke.test.sh` drives the real binary in an isolated lab; [`bin/fm-hc-lab.sh`](../bin/fm-hc-lab.sh) owns the isolation and metadata-tripwire contract, and [`tests/hc-test-safety.sh`](../tests/hc-test-safety.sh) owns guarded test teardown.
 `tests/fm-backend-hc-appdetect-smoke.test.sh` runs a real `bin/fm-spawn.sh` spawn in the same kind of lab for the app-terminal and explicit cases, and checks that a live app window never selects hc for a marker-less process and starts nothing for a session with no running core.
+See [away-mode delivery verification](verification/runtime-backends.md#away-mode-supervisor) for the daemon's portable cases and live smoke test.
 For the restart smoke case and the version exercised, see [Adapter lifecycle](verification/runtime-backends.md#adapter-lifecycle).
-The smokes skip when no Core binary or `jq` is available.
+The smokes skip when no resolved Core binary or `jq` is available.
 The restart case also skips if the binary falls below the [retention version requirement](#keep-task-terminals-across-a-restart), including when the CI pin is too old.
 Provisioning and teardown failures fail the test.
 The [pinned hc CI lane](../.github/workflows/ci.yml) requires `jq` and rejects the `hc not found` skip.
