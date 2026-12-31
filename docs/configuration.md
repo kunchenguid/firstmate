@@ -924,6 +924,7 @@ It is off by default: with the file absent, a composer holding only mouse report
 With it present, a ring to a `codex` worker sends one `C-c` when the composer holds only SGR mouse reports and the worker is not mid-turn, then types the doorbell only if the composer reads empty.
 [Runtime backend verification](verification/runtime-backends.md#codex-mouse-report-noise-adapter) records the live-checked Codex and Herdr versions.
 Codex 0.180.0 (Herdr 0.9.5) is not supported: a noise-only composer is not cleared and no key is sent.
+A Codex warning row below the footer also skips the clear with no key sent, so the flag may do nothing for a launched worker until the warning is dismissed.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Codex done head latch (config/done-head-latch)

@@ -1312,6 +1312,8 @@ The one non-blank row allowed below the composer must match the Codex footer sha
 The portable regressions in `tests/fm-composer-lib.test.sh` and `tests/fm-send-inbox.test.sh` use captured composer shapes: noise alone, including a report wrapped across composer rows, is cleared once and then rung, noise mixed with any other character is never cleared, noise that returns or an unreadable composer after the clear keeps the doorbell skipped with no second `C-c`, and a worker that turns busy before the key is not interrupted.
 Codex 0.180.0 (Herdr 0.9.5) is not supported: with `config/codex-mouse-noise-clear` present, a noise-only composer is not cleared and no key is sent, so issue #7296 stays unfixed on that version.
 The causes are a horizontal rule row below the composer and model names rendered with a space.
+An extra warning row below the Codex footer (`⚠ 1 warning · f2 to view`, seen on codex-cli 0.166.0 and noted on 0.173.0) also makes the clear skip safely, with no key sent.
+So `config/codex-mouse-noise-clear` may do nothing for a launched worker until the warning is dismissed; this was not proven through a real spawn.
 A live check on a real Codex pane is owed again after any Codex or Herdr upgrade past codex-cli 0.166.0 and herdr 0.9.5, the versions where the clear passed live.
 
 ## Steering-inbox doorbell
