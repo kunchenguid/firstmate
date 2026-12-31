@@ -2588,12 +2588,14 @@ process_is_person_shell() {  # <pid> <task-terminal>
       continue
     fi
     case "$arg" in
-      -C|--init-command*|--rcfile|--init-file|-rcfile|-init-file) return 0 ;;
+      --init-command*|--rcfile|--init-file|-rcfile|-init-file) return 0 ;;
+      -C) [ "${comm#-}" = fish ] && return 0 ;;
       --command=*) return 1 ;;
       -c|--commands) [ "${comm#-}" = nu ] && return 1 ;;
+      --config|--env-config|-e|--execute) [ "${comm#-}" = nu ] && value=1 ;;
       [-+][oO]|-[!-]*[oO]) value=1 ;;
       -*|+*) ;;
-      *) [ "${comm#-}" = nu ] || return 1 ;;
+      *) return 1 ;;
     esac
   done
   return 0
