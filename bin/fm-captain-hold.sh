@@ -21,7 +21,8 @@
 #
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
-#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD]
+#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
+#     [--separate-gate]
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -52,7 +53,16 @@
 # hold preserves the existing timestamp, while re-holding released work starts
 # a new lifecycle. A task already closed is refused rather than reopened.
 # `--origin` also records the origin on a `Captain hold origin:` body line, which
-# `complete` and `verify` check. The reason may hold parentheses and line breaks:
+# `complete` and `verify` check. With config/hold-one-per-origin present, `hold`
+# refuses, before writing anything, when another open captain-held task (held,
+# or deferred by date) already records the same origin, and names that task.
+# Origins are compared by exact identity, never by title or reason. Without
+# `--origin`, an existing task is checked by the origin it already records.
+# Re-holding a task already open for that origin is never refused.
+# `--separate-gate` (needs `--origin`) allows a genuinely separate question and
+# records `Captain hold separate gate: yes` below the origin line, with or
+# without the config file. If the open holds cannot be read, `hold` refuses.
+# The reason may hold parentheses and line breaks:
 # tasks-axi refuses them, so `hold` escapes them where it writes the reason and
 # readers decode them (bin/fm-hold-reason-lib.sh owns the encoding).
 # `--until` records the captain's own deferral date through `tasks-axi hold
@@ -315,7 +325,13 @@ CAPTAIN_META_LOCK=
 CAPTAIN_META_LOCK_HELD=0
 CAPTAIN_CONTROL_LOCK=
 CAPTAIN_CONTROL_LOCK_HELD=0
+CAPTAIN_ORIGIN_LOCK="$STATE/.captain-hold-origin.lock"
+CAPTAIN_ORIGIN_LOCK_HELD=0
 captain_hold_cleanup() {
+  if [ "$CAPTAIN_ORIGIN_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$CAPTAIN_ORIGIN_LOCK" || true
+    CAPTAIN_ORIGIN_LOCK_HELD=0
+  fi
   if [ "$CAPTAIN_META_LOCK_HELD" = 1 ]; then
     fm_lock_release "$CAPTAIN_META_LOCK" || true
     CAPTAIN_META_LOCK_HELD=0
@@ -939,16 +955,56 @@ task_identity() {
   printf '%s' "$id"
 }
 
-write_hold_origin() {  # <task-id> <shown-body> <origin>
-  local id=$1 body=$2 origin=$3 stamp rest new_body tmp
+refuse_second_origin_hold() {  # <task-id> <origin> <separate-gate-0-or-1>
+  local id=$1 origin=$2 separate=$3 data listing open_id stored other=''
+  [ -f "$CONFIG/hold-one-per-origin" ] && [ -n "$origin" ] || return 0
+  # Task locks do not serialize two task ids, and the origin line is written
+  # last, so this lock stays held until the command exits.
+  fm_lock_acquire_wait "$CAPTAIN_ORIGIN_LOCK" || fail "could not lock the open holds for origin $origin"
+  CAPTAIN_ORIGIN_LOCK_HELD=1
+  [ "$separate" = 0 ] || return 0
+  id=$(task_identity "$id") || exit $?
+  origin=$(task_identity "$origin") || exit $?
+  data=$(fm_backlog_data_absolute "$DATA") || fail "data directory cannot be resolved: $DATA"
+  listing=$(fm_backlog_row_list "$data" --fields hold_kind) \
+    || fail "could not list the open holds for origin $origin: ${listing%%$'\n'*}"
+  # The id and state precede the quoted title and hold_kind is the last field,
+  # so commas in a title cannot shift any of them.
+  for open_id in $(printf '%s\n' "$listing" \
+    | awk -F, '/^  [A-Za-z0-9._-]+,/ && $2 != "done" && $NF == "captain" { sub(/^ +/, "", $1); print $1 }'); do
+    task_show "$open_id" || fail "could not read open hold $open_id to compare its origin"
+    # An answer takes only its task lock, so the hold may have closed since the listing.
+    [ "$(show_field "$TASK_SHOW_OUTPUT" state)" != "done" ] \
+      && [ "$(show_field_value "$TASK_SHOW_OUTPUT" hold_kind)" = captain ] || continue
+    stored=$(body_hold_origin "$(show_field_value "$TASK_SHOW_OUTPUT" body)")
+    [ -n "$stored" ] || continue
+    if [ "$stored" != "$origin" ]; then
+      stored=$(task_identity "$stored") || exit $?
+      [ "$stored" = "$origin" ] || continue
+    fi
+    [ "$open_id" != "$id" ] || return 0
+    [ -n "$other" ] || other=$open_id
+  done
+  [ -z "$other" ] \
+    || fail "origin $origin already has open captain hold $other; re-hold $other, or pass --origin $origin --separate-gate if $id is a separate gate"
+}
+
+write_hold_origin() {  # <task-id> <shown-body> <origin> <separate-gate-0-or-1>
+  local id=$1 body=$2 origin=$3 separate=$4 stamp rest new_body tmp
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
   stamp=$(printf '%s\n' "$body" | sed -n 1p)
   [ -n "$(body_hold_set_timestamp "$body")" ] \
     || fail "task $id lost its hold-set stamp before its origin was recorded"
-  rest=$(printf '%s\n' "$body" | sed 1d | awk '!/^Captain hold origin: /' \
+  # The gate record belongs to its origin, so moving to another origin drops it.
+  if [ "$(body_hold_origin "$body")" = "$origin" ] \
+    && printf '%s\n' "$body" | grep -qx 'Captain hold separate gate: yes'; then
+    separate=1
+  fi
+  rest=$(printf '%s\n' "$body" | sed 1d | awk '!/^Captain hold (origin: |separate gate: yes$)/' \
     | awk 'NF || started { started = 1; print }')
   new_body=$(printf '%s\nCaptain hold origin: %s' "$stamp" "$origin")
+  [ "$separate" = 0 ] || new_body=$(printf '%s\nCaptain hold separate gate: yes' "$new_body")
   if [ -n "$rest" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
   fi
@@ -1168,7 +1224,7 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
-  local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0 separate=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1178,6 +1234,7 @@ command_hold() {
       --repo) shift; repo=${1:-} ;;
       --origin) shift; origin=${1:-} ;;
       --until) shift; until=${1:-} ;;
+      --separate-gate) separate=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -1188,6 +1245,8 @@ command_hold() {
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then
     validate_slug origin-id "$origin"
+  elif [ "$separate" = 1 ]; then
+    fail "--separate-gate needs --origin"
   fi
   if [ -n "$until" ]; then
     case "$until" in
@@ -1216,6 +1275,8 @@ command_hold() {
       existing_title=$(show_field_value "$show" title)
       [ "$existing_title" = "$title" ] || fail "existing task $id has a different title"
     fi
+    refuse_second_origin_hold "$id" \
+      "${origin:-$(body_hold_origin "$(show_field_value "$show" body)")}" "$separate"
   else
     [ -n "$title" ] || fail "--title is required to create task $id"
     validate_one_line title "$title"
@@ -1226,6 +1287,7 @@ command_hold() {
     fi
     [ -n "$repo" ] || repo=firstmate
     validate_one_line repo "$repo"
+    refuse_second_origin_hold "$id" "$origin" "$separate"
     [ -z "$origin" ] || body=$(printf 'Origin: %s' "$origin")
     # tasks-axi add never passes --due. Beads due.required would refuse this
     # create, and captain holds have no due semantics, so waive it for this
@@ -1276,7 +1338,7 @@ command_hold() {
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
-    write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
+    write_hold_origin "$id" "$(show_field "$show" body)" "$origin" "$separate" || exit $?
   fi
   printf '%s\n' "$id"
 }

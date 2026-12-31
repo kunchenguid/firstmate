@@ -2792,7 +2792,105 @@ SH
   pass "marked hold reasons round-trip through public reads, fleet, startup, and return without changing other fields"
 }
 
+# config/hold-one-per-origin refuses a second open hold for one origin and names
+# the first. Re-holding the same task, a declared separate gate, a hold with no
+# origin, and one hold several origins share all stay allowed.
+test_one_open_hold_per_origin_is_opt_in() {
+  local home id phase before
+  hold_for() {  # <task-id> <origin> [flag...]
+    local id=$1 origin=$2
+    shift 2
+    run_captain "$home" hold "$id" --title "Call $id" --reason "captain must decide" \
+      --repo sample --origin "$origin" "$@" >/dev/null 2> "$home/hold.err"
+  }
+
+  home=$(make_home one-per-origin-default)
+  hold_for call-a review-x || fail "an unconfigured home refused the first hold"
+  hold_for call-b review-x || fail "an unconfigured home refused a second hold for one origin"
+
+  home=$(make_home one-per-origin)
+  touch "$home/config/hold-one-per-origin"
+  hold_for call-a review-x || fail "the first hold for an origin was refused"
+  for phase in held deferred; do
+    [ "$phase" = held ] || hold_for call-a review-x --until 2999-01-01 || fail "could not defer the first hold"
+    before=$(cat "$home/data/backlog.md")
+    if hold_for call-b review-x; then fail "a second hold for a $phase origin was accepted"; fi
+    assert_grep "call-a" "$home/hold.err" "the refusal does not name the open hold"
+    assert_grep "--separate-gate" "$home/hold.err" "the refusal does not name the separate-gate option"
+    assert_equals "$before" "$(cat "$home/data/backlog.md")" "a refused hold changed the backlog"
+  done
+  hold_for call-a review-x || fail "re-holding the same task was refused"
+
+  hold_for call-b review-x --separate-gate || fail "a declared separate gate was refused"
+  assert_contains "$(tasks_in "$home" show call-b --full)" "Captain hold separate gate: yes" \
+    "the hold does not record its separate gate"
+  for id in call-a call-b; do
+    run_captain "$home" open "$id" || fail "$id is not open beside its separate gate"
+    hold_for "$id" review-x || fail "re-holding $id beside its separate gate was refused"
+  done
+  assert_contains "$(tasks_in "$home" show call-b --full)" "Captain hold separate gate: yes" \
+    "re-holding the task lost its separate gate record"
+
+  # An existing work item and a call held for another origin are second holds too.
+  tasks_in "$home" add work-item "Call work-item" --kind ship --repo sample >/dev/null \
+    || fail "could not create the work item"
+  hold_for call-y review-y || fail "a hold for another origin was refused"
+  for id in work-item call-y; do
+    if hold_for "$id" review-x; then fail "$id became a second hold for the origin"; fi
+  done
+
+  # Answering frees the origin; a released task keeps its origin when re-held.
+  printf 'Go ahead.\n' > "$home/answer.txt"
+  run_captain "$home" answer call-a --decision-file "$home/answer.txt" --release >/dev/null \
+    || fail "could not release the first call"
+  run_captain "$home" answer call-b --decision-file "$home/answer.txt" >/dev/null \
+    || fail "could not answer the separate gate"
+  hold_for call-c review-x || fail "a new hold after every answer was refused"
+  if run_captain "$home" hold call-a --reason "ask again" >/dev/null 2> "$home/hold.err"; then
+    fail "re-holding released work became a second hold for its recorded origin"
+  fi
+  assert_grep "call-c" "$home/hold.err" "the refusal does not name the newer open hold"
+
+  # One hold several origins share is never a duplicate.
+  hold_for call-y review-z || fail "one hold could not be shared by a second origin"
+  run_captain "$home" hold call-shared --title "Shared call" --reason "captain must decide" \
+    --repo sample >/dev/null || fail "a hold with no origin was refused"
+  for id in review-p review-q; do
+    tasks_in "$home" add "$id" "Review $id" --kind scout --repo sample --start >/dev/null \
+      || fail "could not create $id"
+    write_origin_meta "$home" "$id"
+    run_captain "$home" complete "$id" call-shared >/dev/null || fail "$id could not share one hold"
+  done
+
+  # An unreadable listing cannot prove the origin is free.
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" != list ] || [ "${2:-}" = --help ] || { printf 'error: read failed\n'; exit 1; }
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  if hold_for call-d review-new; then fail "a hold was accepted without reading the open holds"; fi
+  assert_not_contains "$(cat "$home/data/backlog.md")" "call-d" "an unproven hold created a task"
+  pass "an opted-in home keeps one open hold per origin unless a separate gate is declared"
+}
+
+test_concurrent_holds_for_one_origin_keep_one() {
+  local home id pids='' pid accepted=0
+  home=$(make_home one-per-origin-race)
+  touch "$home/config/hold-one-per-origin"
+  for id in race-a race-b race-c; do
+    run_captain "$home" hold "$id" --title "Call $id" --reason "captain must decide" \
+      --repo sample --origin review-x >/dev/null 2>&1 &
+    pids="$pids $!"
+  done
+  for pid in $pids; do wait "$pid" && accepted=$((accepted + 1)); done
+  assert_equals 1 "$accepted" "concurrent holds for one origin were not serialized"
+  pass "concurrent holds for one origin accept exactly one"
+}
+
 test_answer_words_are_opt_in
+test_one_open_hold_per_origin_is_opt_in
+test_concurrent_holds_for_one_origin_keep_one
 test_hold_reason_round_trips_awkward_characters
 test_uninventoried_report_decision_refuses_completion
 test_completion_gate_attests_and_transfers
