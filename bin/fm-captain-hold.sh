@@ -222,16 +222,18 @@
 # captain again. It prints the call's recorded title and hold reason unchanged,
 # the newest recorded resolution and its words (cut at 1000 bytes, or named
 # unavailable when they do not match their digest), each distinct structured
-# link or URL in the hold reason with the current state of a github.com issue or pull request (read
-# live through gh, 20 seconds each, at most 10 links; other hosts are named but
-# never contacted), and the captain's inbox notes stamped at or after the
-# hold-set time (newest 5, each cut at 1000 bytes). Chat is not read. Recorded
+# link or URL in the hold reason with the current state of a github.com issue
+# or pull request (read live through gh, 20 seconds each, at most 10 links;
+# other hosts are named but never contacted), and the captain's inbox notes
+# stamped at or after the hold-set time (newest 5, each cut at 1000 bytes).
+# Chat is not read. Recorded
 # and forge text is printed as quoted `    > ` lines; a source that cannot be
 # read is printed as unavailable, never as unchanged. Nothing it prints answers
 # or closes the call. Exit 0 means an open call was presented; 1 means the task
 # is not an open captain call, and then only its status and newest resolution
-# are printed, never the question, including for a row in the Done archive; 2
-# means it could not tell, including a timed-out backlog read. Nothing calls it
+# are printed, never the question, including for a row in the Done archive or
+# one missing from the active backlog while that archive cannot be read; 2 means
+# it could not tell, including a timed-out active backlog read. Nothing calls it
 # by default.
 #
 # `diverged` is the read-only guard over the seam between the two records of
