@@ -275,7 +275,7 @@ my $rc = $status >> 8;
 if ($rc != 0 && $written == 0) {
   unlink($output_name);
   unlink($runner_name);
-  print "no-result\t$rc\t$truncated\n";
+  print "no-result\t-\t$rc\t$truncated\n";
   exit 0;
 }
 my $extension_owner = join("\n", "schema=fm-procevent-extension-owner.v1", "extension_id=$extension_id", "extension_version=$extension_version", "capability_version=$capability_version", "package_digest=$package_digest", "binding_digest=$binding_digest", "");
@@ -308,7 +308,7 @@ if (defined $host_error) {
     chdir($registry_dir) or fail("cannot return to registry directory");
     unlink($output_name) or fail("cannot remove staged output");
     unlink($runner_name) or fail("cannot remove runner record");
-    print "no-result\t$rc\t$truncated\n";
+    print "duplicate\t-\t$rc\t$truncated\n";
     exit 0;
   }
 }

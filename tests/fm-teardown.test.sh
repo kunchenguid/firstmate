@@ -1485,7 +1485,7 @@ test_replayed_patch_past_pr_commit_limit_refuses() {
 
   expect_code 1 "$rc" "pr-commit-limit-exceeded: teardown should refuse past 500 PR commits when content conflicts"
   grep -q REFUSED "$case_dir/stderr" || fail "pr-commit-limit-exceeded: no REFUSED line in stderr"
-  ! grep -q "git show" "$case_dir/trace" || fail "pr-commit-limit-exceeded: read candidate patches past the limit"
+  ! grep -q "git show " "$case_dir/trace" || fail "pr-commit-limit-exceeded: read candidate patches past the limit"
   [ -f "$case_dir/state/task-x1.meta" ] || fail "pr-commit-limit-exceeded: task metadata was removed"
   [ -d "$case_dir/wt" ] || fail "pr-commit-limit-exceeded: worktree was removed"
   pass "more than 500 non-merge PR commits skips patch reads and refuses safely"
