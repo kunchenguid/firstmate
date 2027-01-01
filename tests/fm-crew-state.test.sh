@@ -5904,7 +5904,7 @@ test_gate_on_delivered_pr_run_reports_parked_over_done_and_paused() {
     assert_contains "$out" "state: parked" "$shape: a gate on the delivered PR's run outranks a declared wait"
     assert_contains "$out" "parked at test" "$shape: the gate is named over the wait"
 
-    for status in done paused; do
+    for status in "done" paused; do
       make_delivered_pr_gate_case "dlv-answered-$status-$shape" "$shape" https://github.com/o/r/pull/7
       d=$DLV_CASE
       printf '%s\n' "$status: PR https://github.com/o/r/pull/7 green, waits until 2099-01-01T00:00Z" \
