@@ -532,8 +532,8 @@ fm_backlog_pr_note_label() {  # <url>
 # tasks-axi renders a canonical GitHub or Forgejo pull link on the title as
 # merged. With config/pr-unconfirmed-close an unconfirmed one is this body note
 # instead, and bin/fm-fleet-snapshot.sh matches the line exactly. A pending-close
-# record holding it stays valid without the setting, so turning the setting off
-# never strands an interrupted close.
+# record holding it stays valid without the setting and after its host leaves
+# config/github-hosts, so neither change strands an interrupted close.
 fm_backlog_open_pr_note() {  # <url>
   printf 'PR not confirmed merged %s\n' "$1"
 }
@@ -548,7 +548,7 @@ fm_backlog_open_pr_note_arg_valid() {  # <note>
   [ "${#url}" -le 2048 ] || return 1
   [ "$note" = "$(fm_backlog_open_pr_note "$url")" ] || return 1
   (
-    fm_pr_url_parse "$url" || exit 1
+    fm_pr_url_parse "$url" --shape-only || exit 1
     case "$FM_PR_PROVIDER" in
       github|forgejo) exit 0 ;;
       *) exit 1 ;;
@@ -561,7 +561,7 @@ fm_backlog_open_pr_note_arg_valid() {  # <note>
 fm_backlog_ship_pr_unconfirmed() {  # <state-dir> <id> <url>
   fm_backlog_open_pr_note_arg_valid "$(fm_backlog_open_pr_note "$3")" || return 1
   (
-    fm_pr_url_parse "$3" || exit 1
+    fm_pr_url_parse "$3" --shape-only || exit 1
     ! fm_pr_poll_merge_already_notified "$1" "$2" \
       "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
   )

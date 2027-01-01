@@ -1054,14 +1054,16 @@ resume_cleanup_at() {  # <case-dir> <poll-artifacts|busy-state|status>
 }
 
 # A first cleanup that records its pending close and then stops.
-make_stopped_cleanup() {  # <case-name> <step> <notified: 0|1>
-  local case_dir out url=https://github.com/example/repo/pull/7
+make_stopped_cleanup() {  # <case-name> <step> <notified: 0|1> [enterprise-host]
+  local case_dir out host=${4:-github.com} url
+  url=https://$host/example/repo/pull/7
   case_dir=$(make_case "$1")
+  [ -z "${4:-}" ] || printf '%s\n' "$4" > "$case_dir/config/github-hosts"
   write_meta "$case_dir" no-mistakes ship
   printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
   : > "$case_dir/config/pr-unconfirmed-close"
-  [ "$3" = 0 ] || write_merge_notified "$case_dir/state" task-x1 github github.com example/repo 7
+  [ "$3" = 0 ] || write_merge_notified "$case_dir/state" task-x1 github "$host" example/repo 7
   stop_cleanup_at "$case_dir" "$2"
   if out=$(run_teardown "$case_dir" 2>&1); then
     fail "$1: the first cleanup did not stop at $2: $out"
@@ -1141,6 +1143,17 @@ test_repeated_cleanup_keeps_a_recorded_note_after_the_setting_is_removed() {
   assert_rerun_closes_as "$case_dir" "setting removed, then a proven merge" pr "$url"
 
   pass "a repeated cleanup keeps a recorded unconfirmed-PR note after the setting is removed"
+}
+
+test_repeated_cleanup_keeps_a_recorded_note_after_its_host_is_unlisted() {
+  local case_dir host=git.example.com
+
+  case_dir=$(make_stopped_cleanup rerun-unlisted-host status 0 "$host")
+  rm "$case_dir/config/github-hosts"
+  assert_rerun_closes_as "$case_dir" "Enterprise host unlisted after the note was recorded" note \
+    "https://$host/example/repo/pull/7"
+
+  pass "a repeated cleanup keeps a recorded unconfirmed-PR note after its Enterprise host is unlisted"
 }
 
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator() {
@@ -7171,6 +7184,7 @@ test_teardown_does_not_archive_an_open_pr_as_merged
 test_teardown_archives_a_forge_confirmed_merge_without_a_local_marker
 test_repeated_cleanup_keeps_a_recorded_pr_link
 test_repeated_cleanup_keeps_a_recorded_note_after_the_setting_is_removed
+test_repeated_cleanup_keeps_a_recorded_note_after_its_host_is_unlisted
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
