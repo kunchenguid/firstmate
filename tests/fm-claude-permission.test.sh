@@ -5,6 +5,8 @@ set -u
 # shellcheck source=tests/wake-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
 
+# shellcheck source=bin/fm-classify-lib.sh
+. "$ROOT/bin/fm-classify-lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-claude-permission)
 EV="$ROOT/bin/fm-busy-event.sh"
 PAYLOAD='{"hook_event_name":"PermissionRequest","session_id":"s1","tool_name":"Bash","tool_input":{"command":"cat example"}}'
@@ -73,10 +75,49 @@ test_request_identity_and_generation() {
   pass 'later requests and replacement incarnations remain distinct; stale and malformed events are refused'
 }
 
+closed_log_case() {  # <kind> <worker-line> <close>
+  local dir state gen
+  dir=$(make_case "closed-$1-${2%%:*}-$3"); state="$dir/state"
+  printf 'kind=%s\n' "$1" > "$state/t1.meta"
+  gen=$("$EV" arm "$state" t1) || fail "arm failed: $*"
+  request "$state" "$gen" || fail "request failed: $*"
+  case "$2" in
+    resolved:*) printf 'resolved [key=%s]: answered\n' \
+      "$(sed -n 's/.*\[key=\([^]]*\)\].*/\1/p' "$state/t1.status")" >> "$state/t1.status" ;;
+    *) printf '%s\n' "$2" >> "$state/t1.status" ;;
+  esac
+  cp "$state/t1.status" "$dir/expected.status"
+  case "$3" in
+    stop) "$EV" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop ;;
+    arm) "$EV" arm "$state" t1 >/dev/null ;;
+    retire) "$EV" retire "$state" t1 --gen "$gen" ;;
+  esac || fail "close failed: $*"
+  cmp -s "$state/t1.status" "$dir/expected.status" || fail "closed decision got another line: $*"
+  [ ! -e "$state/t1.permission-keys" ] || fail "sidecar was retained: $*"
+  case "$2" in
+    resolved:*) ;;
+    *)
+      [ "$(status_current_line "$state/t1.status" "$1")" = "$2" ] || fail "current status lost the outcome: $*"
+      [ "$(last_status_line "$state/t1.status")" = "$2" ] || fail "last status lost the outcome: $*"
+      ;;
+  esac
+}
+
+test_close_adds_nothing_to_a_closed_decision() {
+  local kind line close
+  for kind in ship scout; do
+    for line in 'done: PR ready' 'failed: build broke' 'resolved: explicit'; do
+      for close in stop arm retire; do
+        closed_log_case "$kind" "$line" "$close"
+      done
+    done
+  done
+  pass 'closing a prompt keeps a finished or failed status and never resolves a closed decision again'
+}
+
 test_resume_closes_the_decision() {
   local dir state gen
   dir=$(make_case resume); state="$dir/state"
-  . "$ROOT/bin/fm-classify-lib.sh"
   gen=$("$EV" arm "$state" t1)
   request "$state" "$gen" || fail 'request failed'
   [ -n "$(status_own_open_decisions "$state/t1.status")" ] || fail 'request did not open a decision'
@@ -90,15 +131,19 @@ test_resume_closes_the_decision() {
 test_relaunch_closes_the_abandoned_decision() {
   local dir state gen
   dir=$(make_case relaunch); state="$dir/state"
-  . "$ROOT/bin/fm-classify-lib.sh"
   gen=$("$EV" arm "$state" t1)
   request "$state" "$gen" || fail 'request failed'
   "$EV" arm "$state" t1 >/dev/null || fail 'relaunch failed'
   [ -z "$(status_own_open_decisions "$state/t1.status")" ] || fail 'relaunch left the decision open'
+  case "$(last_status_line "$state/t1.status")" in
+    'resolved '*']: Claude permission prompt no longer pending') ;;
+    *) fail 'abandoned prompt was not closed with neutral wording' ;;
+  esac
   pass 'arming a replacement closes the abandoned permission decision'
 }
 
 test_request_is_durable_and_idempotent
 test_relaunch_closes_the_abandoned_decision
 test_resume_closes_the_decision
+test_close_adds_nothing_to_a_closed_decision
 test_request_identity_and_generation

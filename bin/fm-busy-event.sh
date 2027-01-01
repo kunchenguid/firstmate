@@ -47,8 +47,9 @@
 #       state or answering the prompt. Duplicate requests share a key derived
 #       from the incarnation, lifecycle sequence, session, tool input, and
 #       transcript byte position. The next apply event of the same incarnation
-#       appends the matching resolved line once; arm and retire close every
-#       open key the same way before they discard the incarnation. The status
+#       appends the matching resolved line if the status fold still holds the
+#       key open; arm and retire close every such key the same way before they
+#       discard the incarnation. The status
 #       log is the durable dedup record; the existing watcher surfaces it even
 #       while the busy record is open.
 #
@@ -241,10 +242,14 @@ clear_stream() {
 
 close_permission_keys() {  # [<gen>]: all keys when omitted
   [ -f "$STATE/$ID.permission-keys" ] || return 0
-  local key_gen request_key
+  local key_gen request_key open
+  # shellcheck source=bin/fm-classify-lib.sh
+  . "$SCRIPT_DIR/fm-classify-lib.sh"
+  open=$(status_open_decisions "$STATE/$ID.status")
   while read -r key_gen request_key; do
     [ -z "${1:-}" ] || [ "$key_gen" = "$1" ] || continue
-    printf 'resolved [at=%s] [key=%s]: worker resumed after the Claude permission prompt\n' \
+    _fm_open_set_has "$open" "$request_key" || continue
+    printf 'resolved [at=%s] [key=%s]: Claude permission prompt no longer pending\n' \
       "$(date +%s)" "$request_key" >> "$STATE/$ID.status" || true
   done < "$STATE/$ID.permission-keys"
   rm -f "$STATE/$ID.permission-keys"

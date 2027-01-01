@@ -1776,7 +1776,7 @@ Create it with `touch "$FM_HOME/config/claude-permission-wake"`.
 With the file present, each Claude worker or secondmate that this home launches or relaunches also gets a `PermissionRequest` hook.
 When that agent stops at a permission prompt, the hook appends a keyed `needs-decision` line to `state/<id>.status`, so the watcher wakes the supervisor.
 The hook does not answer the prompt, and it leaves busy state unchanged.
-The next busy-state event of the same launch closes the line with `resolved`, and so do a relaunch and teardown.
+If the line is still open, the next busy-state event of the same launch (typically the end of the turn, not the moment someone answers), a relaunch, or teardown closes it with `resolved`.
 Open keys are kept in `state/<id>.permission-keys`.
 [`bin/fm-busy-event.sh`](../bin/fm-busy-event.sh) owns request identity and deduplication.
 
