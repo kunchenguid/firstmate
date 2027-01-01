@@ -1039,11 +1039,11 @@ set +e
 wait "$PREEMPTED_SOURCE"
 preempted_rc=$?
 set -e
-[ "$preempted_rc" -eq 75 ] \
-  || fail "a preempted reply poll did not report a closed window: $preempted_rc"
+[ "$preempted_rc" -eq 76 ] \
+  || fail "a preempted reply poll did not report preemption: $preempted_rc"
 assert_absent "$PARENT/state/remote-replies/ios.caught-up" \
   "a preempted reply poll published a caught-up watermark"
-pass "a preempted reply poll reports a closed window without publishing channel freshness"
+pass "a preempted reply poll reports preemption without publishing channel freshness"
 
 # The per-cycle liveness probe is a non-preemptible job for the same remote home,
 # so the job worker preempts the listener's long-poll on every watcher cycle.

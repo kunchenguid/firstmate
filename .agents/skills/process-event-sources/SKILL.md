@@ -33,7 +33,7 @@ Registering a source is not the same fact as listening to it.
 Lavish `arm` waits until this registration's listener is confirmed running and does not report ready without that evidence; other adapters still record the source for the watcher's next reconcile.
 When an earlier registration's listener still holds the board as the confirm window ends, Lavish `arm` prints `still-listening` instead of `armed`; that listener keeps serving the board, and the new registration takes effect only after you retire the source and arm it again.
 After arming by hand, confirm `bin/fm-procevent.sh list` reports that source as `live`, and run `bin/fm-procevent.sh reconcile` when it does not.
-Reconcile reports every launch that did not prove it took its claim within the confirm window as `failed=` and exits non-zero, so a source that cannot be started says so instead of looking armed, and it wakes you once per failure episode about it because the watcher discards that count; `start` does not fix that - if the source stays unowned, run `start` attached to read the runner's refusal, then check the source command and adapter binary the registration names, and if a later reconcile finds the source owned the episode closes on its own.
+See [launch and poll failure reporting](../../../docs/configuration.md#process-to-event-sources-stateprocevent) for interpreting the status and inspecting a source that stays unowned.
 A source `list` reports as `orphaned` is one reconcile will not relaunch, because something may still be polling it; reconcile wakes you once about it, and that wake's payload says which of two recoveries applies.
 If the claim's recorded pid is alive under a different identity, `bin/fm-procevent.sh start <source-id>` takes the source back once you have checked nothing is still polling it - provided the dead generation's reservation records can still be tidied; otherwise it refuses with `cannot claim source`.
 For an extension source, `start` also refuses with `a live process holds the runner record` while that pid is alive; confirm the pid is not a feed runner, then remove `state/procevent/<source-id>.runner` and run `start` again.
@@ -125,9 +125,9 @@ The crew-hosted recovery ordering and arm-and-acknowledge rule are owned by the 
   Retire any other finished source with the adapter's `retire`, which stays safe and idempotent even for one that already retired.
   Retirement stops future completions; it is independent of acknowledging a result already captured, which only `handled` does.
 
-`process-event source stranded` or `process-event source failed to start` (queue keys `procevent:<source-id>:stranded:<claim-token>` and `procevent:<source-id>:launch-failed:<registration-identity>-<episode-nonce>`)
-: Nothing was captured: the source named in the payload is registered but nothing is confirmed to be collecting from it. There is no result file to read and no `handled` call to make; the ordinary drain acknowledgement consumes the row.
-: The payload says which shape it is and what clears it. Follow it exactly as the arming section above describes - a `start` is named only for the reused-pid strand, a leaderless group is a human check and reclaims itself once its group is empty, and a launch that never proved its claim closes its own episode if a later cycle finds the source owned.
+`process-event source stranded` or `process-event source failed to start`
+: Follow the wake payload to identify the failure and what clears it.
+  Use the ordinary drain acknowledgement for this wake.
 
 ## What the runner guarantees, exactly
 
