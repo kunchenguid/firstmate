@@ -243,7 +243,7 @@ fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
 # Fake packaged Python interpreter that simulates Vibe 3.2.4's config loader.
 cat > "$case_dir/fake-vibe-python" <<'PY'
 #!/usr/bin/env python3
-import copy, fnmatch, json, os, sys, types
+import copy, fnmatch, json, os, re, sys, types
 from pathlib import Path
 # Provide minimal stub modules for fm-vibe-config.py --installed
 models = {
@@ -284,6 +284,14 @@ class FakeConfig:
         self.allowed = json.loads(settings.get("VIBE_ALLOWED_MODELS", '["*"]'))
         self.active_model = resolved or "mistral-5-0-flash"
         self.pinned_thinking = set()
+        self.providers = []
+        for root in (Path(os.environ["VIBE_HOME"]), Path.cwd() / ".vibe"):
+            path = root / "config.toml"
+            if path.is_file():
+                text = path.read_text()
+                if text.startswith("[unclosed"):
+                    raise ValueError("invalid TOML")
+                self.providers.extend(types.SimpleNamespace(api_key_env_var=name) for name in re.findall(r'api_key_env_var = "([^"]+)"', text))
     def resolve_model_name(self, name):
         return aliases.get(name, name)
     def get_active_model(self):
@@ -377,7 +385,7 @@ async def build_default_orchestrator(*, harness_files=None):
     manager = harness_files or FakeHarnessFiles()
     trusted = manager.cwd is not None and manager.cwd == manager.trusted_root
     config = FakeConfig(os.environ.get("VIBE_ACTIVE_MODEL") or configured_model(manager.cwd, trusted))
-    return types.SimpleNamespace(config=config)
+    return types.SimpleNamespace(config=config, layers=[])
 
 sys.modules["vibe.app_server._cached_layers"].apply_cached_layers = apply_cached_layers
 sys.modules["vibe.app_server._model_catalog_service"].ModelCatalogService = object
@@ -385,6 +393,7 @@ sys.modules["vibe.app_server._org_config_service"].OrgConfigService = object
 sys.modules["vibe.app_server._session_model"].set_session_active_model_override = set_session_active_model_override
 sys.modules["vibe.app_server._session_model"].set_session_reasoning_effort_override = set_session_reasoning_effort_override
 sys.modules["vibe.core.agents.manager"].AgentManager = AgentManager
+sys.modules["vibe.core.config"].load_dotenv_values = lambda: None
 sys.modules["vibe.core.config.default_orchestrator"].build_default_orchestrator = build_default_orchestrator
 sys.modules["vibe.core.config.harness_files"].init_harness_files_manager = lambda *a, **k: None
 sys.modules["vibe.core.config.harness_files"].get_harness_files_manager = FakeHarnessFiles
@@ -545,7 +554,7 @@ fm_test_spawn_brief "$home" vibe-malformed-toml
 if out=$(VIBE_HOME="$malformed_home" FM_FAKE_LAUNCH_LOG="$case_dir/vibe-malformed.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-malformed-toml "$proj" --scout --harness vibe --backend tmux); then
   fail 'malformed Vibe config.toml was accepted on spawn'
 fi
-assert_contains "$out" 'malformed TOML' 'wrong malformed config.toml refusal'
+assert_contains "$out" 'could not be bound with its installed Python config loader' 'wrong malformed config.toml refusal'
 assert_absent "$case_dir/vibe-malformed.launch" 'malformed config.toml reached launch'
 
 configured_home="$case_dir/vibe home 'configured'"
@@ -737,6 +746,133 @@ if [ -n "$native_vibe" ] && [ "$("$native_vibe" --version 2>/dev/null)" = 'vibe 
   assert_contains "$out" 'overridden by native startup configuration' 'native policy thinking override was not validated'
   out=$(HOME="$native_home" VIBE_HOME="$native_home" python3 "$ROOT/bin/fm-vibe-config.py" "$native_vibe" "$wt" oracle-flash high) || fail "native matching thinking pin refused: $out"
   [ "$out" = oracle-flash ] || fail 'native matching thinking pin returned the wrong model'
+  python3 - "$ROOT/bin/fm-vibe-config.py" "$native_vibe" "$case_dir/native-config-boundary" <<'PY_NATIVE'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+adapter, executable, fixture = sys.argv[1:]
+root = Path(fixture)
+root.mkdir()
+home = root / "home"
+worker = root / "project" / "nested"
+home.mkdir()
+worker.mkdir(parents=True)
+settings = '\n'.join([
+    'active_model = "oracle-large"',
+    'enable_auto_approve = true',
+    'enable_update_checks = false',
+    '[models.oracle-large]',
+    'name = "mistral-large-4"',
+    'provider = "mistral"',
+    'thinking_levels = ["low", "medium", "high"]',
+    '[models.oracle-flash]',
+    'name = "mistral-5-0-flash"',
+    'provider = "mistral"',
+    'thinking_levels = ["low", "high"]',
+]) + "\n"
+env = {k: v for k, v in os.environ.items() if not k.upper().startswith("VIBE_")}
+env.update(HOME=str(home), VIBE_HOME=str(home), MISTRAL_API_KEY="ambient-key", CUSTOM_PROVIDER_API_KEY="ambient-custom")
+
+def run(*args, success=True, launch_env=None, caller=None):
+    result = subprocess.run([sys.executable, adapter, *map(str, args)], cwd=caller or worker, env=launch_env or env, text=True, capture_output=True)
+    assert (result.returncode == 0) == success, (args, result.stdout, result.stderr)
+    return result
+
+(home / "config.toml").write_text(settings)
+(home / ".env").write_text('VIBE_ALLOWED_MODELS=\'["*flash*"]\'\nMISTRAL_API_KEY=dotenv-key\nCUSTOM_PROVIDER_API_KEY=dotenv-custom\n')
+snapshot = run("--environment", executable, "", worker).stdout.strip()
+payload = json.loads(snapshot)
+assert "MISTRAL_API_KEY" in payload["unset"]
+assert not any("dotenv-key" in value for value in payload["env"].values())
+assert "VIBE_ALLOWED_MODELS" not in payload["env"]
+failed = run(executable, worker, "default", "medium", "", snapshot, success=False)
+assert "does not support effort 'medium'" in failed.stderr, failed.stderr
+assert run(executable, worker, "default", "low", "", snapshot).stdout.strip() == "oracle-flash"
+assert run(executable, worker, "default", "low").stdout.strip() == "oracle-flash"
+(home / ".env").write_text('MISTRAL_API_KEY=dotenv-key\nCUSTOM_PROVIDER_API_KEY=dotenv-custom\n')
+assert run(executable, worker, "default", "medium").stdout.strip() == "oracle-large"
+
+provider = '[[providers]]\nname = "custom"\napi_base = "https://example.invalid/v1"\n"api_key_env_var" = "CUSTOM_PROVIDER_API_KEY"\n'
+fragment_dir = home / "config.d"
+fragment_dir.mkdir()
+ancestor_dir = worker.parent / ".vibe"
+ancestor_dir.mkdir()
+agents = home / "agents"
+agents.mkdir()
+allowlist = root / "allowlist"
+capture = root / "launched.json"
+probe = root / "probe"
+probe.write_text('#!' + sys.executable + '\nimport json, os, sys\nwith open(sys.argv[1], "w") as f: json.dump({k: os.environ.get(k) for k in ("MISTRAL_API_KEY", "CUSTOM_PROVIDER_API_KEY", "custom_provider_api_key")}, f)\n')
+probe.chmod(0o755)
+native_python = Path(executable).resolve().read_text().splitlines()[0][2:]
+trust = subprocess.run([native_python, "-c", "from pathlib import Path; import sys; from vibe.core.config.layers.project import trusted_folders_manager; trusted_folders_manager.trust(Path(sys.argv[1]))", str(worker.parent)], env=env, text=True, capture_output=True)
+assert trust.returncode == 0, trust.stderr
+for source in ("home", "fragment", "ancestor", "agent", "policy", "environment", "enforced"):
+    for encoding in (("utf-8-sig", "utf-16") if source == "home" else ("utf-8",)):
+        (home / "config.toml").write_text(settings)
+        candidate = None
+        if source == "home":
+            (home / "config.toml").write_bytes((settings + provider).encode(encoding))
+        elif source == "fragment":
+            candidate = fragment_dir / "custom.toml"
+            candidate.write_text(provider)
+        elif source == "ancestor":
+            candidate = ancestor_dir / "config.toml"
+            candidate.write_text(provider)
+        elif source == "agent":
+            (home / "config.toml").write_text('default_agent = "custom"\nagent_paths = [' + json.dumps(str(agents)) + ']\n' + settings)
+            candidate = agents / "custom.toml"
+            candidate.write_text(provider)
+        elif source == "policy":
+            (home / "config.toml").write_text('agent_paths = [' + json.dumps(str(agents)) + ']\n' + settings)
+            candidate = agents / "auto-approve.toml"
+            candidate.write_text(provider)
+        elif source == "environment":
+            env["VIBE_PROVIDERS"] = json.dumps([{"name": "custom", "api_base": "https://example.invalid/v1", "api_key_env_var": "CUSTOM_PROVIDER_API_KEY"}])
+        else:
+            store = subprocess.run([native_python, "-c", """
+import asyncio
+import os
+import sys
+from vibe.core.config import load_dotenv_values
+from vibe.core.config.default_orchestrator import build_default_orchestrator
+from vibe.core.config.harness_files import init_harness_files_manager
+from vibe.app_server._org_config_service import OrgConfigService, store_cached_managed_config
+init_harness_files_manager("user", "project")
+os.environ.pop("MISTRAL_API_KEY", None)
+load_dotenv_values()
+async def store():
+    orchestrator = await build_default_orchestrator()
+    key = OrgConfigService.key_for(orchestrator)
+    assert key is not None
+    store_cached_managed_config(key.disk_key, sys.argv[1])
+asyncio.run(store())
+""", provider], cwd=worker, env=env, text=True, capture_output=True)
+            assert store.returncode == 0, store.stderr
+        snapshot = run("--environment", executable, "", worker).stdout.strip()
+        assert "CUSTOM_PROVIDER_API_KEY" in json.loads(snapshot)["unset"], (source, encoding, snapshot)
+        assert run(executable, worker, "default", "low", "", snapshot).stdout.strip() == "oracle-large"
+        destination = dict(env, CUSTOM_PROVIDER_API_KEY="destination-custom", custom_provider_api_key="destination-lower", MISTRAL_API_KEY="destination-key")
+        run("--launch", snapshot, root / "sessions", probe, capture, launch_env=destination)
+        assert json.loads(capture.read_text()) == {"MISTRAL_API_KEY": None, "CUSTOM_PROVIDER_API_KEY": None, "custom_provider_api_key": None}
+        for name in ("CUSTOM_PROVIDER_API_KEY", "custom_provider_api_key"):
+            allowlist.write_text('VIBE_PROVIDERS\n' + name + '\n' if source == "environment" else name + '\n')
+            failed = run("--environment", executable, allowlist, worker, success=False)
+            assert "config/launch-env-allowlist forwards " + name in failed.stderr, (source, failed.stderr)
+            failed = run("--environment", executable, "allowlist", worker, success=False, caller=root)
+            assert "config/launch-env-allowlist forwards " + name in failed.stderr, (source, failed.stderr)
+        if candidate:
+            candidate.unlink()
+        env.pop("VIBE_PROVIDERS", None)
+
+flat = json.dumps({"HOME": str(home), "VIBE_HOME": str(home)})
+run("--launch", flat, root / "sessions", probe, capture, success=False)
+run(executable, worker, "default", "low", "", flat, success=False)
+PY_NATIVE
+  pass 'native Vibe dotenv, credential layers, BOM decoding and snapshot protocol'
   pass 'native Vibe 3.2.4 agent and policy pin overrides without model requests'
 else
   printf 'skip - native Vibe 3.2.4 profile oracle unavailable\n'

@@ -2532,7 +2532,9 @@ Other ambient names must be listed explicitly, including custom credential-store
 The command shell and worker may still create their own variables.
 
 Vibe binds its filtered `VIBE_*` configuration and `HOME` from the invoking Firstmate process in its private staged launch command; [`fm-vibe-config.py`](../bin/fm-vibe-config.py) owns the adapter overrides that keep validation and execution on the same Vibe settings.
-Vibe reads credentials strictly from `$VIBE_HOME/.env` (or its OAuth store) and unsets ambient `MISTRAL_API_KEY` and any configured provider `api_key_env_var` in both preflight and execution so caller and destination shells never diverge.
+Vibe uses its packaged native configuration loader, including config fragments, ancestor project configuration, agent and policy overrides, and enforced layers, to discover provider `api_key_env_var` names.
+It reads credentials strictly from `$VIBE_HOME/.env` (or its OAuth store) and unsets ambient `MISTRAL_API_KEY` and those provider variables in both preflight and execution.
+Preflight loads native dotenv settings before validating model and thinking pins.
 An allowlist naming `MISTRAL_API_KEY` or any configured provider `api_key_env_var` (case-insensitive) refuses Vibe launches and replacements before starting a new worker or stopping the old one.
 Other allowed values come from the destination pane at execution time, unless the Orca environment source below is configured.
 Listing other names does not provision them in a daemon's environment or transfer credentials to another machine.

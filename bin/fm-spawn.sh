@@ -6782,7 +6782,7 @@ spawn_assert_agent_worktree
 if [ "$HARNESS" = vibe ]; then
   vibe_allowlist=
   [ "$LAUNCH_ENV_ENABLED" != 1 ] || vibe_allowlist="$CONFIG/launch-env-allowlist"
-  FM_VIBE_LAUNCH_CONFIG=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" --environment "$vibe_allowlist" "$WT") || exit 1
+  FM_VIBE_LAUNCH_CONFIG=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" --environment "$VIBE_BIN" "$vibe_allowlist" "$WT") || exit 1
   if { [ -n "$MODEL" ] && [ "$MODEL" != default ]; } || { [ -n "$EFFORT" ] && [ "$EFFORT" != default ]; }; then
     VIBE_MODEL_ALIAS=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" "$VIBE_BIN" "$WT" "${MODEL:-default}" "${EFFORT:-default}" "$vibe_allowlist" "$FM_VIBE_LAUNCH_CONFIG") || exit 1
   fi

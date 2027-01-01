@@ -4,7 +4,7 @@
 Usage: fm-vibe-config.py <vibe-executable> <worktree> <model-alias-or-default> [effort-or-default] [launch-env-allowlist] [configuration-json]
        fm-vibe-config.py --check-update-modal <installed-version>
        fm-vibe-config.py --home
-       fm-vibe-config.py --environment [launch-env-allowlist] [worktree]
+       fm-vibe-config.py --environment <vibe-executable> [launch-env-allowlist] [worktree]
        fm-vibe-config.py --launch <configuration-json> <sessions-dir> <vibe-executable> [args...]
 Validation prints the canonical Vibe model alias only after both pins resolve cleanly.
 The packaged Python entrypoint is required; validation prints no configuration
@@ -15,7 +15,7 @@ worker directory, and invocation-only project trust so project defaults cannot
 change the model after an effort pin was accepted.
 Adapter-owned home, update checks, and journal location are bound explicitly.
 Ambient MISTRAL_API_KEY and any provider api_key_env_var configured in
-VIBE_HOME/config.toml, worktree/.vibe/config.toml, or VIBE_PROVIDERS are unset
+Vibe's native startup configuration layers are unset
 in both preflight and launch so Vibe reads credentials deterministically from
 $VIBE_HOME/.env (or its OAuth store) without caller-vs-pane divergence.
 Other VIBE_* settings follow the worker launch environment policy.
@@ -31,14 +31,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-
-try:
-    import tomllib
-except ImportError:
-    try:
-        import tomli as tomllib
-    except ImportError:
-        tomllib = None
 
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -78,41 +70,6 @@ def vibe_home():
     return Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe")).expanduser().resolve()
 
 
-def _strip_toml_comment(line):
-    quote = None
-    escaped = False
-    for idx, ch in enumerate(line):
-        if quote:
-            if quote == '"' and ch == "\\" and not escaped:
-                escaped = True
-                continue
-            if ch == quote and not escaped:
-                quote = None
-            escaped = False
-        elif ch in ('"', "'"):
-            quote = ch
-        elif ch == "#":
-            return line[:idx]
-    if quote is not None:
-        raise ValidationError("error: Vibe config.toml contains an unterminated string")
-    return line
-
-
-def _parse_toml_string(raw, path):
-    raw = raw.strip()
-    if len(raw) < 2 or raw[0] != raw[-1] or raw[0] not in ('"', "'"):
-        raise ValidationError(f"error: Vibe config file {path} has a non-string api_key_env_var")
-    if raw[0] == "'":
-        return raw[1:-1]
-    try:
-        value = json.loads(raw)
-    except ValueError as exc:
-        raise ValidationError(f"error: Vibe config file {path} has a malformed api_key_env_var string") from exc
-    if not isinstance(value, str):
-        raise ValidationError(f"error: Vibe config file {path} has a non-string api_key_env_var")
-    return value
-
-
 def _add_credential_var(names, value, source):
     if value is None:
         return
@@ -126,116 +83,18 @@ def _add_credential_var(names, value, source):
     names.add(var)
 
 
-def _extract_provider_vars_from_toml(path):
-    names = set()
-    if not path.exists() and not path.is_symlink():
-        return names
-    if not path.is_file():
-        raise ValidationError(f"error: Vibe config file {path} is not a readable regular file")
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ValidationError(f"error: Vibe config file {path} could not be read") from exc
-    if tomllib is not None:
-        try:
-            parsed = tomllib.loads(text)
-        except Exception as exc:
-            raise ValidationError(f"error: Vibe config file {path} is malformed TOML") from exc
-        providers = parsed.get("providers")
-        if isinstance(providers, list):
-            for entry in providers:
-                if isinstance(entry, dict) and "api_key_env_var" in entry:
-                    _add_credential_var(names, entry["api_key_env_var"], f"config file {path}")
-        elif isinstance(providers, dict):
-            for entry in providers.values():
-                if isinstance(entry, dict) and "api_key_env_var" in entry:
-                    _add_credential_var(names, entry["api_key_env_var"], f"config file {path}")
-        return names
-
-    in_provider = False
-    in_providers_array = False
-    bracket_depth = 0
-    multiline_quote = None
-    providers_buf = []
-    for raw_line in text.splitlines():
-        if multiline_quote is not None:
-            if multiline_quote in raw_line:
-                multiline_quote = None
-            continue
-        for triple in ('"""', "'''"):
-            if raw_line.count(triple) % 2 == 1:
-                multiline_quote = triple
-                break
-        if multiline_quote is not None:
-            continue
-        line = _strip_toml_comment(raw_line).strip()
-        if not line:
-            continue
-        if bracket_depth > 0:
-            if in_providers_array:
-                providers_buf.append(line)
-            bracket_depth += line.count("[") - line.count("]")
-            if bracket_depth < 0:
-                raise ValidationError(f"error: Vibe config file {path} is malformed TOML")
-            if bracket_depth == 0 and in_providers_array:
-                joined = " ".join(providers_buf)
-                for match in re.finditer(r'\bapi_key_env_var\s*=\s*("(?:[^"\\]|\\.)*"|\'[^\']*\')', joined):
-                    _add_credential_var(names, _parse_toml_string(match.group(1), path), f"config file {path}")
-                in_providers_array = False
-                providers_buf = []
-            continue
-        if line.startswith("["):
-            if line.startswith("[["):
-                if not line.endswith("]]") or not line[2:-2].strip():
-                    raise ValidationError(f"error: Vibe config file {path} is malformed TOML")
-                section = line[2:-2].strip()
-            else:
-                if not line.endswith("]") or not line[1:-1].strip():
-                    raise ValidationError(f"error: Vibe config file {path} is malformed TOML")
-                section = line[1:-1].strip()
-            in_provider = section == "providers" or section.startswith("providers.")
-            continue
-        if "=" not in line:
-            raise ValidationError(f"error: Vibe config file {path} is malformed TOML")
-        key, val = line.split("=", 1)
-        key = key.strip()
-        val = val.strip()
-        if val.startswith("["):
-            bracket_depth = val.count("[") - val.count("]")
-            if bracket_depth < 0:
-                raise ValidationError(f"error: Vibe config file {path} is malformed TOML")
-            if key == "providers":
-                if bracket_depth == 0:
-                    for match in re.finditer(r'\bapi_key_env_var\s*=\s*("(?:[^"\\]|\\.)*"|\'[^\']*\')', val):
-                        _add_credential_var(names, _parse_toml_string(match.group(1), path), f"config file {path}")
-                else:
-                    in_providers_array = True
-                    providers_buf = [val]
-        elif in_provider and key == "api_key_env_var":
-            _add_credential_var(names, _parse_toml_string(val, path), f"config file {path}")
-    if bracket_depth > 0 or multiline_quote is not None:
-        raise ValidationError(f"error: Vibe config file {path} is malformed TOML")
-    return names
-
-
-def discover_credential_vars(home, worktree=None, env=None):
+async def discover_credential_vars():
+    orchestrator, _ = await startup_configuration()
     names = {"MISTRAL_API_KEY"}
-    roots = [Path(home) / "config.toml"]
-    if worktree:
-        roots.append(Path(worktree) / ".vibe" / "config.toml")
-    for config_path in roots:
-        names.update(_extract_provider_vars_from_toml(config_path))
-    source_env = env if env is not None else os.environ
-    for key, raw in source_env.items():
-        if key.upper() == "VIBE_PROVIDERS" and raw.strip():
-            try:
-                parsed = json.loads(raw)
-            except ValueError as exc:
-                raise ValidationError("error: VIBE_PROVIDERS is not valid JSON") from exc
-            if isinstance(parsed, list):
-                for entry in parsed:
-                    if isinstance(entry, dict) and "api_key_env_var" in entry:
-                        _add_credential_var(names, entry["api_key_env_var"], "VIBE_PROVIDERS")
+    for provider in orchestrator.config.providers:
+        _add_credential_var(names, provider.api_key_env_var, "startup configuration")
+    for layer in orchestrator.layers:
+        data = layer.cached_data
+        if data is None:
+            continue
+        for document in layer.merge_documents(data.model_dump()):
+            for provider in document.get("providers", []):
+                _add_credential_var(names, provider.get("api_key_env_var"), "startup configuration")
     return sorted(names)
 
 
@@ -243,12 +102,10 @@ def read_configuration(raw):
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("invalid Vibe launch configuration")
-    if "env" in data and "unset" in data and set(data.keys()) == {"env", "unset"}:
-        env_map = data["env"]
-        unset_list = data["unset"]
-    else:
-        env_map = data
-        unset_list = ["MISTRAL_API_KEY"]
+    if set(data.keys()) != {"env", "unset"}:
+        raise ValueError("invalid Vibe launch configuration")
+    env_map = data["env"]
+    unset_list = data["unset"]
     if not isinstance(env_map, dict) or not {"HOME", "VIBE_HOME"} <= env_map.keys() or any(
         not isinstance(key, str) or not isinstance(value, str)
         or (key != "HOME" and not key.upper().startswith("VIBE_"))
@@ -263,7 +120,7 @@ def read_configuration(raw):
     return {"env": env_map, "unset": sorted({*unset_list, "MISTRAL_API_KEY"})}
 
 
-def vibe_environment(home, sessions_dir="", allowlist=None, configuration=None, worktree=None):
+def vibe_environment(home, sessions_dir="", allowlist=None, configuration=None):
     env = dict(os.environ)
     unset_upper = {"MISTRAL_API_KEY"}
     if configuration is not None:
@@ -280,19 +137,8 @@ def vibe_environment(home, sessions_dir="", allowlist=None, configuration=None, 
             raise ValidationError("error: config/launch-env-allowlist must contain one environment name per line, blank lines, or # comments")
         retained = {"HOME", "PATH", *names}
         env = {key: value for key, value in env.items() if key in retained}
-        credential_vars = discover_credential_vars(home, worktree=worktree, env=env)
-        cred_upper = {name.upper() for name in credential_vars}
-        unset_upper.update(cred_upper)
-        forbidden = [name for name in names if name.upper() in cred_upper]
-        if forbidden:
-            joined = ", ".join(forbidden)
-            raise ValidationError(
-                f"error: vibe cannot launch when config/launch-env-allowlist forwards {joined}; "
-                "Vibe reads credentials from $VIBE_HOME/.env so preflight and execution match"
-            )
-    else:
-        credential_vars = discover_credential_vars(home, worktree=worktree, env=env)
-        unset_upper.update(name.upper() for name in credential_vars)
+        forbidden = [name for name in names if name.upper() in unset_upper]
+        refuse_credential_forwarding(forbidden)
     owned = {"VIBE_HOME", "VIBE_ACTIVE_MODEL", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR"}
     env = {
         key: value for key, value in env.items()
@@ -331,16 +177,18 @@ def check_update_modal(installed_version):
     return 0
 
 
-async def validate(alias, effort):
+async def startup_configuration(alias="", effort=""):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         from vibe.app_server._cached_layers import apply_cached_layers
         from vibe.app_server._model_catalog_service import ModelCatalogService
         from vibe.app_server._org_config_service import OrgConfigService
         from vibe.app_server._session_model import set_session_active_model_override, set_session_reasoning_effort_override
         from vibe.core.agents.manager import AgentManager
+        from vibe.core.config import load_dotenv_values
         from vibe.core.config.default_orchestrator import build_default_orchestrator
         from vibe.core.config.harness_files import get_harness_files_manager, init_harness_files_manager
 
+        load_dotenv_values()
         init_harness_files_manager("user", "project")
         manager = get_harness_files_manager().for_session(Path.cwd()).trusting(Path.cwd())
         orchestrator = await build_default_orchestrator(harness_files=manager)
@@ -360,8 +208,14 @@ async def validate(alias, effort):
             failures = await set_session_reasoning_effort_override(orchestrator, effort.strip().lower(), reason="worker thinking pin")
             if failures:
                 raise ValidationError(f"error: Vibe effort '{effort}' could not be applied to the native startup configuration")
-        config = orchestrator.config
-        model = config.get_active_model()
+
+    return orchestrator, requested_model
+
+
+async def validate(alias, effort):
+    orchestrator, requested_model = await startup_configuration(alias, effort)
+    config = orchestrator.config
+    model = config.get_active_model()
 
     if alias and alias != "default":
         if config.active_model != model.alias:
@@ -389,27 +243,84 @@ async def validate(alias, effort):
     print(model.alias)
 
 
+def refuse_credential_forwarding(names):
+    if names:
+        joined = ", ".join(names)
+        raise ValidationError(
+            f"error: vibe cannot launch when config/launch-env-allowlist forwards {joined}; "
+            "Vibe reads credentials from $VIBE_HOME/.env so preflight and execution match"
+        )
+
+
+def packaged_interpreter(executable):
+    with Path(executable).resolve().open() as entry:
+        shebang = entry.readline().strip()
+    interpreter = shebang.removeprefix("#!")
+    if not shebang.startswith("#!/") or not Path(interpreter).is_file():
+        raise ValueError("not a packaged Python entrypoint")
+    return interpreter
+
+
+def installed_command(interpreter, worktree, args, env):
+    result = subprocess.run(
+        [interpreter, str(Path(__file__).resolve()), *args],
+        cwd=worktree,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if result.returncode:
+        msg = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else ""
+        if msg.startswith("error: "):
+            raise ValidationError(msg)
+        raise ValueError("installed config loader failed")
+    return result.stdout.strip()
+
+
 def main():
     if sys.argv[1:] == ["--home"]:
         print(vibe_home())
         return 0
     if sys.argv[1:2] == ["--environment"]:
         try:
-            home = vibe_home()
-            allowlist = sys.argv[2] if len(sys.argv) > 2 else None
-            worktree = sys.argv[3] if len(sys.argv) > 3 else None
-            env = vibe_environment(home, allowlist=allowlist, worktree=worktree)
-            unset = discover_credential_vars(home, worktree=worktree, env=env)
+            executable = sys.argv[2]
+            allowlist = str(Path(sys.argv[3]).absolute()) if len(sys.argv) > 3 and sys.argv[3] else ""
+            worktree = sys.argv[4] if len(sys.argv) > 4 else str(Path.cwd())
+            env = dict(os.environ, VIBE_HOME=str(vibe_home()))
+            payload = installed_command(
+                packaged_interpreter(executable), worktree, ["--installed-environment", allowlist], env,
+            )
+            print(json.dumps(read_configuration(payload), sort_keys=True))
+        except ValidationError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        except (IndexError, OSError, ValueError, subprocess.SubprocessError):
+            print("error: Vibe launch configuration could not be bound with its installed Python config loader", file=sys.stderr)
+            return 1
+        return 0
+    if sys.argv[1:2] == ["--installed-environment"]:
+        try:
+            allowlist = sys.argv[2] if len(sys.argv) > 2 else ""
+            env = vibe_environment(vibe_home(), allowlist=allowlist)
+            os.environ.clear()
+            os.environ.update(env)
+            unset = asyncio.run(discover_credential_vars())
+            cred_upper = {name.upper() for name in unset}
+            if allowlist:
+                with Path(allowlist).open(encoding="utf-8", newline="") as stream:
+                    names = stream.read().split("\n")
+                refuse_credential_forwarding([name for name in names if name.upper() in cred_upper])
             payload = {
-                "env": {key: value for key, value in env.items() if key == "HOME" or key.upper().startswith("VIBE_")},
+                "env": {key: value for key, value in env.items() if (key == "HOME" or key.upper().startswith("VIBE_")) and key.upper() not in cred_upper},
                 "unset": unset,
             }
             print(json.dumps(payload, sort_keys=True))
         except ValidationError as exc:
             print(str(exc), file=sys.stderr)
             return 1
-        except (OSError, ValueError):
-            print("error: Vibe launch configuration could not be bound", file=sys.stderr)
+        except Exception:
+            print("error: Vibe launch configuration could not be bound with its installed Python config loader", file=sys.stderr)
             return 1
         return 0
     if sys.argv[1:2] == ["--launch"]:
@@ -421,7 +332,7 @@ def main():
         os.execve(
             executable,
             sys.argv[4:],
-            vibe_environment(configuration["env"]["VIBE_HOME"], sessions_dir=sessions_dir, configuration=configuration, worktree=Path.cwd()),
+            vibe_environment(configuration["env"]["VIBE_HOME"], sessions_dir=sessions_dir, configuration=configuration),
         )
     if len(sys.argv) < 3 or (sys.argv[1] not in ("--installed", "--check-update-modal") and len(sys.argv) < 4):
         print(
@@ -435,9 +346,6 @@ def main():
         alias = sys.argv[2]
         effort = sys.argv[3] if len(sys.argv) > 3 else ""
         try:
-            env = vibe_environment(vibe_home(), worktree=Path.cwd())
-            os.environ.clear()
-            os.environ.update(env)
             asyncio.run(validate(alias, effort))
         except ValidationError as exc:
             print(str(exc), file=sys.stderr)
@@ -454,31 +362,21 @@ def main():
     worktree = sys.argv[2]
     alias = sys.argv[3]
     effort = sys.argv[4] if len(sys.argv) > 4 else ""
-    allowlist = sys.argv[5] if len(sys.argv) > 5 else None
+    allowlist = str(Path(sys.argv[5]).absolute()) if len(sys.argv) > 5 and sys.argv[5] else None
     try:
-        with Path(executable).resolve().open() as entry:
-            shebang = entry.readline().strip()
-        interpreter = shebang.removeprefix("#!")
-        if not shebang.startswith("#!/") or not Path(interpreter).is_file():
-            raise ValueError("not a packaged Python entrypoint")
-        configuration = read_configuration(sys.argv[6]) if len(sys.argv) > 6 else None
-        home = configuration["env"]["VIBE_HOME"] if configuration is not None else vibe_home()
-        env = vibe_environment(home, allowlist=allowlist, configuration=configuration, worktree=worktree)
-        result = subprocess.run(
-            [interpreter, str(Path(__file__).resolve()), "--installed", alias or "default", effort or "default"],
-            cwd=worktree,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=20,
+        interpreter = packaged_interpreter(executable)
+        if len(sys.argv) > 6:
+            configuration = read_configuration(sys.argv[6])
+        else:
+            configuration = read_configuration(installed_command(
+                interpreter, worktree, ["--installed-environment", allowlist or ""],
+                dict(os.environ, VIBE_HOME=str(vibe_home())),
+            ))
+        env = vibe_environment(configuration["env"]["VIBE_HOME"], allowlist=allowlist, configuration=configuration)
+        output = installed_command(
+            interpreter, worktree, ["--installed", alias or "default", effort or "default"], env,
         )
-        if result.returncode:
-            msg = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else ""
-            if msg.startswith("error: "):
-                print(msg, file=sys.stderr)
-                return 1
-            raise ValueError("validation failed")
-        lines = result.stdout.splitlines()
+        lines = output.splitlines()
         if len(lines) != 1 or not lines[0].strip():
             raise ValueError("unexpected loader output")
         print(lines[0].strip())
