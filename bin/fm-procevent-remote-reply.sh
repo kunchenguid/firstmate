@@ -331,7 +331,7 @@ cmd_source() {
     return "$WINDOW_CLOSED_EMPTY"
   elif [ "$rc" -eq "$JOB_PREEMPTED" ]; then
     rm -f -- "$output"
-    return "$WINDOW_CLOSED_EMPTY"
+    return "$JOB_PREEMPTED"
   fi
   # A remote transport failure can leave diagnostic bytes on stdout, especially
   # when the remote OpenSSH shell is a Windows WSL wrapper. Such bytes are not a

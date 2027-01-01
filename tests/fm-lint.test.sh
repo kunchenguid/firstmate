@@ -15,6 +15,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$ROOT/bin/fm-timeout-lib.sh"
 
 LINT="$ROOT/bin/fm-lint.sh"
 INSTALLER="$ROOT/bin/fm-install-shellcheck.sh"
@@ -150,19 +152,25 @@ pinned_ready() {
   [ "$(shellcheck --version | awk '/^version:/ {print $2; exit}')" = "$REQUIRED" ]
 }
 
-test_now_ms_accepts_either_decimal_separator() {
-  local helper out
-  helper=$(sed -n '/^fm_lint_now_ms() {$/,/^}$/p' "$LINT")
-  [ -n "$helper" ] || fail "fm_lint_now_ms not found in fm-lint.sh"
-  # Bash ignores assignments to EPOCHREALTIME until it is unset.
-  out=$(bash -c "$helper"'
+test_now_ms_accepts_any_decimal_separator() {
+  local helper name lib out
+  for name in fm_lint_now_ms fm_timing_now_ms; do
+    case "$name" in
+      fm_lint_now_ms) lib=$LINT ;;
+      *) lib="$ROOT/bin/fm-timing-lib.sh" ;;
+    esac
+    helper=$(sed -n "/^$name() {\$/,/^}\$/p" "$lib")
+    [ -n "$helper" ] || fail "$name not found in $lib"
+    # Bash ignores assignments to EPOCHREALTIME until it is unset.
+    out=$(bash -c "$helper"'
 unset EPOCHREALTIME
-EPOCHREALTIME=1796210564,099754 fm_lint_now_ms
-EPOCHREALTIME=1796210564.099754 fm_lint_now_ms') \
-    || fail "fm_lint_now_ms failed on a locale-formatted EPOCHREALTIME"
-  [ "$out" = "$(printf '1796210564099\n1796210564099')" ] \
-    || fail "fm_lint_now_ms misparsed EPOCHREALTIME: $out"
-  pass "fm_lint_now_ms parses both comma and dot decimal separators"
+for sep in , . "$(printf "\\331\\253")"; do
+  EPOCHREALTIME="1796210564${sep}099754" '"$name"'
+done') || fail "$name failed on a locale-formatted EPOCHREALTIME"
+    [ "$out" = "$(printf '1796210564099\n1796210564099\n1796210564099')" ] \
+      || fail "$name misparsed EPOCHREALTIME: $out"
+  done
+  pass "both millisecond clocks parse dot, comma, and Arabic decimal separators"
 }
 
 test_help_reports_the_complete_interface() {
@@ -646,6 +654,155 @@ test_explicit_path_bypasses_changed_logic() {
   [ "$(cat "$log")" = "$target" ] \
     || fail "explicit path lint did not run on exactly the requested file"$'\n'"logged: $(cat "$log")"
   pass "fm-lint.sh explicit paths bypass changed-file mode selection"
+}
+
+# Lowers this shell's per-user process limit to 300 above what is already
+# running, so a recursing lint run stops at that bound instead of taking the
+# host with it. Linux counts threads against the limit.
+fm_lint_cap_processes() {
+  local running cap current
+  if [ "$(uname)" = Darwin ]; then
+    running=$(ps -U "$(id -u)" -o pid= | wc -l)
+  else
+    running=$(ps -L -U "$(id -u)" -o pid= | wc -l)
+  fi
+  cap=$((running + 300))
+  current=$(ulimit -u)
+  if [ "$current" != unlimited ] && [ "$current" -le "$cap" ]; then
+    return 0
+  fi
+  ulimit -u "$cap"
+}
+
+# Prints the given pid and every live descendant of it, one per line.
+fm_lint_process_tree() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
+    { parent[$1] = $2; pids[NR] = $1 }
+    END {
+      keep[root] = 1
+      do {
+        grew = 0
+        for (i = 1; i in pids; i++) {
+          p = pids[i]
+          if (!(p in keep) && (parent[p] in keep)) { keep[p] = 1; grew = 1 }
+        }
+      } while (grew)
+      for (p in keep) print p
+    }'
+}
+
+# The worker timing files carry a decimal separator in whatever locale wrote
+# them: ".", ",", or the Arabic "٫". Fixed samples make the exact sums the
+# oracle, so a reader that drops the fraction (C-locale awk reads "1,25" as 1)
+# fails regardless of how fast any real lint run is.
+test_timing_summary_reads_any_decimal_separator() {
+  local helper tmp ar out expected kind host
+  helper=$(sed -n '/^fm_lint_timing_summary() {/,/^}$/p' "$LINT")
+  [ -n "$helper" ] || fail "fm_lint_timing_summary not found in $LINT"
+  tmp=$(fm_test_tmproot fm-lint-timing-samples)
+  ar=$(printf '\331\253')
+  printf 'wall_seconds=1.25\nuser_seconds=0.10\nsystem_seconds=0.01\nmax_rss_kib=100\n' > "$tmp/linux.1"
+  printf 'wall_seconds=2,50\nuser_seconds=0,20\nsystem_seconds=0,02\nmax_rss_kib=300\n' > "$tmp/linux.2"
+  printf 'wall_seconds=3%s75\nuser_seconds=0%s30\nsystem_seconds=0%s03\nmax_rss_kib=200\n' "$ar" "$ar" "$ar" > "$tmp/linux.3"
+  printf 'real 1.25\nuser 0.10\nsys 0.01\n 1048576  maximum resident set size\n' > "$tmp/darwin.1"
+  printf 'real 2,50\nuser 0,20\nsys 0,02\n 2097152  maximum resident set size\n' > "$tmp/darwin.2"
+  printf 'real 3%s75\nuser 0%s30\nsys 0%s03\n 1048576  maximum resident set size\n' "$ar" "$ar" "$ar" > "$tmp/darwin.3"
+  # Fields: user system worker-wall max-rss rss-sum max-worker-wall.
+  for kind in linux darwin; do
+    case "$kind" in
+      linux) expected='0.60 0.06 7.50 300 600 3.75'; host=Linux ;;
+      *) expected='0.60 0.06 7.50 2048 4096 3.75'; host=Darwin ;;
+    esac
+    out=$(fm_lint_cap_processes || exit 96
+      export FAKE_UNAME=$host
+      fm_run_timed 60 bash -c "$helper
+uname() { printf '%s\\n' \"\$FAKE_UNAME\"; }
+fm_lint_timing_summary \"\$@\"" _ "$tmp/$kind".1 "$tmp/$kind".2 "$tmp/$kind".3) \
+      || fail "fm_lint_timing_summary failed on $kind samples"
+    [ "$out" = "$expected" ] \
+      || fail "fm_lint_timing_summary misread $kind samples: got '$out', want '$expected'"
+  done
+  pass "lint timing summaries keep exact fractions for dot, comma, and Arabic decimal separators"
+}
+
+# A locale whose decimal separator is not "." (the Arabic "٫" is multibyte)
+# changes how bash renders EPOCHREALTIME. The run must finish normally there:
+# a clock that cannot parse it once aborted each private worker into a full
+# owner run that spawned workers of its own until the host ran out of
+# processes, so this run is watched and torn down at a small process bound.
+test_non_dot_decimal_locale_finishes() {
+  local tmp fakebin log out_file pid loc chosen='' count tree rc=0 target
+  for loc in ar_EG.UTF-8 ar_SA.UTF-8 de_DE.UTF-8 fr_FR.UTF-8; do
+    case "$(LC_ALL=$loc bash -c 'printf %s "${EPOCHREALTIME:-}"' 2>/dev/null)" in
+      *[0-9].[0-9]*|'') ;;
+      *) chosen=$loc; break ;;
+    esac
+  done
+  if [ -z "$chosen" ]; then
+    pass "fm-lint.sh non-dot decimal locale check has no such locale installed here"
+    return 0
+  fi
+  tmp=$(fm_test_tmproot fm-lint-decimal-locale)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  out_file="$tmp/out"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+  target="bin/fm-install-shellcheck.sh"
+  (
+    fm_lint_cap_processes || exit 96
+    PATH="$fakebin:$PATH" LC_ALL=$chosen GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=2 \
+      fm_run_timed 120 "$LINT" "$target"
+  ) > "$out_file" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    tree=$(fm_lint_process_tree "$pid")
+    count=$(printf '%s\n' "$tree" | grep -c .)
+    if [ "${count:-0}" -gt 20 ]; then
+      printf '%s\n' "$tree" | xargs kill -KILL 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      fail "fm-lint.sh multiplied its own processes under LC_ALL=$chosen ($count running)"
+    fi
+    sleep 0.2
+  done
+  wait "$pid" || rc=$?
+  [ "$rc" -eq 0 ] || fail "fm-lint.sh failed under LC_ALL=$chosen"$'\n'"$(cat "$out_file")"
+  assert_not_contains "$(cat "$out_file")" "arithmetic" \
+    "fm-lint.sh could not read its clock under LC_ALL=$chosen"
+  [ "$(cat "$log")" = "$target" ] \
+    || fail "fm-lint.sh under LC_ALL=$chosen did not lint exactly the requested root"$'\n'"logged: $(cat "$log")"
+  # Telemetry reads decimal timings and CPU samples that the same locale formats.
+  local plain telemetry_out field value
+  plain=$(cat "$out_file")
+  telemetry_out=$(fm_lint_cap_processes || exit 96
+    PATH="$fakebin:$PATH" LC_ALL=$chosen GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=2 \
+    FM_LINT_TELEMETRY="$tmp/telemetry.tsv" fm_run_timed 120 "$LINT" "$target" 2>&1) \
+    || fail "telemetry-enabled lint failed under LC_ALL=$chosen"$'\n'"$telemetry_out"
+  [ "$telemetry_out" = "$plain" ] \
+    || fail "telemetry changed routine lint output under LC_ALL=$chosen"$'\n'"$telemetry_out"
+  for field in worker_wall_sum_seconds max_worker_wall_seconds user_seconds system_seconds \
+    aggregate_cpu_percent_start aggregate_cpu_percent_end; do
+    value=$(awk -F '\t' -v f="$field" '$1 == f { print $2; exit }' "$tmp/telemetry.tsv")
+    case "$value" in
+      unavailable) ;;
+      *[0-9].[0-9]*) case "$value" in *[!0-9.]*) fail "telemetry $field is not a number under LC_ALL=$chosen: $value" ;; esac ;;
+      *) fail "telemetry $field is not a number under LC_ALL=$chosen: $value" ;;
+    esac
+  done
+  pass "fm-lint.sh finishes normally under a non-dot decimal locale ($chosen)"
+}
+
+test_private_mode_never_continues_as_owner() {
+  local tmp fakebin stub_log out rc
+  tmp=$(fm_test_tmproot fm-lint-private-mode)
+  fakebin=$(fm_fakebin "$tmp")
+  stub_log="$tmp/stub.log"
+  fm_lint_stub_shellcheck "$fakebin" "$stub_log"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_INTERNAL=1 "$LINT" --internal-unknown "$tmp" 2>&1) || rc=$?
+  [ "$rc" -eq 70 ] || fail "an unhandled private mode should refuse with exit 70, got $rc"$'\n'"$out"
+  assert_contains "$out" "did not exit" "the refusal should name the private mode that did not exit"
+  [ ! -s "$stub_log" ] || fail "an unhandled private mode reached ShellCheck as a lint owner"
+  pass "fm-lint.sh: a private mode that does not exit is refused instead of running as the lint owner"
 }
 
 test_zero_changed_files_exits_clean() {
@@ -2288,7 +2445,7 @@ SH
   pass "seeded dispatcher, adapter, production-owner, and test-local diagnostics preserve parity"
 }
 
-test_now_ms_accepts_either_decimal_separator
+test_now_ms_accepts_any_decimal_separator
 test_help_reports_the_complete_interface
 test_list_files_reports_the_shell_inventory
 test_canonical_partitions_preserve_full_lint
@@ -2328,6 +2485,9 @@ test_changed_mode_lints_only_the_changed_file
 test_ci_forces_full_lint_even_with_empty_diff
 test_main_branch_forces_full_lint
 test_explicit_path_bypasses_changed_logic
+test_timing_summary_reads_any_decimal_separator
+test_non_dot_decimal_locale_finishes
+test_private_mode_never_continues_as_owner
 test_zero_changed_files_exits_clean
 test_list_files_respects_changed_mode
 test_changed_mode_drops_external_sources_and_excludes_cross_file_codes
