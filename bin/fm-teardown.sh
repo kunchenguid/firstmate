@@ -1876,7 +1876,8 @@ work_is_landed() {
 # base branch (the recorded completion note keeps its fixed "local main" token),
 # and every other ship carries the PR recorded on its own record. With
 # config/pr-unconfirmed-close, a GitHub or Forgejo PR that neither pr_is_merged
-# nor a local merge notification confirms is the unconfirmed-PR note instead.
+# nor a local merge notification confirms is the unconfirmed-PR note instead,
+# unless this incarnation's pending close already records it as a --pr link.
 # The notification is read here because cleanup removes it before the close runs.
 BACKLOG_DONE_ARGS=()
 backlog_done_args() {
@@ -1902,7 +1903,9 @@ backlog_done_args() {
       elif [ -n "$PR_URL" ]; then
         BACKLOG_DONE_ARGS=(--pr "$PR_URL")
         if [ -e "$CONFIG/pr-unconfirmed-close" ] && [ "$PR_MERGE_PROVEN" != 1 ] \
-           && fm_backlog_ship_pr_unconfirmed "$STATE" "$ID" "$PR_URL"; then
+           && fm_backlog_ship_pr_unconfirmed "$STATE" "$ID" "$PR_URL" \
+           && ! fm_backlog_close_marker_records_pr "$STATE" "$ID" "$DATA" \
+                "$TEARDOWN_META_SPAWN_GEN" "$PR_URL"; then
           BACKLOG_DONE_ARGS=(--note "$(fm_backlog_open_pr_note "$PR_URL")")
         fi
       fi

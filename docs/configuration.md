@@ -583,7 +583,7 @@ With it, the item carries the body note `PR not confirmed merged <url>` instead,
 A merge that the forge confirms during cleanup, or that a merge notification recorded, stays a merged `pr` link.
 Other kinds of pull or merge request URL are recorded the same way with or without the flag.
 Create it with `touch "$FM_HOME/config/pr-unconfirmed-close"`; remove it to restore the default.
-While it is off, the fleet snapshot does not read the note, including on items closed while it was on.
+Turning the setting off changes new closes only; the fleet snapshot still reads notes already written.
 
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 

@@ -1020,6 +1020,108 @@ test_teardown_archives_a_forge_confirmed_merge_without_a_local_marker() {
   pass "cleanup archives a pull request as merged when teardown already confirmed that merge"
 }
 
+# Make cleanup stop at one step that runs after it has removed the merge
+# notification and while the task record is still present.
+stop_cleanup_at() {  # <case-dir> <poll-artifacts|busy-state|status>
+  local case_dir=$1
+  case "$2" in
+    poll-artifacts)
+      cat > "$case_dir/fakebin/rm" <<SH
+#!/usr/bin/env bash
+case " \$* " in *"/task-x1.check-trust "*) exit 1 ;; esac
+exec "$(command -v rm)" "\$@"
+SH
+      chmod +x "$case_dir/fakebin/rm"
+      ;;
+    busy-state)
+      printf 'busy_gen=g1\n' >> "$case_dir/state/task-x1.meta"
+      printf 'g2\n' > "$case_dir/state/task-x1.busy-gen"
+      ;;
+    status)
+      : > "$case_dir/config/status-archive"
+      printf 'done: fixture\n' > "$case_dir/state/task-x1.status"
+      : > "$case_dir/data/task-x1"
+      ;;
+  esac
+}
+
+resume_cleanup_at() {  # <case-dir> <poll-artifacts|busy-state|status>
+  case "$2" in
+    poll-artifacts) rm "$1/fakebin/rm" ;;
+    busy-state) printf 'g1\n' > "$1/state/task-x1.busy-gen" ;;
+    status) rm "$1/data/task-x1" ;;
+  esac
+}
+
+# A first cleanup that records its pending close and then stops.
+make_stopped_cleanup() {  # <case-name> <step> <notified: 0|1>
+  local case_dir out url=https://github.com/example/repo/pull/7
+  case_dir=$(make_case "$1")
+  write_meta "$case_dir" no-mistakes ship
+  printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
+  seed_backlog_in_flight "$case_dir"
+  : > "$case_dir/config/pr-unconfirmed-close"
+  [ "$3" = 0 ] || write_merge_notified "$case_dir/state" task-x1 github github.com example/repo 7
+  stop_cleanup_at "$case_dir" "$2"
+  if out=$(run_teardown "$case_dir" 2>&1); then
+    fail "$1: the first cleanup did not stop at $2: $out"
+  fi
+  [ -f "$case_dir/state/task-x1.meta" ] && [ -f "$case_dir/state/task-x1.backlog-close" ] \
+    || fail "$1: the stopped cleanup did not keep its task and pending-close records: $out"
+  [ ! -e "$case_dir/state/task-x1.pr-poll-merge-notified" ] \
+    || fail "$1: the first cleanup stopped before removing the merge notification: $out"
+  resume_cleanup_at "$case_dir" "$2"
+  printf '%s\n' "$case_dir"
+}
+
+assert_rerun_closes_as() {  # <case-dir> <label> <pr|note> <url>
+  local case_dir=$1 out show
+  out=$(run_teardown "$case_dir" 2>&1) || fail "$2: the repeated cleanup failed: $out"
+  show=$(tasks-axi show task-x1 --file "$case_dir/data/backlog.md" --full)
+  if [ "$3" = pr ]; then
+    printf '%s\n' "$show" | grep -F "links: \"pr:$4\"" >/dev/null \
+      || fail "$2: the repeated cleanup did not keep the pr link: $show"
+    if printf '%s\n' "$show" | grep -F 'PR not confirmed merged' >/dev/null; then
+      fail "$2: the repeated cleanup wrote the unconfirmed-PR note: $show"
+    fi
+  else
+    printf '%s\n' "$show" | grep -F "body: \"PR not confirmed merged $4\"" >/dev/null \
+      || fail "$2: the repeated cleanup did not write the unconfirmed-PR note: $show"
+    if printf '%s\n' "$show" | grep -F "links: \"pr:" >/dev/null; then
+      fail "$2: the repeated cleanup recorded a pr link: $show"
+    fi
+  fi
+}
+
+test_repeated_cleanup_keeps_a_recorded_pr_link() {
+  local case_dir step url=https://github.com/example/repo/pull/7
+
+  for step in poll-artifacts busy-state status; do
+    case_dir=$(make_stopped_cleanup "rerun-link-$step" "$step" 1)
+    assert_rerun_closes_as "$case_dir" "stop at $step" pr "$url"
+  done
+
+  case_dir=$(make_stopped_cleanup rerun-other-generation status 1)
+  sed 's/^spawn_gen=.*/spawn_gen=another-incarnation/' "$case_dir/state/task-x1.backlog-close" \
+    > "$case_dir/record" && cat "$case_dir/record" > "$case_dir/state/task-x1.backlog-close"
+  assert_rerun_closes_as "$case_dir" "record of another spawn generation" note "$url"
+
+  case_dir=$(make_stopped_cleanup rerun-invalid-record status 1)
+  printf 'unexpected=line\n' >> "$case_dir/state/task-x1.backlog-close"
+  assert_rerun_closes_as "$case_dir" "invalid record" note "$url"
+
+  case_dir=$(make_stopped_cleanup rerun-other-url status 1)
+  printf 'pr=https://github.com/example/repo/pull/8\n' >> "$case_dir/state/task-x1.meta"
+  assert_rerun_closes_as "$case_dir" "record with another URL" note \
+    https://github.com/example/repo/pull/8
+
+  case_dir=$(make_stopped_cleanup rerun-note-then-merge status 0)
+  write_merge_notified "$case_dir/state" task-x1 github github.com example/repo 7
+  assert_rerun_closes_as "$case_dir" "note followed by a proven merge" pr "$url"
+
+  pass "a repeated cleanup of one incarnation never replaces a recorded pr link with the unconfirmed-PR note"
+}
+
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator() {
   local case_dir out backlog_path
   case_dir=$(make_case tasks-axi-manual-optout)
@@ -7046,6 +7148,7 @@ test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note
 test_teardown_without_the_setting_records_an_unconfirmed_pr_as_a_pr_link
 test_teardown_does_not_archive_an_open_pr_as_merged
 test_teardown_archives_a_forge_confirmed_merge_without_a_local_marker
+test_repeated_cleanup_keeps_a_recorded_pr_link
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows

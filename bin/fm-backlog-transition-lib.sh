@@ -567,6 +567,16 @@ fm_backlog_ship_pr_unconfirmed() {  # <state-dir> <id> <url>
   )
 }
 
+# True when this incarnation's valid pending-close record already holds <url> as
+# a --pr link. The subshell keeps the validator's globals out of the caller.
+fm_backlog_close_marker_records_pr() (  # <state-dir> <id> <data-dir> <spawn-gen> <url>
+  marker=$(fm_backlog_close_marker_path "$1" "$2") || exit 1
+  fm_backlog_close_marker_validate "$marker" "$3" "$2" "$1" || exit 1
+  [ "$FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN" = "$4" ] \
+    && [ "${FM_BACKLOG_CLOSE_VALIDATED_ARGS[0]-}" = --pr ] \
+    && [ "${FM_BACKLOG_CLOSE_VALIDATED_ARGS[1]-}" = "$5" ]
+)
+
 fm_backlog_done() {  # <data-dir> <id> [flag...]
   local data=$1 id=$2 arg label previous_arg=''
   local -a done_args=()

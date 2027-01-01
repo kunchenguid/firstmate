@@ -417,12 +417,9 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
     return 0
   fi
 
-  local unconfirmed_close=false
-  [ ! -e "$CONFIG/pr-unconfirmed-close" ] || unconfirmed_close=true
-
   set -o pipefail
   # shellcheck disable=SC2094
-  jq -Rn --argjson unconfirmed_close "$unconfirmed_close" --arg path "$backlog" --arg today "$SNAPSHOT_TODAY" --arg now "$SNAPSHOT_NOW" \
+  jq -Rn --arg path "$backlog" --arg today "$SNAPSHOT_TODAY" --arg now "$SNAPSHOT_NOW" \
     --argjson age_days "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" '
     def trim: gsub("^[[:space:]]+|[[:space:]]+$"; "");
     def timestamp_epoch($d):
@@ -572,11 +569,10 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
                   then null
                   else cap(.body_lines[-1]; "^(?<v>local main)$")
                   end))
-          # fm_backlog_open_pr_note owns this line, read only with
-          # config/pr-unconfirmed-close. The URL stays off the title, where
-          # tasks-axi would render it as merged, and still counts as the pull
-          # request Bearings and contribution ownership read.
-          | (if $unconfirmed_close then (([.body_lines[] | capture("^(?:Deliverable of the finished work: )?PR not confirmed merged (?<u>https://\\S+)$")?] | map(.u) | .[0]) // null) else null end) as $open_pr
+          # fm_backlog_open_pr_note owns this line. The URL stays off the title,
+          # where tasks-axi would render it as merged, and still counts as the
+          # pull request Bearings and contribution ownership read.
+          | (([.body_lines[] | capture("^(?:Deliverable of the finished work: )?PR not confirmed merged (?<u>https://\\S+)$")?] | map(.u) | .[0]) // null) as $open_pr
           | if $open_pr == null then .
             else
               .pr_url = (.pr_url // $open_pr)

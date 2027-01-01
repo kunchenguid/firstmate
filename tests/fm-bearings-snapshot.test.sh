@@ -1661,7 +1661,7 @@ test_landed_includes_secondmate_home_merges() {
 # completion path. Answered captain questions are the negative boundary.
 test_landed_accepts_only_kind_owned_delivery_artifacts() {
   local home fakebin json main_backlog report_path report_pr
-  local keyword_report shipping_report fleet_json default_fleet_json created_kind failures=''
+  local keyword_report shipping_report fleet_json created_kind failures=''
   [ -n "$TASKS_AXI_BIN" ] || fail "tasks-axi is required for the landed-selector regression"
   fm_tasks_axi_compatible || {
     echo "skip: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so the real backlog mutations this regression needs are refused"
@@ -1766,17 +1766,6 @@ test_landed_accepts_only_kind_owned_delivery_artifacts() {
 EOF
 
   : > "$home/net.log"
-  default_fleet_json=$(PATH="$fakebin:$PATH" FM_HOME="$home" \
-    FM_SNAPSHOT_NOW=2026-07-11T18:00:00Z NET_LOG="$home/net.log" \
-    "$ROOT/bin/fm-fleet-snapshot.sh" --json) \
-    || fail "Fleet snapshot failed for canonical kind keywords"
-  # Stated intent: config/pr-unconfirmed-close is off by default, and without it
-  # the snapshot reads these body lines as plain text.
-  printf '%s' "$default_fleet_json" | jq -e '
-    [.backlog.records[] | select(.id == "cleaned-open-pr" or .id == "retained-open-pr")]
-    | length == 2 and all(.[]; .pr_url == null and ((.links // []) | length) == 0)
-  ' >/dev/null || failures="${failures}unconfirmed-PR line was read without the setting; "
-  : > "$home/config/pr-unconfirmed-close"
   fleet_json=$(PATH="$fakebin:$PATH" FM_HOME="$home" \
     FM_SNAPSHOT_NOW=2026-07-11T18:00:00Z NET_LOG="$home/net.log" \
     "$ROOT/bin/fm-fleet-snapshot.sh" --json) \
