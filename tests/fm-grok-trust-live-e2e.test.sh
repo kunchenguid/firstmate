@@ -2,10 +2,12 @@
 # Opt-in guard for Grok Build's folder-trust dialog.
 #
 # The dialog is vendor-rendered text. tests/fm-grok-harness.test.sh replays a
-# fake pane through bin/fm-spawn.sh. This guard asks the installed binary:
-# Enter clears the dialog, the trust entry is the primary checkout's real
-# path, the linked worktree is not recorded, and the training opt-in that
-# follows is left unanswered.
+# fake pane through bin/fm-spawn.sh. This guard asks the installed binary,
+# through the same tmux viewport capture and the same predicates in
+# bin/fm-grok-trust-lib.sh the spawn uses: the dialog is recognized as the
+# complete dialog without the training opt-in, one Enter clears it, the trust
+# entry is the primary checkout's real path, and the linked worktree is not
+# recorded. The training opt-in that may follow receives no key.
 #
 # It submits no prompt. It is opt-in because Grok records the decision in the
 # operator's real ~/.grok/trusted_folders.toml (the binary names that path).
@@ -17,16 +19,18 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-fm_live_gate opt-in FM_GROK_TRUST_LIVE grok python3 git
+fm_live_gate opt-in FM_GROK_TRUST_LIVE grok tmux python3 git
 
 GROK_BIN=$(command -v grok)
 VERSION=$("$GROK_BIN" --version)
 STORE=${HOME:-}/.grok/trusted_folders.toml
+REAL_TMUX=$(command -v tmux)
+SOCKET="fm-grok-trust-$$"
+SESSION=grok
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-grok-trust-live.XXXXXX")
 PRIMARY=$LAB/primary
 LINKED=$LAB/linked
 SNAPSHOT=$LAB/before.toml
-GROK_PID=
 ORIGIN_ABSENT=0
 
 restore_store() {
@@ -44,14 +48,7 @@ session_for() {
 
 cleanup() {
   local rc=$? encoded dir
-  if [ -f "$LAB/grok.pid" ]; then
-    GROK_PID=$(cat "$LAB/grok.pid" 2>/dev/null || true)
-  fi
-  if [ -n "$GROK_PID" ]; then
-    kill -TERM -- "-$GROK_PID" 2>/dev/null || kill -TERM "$GROK_PID" 2>/dev/null || true
-    sleep 0.2
-    kill -KILL -- "-$GROK_PID" 2>/dev/null || kill -KILL "$GROK_PID" 2>/dev/null || true
-  fi
+  "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
   restore_store
   if [ -d "$LINKED" ]; then
     for dir in "$LINKED" "$PRIMARY"; do
@@ -83,184 +80,72 @@ printf 'probe\n' > "$PRIMARY/README"
 git -C "$PRIMARY" add README
 git -C "$PRIMARY" commit -q -m 'probe'
 git -C "$PRIMARY" worktree add -q -b probe-link "$LINKED"
+PRIMARY_REAL=$(cd "$PRIMARY" && pwd -P)
+LINKED_REAL=$(cd "$LINKED" && pwd -P)
 
-FM_GROK_TRUST_PIDFILE=$LAB/grok.pid python3 - "$GROK_BIN" "$PRIMARY" "$LINKED" "$STORE" <<'PY'
-import os, pty, select, struct, fcntl, termios, subprocess, sys, time
+mkdir -p "$LAB/shim"
+cat > "$LAB/shim/tmux" <<SH
+#!/usr/bin/env bash
+exec "$REAL_TMUX" -L "$SOCKET" "\$@"
+SH
+chmod +x "$LAB/shim/tmux"
+PATH="$LAB/shim:$PATH"
+export PATH
 
-grok, primary, linked, store = sys.argv[1:5]
-primary = os.path.realpath(primary)
-linked = os.path.realpath(linked)
-rows, cols = 40, 120
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-backend.sh"
+fm_backend_source tmux || fail "fm_backend_source tmux failed"
+# shellcheck source=bin/fm-grok-trust-lib.sh
+. "$ROOT/bin/fm-grok-trust-lib.sh"
 
-def screen_from(raw):
-    grid = [[" "] * cols for _ in range(rows)]
-    r = c = 0
-    i = 0
-    n = len(raw)
-    def put(ch):
-        nonlocal r, c
-        if ch == "\n":
-            r = min(rows - 1, r + 1)
-            c = 0
-            return
-        if ch == "\r":
-            c = 0
-            return
-        if r < rows and c < cols and ch >= " ":
-            grid[r][c] = ch
-            c += 1
-            if c >= cols:
-                c = 0
-                r = min(rows - 1, r + 1)
-    while i < n:
-        b = raw[i]
-        if b == 0x1b and i + 1 < n and raw[i + 1] == ord("["):
-            j = i + 2
-            while j < n and not (65 <= raw[j] <= 90 or 97 <= raw[j] <= 122):
-                j += 1
-            if j >= n:
-                break
-            cmd = chr(raw[j])
-            params = raw[i + 2:j].decode("ascii", "replace")
-            parts = params.split(";") if params else []
-            def num(k, default=1):
-                if k < len(parts) and parts[k].isdigit():
-                    return int(parts[k])
-                return default
-            if cmd in "Hf":
-                r = max(0, min(rows - 1, num(0, 1) - 1))
-                c = max(0, min(cols - 1, num(1, 1) - 1))
-            elif cmd == "A":
-                r = max(0, r - num(0))
-            elif cmd == "B":
-                r = min(rows - 1, r + num(0))
-            elif cmd == "C":
-                c = min(cols - 1, c + num(0))
-            elif cmd == "D":
-                c = max(0, c - num(0))
-            elif cmd == "J" and (not parts or parts[0] in ("2", "3", "")):
-                if not parts or parts[0] in ("2", "3"):
-                    grid[:] = [[" "] * cols for _ in range(rows)]
-            elif cmd == "K":
-                for x in range(c, cols):
-                    grid[r][x] = " "
-            i = j + 1
-            continue
-        if b == 0x1b:
-            i += 2
-            continue
-        if b >= 32:
-            put(chr(b))
-        elif b == 10:
-            put("\n")
-        elif b == 13:
-            put("\r")
-        i += 1
-    lines = ["".join(row).rstrip() for row in grid]
-    while lines and not lines[0]:
-        lines.pop(0)
-    while lines and not lines[-1]:
-        lines.pop()
-    return "\n".join(lines)
+"$REAL_TMUX" -L "$SOCKET" new-session -d -s "$SESSION" -x 120 -y 40 -c "$LINKED_REAL" \
+  -- env -u GROK_HOME TERM=xterm-256color "$GROK_BIN" --always-approve --no-memory \
+  || fail "grok $VERSION: could not launch a private tmux session"
+"$REAL_TMUX" -L "$SOCKET" set-option -t "$SESSION" remain-on-exit on >/dev/null 2>&1 || true
 
-def dialog_up(screen):
-    question = False
-    yes = no = risk = False
-    for line in screen.splitlines():
-        if "posing security risks" in line:
-            risk = True
-        if "Do you trust the contents of this directory?" in line and "Yes, proceed" not in line:
-            question = True
-        if "Yes, proceed" in line and line.split()[-1:] == ["y"]:
-            yes = True
-        if "No, quit" in line and line.split()[-1:] == ["n"]:
-            no = True
-    return question and yes and no and risk
+pane_alive() {
+  [ "$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$SESSION" '#{pane_dead}' 2>/dev/null)" = 0 ]
+}
 
-def training_up(screen):
-    return ("[Opt out]" in screen or "[Opt in]" in screen
-            or "Off by default. Opt-in to allow SpaceXSI to retain coding data" in screen)
+PANE=
+dialog=0
+for _ in $(seq 1 125); do
+  PANE=$(fm_backend_visible_capture tmux "$SESSION" 2>/dev/null || true)
+  if grok_pane_shows_trust_dialog "$PANE"; then
+    dialog=1
+    break
+  fi
+  sleep 0.2
+done
+[ "$dialog" -eq 1 ] || fail "grok $VERSION: the folder-trust dialog was not recognized within 25s; visible pane:
+$PANE"
+if grok_pane_shows_training_opt_in "$PANE"; then
+  fail "grok $VERSION: the folder-trust dialog shared the screen with the training opt-in, so the spawn would send no key; visible pane:
+$PANE"
+fi
 
-master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-env = os.environ.copy()
-env.pop("GROK_HOME", None)
-env.update(TERM="xterm-256color", COLUMNS="120", LINES="40")
-proc = subprocess.Popen(
-    [grok, "--always-approve", "--no-memory"],
-    stdin=slave, stdout=slave, stderr=slave,
-    cwd=linked, env=env, start_new_session=True,
-)
-os.close(slave)
-pidfile = os.environ.get("FM_GROK_TRUST_PIDFILE")
-if pidfile:
-    open(pidfile, "w").write(str(proc.pid))
-raw = bytearray()
-sent = False
-sent_at = None
-deadline = time.time() + 25
-screen = ""
-while time.time() < deadline and proc.poll() is None:
-    ready, _, _ = select.select([master], [], [], 0.25)
-    if master in ready:
-        try:
-            chunk = os.read(master, 65536)
-        except OSError:
-            break
-        if not chunk:
-            break
-        raw.extend(chunk)
-    screen = screen_from(bytes(raw))
-    if not sent and dialog_up(screen):
-        if training_up(screen):
-            break
-        time.sleep(0.3)
-        os.write(master, b"\r")
-        sent = True
-        sent_at = time.time()
-    if sent and sent_at and time.time() - sent_at > 5:
-        break
+fm_backend_send_key tmux "$SESSION" Enter || fail "grok $VERSION: Enter could not be sent"
+cleared=0
+for _ in $(seq 1 25); do
+  PANE=$(fm_backend_visible_capture tmux "$SESSION" 2>/dev/null || true)
+  if [ -n "$PANE" ] && ! grok_pane_shows_trust_dialog "$PANE"; then
+    cleared=1
+    break
+  fi
+  sleep 0.2
+done
+[ "$cleared" -eq 1 ] || fail "grok $VERSION: one Enter did not clear the folder-trust dialog within 5s; visible pane:
+$PANE"
+sleep 0.5
+pane_alive || fail "grok $VERSION: the process exited after Enter answered the folder-trust dialog"
+if grok_pane_shows_training_opt_in "$PANE"; then
+  printf '# grok %s: the training opt-in followed the dialog and received no key\n' "$VERSION"
+fi
 
-screen = screen_from(bytes(raw))
-alive = proc.poll() is None
-training = training_up(screen)
-cleared = sent and not dialog_up(screen)
-if sent and cleared:
-    time.sleep(0.5)
-text = open(store, encoding="utf-8").read() if os.path.exists(store) else ""
-primary_hit = '[folders."%s"]' % primary in text
-linked_hit = '[folders."%s"]' % linked in text
-try:
-    os.killpg(proc.pid, 15)
-except OSError:
-    pass
-try:
-    proc.wait(timeout=3)
-except subprocess.TimeoutExpired:
-    try:
-        os.killpg(proc.pid, 9)
-    except OSError:
-        pass
-    try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        pass
-os.close(master)
-print("sent=%s" % sent)
-print("cleared=%s" % cleared)
-print("alive=%s" % alive)
-print("training=%s" % training)
-print("trusted_primary=%s" % primary_hit)
-print("trusted_linked=%s" % linked_hit)
-print("primary=%s" % primary)
-print("linked=%s" % linked)
-ok = sent and cleared and alive and primary_hit and not linked_hit and training
-if not ok:
-    print("---SCREEN---")
-    print(screen)
-sys.exit(0 if ok else 1)
-PY
-PY_RC=$?
-[ "$PY_RC" -eq 0 ] || fail "grok $VERSION: Enter did not clear the folder-trust dialog into a primary-path trust entry (rc=$PY_RC)"
+[ -f "$STORE" ] || fail "grok $VERSION: answering the dialog wrote no trust store at $STORE"
+assert_grep "[folders.\"$PRIMARY_REAL\"]" "$STORE" \
+  "grok $VERSION: the trust store has no entry for the primary checkout $PRIMARY_REAL"
+assert_no_grep "[folders.\"$LINKED_REAL\"]" "$STORE" \
+  "grok $VERSION: the trust store recorded the linked worktree $LINKED_REAL"
 
-pass "grok $VERSION: Enter clears the folder-trust dialog, persists the primary path, and leaves the training opt-in unanswered"
+pass "grok $VERSION: the spawn's predicates recognize the folder-trust dialog, one Enter clears it, and only the primary path is trusted"

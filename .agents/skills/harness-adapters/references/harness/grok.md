@@ -47,6 +47,9 @@ Enter is the key the spawn sends: it selects the preselected "Yes, proceed", and
 A literal `y` is accepted by that TUI and is not used, because a late `y` would land in the composer.
 `../../../bin/fm-spawn.sh` reads the visible pane after launch, sends Enter once only while the complete dialog is on screen, and reports success only after that dialog is gone and the brief turn is busy.
 No dialog is success once that busy proof appears.
+A pane showing Grok's `Ctrl+c:cancel` busy footer is a running turn, never the dialog, even when the brief quotes every dialog line.
+That gate covers only standard launches on backends with a visible-viewport capture.
+A raw launch command, or a backend without that capture (Orca, cmux, Paseo, T3 Code), keeps the supervisor route: verify the worker's real location, then answer with `../../../bin/fm-send.sh <target> --key Enter`.
 The spawn still does not write `~/.grok/trusted_folders.toml`.
 Grok records the answer itself, keyed by the primary checkout path the dialog prints, not the linked worktree, and that entry persists for every later Grok run on that checkout.
 Check the worker's real location from the endpoint, never from the path the dialog prints, before treating a stuck gate as an isolation failure.

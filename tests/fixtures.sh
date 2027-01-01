@@ -105,8 +105,10 @@ fm_test_fake_gh_axi() {
 # (no folder-trust dialog); dialog shows the dialog until one later Enter;
 # stuck keeps that dialog; race shows one busy footer then the dialog;
 # training, picker, and brief show those screens with no dialog to answer;
-# both shows the dialog and the training opt-in together; blank never becomes
-# busy. The post-answer screen keeps the training banner next to the footer.
+# quoted shows every dialog line beside the busy footer, as a brief quoting
+# the dialog would; dialog pads its option rows with trailing spaces; both
+# shows the dialog and the training opt-in together; blank never becomes busy.
+# The post-answer screen keeps the training banner next to the footer.
 #
 # The pane path defaults to empty when FM_FAKE_PANE_PATH is unset. Window
 # cleanup and option operations are no-ops. Launch logging is env-gated, so
@@ -164,8 +166,8 @@ grok_render() {
       printf '%s\n' 'Do you trust the contents of this directory?'
       printf '%s\n' 'Grok Build may run or modify contents in this directory,'
       printf '%s\n' 'posing security risks.'
-      printf '%s\n' 'Yes, proceed                 y'
-      printf '%s\n' 'No, quit                     n'
+      printf '%s\n' 'Yes, proceed                 y          '
+      printf '%s\n' 'No, quit                     n          '
       ;;
     both)
       printf '%s\n' 'Do you trust the contents of this directory?'
@@ -201,6 +203,13 @@ grok_render() {
       printf '%s\n' 'Do you trust the contents of this directory?  Yes, proceed y / No, quit n'
       printf '%s\n' 'Ctrl+c:cancel'
       ;;
+    quoted)
+      printf '%s\n' 'Do you trust the contents of this directory?'
+      printf '%s\n' 'posing security risks.'
+      printf '%s\n' 'Yes, proceed                 y'
+      printf '%s\n' 'No, quit                     n'
+      printf '%s\n' 'Ctrl+c:cancel'
+      ;;
     blank)
       printf '%s\n' 'shell'
       ;;
@@ -219,6 +228,7 @@ grok_on_enter() {
         training) grok_write_state training ;;
         picker) grok_write_state picker ;;
         brief) grok_write_state brief ;;
+        quoted) grok_write_state quoted ;;
         blank) grok_write_state blank ;;
         *) grok_write_state busy ;;
       esac

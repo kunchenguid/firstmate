@@ -263,6 +263,41 @@ EOF
   pass "grok spawn does not treat a one-line quote of the trust question as the dialog"
 }
 
+test_grok_gate_quoted_dialog_beside_the_busy_footer_is_a_running_turn() {
+  local rec case_dir home proj wt fakebin grok_home id out status enters
+  rec=$(make_spawn_case gate-quoted)
+  IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
+$rec
+EOF
+  enters="$case_dir/enters"
+  out=$(FM_FAKE_GROK_TRUST=quoted run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
+    grok --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a running turn whose output quotes every dialog line should succeed ($out)"
+  assert_contains "$out" "spawned $id harness=grok" "quoted-dialog grok spawn did not report success"
+  [ "$(count_bare_enters "$enters")" -eq 1 ] \
+    || fail "a dialog quoted beside the busy footer must not be answered, got $(count_bare_enters "$enters") Enter sends"
+  pass "grok spawn treats a quoted dialog beside the busy footer as a running turn"
+}
+
+test_grok_raw_launch_skips_the_gate() {
+  local rec case_dir home proj wt fakebin grok_home id out status enters
+  rec=$(make_spawn_case gate-raw)
+  IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
+$rec
+EOF
+  enters="$case_dir/enters"
+  out=$(FM_FAKE_GROK_TRUST=blank run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
+    'grok --always-approve --no-memory' --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a raw grok launch that never shows a busy turn should still succeed ($out)"
+  assert_contains "$out" "spawned $id harness=grok" "raw grok spawn did not report success"
+  [ "$(count_bare_enters "$enters")" -eq 1 ] \
+    || fail "a raw grok launch must send only the launch Enter, got $(count_bare_enters "$enters")"
+  [ -s "$fakebin/.spawn-window" ] || fail "a raw grok spawn closed its endpoint"
+  pass "a raw grok launch command skips the folder-trust gate"
+}
+
 test_grok_gate_one_busy_frame_does_not_finish_before_the_dialog() {
   local rec case_dir home proj wt fakebin grok_home id out status enters
   rec=$(make_spawn_case gate-race)
@@ -358,6 +393,8 @@ test_grok_gate_training_opt_in_receives_no_key
 test_grok_gate_training_opt_in_beside_the_dialog_sends_no_key
 test_grok_gate_project_picker_receives_no_key
 test_grok_gate_brief_quote_is_not_the_dialog
+test_grok_gate_quoted_dialog_beside_the_busy_footer_is_a_running_turn
+test_grok_raw_launch_skips_the_gate
 test_grok_gate_one_busy_frame_does_not_finish_before_the_dialog
 test_grok_gate_scout_answers_the_dialog
 test_grok_gate_secondmate_answers_the_dialog

@@ -735,7 +735,8 @@
 # screen, and reports success only once the dialog is gone and the brief turn
 # is busy. Enter is the preselected "Yes, proceed". The training opt-in can
 # share the next screen and is never answered. No dialog is success once that
-# busy proof appears.
+# busy proof appears. The gate covers standard launches on backends with a
+# visible-viewport capture; elsewhere the supervisor answers the dialog.
 # muse installs no hook at all - its plugin engine is off in the default build - so
 # it writes state/<id>.muse-session to bind the pane to muse's own session event
 # log; muse, gemini, devin, commandcode, cortex, kiro, abacusai, and quarscope are crewmate/scout only and are refused for --secondmate.
@@ -1066,6 +1067,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-kimi-trust-lib.sh
 . "$SCRIPT_DIR/fm-kimi-trust-lib.sh"
+# shellcheck source=bin/fm-grok-trust-lib.sh
+. "$SCRIPT_DIR/fm-grok-trust-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
 # shellcheck source=bin/fm-gate-refuse-lib.sh
@@ -6381,40 +6384,12 @@ agy_spawn_fail() {  # <detail>
 # screen and receives no key. Herdr's native busy verdict can be true before
 # the dialog paints and while it is still up, so a busy verdict counts only
 # after the dialog has been answered or the pane itself shows Grok's
-# Ctrl+c:cancel footer, and only across two consecutive captures.
+# Ctrl+c:cancel footer, and only across two consecutive captures. A pane with
+# that footer is a running turn, never the dialog, even when the brief quotes
+# the dialog's lines. bin/fm-grok-trust-lib.sh owns the dialog and opt-in
+# predicates.
 GROK_TRUST_ANSWERED=0
 GROK_GATE_DETAIL=
-
-grok_pane_shows_trust_dialog() {  # <plain-pane-capture>
-  # The launch brief can quote the question and both option labels on one
-  # line. The real dialog paints the question on its own line, a warning
-  # containing "posing security risks", and separate option rows.
-  printf '%s\n' "$1" | awk '
-    {
-      gsub(/\r/, "")
-      if (index($0, "posing security risks")) risk = 1
-      if (index($0, "Do you trust the contents of this directory?") && index($0, "Yes, proceed") == 0) q = 1
-      if (index($0, "Yes, proceed")) {
-        n = split($0, f, /[[:space:]]+/)
-        if (n > 0 && f[n] == "y") yes = 1
-      }
-      if (index($0, "No, quit")) {
-        n = split($0, f, /[[:space:]]+/)
-        if (n > 0 && f[n] == "n") no = 1
-      }
-    }
-    END { exit !(q && yes && no && risk) }
-  '
-}
-
-grok_pane_shows_training_opt_in() {  # <plain-pane-capture>
-  # Distinctive live strings. The brief's prose names "Help improve Grok"
-  # and "off by default", so those substrings alone must not match.
-  case "$1" in
-    *'[Opt out]'*|*'[Opt in]'*|*'Off by default. Opt-in to allow SpaceXSI to retain coding data'*) return 0 ;;
-  esac
-  return 1
-}
 
 grok_pane_is_working() {  # <plain-pane-capture>
   case "$(fm_busy_classify "$BACKEND" "$T" grok "$ID" "$STATE" "$1" rendered)" in
@@ -6435,10 +6410,6 @@ grok_pane_counts_as_working() {  # <plain-pane-capture>
 grok_wait_for_working() {
   local pane capture_rc i=0 streak=0
   local max=${FM_GROK_READY_POLLS:-60} interval=${FM_GROK_POLL_INTERVAL:-0.5}
-  if ! fm_backend_visible_capture_supported "$BACKEND"; then
-    GROK_GATE_DETAIL="grok readiness could not read the visible viewport of backend '$BACKEND', so the folder-trust dialog could neither be answered nor ruled out"
-    return 1
-  fi
   while [ "$i" -lt "$max" ]; do
     capture_rc=0
     pane=$(fm_backend_visible_capture "$BACKEND" "$T" "$W" 2>/dev/null) || capture_rc=$?
@@ -6448,7 +6419,7 @@ grok_wait_for_working() {
     fi
     if [ -z "$pane" ]; then
       streak=0
-    elif grok_pane_shows_trust_dialog "$pane"; then
+    elif ! printf '%s\n' "$pane" | fm_busy_grok_tail_busy && grok_pane_shows_trust_dialog "$pane"; then
       streak=0
       if grok_pane_shows_training_opt_in "$pane"; then
         GROK_GATE_DETAIL="grok showed the folder-trust dialog and the training opt-in together in window $T; Firstmate did not send a key"
@@ -8986,7 +8957,10 @@ if [ "$HARNESS" = agy ]; then
     exit 1
   fi
 fi
-if [ "$HARNESS" = grok ]; then
+# grok's gate is scoped to the canonical template on backends that can read
+# the visible viewport. A raw launch or a backend without that read keeps the
+# supervisor-answered dialog.
+if [ "$HARNESS" = grok ] && [ "$RAW_LAUNCH" -eq 0 ] && fm_backend_visible_capture_supported "$BACKEND"; then
   if ! grok_wait_for_working; then
     if [ -n "$GROK_GATE_DETAIL" ]; then
       grok_spawn_fail "$GROK_GATE_DETAIL"

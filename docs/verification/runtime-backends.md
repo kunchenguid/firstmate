@@ -483,8 +483,10 @@ Sending `y` did the same.
 The next screen showed `Help improve Grok` with `[Opt out]` and `[Opt in]`, plus `Off by default. Opt-in to allow SpaceXSI to retain coding data`, and the one key that answered trust did not opt in.
 The spawn sends Enter once, and only while the complete dialog is visible, and it never sends a second key.
 It still does not write `~/.grok/trusted_folders.toml` itself.
-The portable regression is `tests/fm-grok-harness.test.sh`: a rendered dialog is answered once and then must show a busy turn, a missing dialog succeeds on that busy turn, and the training opt-in, the project picker, and a one-line quote of the question receive no answer key.
-The opt-in live guard refreshes the Enter path against the installed binary and restores the trust file's prior bytes, because the binary records the decision in the operator's real store:
+The gate runs only for standard launches on backends with a visible-viewport capture; a raw launch and a backend without that capture keep the supervisor-answered dialog.
+The portable regression is `tests/fm-grok-harness.test.sh`: a rendered dialog, including one whose option rows carry trailing padding, is answered once and then must show a busy turn, a missing dialog succeeds on that busy turn, and the training opt-in, the project picker, a one-line quote of the question, and every dialog line quoted beside the busy footer receive no answer key.
+A raw launch skips the gate there, and `tests/fm-backend-orca.test.sh` shows a Grok spawn on a backend without a visible-viewport capture succeeds without it.
+The opt-in live guard launches the installed binary in a private tmux server, reads it through the same viewport capture and the `bin/fm-grok-trust-lib.sh` predicates the spawn uses, sends one Enter, and restores the trust file's prior bytes, because the binary records the decision in the operator's real store:
 
 ```sh
 FM_GROK_TRUST_LIVE=1 bin/fm-test-run.sh tests/fm-grok-trust-live-e2e.test.sh

@@ -1586,6 +1586,13 @@ families_for_changed_path() {
       printf '%s\n' pure-contract-unit
       printf '%s\n' live-harness-optin
       ;;
+    bin/fm-grok-trust-lib.sh)
+      # Grok's folder-trust predicates are vendor-rendered signal: the Grok
+      # suite replays fake panes through the spawn, and the live guard
+      # (fm-grok-trust-live-e2e) asks the installed binary.
+      printf '%s\n' pure-contract-unit
+      printf '%s\n' live-harness-optin
+      ;;
     bin/fm-task-inbox-lib.sh)
       # The steering-inbox record/doorbell/ladder owner: fm-send's data plane
       # (backend-dispatch), the watcher's re-ring check (watcher-wake-lock),
