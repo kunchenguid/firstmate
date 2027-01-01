@@ -1874,14 +1874,14 @@ work_is_landed() {
 # keeps its report as the held deliverable, while a force-closed scout is
 # recorded as discarded with no report. A local-only ship lands on its local
 # base branch (the recorded completion note keeps its fixed "local main" token),
-# and every other ship carries the PR recorded on its own record. With
-# config/pr-unconfirmed-close, a GitHub or Forgejo PR that neither pr_is_merged
-# nor a local merge notification confirms is the unconfirmed-PR note instead,
-# unless this incarnation's pending close already records it as a --pr link.
+# and every other ship carries the PR recorded on its own record. A GitHub or
+# Forgejo PR that neither pr_is_merged nor a local merge notification confirms
+# keeps the form this incarnation's pending close already records; with no such
+# record, config/pr-unconfirmed-close makes it the unconfirmed-PR note.
 # The notification is read here because cleanup removes it before the close runs.
 BACKLOG_DONE_ARGS=()
 backlog_done_args() {
-  local data_relative
+  local data_relative recorded_form
   BACKLOG_DONE_ARGS=()
   case "$KIND" in
     scout)
@@ -1902,11 +1902,14 @@ backlog_done_args() {
         BACKLOG_DONE_ARGS=(--note "local main")
       elif [ -n "$PR_URL" ]; then
         BACKLOG_DONE_ARGS=(--pr "$PR_URL")
-        if [ -e "$CONFIG/pr-unconfirmed-close" ] && [ "$PR_MERGE_PROVEN" != 1 ] \
-           && fm_backlog_ship_pr_unconfirmed "$STATE" "$ID" "$PR_URL" \
-           && ! fm_backlog_close_marker_records_pr "$STATE" "$ID" "$DATA" \
-                "$TEARDOWN_META_SPAWN_GEN" "$PR_URL"; then
-          BACKLOG_DONE_ARGS=(--note "$(fm_backlog_open_pr_note "$PR_URL")")
+        if [ "$PR_MERGE_PROVEN" != 1 ] \
+           && fm_backlog_ship_pr_unconfirmed "$STATE" "$ID" "$PR_URL"; then
+          recorded_form=$(fm_backlog_close_marker_pr_form "$STATE" "$ID" "$DATA" \
+            "$TEARDOWN_META_SPAWN_GEN" "$PR_URL") || recorded_form=
+          if [ "$recorded_form" = --note ] \
+             || { [ -z "$recorded_form" ] && [ -e "$CONFIG/pr-unconfirmed-close" ]; }; then
+            BACKLOG_DONE_ARGS=(--note "$(fm_backlog_open_pr_note "$PR_URL")")
+          fi
         fi
       fi
       ;;

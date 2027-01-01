@@ -1753,6 +1753,9 @@ test_landed_accepts_only_kind_owned_delivery_artifacts() {
 - [x] done-pr-nondelivery - Closed without merge https://github.com/o/r/pull/5 (repo: firstmate) (kind: ship) (done 2026-07-12)
 - [x] cleaned-open-pr - Idle worker cleaned up (repo: firstmate) (kind: ship) (done 2026-07-12)
   PR not confirmed merged https://github.com/o/r/pull/11
+- [x] twice-open-pr - Cleaned up twice (repo: firstmate) (kind: ship) (done 2026-07-12)
+  PR not confirmed merged https://github.com/o/r/pull/13
+  PR not confirmed merged https://github.com/o/r/pull/14
 
 ## In flight
 - [ ] retained-open-pr - Retained for captain call (repo: firstmate) (kind: ship)
@@ -1795,6 +1798,11 @@ EOF
       and .pr_url == "https://github.com/o/r/pull/11"
       and ((.links // []) | index("https://github.com/o/r/pull/11")))
   ' >/dev/null || failures="${failures}open-PR cleanup was not kept as an open pull request; "
+  printf '%s' "$fleet_json" | jq -e '
+    .backlog.records | any(.id == "twice-open-pr"
+      and .pr_url == "https://github.com/o/r/pull/14"
+      and .links == ["https://github.com/o/r/pull/13", "https://github.com/o/r/pull/14"])
+  ' >/dev/null || failures="${failures}a later unconfirmed pull request was dropped; "
   printf '%s' "$fleet_json" | jq -e '
     .backlog.records | any(.id == "retained-open-pr"
       and .state != "done"

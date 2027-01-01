@@ -581,6 +581,7 @@ The optional local, gitignored `config/pr-unconfirmed-close` presence flag chang
 Without it, the finished backlog item carries the URL as its `pr` link, which `tasks-axi` shows as merged.
 With it, the item carries the body note `PR not confirmed merged <url>` instead, and the fleet snapshot and Bearings still read that URL as the item's pull request.
 A merge that the forge confirms during cleanup, or that a merge notification recorded, stays a merged `pr` link.
+Once cleanup has recorded its pending close, a rerun or replay for the same task incarnation and URL keeps that form with or without the flag, and only a newly proven merge turns the note into a `pr` link.
 Other kinds of pull or merge request URL are recorded the same way with or without the flag.
 Create it with `touch "$FM_HOME/config/pr-unconfirmed-close"`; remove it to restore the default.
 Turning the setting off changes new closes only; the fleet snapshot still reads notes already written.

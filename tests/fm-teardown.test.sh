@@ -1122,6 +1122,27 @@ test_repeated_cleanup_keeps_a_recorded_pr_link() {
   pass "a repeated cleanup of one incarnation never replaces a recorded pr link with the unconfirmed-PR note"
 }
 
+test_repeated_cleanup_keeps_a_recorded_note_after_the_setting_is_removed() {
+  local case_dir url=https://github.com/example/repo/pull/7
+
+  case_dir=$(make_stopped_cleanup rerun-off-note status 0)
+  rm "$case_dir/config/pr-unconfirmed-close"
+  assert_rerun_closes_as "$case_dir" "setting removed after the note was recorded" note "$url"
+
+  case_dir=$(make_stopped_cleanup rerun-off-other-generation status 0)
+  rm "$case_dir/config/pr-unconfirmed-close"
+  sed 's/^spawn_gen=.*/spawn_gen=another-incarnation/' "$case_dir/state/task-x1.backlog-close" \
+    > "$case_dir/record" && cat "$case_dir/record" > "$case_dir/state/task-x1.backlog-close"
+  assert_rerun_closes_as "$case_dir" "setting removed, record of another spawn generation" pr "$url"
+
+  case_dir=$(make_stopped_cleanup rerun-off-note-then-merge status 0)
+  rm "$case_dir/config/pr-unconfirmed-close"
+  write_merge_notified "$case_dir/state" task-x1 github github.com example/repo 7
+  assert_rerun_closes_as "$case_dir" "setting removed, then a proven merge" pr "$url"
+
+  pass "a repeated cleanup keeps a recorded unconfirmed-PR note after the setting is removed"
+}
+
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator() {
   local case_dir out backlog_path
   case_dir=$(make_case tasks-axi-manual-optout)
@@ -7149,6 +7170,7 @@ test_teardown_without_the_setting_records_an_unconfirmed_pr_as_a_pr_link
 test_teardown_does_not_archive_an_open_pr_as_merged
 test_teardown_archives_a_forge_confirmed_merge_without_a_local_marker
 test_repeated_cleanup_keeps_a_recorded_pr_link
+test_repeated_cleanup_keeps_a_recorded_note_after_the_setting_is_removed
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
