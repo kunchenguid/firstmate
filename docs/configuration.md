@@ -1410,10 +1410,10 @@ The flag is a home-local supervision-noise preference and is not inherited by se
 
 ## Parked-gate notice (config/parked-gate-wake)
 
-The optional local, gitignored `config/parked-gate-wake` presence flag opts this home into a default-off watcher notice for a no-mistakes gate owed a human that nobody was told about.
+The optional local, gitignored `config/parked-gate-wake` presence flag opts this home into default-off watcher notices for no-mistakes gates that nobody was told about.
 Create it with `touch "$FM_HOME/config/parked-gate-wake"`; remove it to restore the default.
 
-With it present, the watcher reads live ships' own current state at most once per cycle within a shared five-second read budget, and when a ship's no-mistakes run is parked at a gate whose findings include an `ask-user` action, it queues one `check: ask-user gate parked: task=<id> run=<run> step=<step>` notification.
+With it present, for a gate owed a human, the watcher reads live ships' own current state at most once per cycle within a shared five-second read budget, and when a ship's no-mistakes run is parked at a gate whose findings include an `ask-user` action, it queues one `check: ask-user gate parked: task=<id> run=<run> step=<step>` notification.
 The scan resumes with deferred ships next cycle, giving a ship that exhausted a reduced budget the first attempt.
 Each watcher run chooses a random initial ship; fairness across restarts is probabilistic, not guaranteed.
 A worker's own `paused:` or `working:` line does not suppress it, because the gate is read from the run rather than from the worker's report.
@@ -1424,7 +1424,27 @@ A crash during marker commit may repeat one notice.
 It complements the parked-gate wait deferral above: that flag changes how the wedge ladder treats a gate firstmate was already told about, while this notice covers only the gate nobody was told about.
 It is independent of a worker's own background-job completion, which this notice never watches.
 
-With the flag absent the watcher spends no current-state read for it, writes no record, and queues no notification.
+The same flag covers a gate that opens after a worker already reported `done:` or `paused:`, which the notice above misses when the pipeline has moved the run off the task's history or the gate is one the worker must answer itself:
+
+- A `done:` or `paused:` report still counts when the only later lines are a `needs-decision` keyed `nm-<run>-*` for the parked run and its `resolved` line.
+  A later `working:` line, another run's decision, or any other status ends it.
+- The current-state read (`bin/fm-crew-state.sh`) also binds a run parked at a gate on the PR the task recorded as delivered (`pr=`) without head equality, while a `done:` or `paused:` report still counts as above; a task reporting `working:` keeps the strict head rule.
+- When an idle ship's run parks at a new gate, the watcher queues one `check: validation gate after <done|paused>: <task> <gate detail>` wake, with or without an `ask-user` finding.
+- It reads that state at most once per window per `FM_STALE_ESCALATE_SECS` and keeps the gate identity in `state/.wait-gate-*` markers, which are watcher internals.
+- All of these reads in one watcher cycle share a five-second budget, which also limits each read.
+  Deferred ships are read on later cycles, least recently read first.
+  A ship that exhausted a reduced budget gets another attempt.
+- A gate the `ask-user` notice already reported does not wake a second time until it reopens.
+- With [`config/paused-wait-supersession`](#superseded-declared-wait-wake-configpaused-wait-supersession) present and away mode off, this wake skips a `paused:` task whose run is parked at an `ask-user` gate with no open decision, because that section reports it.
+  Every other parked gate of a paused task wakes, and so does every gate in away mode.
+- It stays quiet while the status file has an open `needs-decision` for the run, and it records that opening as reported, so closing the decision does not wake for the same opening.
+  A closed decision key alone never suppresses a later reopening.
+- A wake for a gate with an `ask-user` findings checksum also records that gate for the `ask-user` notice, so the notice does not repeat it.
+- A read that is not a run-step answer, or a run-step answer that is not parked, never clears a gate identity that carries an opening stamp; a real reopening moves the stamp.
+
+`bin/fm-watch.sh`'s `wait_gate_check` owns that wake and `bin/fm-nm-run-lib.sh`'s `fm_nm_run_manages_task_pr` the binding.
+
+With the flag absent the watcher spends no current-state read for either notice, writes no record, queues no notification, and a parked run binds only by the ordinary head rule.
 The flag is a home-local supervision preference and is not inherited by secondmate homes.
 `bin/fm-watch.sh`'s `parked_gate_tick` owns the exact derivation and `bin/fm-classify-lib.sh`'s `crew_parked_human_gate` owns which verdicts count.
 
@@ -4299,7 +4319,7 @@ FM_CREW_STATE_NM_TIMEOUT=10   # seconds allowed per no-mistakes query inside fm-
 FM_TEARDOWN_NM_TIMEOUT=10    # seconds allowed per no-mistakes query or abort inside fm-teardown.sh
 FM_CREW_STATE_RUNS_LIMIT=200  # plain runs-ledger rows scanned for fallback attribution; does not change the CLI's AXI overview window (selection owner: bin/fm-nm-run-lib.sh)
 FM_TEARDOWN_NM_RUNS_LIMIT=200  # recent no-mistakes run rows scanned to prove an unresolved-head parked run belongs to teardown's task
-FM_CREW_STATE_BIN=bin/fm-crew-state.sh   # test override for the current-state reader used by watcher triage: the working/paused classification, the parked-gate notice, the wedge timer's parked-gate wait evidence, and its opt-in validating-run deferral
+FM_CREW_STATE_BIN=bin/fm-crew-state.sh   # test override for the current-state reader used by watcher triage: the working/paused classification, the parked-gate notice and its gate wake after `done:` or `paused:`, the wedge timer's parked-gate wait evidence, and its opt-in validating-run deferral
 FM_MAIL_USER=      # mail-plane IMAP/SMTP login, from .env or environment (docs/configuration.md "Mail plane")
 FM_MAIL_PASS=      # mail-plane IMAP/SMTP password
 FM_IMAP_HOST=      # mail-plane IMAP server hostname

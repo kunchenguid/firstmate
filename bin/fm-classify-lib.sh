@@ -411,6 +411,35 @@ status_declared_wait_line() {  # <status-file>
     || _fm_status_declared_wait_scan "$resolve" "$legacy_re" < "$f" || :
 }
 
+# Prints done or paused when the log declares it for a validation gate, else
+# fails. The needs-decision and resolved lines keyed nm-<run-id>-* (any run's
+# gate keys without <run-id>) are looked past: escalating and answering that
+# run's gate leaves the earlier declaration standing.
+status_gate_wait() {  # <status-file> [<run-id>] -> done|paused
+  local f=$1 prefix="nm-${2:+$2-}" resolve legacy_re line verb key kept='' scan
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  status_line_verb "$(last_status_line "$f")" verb
+  [ "$verb" != "done" ] || { echo "done"; return 0; }
+  ! status_is_paused "$(status_declared_wait_line "$f")" || { echo paused; return 0; }
+  case "$verb" in needs-decision|"$resolve") ;; *) return 1 ;; esac
+  while IFS= read -r line || [ -n "$line" ]; do
+    status_line_verb "$line" verb
+    case "$verb" in
+      needs-decision|"$resolve")
+        _fm_decision_key "$line" '' key || key=''
+        case "$key" in "$prefix"?*) continue ;; esac
+        ;;
+    esac
+    kept=$kept$line$'\n'
+  done < "$f"
+  scan=$(printf '%s' "$kept" | _fm_status_event_scan) || return 1
+  status_line_verb "${scan##*$'\n'}" verb
+  [ "$verb" != "done" ] || { echo "done"; return 0; }
+  legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
+  status_is_paused "$(printf '%s' "$kept" | _fm_status_declared_wait_scan "$resolve" "$legacy_re")" || return 1
+  echo paused
+}
+
 # Walk the status lines on stdin back from the newest event past resolved lines
 # to the first other event, and print it when it is a pause none of those
 # resolved lines share a phase key with. Returns 1 when every event is a
@@ -3034,7 +3063,7 @@ FM_GATE_HUMAN_DECISION='ask-user: authority decision'
 
 # The prefix of the component bin/fm-crew-state.sh mints right after
 # FM_GATE_HUMAN_DECISION, carrying a digest of that gate's raw findings table;
-# crew_parked_human_gate below is its only consumer.
+# crew_gate_components below is its only consumer.
 FM_GATE_FINDINGS_CHECKSUM_PREFIX='ask-user findings checksum: '
 
 # 0 if crew <id>'s authoritative current state is a no-mistakes gate whose answer
@@ -3079,32 +3108,40 @@ crew_gate_awaits_human_decision() {  # <id> [state-line] -> <run-id> on stdout
   printf '%s\n' "$run"
 }
 
-# Prints "<run>\t<step>\t<findings-checksum>" when crew <id>'s authoritative
-# current state is a gate owed a human, by exactly the test
-# crew_gate_awaits_human_decision applies, else fails. <step> is the gate name
-# from the verdict's `parked at <step>` component, which is the <step> of the
-# `nm-<run>-<step>` key the brief mandates for a gate escalation, and the
-# checksum is the FM_GATE_FINDINGS_CHECKSUM_PREFIX component. A verdict naming no
-# step or no checksum cannot key a once-per-gate notice, so it fails.
-# Same cost and caveat as crew_absorb_class: one fm-crew-state.sh read.
-crew_parked_human_gate() {  # <id> <read-budget-seconds> -> "<run>\t<step>\t<checksum>"
-  local id=$1 line run step='' checksum='' rest part
-  [ -n "$id" ] || return 1
-  line=$(fm_run_timed "$2" "$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || return 1
-  [ -n "$line" ] || return 1
-  run=$(crew_gate_awaits_human_decision "$id" "$line") || return 1
-  rest="$line · "
+# Prints "<run>\t<step>\t<findings-checksum>" from a crew-state line, else fails:
+# a line naming no run, step or checksum cannot key a once-per-gate notice.
+# <step> is the gate name from the `parked at <step>` component, which is the
+# <step> of the `nm-<run>-<step>` key the brief mandates for a gate escalation,
+# and the checksum is the FM_GATE_FINDINGS_CHECKSUM_PREFIX component.
+crew_gate_components() {  # <state-line> -> "<run>\t<step>\t<checksum>"
+  local run='' step='' checksum='' rest part
+  rest="$1 · "
   while [ -n "$rest" ]; do
     part=${rest%% · *}
     rest=${rest#* · }
     case "$part" in
+      "run: "?*) run=${part#run: } ;;
       "parked at "?*) step=${part#parked at }; step=${step%%:*} ;;
       "$FM_GATE_FINDINGS_CHECKSUM_PREFIX"?*) checksum=${part#"$FM_GATE_FINDINGS_CHECKSUM_PREFIX"} ;;
     esac
   done
+  case "$run" in ''|*[[:space:]]*) return 1 ;; esac
   case "$step" in ''|*[[:space:]]*) return 1 ;; esac
   case "$checksum" in ''|*[[:space:]]*) return 1 ;; esac
   printf '%s\t%s\t%s\n' "$run" "$step" "$checksum"
+}
+
+# Prints crew_gate_components of crew <id>'s authoritative current state when it
+# is a gate owed a human, by exactly the test crew_gate_awaits_human_decision
+# applies, else fails.
+# Same cost and caveat as crew_absorb_class: one fm-crew-state.sh read.
+crew_parked_human_gate() {  # <id> <read-budget-seconds> -> "<run>\t<step>\t<checksum>"
+  local id=$1 line
+  [ -n "$id" ] || return 1
+  line=$(fm_run_timed "$2" "$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || return 1
+  [ -n "$line" ] || return 1
+  crew_gate_awaits_human_decision "$id" "$line" >/dev/null || return 1
+  crew_gate_components "$line"
 }
 
 # 0 if crew <id>'s authoritative current state is an attributed no-mistakes run
