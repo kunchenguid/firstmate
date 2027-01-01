@@ -2590,7 +2590,9 @@ process_is_person_shell() {  # <pid> <task-terminal>
       continue
     fi
     case "${comm#-}:$arg" in
-      *:--init-command*|*:--rcfile|*:--init-file|*:-rcfile|*:-init-file) return 0 ;;
+      *:--init-command*) return 0 ;;
+      # A later -c makes the startup file's shell a command.
+      *:--rcfile|*:--init-file|*:-rcfile|*:-init-file) [[ " ${argv[*]} " != *" -c "* ]]; return ;;
       fish:-C*|fish:-[!-]*C*|*:-s*|*:-[!-]*s*) return 0 ;;
       *:--command=*) return 1 ;;
       *:[-+][oO]|*:-[!-]*[oO]|zsh:--emulate) value=1 ;;
