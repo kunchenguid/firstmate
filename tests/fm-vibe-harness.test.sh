@@ -305,9 +305,10 @@ class FakeHarnessFiles:
         return FakeHarnessFiles(self.cwd, root)
 
 def record_config(config):
+    assert os.environ.get("MISTRAL_API_KEY") is None, os.environ.get("MISTRAL_API_KEY")
     if os.environ.get("FM_VIBE_CONFIG_LOG"):
         with open(os.environ["FM_VIBE_CONFIG_LOG"], "w") as fh:
-            json.dump({"home": os.environ.get("VIBE_HOME"), "model": config.get_active_model().alias, "cwd": os.getcwd()}, fh)
+            json.dump({"home": os.environ.get("VIBE_HOME"), "model": config.get_active_model().alias, "cwd": os.getcwd(), "custom_credential": os.environ.get("CUSTOM_PROVIDER_API_KEY")}, fh)
 
 class AgentManager:
     def __init__(self, orchestrator, *, harness_files, initial_policy):
@@ -358,7 +359,7 @@ if os.path.basename(sys.argv[1]) == "vibe":
         if thinking and model.alias not in config.pinned_thinking:
             model.thinking = thinking
         with open(str(Path(sys.argv[1]).with_suffix(".executed")), "w") as fh:
-            json.dump({"home": os.environ.get("VIBE_HOME"), "user_home": os.environ.get("HOME"), "env_model": os.environ.get("VIBE_ACTIVE_MODEL"), "model": model.alias, "thinking": thinking, "cwd": os.getcwd(), "settings": {name: value for name, value in os.environ.items() if name.upper().startswith("VIBE_") and name not in ("VIBE_HOME", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR")}, "credential": os.environ.get("MISTRAL_API_KEY"), "updates": os.environ.get("VIBE_ENABLE_UPDATE_CHECKS"), "sessions": os.environ.get("VIBE_SESSION_LOGGING__SAVE_DIR")}, fh)
+            json.dump({"home": os.environ.get("VIBE_HOME"), "user_home": os.environ.get("HOME"), "env_model": os.environ.get("VIBE_ACTIVE_MODEL"), "model": model.alias, "thinking": thinking, "cwd": os.getcwd(), "settings": {name: value for name, value in os.environ.items() if name.upper().startswith("VIBE_") and name not in ("VIBE_HOME", "VIBE_ENABLE_UPDATE_CHECKS", "VIBE_SESSION_LOGGING__SAVE_DIR")}, "credential": os.environ.get("MISTRAL_API_KEY"), "custom_credential": os.environ.get("CUSTOM_PROVIDER_API_KEY"), "updates": os.environ.get("VIBE_ENABLE_UPDATE_CHECKS"), "sessions": os.environ.get("VIBE_SESSION_LOGGING__SAVE_DIR")}, fh)
     sys.exit(0)
 
 for name in (
@@ -398,15 +399,15 @@ chmod +x "$case_dir/fake-vibe-python"
 printf '#!%s\nimport sys\nprint("vibe 3.2.4")\n' "$case_dir/fake-vibe-python" > "$fakebin/vibe"
 chmod +x "$fakebin/vibe"
 check_vibe_launch() {
-  local launch_file=$1 expected_home=$2 expected_model=$3 expected_thinking=$4 validation_log=${5:-} worker=${6:-$wt} expected_credential=${7-destination-credential} ambient_filter=${8-'["*flash*"]'} expected_filter=${9-} expected_settings=${10-'{}'} emitted capture
+  local launch_file=$1 expected_home=$2 expected_model=$3 expected_thinking=$4 validation_log=${5:-} worker=${6:-$wt} expected_credential=${7-} ambient_filter=${8-'["*flash*"]'} expected_filter=${9-} expected_settings=${10-'{}'} expected_custom_cred=${11-destination-custom-key} emitted capture
   capture="$fakebin/vibe.executed"
   emitted=$(fm_test_launch_unframe "$(cat "$launch_file")")
   (cd "$worker" && env -i PATH="$fakebin:$PATH" HOME="$case_dir/backend-home" \
     VIBE_HOME="$case_dir/vibe-home-blocked" VIBE_ACTIVE_MODEL=mistral-large-4 \
     VIBE_ALLOWED_MODELS="$ambient_filter" VIBE_AGENT=destination-worker VIBE_DEFAULT_AGENT=destination-mode VIBE_NOTE=destination-note VIBE_ENABLE_UPDATE_CHECKS=true \
-    VIBE_SESSION_LOGGING__SAVE_DIR="$case_dir/foreign-sessions" MISTRAL_API_KEY=destination-credential \
+    VIBE_SESSION_LOGGING__SAVE_DIR="$case_dir/foreign-sessions" MISTRAL_API_KEY=destination-credential CUSTOM_PROVIDER_API_KEY=destination-custom-key \
     /bin/sh -c "$emitted") || fail 'emitted Vibe command failed in a pre-existing backend environment'
-  python3 - "$capture" "$expected_home" "$expected_model" "$expected_thinking" "$validation_log" "$worker" "$expected_credential" "$home/state" "$expected_filter" "$expected_settings" "$home/user-home" <<'PY'
+  python3 - "$capture" "$expected_home" "$expected_model" "$expected_thinking" "$validation_log" "$worker" "$expected_credential" "$home/state" "$expected_filter" "$expected_settings" "$home/user-home" "$expected_custom_cred" <<'PY'
 import json, sys
 with open(sys.argv[1]) as fh:
     actual = json.load(fh)
@@ -414,11 +415,11 @@ sessions = actual.pop("sessions")
 assert sessions.startswith(sys.argv[8] + "/") and ".vibe-sessions/" in sessions, sessions
 settings = {"VIBE_ALLOWED_MODELS": sys.argv[9]} if sys.argv[9] else {}
 settings.update(json.loads(sys.argv[10]))
-assert actual == {"home": sys.argv[2], "user_home": sys.argv[11], "env_model": None, "model": sys.argv[3], "thinking": sys.argv[4], "cwd": sys.argv[6], "settings": settings, "credential": sys.argv[7] or None, "updates": "false"}, actual
+assert actual == {"home": sys.argv[2], "user_home": sys.argv[11], "env_model": None, "model": sys.argv[3], "thinking": sys.argv[4], "cwd": sys.argv[6], "settings": settings, "credential": sys.argv[7] or None, "custom_credential": sys.argv[12] or None, "updates": "false"}, actual
 if sys.argv[5]:
     with open(sys.argv[5]) as fh:
         validated = json.load(fh)
-    assert validated == {"home": sys.argv[2], "model": sys.argv[3], "cwd": sys.argv[6]}, validated
+    assert validated == {"home": sys.argv[2], "model": sys.argv[3], "cwd": sys.argv[6], "custom_credential": None}, validated
 PY
 }
 home="$case_dir/home"
@@ -455,15 +456,9 @@ for filtering in absent empty; do
   id="vibe-env-$filtering"
   fm_test_spawn_brief "$home" "$id"
   out=$(MISTRAL_API_KEY=caller-credential FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --backend tmux) || fail "$filtering: unpinned environment launch refused: $out"
-  credential='destination-credential'
-  expected_filter=
-  model=mistral-5-0-flash
-  if [ "$filtering" = empty ]; then
-    credential=
-    expected_filter=
-    model=mistral-5-0-flash
-  fi
-  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" "$model" '' '' "$wt" "$credential" '["*large-4*"]' "$expected_filter"
+  custom_cred='destination-custom-key'
+  [ "$filtering" != empty ] || custom_cred=''
+  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" mistral-5-0-flash '' '' "$wt" '' '["*large-4*"]' '' '{}' "$custom_cred"
 done
 rm -f "$home/config/launch-env-allowlist"
 
@@ -488,15 +483,15 @@ for filtering in absent empty; do
       effort=low
       expected_model=mistral-5-0-flash
       expected_filter=
-      credential=
+      custom_cred=''
     else
       effort=medium
       expected_model=mistral-large-4
       expected_filter='["*large-4*"]'
-      credential='destination-credential'
+      custom_cred='destination-custom-key'
     fi
     out=$(VIBE_ALLOWED_MODELS='["*large-4*"]' FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort "$effort" --backend tmux ${args[@]+"${args[@]}"}) || fail "$filtering: valid filtered pin refused: $out"
-    check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" "$expected_model" "$effort" '' "$wt" "$credential" '["*flash*"]' "$expected_filter"
+    check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" "$expected_model" "$effort" '' "$wt" '' '["*flash*"]' "$expected_filter" '{}' "$custom_cred"
   done
 done
 rm -f "$home/config/launch-env-allowlist"
@@ -516,14 +511,25 @@ for representation in upper lower; do
   id="vibe-allow-$representation"
   fm_test_spawn_brief "$home" "$id"
   out=$(VIBE_ACTIVE_MODEL=mistral-5-0-flash VIBE_ENABLE_UPDATE_CHECKS=true VIBE_SESSION_LOGGING__SAVE_DIR="$case_dir/caller-sessions" VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' VIBE_AGENT=caller-worker VIBE_DEFAULT_AGENT=caller-mode VIBE_NOTE=caller-note FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --effort medium --backend tmux) || fail "$representation: allowlisted Vibe settings were refused: $out"
-  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" mistral-large-4 medium '' "$wt" '' '["*flash*"]' '' "$expected_settings"
+  check_vibe_launch "$case_dir/$id.launch" "$VIBE_HOME" mistral-large-4 medium '' "$wt" '' '["*flash*"]' '' "$expected_settings" ''
 done
 
-for forbidden_entry in MISTRAL_API_KEY mistral_api_key; do
+# Custom provider api_key_env_var from $VIBE_HOME/config.toml is unset in both
+# preflight and launch, refused in config/launch-env-allowlist, and malformed
+# config.toml fails safely before launch.
+custom_provider_home="$case_dir/vibe-custom-provider"
+mkdir -p "$custom_provider_home"
+printf '[[providers]]\nname = "custom"\napi_key_env_var = "CUSTOM_PROVIDER_API_KEY"\n' > "$custom_provider_home/config.toml"
+rm -f "$home/config/launch-env-allowlist"
+fm_test_spawn_brief "$home" vibe-custom-provider
+out=$(VIBE_HOME="$custom_provider_home" MISTRAL_API_KEY=caller-key CUSTOM_PROVIDER_API_KEY=caller-custom-key FM_VIBE_CONFIG_LOG="$case_dir/custom-provider.config" FM_FAKE_LAUNCH_LOG="$case_dir/vibe-custom-provider.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-custom-provider "$proj" --scout --harness vibe --effort low --backend tmux) || fail "custom provider config spawn refused: $out"
+check_vibe_launch "$case_dir/vibe-custom-provider.launch" "$custom_provider_home" mistral-5-0-flash low "$case_dir/custom-provider.config" "$wt" '' '["*flash*"]' '' '{}' ''
+
+for forbidden_entry in MISTRAL_API_KEY mistral_api_key CUSTOM_PROVIDER_API_KEY custom_provider_api_key; do
   printf '%s\n' "$forbidden_entry" > "$home/config/launch-env-allowlist"
   id="vibe-forbid-${forbidden_entry//_/-}"
   fm_test_spawn_brief "$home" "$id"
-  if out=$(FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --backend tmux); then
+  if out=$(VIBE_HOME="$custom_provider_home" FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --backend tmux); then
     fail "allowlist forwarding $forbidden_entry was accepted on spawn"
   fi
   assert_contains "$out" "config/launch-env-allowlist forwards $forbidden_entry" "wrong allowlist refusal for $forbidden_entry"
@@ -531,6 +537,16 @@ for forbidden_entry in MISTRAL_API_KEY mistral_api_key; do
   assert_absent "$home/state/$id.meta" "forbidden allowlist $forbidden_entry left a task record"
 done
 rm -f "$home/config/launch-env-allowlist"
+
+malformed_home="$case_dir/vibe-malformed-config"
+mkdir -p "$malformed_home"
+printf '[unclosed\n' > "$malformed_home/config.toml"
+fm_test_spawn_brief "$home" vibe-malformed-toml
+if out=$(VIBE_HOME="$malformed_home" FM_FAKE_LAUNCH_LOG="$case_dir/vibe-malformed.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" vibe-malformed-toml "$proj" --scout --harness vibe --backend tmux); then
+  fail 'malformed Vibe config.toml was accepted on spawn'
+fi
+assert_contains "$out" 'malformed TOML' 'wrong malformed config.toml refusal'
+assert_absent "$case_dir/vibe-malformed.launch" 'malformed config.toml reached launch'
 
 configured_home="$case_dir/vibe home 'configured'"
 mkdir -p "$configured_home"
@@ -634,20 +650,23 @@ if out=$(VIBE_HOME="$case_dir/vibe-home-clean" FM_HOME="$home" PATH="$fakebin:$P
 fi
 assert_contains "$out" 'does not support effort' 'wrong fm-control unsupported Vibe --effort off refusal'
 
-for filtering in absent empty allowed-vibe allowed-lower forbidden-key; do
+for filtering in absent empty allowed-vibe allowed-lower forbidden-key forbidden-custom; do
+  ctrl_home="$case_dir/vibe-home-clean"
   case "$filtering" in
     absent) rm -f "$home/config/launch-env-allowlist" ;;
     empty) : > "$home/config/launch-env-allowlist" ;;
     allowed-vibe) printf 'VIBE_HOME\nVIBE_ALLOWED_MODELS\n' > "$home/config/launch-env-allowlist" ;;
     allowed-lower) printf 'VIBE_HOME\nvibe_allowed_models\n' > "$home/config/launch-env-allowlist" ;;
     forbidden-key) printf 'MISTRAL_API_KEY\n' > "$home/config/launch-env-allowlist" ;;
+    forbidden-custom) ctrl_home="$custom_provider_home"; printf 'CUSTOM_PROVIDER_API_KEY\n' > "$home/config/launch-env-allowlist" ;;
   esac
-  if out=$(VIBE_HOME="$case_dir/vibe-home-clean" VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/filter-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model default --effort medium 2>&1); then
+  if out=$(VIBE_HOME="$ctrl_home" VIBE_ALLOWED_MODELS='["*large-4*"]' vibe_allowed_models='["*large-4*"]' FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/filter-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model default --effort medium 2>&1); then
     fail "$filtering: replacement proceeded without its required note"
   fi
   case "$filtering" in
     empty) assert_contains "$out" "model 'mistral-5-0-flash' does not support effort 'medium'" 'replacement used a filtered-out caller setting' ;;
     forbidden-key) assert_contains "$out" 'config/launch-env-allowlist forwards MISTRAL_API_KEY' 'replacement accepted forbidden MISTRAL_API_KEY allowlist entry' ;;
+    forbidden-custom) assert_contains "$out" 'config/launch-env-allowlist forwards CUSTOM_PROVIDER_API_KEY' 'replacement accepted forbidden custom api_key_env_var allowlist entry' ;;
     absent | allowed-vibe | allowed-lower) assert_contains "$out" 'requires --note' "$filtering: replacement discarded a permitted model restriction" ;;
   esac
   assert_absent "$case_dir/filter-control.enter" 'replacement sent input before finishing preflight'
@@ -737,7 +756,7 @@ python3 - "$case_dir/control-tilde.config" "$tilde_home" "$wt" <<'PY'
 import json, sys
 with open(sys.argv[1]) as fh:
     actual = json.load(fh)
-assert actual == {"home": sys.argv[2], "model": "mistral-large-4", "cwd": sys.argv[3]}, actual
+assert actual == {"home": sys.argv[2], "model": "mistral-large-4", "cwd": sys.argv[3], "custom_credential": None}, actual
 PY
 
 # Undismissed cached update in VIBE_HOME/cache.toml refuses before launch; dismissed passes.
@@ -777,7 +796,7 @@ python3 - "$case_dir/control-project.config" "$configured_home" "$project_wt" <<
 import json, sys
 with open(sys.argv[1]) as fh:
     validated = json.load(fh)
-assert validated == {"home": sys.argv[2], "model": "mistral-5-0-flash", "cwd": sys.argv[3]}, validated
+assert validated == {"home": sys.argv[2], "model": "mistral-5-0-flash", "cwd": sys.argv[3], "custom_credential": None}, validated
 PY
 
 for kind in bad-effort bad-model secondmate bad-backend raw-launch version; do

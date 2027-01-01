@@ -1275,7 +1275,7 @@ resolve_relaunch_profile() {
     vibe_allowlist=
     vibe_allowlist_present=$(fm_config_source_present "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/launch-env-allowlist") || return 1
     [ "$vibe_allowlist_present" != 1 ] || vibe_allowlist="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/launch-env-allowlist"
-    vibe_configuration=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" --environment "$vibe_allowlist") || return 1
+    vibe_configuration=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" --environment "$vibe_allowlist" "$WT") || return 1
     if { [ -n "$TARGET_MODEL" ] && [ "$TARGET_MODEL" != default ]; } \
        || { [ -n "$TARGET_EFFORT" ] && [ "$TARGET_EFFORT" != default ]; }; then
       python3 "$SCRIPT_DIR/fm-vibe-config.py" "$vibe_bin" "$WT" "${TARGET_MODEL:-default}" "${TARGET_EFFORT:-default}" "$vibe_allowlist" "$vibe_configuration" >/dev/null || return 1
