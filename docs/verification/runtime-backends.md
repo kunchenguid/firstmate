@@ -472,6 +472,24 @@ The portable regression `tests/fm-kimi-harness.test.sh` replays the recorded pan
 Each case is non-vacuous: dropping the 2.3.0 option pair from the complete-dialog test fails the plain case, making the announcement test never fire fails the root `.mcp.json` case, and making the page test never fire fails the paged case.
 The 2.0.0 wording keeps its existing cases in the same suite.
 
+## Grok folder trust
+
+Verified on 2027-01-01 with Grok Build 1.0.122 (`6601fc1d2a9d`) on macOS, in a throwaway git repository plus a linked worktree whose primary path was not already in `~/.grok/trusted_folders.toml`.
+The dialog painted the question on its own line, the warning `posing security risks`, and the rows `Yes, proceed` `y` and `No, quit` `n`.
+The printed path was the primary checkout's real path.
+The linked worktree's git toplevel was a different path, and neither Enter nor `y` wrote that linked path into the trust store.
+Sending Enter cleared the dialog, left the process alive, and wrote a `trusted = true` entry for the primary real path.
+Sending `y` did the same.
+The next screen showed `Help improve Grok` with `[Opt out]` and `[Opt in]`, plus `Off by default. Opt-in to allow SpaceXSI to retain coding data`, and the one key that answered trust did not opt in.
+The spawn sends Enter once, and only while the complete dialog is visible, and it never sends a second key.
+It still does not write `~/.grok/trusted_folders.toml` itself.
+The portable regression is `tests/fm-grok-harness.test.sh`: a rendered dialog is answered once and then must show a busy turn, a missing dialog succeeds on that busy turn, and the training opt-in, the project picker, and a one-line quote of the question receive no answer key.
+The opt-in live guard refreshes the Enter path against the installed binary and restores the trust file's prior bytes, because the binary records the decision in the operator's real store:
+
+```sh
+FM_GROK_TRUST_LIVE=1 bin/fm-test-run.sh tests/fm-grok-trust-live-e2e.test.sh
+```
+
 ## Claude workspace trust
 
 Verified 2026-09-03 on Claude Code 2.1.259.
