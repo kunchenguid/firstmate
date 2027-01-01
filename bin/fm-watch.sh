@@ -192,7 +192,8 @@
 #                          ship whose status still reads done or paused
 #                          (status_gate_wait) has its no-mistakes run parked at
 #                          a new gate; one wake per distinct gate
-#                          (wait_gate_check); with
+#                          (wait_gate_check), within a shared read budget
+#                          (wait_gate_scan); with
 #                          config/paused-wait-supersession present and not in
 #                          away mode, not for a paused ship whose run is parked
 #                          at a human-owed gate with no open decision (that
@@ -2796,11 +2797,12 @@ handle_paused_stale() {  # <window> <task> <hash>
 # (fm_nm_run_gate_opened_at), read only when the line says parked: the same run
 # resuming and parking again at the same step between two reads renders an
 # identical line, but its stamp moves. An unreadable stamp never wakes by itself.
-wait_gate_check() {  # <window> <task>
-  local win=$1 task=$2 key statusf wait gate_file checked_file line state src reason
+# <deadline> is the SECONDS value wait_gate_scan's shared read budget ends at. A
+# window left unmarked in .wait-gate-checked-* is read first on a later cycle.
+wait_gate_check() {  # <window> <task> <deadline>
+  local win=$1 task=$2 deadline=$3 remaining key statusf wait gate_file checked_file line state src reason
   local run worktree opened saved_line saved_opened gate step checksum
   run=
-  [ -e "$CONFIG/parked-gate-wake" ] || return 0
   key=$(window_key "$win")
   gate_file="$STATE/.wait-gate-$key"
   checked_file="$STATE/.wait-gate-checked-$key"
@@ -2812,8 +2814,15 @@ wait_gate_check() {  # <window> <task>
     return 0
   fi
   [ "$(age_of "$checked_file")" -ge "$STALE_ESCALATE_SECS" ] || return 0
+  remaining=$((deadline - SECONDS))
+  [ "$remaining" -gt 0 ] || return 0
   date +%s > "$checked_file"
-  line=$(FM_CREW_STATE_NO_FORGE=1 "$FM_CREW_STATE_BIN" "$task" 2>/dev/null) || line=''
+  if ! line=$(FM_CREW_STATE_NO_FORGE=1 fm_run_timed "$remaining" "$FM_CREW_STATE_BIN" "$task" 2>/dev/null); then
+    line=''
+    # Retry first next cycle a read that only had what earlier reads left over.
+    [ "$WAIT_GATE_READS" -eq 0 ] || [ "$SECONDS" -lt "$deadline" ] || rm -f "$checked_file"
+  fi
+  WAIT_GATE_READS=$((WAIT_GATE_READS + 1))
   state=${line#state: }; state=${state%% *}
   src=${line#*source: }; src=${src%% *}
   if [ "$state" != parked ] || [ "$src" != run-step ]; then
@@ -2833,7 +2842,11 @@ wait_gate_check() {  # <window> <task>
       worktree=$(fm_meta_get "$STATE/$task.meta" worktree 2>/dev/null || true)
       case "$run" in
         ''|*[!A-Za-z0-9_-]*) ;;
-        *) [ -z "$worktree" ] || opened=$(fm_nm_run_gate_opened_at "$worktree" "$run") ;;
+        *)
+          remaining=$((deadline - SECONDS))
+          [ "$remaining" -gt 0 ] || remaining=1
+          [ -z "$worktree" ] || opened=$(fm_nm_run_gate_opened_at "$worktree" "$run" "$remaining")
+          ;;
       esac
       ;;
   esac
@@ -2864,6 +2877,30 @@ EOF
     printf '%s\n' "$run|$step|$checksum" > "$STATE/.wait-gate-taken-$key"
   fi
   wake "$reason"
+}
+
+# Run wait_gate_check over this cycle's idle ships within one shared five-second
+# read budget, like parked_gate_tick. The least recently read window goes first,
+# so a slow read cannot starve another window.
+wait_gate_scan() {  # <"window<TAB>task" lines>
+  local idle=$1 ordered='' win task checked deadline
+  [ -e "$CONFIG/parked-gate-wake" ] || return 0
+  while IFS=$'\t' read -r win task; do
+    [ -n "$win" ] || continue
+    checked=$(stat_mtime "$STATE/.wait-gate-checked-$(window_key "$win")") || checked=0
+    ordered+="$checked"$'\t'"$win"$'\t'"$task"$'\n'
+  done <<EOF
+$idle
+EOF
+  deadline=$((SECONDS + 5))
+  WAIT_GATE_READS=0
+  while IFS=$'\t' read -r checked win task <&3; do
+    [ -n "$win" ] || continue
+    watcher_checkpoint
+    wait_gate_check "$win" "$task" "$deadline"
+  done 3<<EOF
+$(printf '%s' "$ordered" | sort -s -n -k1,1)
+EOF
 }
 
 # 0 once for each gate parked_gate_tick already reported, so one opening wakes
@@ -5469,6 +5506,7 @@ EOF
   # stale hash is surfaced, absorbed, or timed toward escalation once (.stale-*
   # remembers the hash already classified, or the declaration a busy pane's
   # crossed turn bound already handed to the away-mode daemon).
+  wait_gate_ships=''
   while IFS= read -r w; do
     watcher_checkpoint
     kind=$(window_kind "$w")
@@ -5512,7 +5550,7 @@ EOF
     # reused below so a busy verdict is consistent within one cycle.
     if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
     if [ "$kind" = ship ]; then
-      if [ "$busy_now" -eq 0 ]; then wait_gate_busy_clear "$key"; else wait_gate_check "$w" "$task"; fi
+      if [ "$busy_now" -eq 0 ]; then wait_gate_busy_clear "$key"; else wait_gate_ships+="$w"$'\t'"$task"$'\n'; fi
     fi
     if [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
@@ -5822,6 +5860,7 @@ EOF
       fi
     fi
   done < <(recorded_windows)
+  wait_gate_scan "$wait_gate_ships"
 
   # Collect a completed hygiene scan before launching another one. The report
   # child keeps endpoint/backlog reads out of the polling path. Only a home

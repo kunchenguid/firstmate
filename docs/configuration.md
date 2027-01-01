@@ -1431,6 +1431,9 @@ The same flag covers a gate that opens after a worker already reported `done:` o
 - The current-state read (`bin/fm-crew-state.sh`) also binds a run parked at a gate on the PR the task recorded as delivered (`pr=`) without head equality, while a `done:` or `paused:` report still counts as above; a task reporting `working:` keeps the strict head rule.
 - When an idle ship's run parks at a new gate, the watcher queues one `check: validation gate after <done|paused>: <task> <gate detail>` wake, with or without an `ask-user` finding.
 - It reads that state at most once per window per `FM_STALE_ESCALATE_SECS` and keeps the gate identity in `state/.wait-gate-*` markers, which are watcher internals.
+- All of these reads in one watcher cycle share a five-second budget, which also limits each read.
+  Deferred ships are read on later cycles, least recently read first.
+  A ship that exhausted a reduced budget gets another attempt.
 - A gate the `ask-user` notice already reported does not wake a second time until it reopens.
 - With [`config/paused-wait-supersession`](#superseded-declared-wait-wake-configpaused-wait-supersession) present and away mode off, this wake skips a `paused:` task whose run is parked at an `ask-user` gate with no open decision, because that section reports it.
   Every other parked gate of a paused task wakes, and so does every gate in away mode.

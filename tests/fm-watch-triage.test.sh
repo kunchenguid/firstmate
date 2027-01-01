@@ -2845,6 +2845,29 @@ test_stamped_gate_survives_a_busy_poll() {
   pass "a stamped gate keeps its identity across a busy poll and wakes only when it reopens"
 }
 
+test_gate_wake_reads_share_a_bounded_budget() {
+  local dir state out pid
+  make_wait_gate_case wait-gate-budget 'done: PR https://example.test/pr/3 checks green'
+  dir=$WG_DIR; state="$dir/state"; out="$dir/watch.out"
+  printf 'window=test:fm-zz\nkind=ship\n' > "$state/zz.meta"
+  cp "$state/wg.status" "$state/zz.status"
+  printf '%s' "$(seen_sig "$state/zz.status")" > "$state/.seen-zz_status"
+  cp "$state/.hash-$(watch_window_key "$WG_WINDOW")" "$state/.hash-$(watch_window_key test:fm-zz)"
+  cp "$state/.stale-$(watch_window_key "$WG_WINDOW")" "$state/.stale-$(watch_window_key test:fm-zz)"
+  printf '3\n' > "$state/.count-$(watch_window_key test:fm-zz)"
+  cat > "$dir/fakebin/fm-crew-state.sh" <<'EOF'
+#!/usr/bin/env bash
+[ "${FM_CREW_STATE_NO_FORGE:-0}" = 1 ] || exit 1
+[ "$1" != wg ] || exec sleep 60
+printf '%s\n' 'state: parked · source: run-step · parked at test: 1 finding(s) · run: 01RUN'
+EOF
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+  pid=$!
+  wait_for_exit "$pid" 200 || { reap "$pid"; fail "a slow state read held back another ship's gate wake"; }
+  grep -F "validation gate after done: zz" "$out" >/dev/null || fail "the later ship's gate wake is wrong: $(cat "$out")"
+  pass "gate-wake reads share a bounded budget and a slow ship does not starve another"
+}
+
 test_gate_wake_with_paused_supersession() {
   local dir state out pid plain human
   plain='state: parked · source: run-step · parked at test: 1 finding(s) · run: 01RUN'
@@ -4729,6 +4752,7 @@ fm_test_run \
   test_gate_reparked_after_answer_wakes_again \
   test_gate_reparked_between_reads_wakes_again \
   test_stamped_gate_survives_a_busy_poll \
+  test_gate_wake_reads_share_a_bounded_budget \
   test_gate_wake_with_paused_supersession \
   test_gate_wake_skips_open_decision \
   test_gate_reopened_after_an_escalated_answer_wakes \
