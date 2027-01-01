@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Strict no-emit production-consumer checks against public Pi 1.1.0 and 1.2.0,
 # plus the read guard's real SDK event/abort regression on Linux.
-# Owns temporary npm dependencies and TypeScript 5.9.3; never uses global tsc
-# or FM_PI_PACKAGE_DIR. Compiler-owning lint/CI phases run this check.
+# Installs, with npm ci, the committed lockfiles in tests/fixtures/pi-primary-types
+# (TypeScript 5.9.3); never uses global tsc or FM_PI_PACKAGE_DIR. Compiler-owning lint/CI phases run this check.
 # FM_PI_TYPES_ARTIFACT_DIR optionally retains the verified temporary lockfiles.
 set -eu
 
@@ -42,15 +42,11 @@ cp "$ROOT/.pi/extensions/lib/fm-calm-working-ship.ts" "$TMP_ROOT/lib/fm-calm-wor
 cp "$ROOT/.pi/extensions/lib/fm-calm-working-ship-sprite.ts" "$TMP_ROOT/lib/fm-calm-working-ship-sprite.ts"
 cp "$ROOT/.pi/extensions/lib/fm-calm-working-spaceship.ts" "$TMP_ROOT/lib/fm-calm-working-spaceship.ts"
 cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$TMP_ROOT/lib/fm-operational-input.ts"
-node - "$TMP_ROOT" "$version" <<'JS'
-const { writeFileSync } = require("node:fs");
-// Each SDK's packages must stay on its own version. Their public ^ ranges
-// otherwise let a 1.1.0 matrix silently exercise the latest 1.x agent core.
-const siblings = ["chord", "pi-ai", "pi-mcp", "pi-tui", "pi-codemode", "pi-agent-core", "pi-telemetry"];
-writeFileSync(`${process.argv[2]}/package.json`, JSON.stringify({ type: "module",
-  overrides: Object.fromEntries(siblings.map((name) => [`@earendil-works/${name}`, process.argv[3]])),
-}));
-JS
+# package.json and package-lock.json are committed per Pi version, so npm ci
+# cannot meet a transitive release the registry has not finished publishing
+# (kunchenguid/firstmate#9201).
+cp "$ROOT/tests/fixtures/pi-primary-types/$version/package.json" \
+  "$ROOT/tests/fixtures/pi-primary-types/$version/package-lock.json" "$TMP_ROOT/"
 cat > "$TMP_ROOT/tsconfig.json" <<'JSON'
 {
   "compilerOptions": {
@@ -67,13 +63,7 @@ cat > "$TMP_ROOT/tsconfig.json" <<'JSON'
 }
 JSON
 
-# Pin the directly imported Pi packages together rather than allowing npm's
-# semver ranges to make the older SDK consumer resolve newer sibling types.
-(cd "$TMP_ROOT" && npm install --ignore-scripts --no-audit --no-fund --save-exact \
-  "@earendil-works/pi-coding-agent@$version" \
-  "@earendil-works/pi-ai@$version" \
-  "@earendil-works/pi-tui@$version" \
-  typebox@1.3.27 @types/node@22.19.19 typescript@5.9.3)
+(cd "$TMP_ROOT" && npm ci --ignore-scripts --no-audit --no-fund)
 
 # Emit real installed versions and npm-verified package integrity before the
 # temporary lock/vendor tree is removed; compiler diagnostics stay in CI logs.
