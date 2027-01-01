@@ -12,6 +12,7 @@ Commands run from the repository root:
 vibe --version
 vibe --help
 bash tests/fm-vibe-harness.test.sh
+python3 tests/fm-vibe-state.test.py
 FM_VIBE_SIGNALS_LIVE=1 FM_VIBE_BACKEND=rex FM_VIBE_MODEL=mistral-5-flash FM_VIBE_EFFORT=low bash tests/fm-vibe-signals-live-e2e.test.sh
 FM_VIBE_SIGNALS_LIVE=1 FM_VIBE_BACKEND=tmux FM_VIBE_MODEL=mistral-5-flash FM_VIBE_EFFORT=low bash tests/fm-vibe-signals-live-e2e.test.sh
 ```
@@ -38,7 +39,7 @@ The [validator's header](../../bin/fm-vibe-config.py) owns the shared home, trus
 For a fresh spawn, explicit pin validation follows worktree allocation; the [spawn abort contract](../../bin/fm-spawn.sh) owns cleanup when validation refuses before launch.
 Replacement preflight validates against the recorded worker directory before stopping the old agent.
 The portable guard covers project-default versus user-default models, explicit overrides, model-scoped `off`, incompatible loaders, native agent/policy pin overrides, launch allowlist filtering and configuration binding, and retry after a refused fresh spawn.
-When Vibe 3.2.4 is installed, it also checks model and thinking overrides against the real config loader and `AgentManager` without submitting model requests.
+When Vibe 3.2.4 is installed, it also checks native dotenv loading, provider credential discovery across configuration layers, BOM decoding, approval-policy resolution (including ignored project overrides of built-in policies), and model and thinking overrides without submitting model requests.
 
 Vibe 3.2.4 checks `$VIBE_HOME/cache.toml`'s `[update_cache]` on interactive startup and renders a blocking modal (`A new Vibe release is available`) whenever `latest_version > installed` and `dismissed_version != latest_version`, even when `VIBE_ENABLE_UPDATE_CHECKS=false` is set.
 `VIBE_ENABLE_UPDATE_CHECKS=false` suppresses background update fetches, and `fm-vibe-config.py --check-update-modal 3.2.4` refuses launch before opening a pane when an undismissed newer cached version would park startup.
@@ -56,8 +57,7 @@ The busy hint `Generating… (Ns Esc/Ctrl+C to interrupt)` is delivery evidence 
 Semantic state comes from the task's launch-generation journal directory (`VIBE_SESSION_LOGGING__SAVE_DIR`) and a unique session whose `origin_directory` matches the worker worktree.
 The checkpoint alone can remain at `latestTurn: null` while a turn runs.
 Committed journal `set_envelope` deltas supply `latestTurn.status=in_progress` while busy and `completed` after the reply.
-Malformed, missing, ambiguous, or partial data returns unknown rather than idle.
-A journal record is committed only after its terminating newline; an unterminated tail returns unknown before segment skipping or replay.
+The [state reader's header](../../bin/fm-vibe-state.py) owns checkpoint consistency and journal commitment rules; [portable state regressions](../../tests/fm-vibe-state.test.py) cover checkpoint publication during replay, covered-segment skipping, and torn tails.
 
 ## Workflow compatibility
 

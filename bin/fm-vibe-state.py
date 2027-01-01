@@ -4,6 +4,12 @@
 Usage: fm-vibe-state.py <session-root> <work-directory>
 Only a unique matching session is accepted; absent/ambiguous data is unknown.
 Session metadata, not rendered output, owns busy/idle classification.
+Only newline-terminated journal records are committed; an unterminated tail
+is unknown even in a segment already covered by the checkpoint.
+Segments whose committed final sequence is at or below the checkpoint sequence
+are skipped without decoding older records; malformed replay data is unknown.
+CURRENT must remain unchanged during replay: checkpoint retention can prune
+journals mid-read, so combining different generations cannot prove idle.
 """
 import json
 from pathlib import Path
