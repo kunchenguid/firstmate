@@ -211,6 +211,29 @@ worker_recover_quarantine() { # <account-home>
   rm -f -- "$WORKER_LOCK/quarantine"
 }
 
+# Remove the lock only if it is still abandoned once no other worker can be
+# taking it over. Two workers can judge one lock abandoned at the same moment;
+# unserialized, the slower one removed the lock the faster one had just
+# published, and both then served the queue, each reclaiming the other's
+# running jobs as orphans. A lock that is no longer abandoned is left alone.
+# The mutex is the library's reload lock, which re-elects past a dead holder.
+worker_remove_abandoned_lock() { # <account-home>
+  local account_home=$1 mutex="$FM_REMOTE_JOB_STATE/worker.takeover" status=0
+  fm_remote_job_reload_lock_acquire "$mutex" || return 1
+  if [ -d "$WORKER_LOCK" ] && [ ! -L "$WORKER_LOCK" ] &&
+    [ ! -e "$WORKER_LOCK/quarantine" ] && [ ! -L "$WORKER_LOCK/quarantine" ] &&
+    ! fm_remote_job_lock_owner_matches_process "$account_home" &&
+    ! fm_remote_job_probe "$account_home" && ! worker_lock_recent; then
+    if [ -L "$WORKER_LOCK/pid" ] || [ -L "$WORKER_LOCK/start" ] || [ -L "$WORKER_LOCK/command" ] ||
+      ! rm -f -- "$WORKER_LOCK/pid" "$WORKER_LOCK/start" "$WORKER_LOCK/command" ||
+      ! rmdir "$WORKER_LOCK"; then
+      status=1
+    fi
+  fi
+  fm_remote_job_reload_lock_release "$mutex" || true
+  return "$status"
+}
+
 worker_acquire_lock() { # <account-home> <identity>
   local account_home=$1 identity=$2 attempt=0
   while [ "$attempt" -lt 150 ]; do
@@ -234,9 +257,8 @@ worker_acquire_lock() { # <account-home> <identity>
       sleep 0.1
       continue
     fi
-    [ ! -L "$WORKER_LOCK/pid" ] && [ ! -L "$WORKER_LOCK/start" ] && [ ! -L "$WORKER_LOCK/command" ] || return 1
-    rm -f -- "$WORKER_LOCK/pid" "$WORKER_LOCK/start" "$WORKER_LOCK/command" || return 1
-    rmdir "$WORKER_LOCK" || return 1
+    worker_remove_abandoned_lock "$account_home" || return 1
+    attempt=$((attempt + 1))
   done
   return 1
 }

@@ -1253,7 +1253,8 @@ fm_remote_job_write_launchagent() { # <remote-root> <account-home>
   }
 }
 
-# The LaunchAgent repair mutex is a symlink naming its holder's record
+# The mutex shared by LaunchAgent repair and the worker's abandoned-lock
+# takeover, each on its own link path, is a symlink naming its holder's record
 # directory. Reclaiming a dead holder first renames that uniquely named
 # directory into a tomb naming the reclaimer, which elects exactly one
 # reclaimer per dead holder, and only then repoints the dangling link. A
