@@ -82,8 +82,9 @@
 #      bin/fm-nm-run-lib.sh): a ci-monitoring rebase moves the run head off the
 #      task's history after the task reported done, and the gate the run then
 #      opens is still this task's, so it outranks a done or paused status line.
-#      It applies only while the newest status is done or a declared paused
-#      wait; a task that reports working keeps the strict head rule.
+#      It applies only while status_gate_wait (bin/fm-classify-lib.sh) still
+#      reads done or paused; a task that reports working keeps the strict head
+#      rule.
 #      A parked run head whose commit object the task copy never fetched cannot
 #      be verified locally; that row is recognized only as a provable
 #      pipeline-owned continuation - the branch's ACTIVE newest ledger row,

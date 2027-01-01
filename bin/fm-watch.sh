@@ -189,9 +189,10 @@
 #                          (parked_gate_tick)
 #   check: validation gate after <done|paused>: <task> <gate detail>
 #                          only where config/parked-gate-wake arms it: an idle
-#                          ship whose newest status says done or paused has its
-#                          no-mistakes run parked at a new gate; one wake per
-#                          distinct gate (wait_gate_check); with
+#                          ship whose status still reads done or paused
+#                          (status_gate_wait) has its no-mistakes run parked at
+#                          a new gate; one wake per distinct gate
+#                          (wait_gate_check); with
 #                          config/paused-wait-supersession present and not in
 #                          away mode, not for a paused ship whose run is parked
 #                          at a human-owed gate with no open decision (that
@@ -2784,8 +2785,8 @@ handle_paused_stale() {  # <window> <task> <hash>
   triage_log "absorbed stale ($detail, age ${age}s): $win"
 }
 
-# An idle ship whose newest status says `done:` or `paused:` owes nothing, so no
-# route above reads its run again: its stale hash was already surfaced, or the
+# An idle ship that status_gate_wait reads as `done:` or `paused:` owes nothing,
+# so no route above reads its run again: its stale hash was already surfaced, or the
 # declared wait absorbs it. Its no-mistakes run can still stop at a new gate
 # afterwards (a ci-monitoring run that rebases onto an advanced base re-runs its
 # test step), and the worker writes nothing about it. So read the crew's current

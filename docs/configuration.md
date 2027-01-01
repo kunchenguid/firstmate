@@ -1420,13 +1420,16 @@ It is independent of a worker's own background-job completion, which this notice
 
 The same flag covers a gate that opens after a worker already reported `done:` or `paused:`, which the notice above misses when the pipeline has moved the run off the task's history or the gate is one the worker must answer itself:
 
-- A `done:` or `paused:` report still counts when the only later lines are a `needs-decision` keyed `nm-<run>-*` for the parked run and its `resolved` line. A later `working:` line, another run's decision, or any other status ends it.
-- The current-state read (`bin/fm-crew-state.sh`) also binds a run parked at a gate on the PR the task recorded as delivered (`pr=`) without head equality, while the newest status is `done:` or a declared `paused:` wait; a task reporting `working:` keeps the strict head rule.
+- A `done:` or `paused:` report still counts when the only later lines are a `needs-decision` keyed `nm-<run>-*` for the parked run and its `resolved` line.
+  A later `working:` line, another run's decision, or any other status ends it.
+- The current-state read (`bin/fm-crew-state.sh`) also binds a run parked at a gate on the PR the task recorded as delivered (`pr=`) without head equality, while a `done:` or `paused:` report still counts as above; a task reporting `working:` keeps the strict head rule.
 - When an idle ship's run parks at a new gate, the watcher queues one `check: validation gate after <done|paused>: <task> <gate detail>` wake, with or without an `ask-user` finding.
 - It reads that state at most once per window per `FM_STALE_ESCALATE_SECS` and keeps the gate identity in `state/.wait-gate-*` markers, which are watcher internals.
 - A gate the `ask-user` notice already reported does not wake a second time until it reopens.
-- With [`config/paused-wait-supersession`](#superseded-declared-wait-wake-configpaused-wait-supersession) present and away mode off, this wake skips a `paused:` task whose run is parked at an `ask-user` gate with no open decision, because that section reports it. Every other parked gate of a paused task wakes, and so does every gate in away mode.
-- It stays quiet while the status file has an open `needs-decision` for the run, and it records that opening as reported, so closing the decision does not wake for the same opening. A closed decision key alone never suppresses a later reopening.
+- With [`config/paused-wait-supersession`](#superseded-declared-wait-wake-configpaused-wait-supersession) present and away mode off, this wake skips a `paused:` task whose run is parked at an `ask-user` gate with no open decision, because that section reports it.
+  Every other parked gate of a paused task wakes, and so does every gate in away mode.
+- It stays quiet while the status file has an open `needs-decision` for the run, and it records that opening as reported, so closing the decision does not wake for the same opening.
+  A closed decision key alone never suppresses a later reopening.
 - A wake for a gate with an `ask-user` findings checksum also records that gate for the `ask-user` notice, so the notice does not repeat it.
 - A read that is not a run-step answer, or a run-step answer that is not parked, never clears a gate identity that carries an opening stamp; a real reopening moves the stamp.
 
