@@ -12,7 +12,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [unconfirmed pull request close](#unconfirmed-pull-request-close-configpr-unconfirmed-close), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -574,6 +574,17 @@ The file's presence turns the gate on; its content is not interpreted.
 `FM_CONFIG_OVERRIDE` overrides where the file is read, as for every other `config/` choice.
 While the gate is on, the AGENTS.md section 7 line applies and the script checks a triage report before a row from it becomes a captain ask.
 The script's own header and `--help` own its CLI, exit codes, and the checked table format.
+
+## Unconfirmed pull request close (config/pr-unconfirmed-close)
+
+The optional local, gitignored `config/pr-unconfirmed-close` presence flag changes how cleanup records a ship whose GitHub or Forgejo pull request nothing confirms as merged.
+Without it, the finished backlog item carries the URL as its `pr` link, which `tasks-axi` shows as merged.
+With it, the item carries the body note `PR not confirmed merged <url>` instead, and the fleet snapshot and Bearings still read that URL as the item's pull request.
+A merge that the forge confirms during cleanup, or that a merge notification recorded, stays a merged `pr` link.
+Once cleanup has recorded its pending close, a rerun or replay for the same task incarnation and URL keeps that form with or without the flag, and only a newly proven merge turns the note into a `pr` link.
+Other kinds of pull or merge request URL are recorded the same way with or without the flag.
+Create it with `touch "$FM_HOME/config/pr-unconfirmed-close"`; remove it to restore the default.
+Turning the setting off changes new closes only; the fleet snapshot still reads notes already written.
 
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 

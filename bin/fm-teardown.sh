@@ -15,8 +15,9 @@
 # Removing state/<id>.meta and landing the backlog transition are one step, not
 # two: bin/fm-backlog-transition-lib.sh owns that invariant, and both halves run
 # under the task's own meta lock before this script reports success. Because the
-# completion links (the PR, the report path, a local-main or discarded note) live
-# only in the record being removed, the intended transition is recorded in
+# completion links (the PR or its unconfirmed-PR note, the report path, a
+# local-main or discarded note) live only in the record being removed, the
+# intended transition is recorded in
 # state/<id>.backlog-close first, so a process killed between the halves leaves
 # the next session start enough to finish it; a landed close removes that record.
 # A close that fails is fatal and loud, preserves its pending-close record, and
@@ -1308,6 +1309,7 @@ if [ "${FM_TEARDOWN_GUARD_DONE:-0}" != 1 ]; then
 fi
 HOME_PATH=$(grep '^home=' "$META" | cut -d= -f2- || true)
 PR_URL=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
+PR_MERGE_PROVEN=0
 # tasktmp is recorded by fm-spawn for tasks that set up a per-task temp root
 # (/tmp/fm-<id>/); absent for tasks spawned before that change, so tolerate empty.
 TASK_TMP=$(grep '^tasktmp=' "$META" | cut -d= -f2- || true)
@@ -1861,7 +1863,10 @@ content_in_default() {
 # when neither proof establishes that the work landed.
 work_is_landed() {
   local branch=$1
-  pr_is_merged "$branch" && return 0
+  if pr_is_merged "$branch"; then
+    PR_MERGE_PROVEN=1
+    return 0
+  fi
   content_in_default
 }
 
@@ -1869,10 +1874,14 @@ work_is_landed() {
 # keeps its report as the held deliverable, while a force-closed scout is
 # recorded as discarded with no report. A local-only ship lands on its local
 # base branch (the recorded completion note keeps its fixed "local main" token),
-# and every other ship carries the PR recorded on its own record.
+# and every other ship carries the PR recorded on its own record. A GitHub or
+# Forgejo PR that neither pr_is_merged nor a local merge notification confirms
+# keeps the form this incarnation's pending close already records; with no such
+# record, config/pr-unconfirmed-close makes it the unconfirmed-PR note.
+# The notification is read here because cleanup removes it before the close runs.
 BACKLOG_DONE_ARGS=()
 backlog_done_args() {
-  local data_relative
+  local data_relative recorded_form
   BACKLOG_DONE_ARGS=()
   case "$KIND" in
     scout)
@@ -1893,6 +1902,15 @@ backlog_done_args() {
         BACKLOG_DONE_ARGS=(--note "local main")
       elif [ -n "$PR_URL" ]; then
         BACKLOG_DONE_ARGS=(--pr "$PR_URL")
+        if [ "$PR_MERGE_PROVEN" != 1 ] \
+           && fm_backlog_ship_pr_unconfirmed "$STATE" "$ID" "$PR_URL"; then
+          recorded_form=$(fm_backlog_close_marker_pr_form "$STATE" "$ID" "$DATA" \
+            "$TEARDOWN_META_SPAWN_GEN" "$PR_URL") || recorded_form=
+          if [ "$recorded_form" = --note ] \
+             || { [ -z "$recorded_form" ] && [ -e "$CONFIG/pr-unconfirmed-close" ]; }; then
+            BACKLOG_DONE_ARGS=(--note "$(fm_backlog_open_pr_note "$PR_URL")")
+          fi
+        fi
       fi
       ;;
   esac

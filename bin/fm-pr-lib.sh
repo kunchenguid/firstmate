@@ -258,7 +258,10 @@ fm_pr_github_host_export() {  # <host>
 # gerrit URL leaves them empty, and those paths address the project by FM_PR_HOST and
 # FM_PR_PATH instead, so a change on any instance resolves without a hardcoded
 # host.
-fm_pr_url_parse() {
+#
+# --shape-only accepts a GitHub URL whose host config/github-hosts does not list.
+# It is for an identity this home already recorded, never for a forge call.
+fm_pr_url_parse() {  # <url> [--shape-only]
   local raw=${1-} pattern host path
   local LC_ALL=C
   FM_PR_PROVIDER=
@@ -271,7 +274,11 @@ fm_pr_url_parse() {
   pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
   if [[ "$raw" =~ $pattern ]]; then
     host=${BASH_REMATCH[1]}
-    fm_github_host_allowed "$host" || return 1
+    if [ "${2-}" = --shape-only ]; then
+      [ "$host" = github.com ] || fm_pr_forge_host_valid "$host" || return 1
+    else
+      fm_github_host_allowed "$host" || return 1
+    fi
     [[ "${BASH_REMATCH[2]}" != *--* ]] || return 1
     [ "${BASH_REMATCH[3]}" != . ] && [ "${BASH_REMATCH[3]}" != .. ] || return 1
     FM_PR_PROVIDER=github

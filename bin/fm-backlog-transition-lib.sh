@@ -529,6 +529,58 @@ fm_backlog_pr_note_label() {  # <url>
     esac )
 }
 
+# tasks-axi renders a canonical GitHub or Forgejo pull link on the title as
+# merged. With config/pr-unconfirmed-close an unconfirmed one is this body note
+# instead, and bin/fm-fleet-snapshot.sh matches the line exactly. A pending-close
+# record holding it stays valid without the setting and after its host leaves
+# config/github-hosts, so neither change strands an interrupted close.
+fm_backlog_open_pr_note() {  # <url>
+  printf 'PR not confirmed merged %s\n' "$1"
+}
+
+fm_backlog_open_pr_note_arg_valid() {  # <note>
+  local note=$1 url
+  case "$note" in
+    'PR not confirmed merged https://'*) ;;
+    *) return 1 ;;
+  esac
+  url=${note#PR not confirmed merged }
+  [ "${#url}" -le 2048 ] || return 1
+  [ "$note" = "$(fm_backlog_open_pr_note "$url")" ] || return 1
+  (
+    fm_pr_url_parse "$url" --shape-only || exit 1
+    case "$FM_PR_PROVIDER" in
+      github|forgejo) exit 0 ;;
+      *) exit 1 ;;
+    esac
+  )
+}
+
+# True when the unconfirmed-PR note accepts <url> and no merge notification
+# matches it. The subshell keeps the parsed FM_PR_* identity out of the caller.
+fm_backlog_ship_pr_unconfirmed() {  # <state-dir> <id> <url>
+  fm_backlog_open_pr_note_arg_valid "$(fm_backlog_open_pr_note "$3")" || return 1
+  (
+    fm_pr_url_parse "$3" --shape-only || exit 1
+    ! fm_pr_poll_merge_already_notified "$1" "$2" \
+      "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
+  )
+}
+
+# Prints --pr or --note when this incarnation's valid pending-close record already
+# names <url> in that form. The subshell keeps the validator's globals out of the
+# caller.
+fm_backlog_close_marker_pr_form() (  # <state-dir> <id> <data-dir> <spawn-gen> <url>
+  marker=$(fm_backlog_close_marker_path "$1" "$2") || exit 1
+  fm_backlog_close_marker_validate "$marker" "$3" "$2" "$1" || exit 1
+  [ "$FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN" = "$4" ] || exit 1
+  case "${FM_BACKLOG_CLOSE_VALIDATED_ARGS[0]-} ${FM_BACKLOG_CLOSE_VALIDATED_ARGS[1]-}" in
+    "--pr $5") echo --pr ;;
+    "--note $(fm_backlog_open_pr_note "$5")") echo --note ;;
+    *) exit 1 ;;
+  esac
+)
+
 fm_backlog_done() {  # <data-dir> <id> [flag...]
   local data=$1 id=$2 arg label previous_arg=''
   local -a done_args=()
@@ -984,7 +1036,8 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
       case "${args[0]}" in
         --note)
           [ "${args[1]}" = "local%20main" ] \
-            || [ "${args[1]}" = "discarded" ]
+            || [ "${args[1]}" = "discarded" ] \
+            || fm_backlog_open_pr_note_arg_valid "${args[1]}"
           ;;
         --pr)
           arg_value=${args[1]}

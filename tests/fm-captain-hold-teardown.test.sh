@@ -487,22 +487,22 @@ SH
   pass "an answer before cleanup replay preserves the retained report"
 }
 
-test_answer_before_cleanup_replay_notes_a_retained_gerrit_change() {
-  local home id repo wt rc show real_tasks_axi gerrit_url=https://gerrit.example.com/c/project/+/12345
-  home=$(make_home answer-before-replay-gerrit)
-  id=sample-answer-before-replay-gerrit
+# Cleanup of a held ship stops after recording its pending close, and the captain
+# answers before that record is replayed.
+answer_before_replay_of_a_retained_ship() {  # <home> <id> <pr-url>
+  local home=$1 id=$2 url=$3 repo wt rc real_tasks_axi
   repo="$home/projects/sample"
   wt="$home/projects/$id"
-  fm_git_worktree "$repo" "$wt" fm/answer-before-replay-gerrit
-  tasks_in "$home" add "$id" "Ship the held Gerrit change" --kind ship \
-    --repo sample --start >/dev/null || fail "could not create the held Gerrit answer fixture"
+  fm_git_worktree "$repo" "$wt" "fm/$id"
+  tasks_in "$home" add "$id" "Ship the held change" --kind ship \
+    --repo sample --start >/dev/null || fail "could not create the held ship answer fixture"
   fm_write_meta "$home/state/$id.meta" \
     "window=firstmate:fm-$id" "endpoint_task_id=$id" "worktree=$wt" \
     "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
-    "pr=$gerrit_url" "spawn_gen=fixture-$id"
+    "pr=$url" "spawn_gen=fixture-$id"
   printf 'done: change landed\n' > "$home/state/$id.status"
   run_captain "$home" hold "$id" --reason "captain must choose the follow-up" >/dev/null \
-    || fail "could not hold the landed Gerrit task for the captain"
+    || fail "could not hold the landed task for the captain"
   real_tasks_axi=$(command -v tasks-axi)
   cat > "$home/fakebin/tasks-axi" <<SH
 #!/usr/bin/env bash
@@ -536,12 +536,40 @@ SH
 
   printf 'Proceed with the landed change.\n' > "$home/answer.txt"
   run_captain "$home" answer "$id" --decision-file "$home/answer.txt" >/dev/null \
-    || fail "the captain could not answer a Gerrit task before cleanup replay"
+    || fail "the captain could not answer a held ship before cleanup replay"
+}
+
+test_answer_before_cleanup_replay_notes_a_retained_gerrit_change() {
+  local home id show gerrit_url=https://gerrit.example.com/c/project/+/12345
+  home=$(make_home answer-before-replay-gerrit)
+  id=sample-answer-before-replay-gerrit
+  answer_before_replay_of_a_retained_ship "$home" "$id" "$gerrit_url"
   show=$(tasks_in "$home" show "$id" --full) || fail "the answered Gerrit row is gone"
   assert_contains "$show" "state: done" "the answer did not close the Gerrit row"
   assert_contains "$show" "Gerrit change $gerrit_url" \
     "the answer dropped the retained Gerrit change URL"
   pass "an answer before cleanup replay notes the retained Gerrit change"
+}
+
+test_answer_before_cleanup_replay_keeps_a_retained_unconfirmed_pr_note() {
+  local home id show bootstrap url=https://github.com/example/repo/pull/7
+  home=$(make_home answer-before-replay-unconfirmed)
+  id=sample-answer-before-replay-unconfirmed
+  : > "$home/config/pr-unconfirmed-close"
+  answer_before_replay_of_a_retained_ship "$home" "$id" "$url"
+  fm_fake_exit0 "$home/fakebin" treehouse
+  bootstrap=$(PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" FM_BOOTSTRAP_NETWORK=skip \
+    "$ROOT/bin/fm-bootstrap.sh" 2>&1) \
+    || fail "session start could not replay cleanup after the answer: $bootstrap"
+  assert_absent "$home/state/$id.backlog-close" "session start left the pending record behind"
+  show=$(tasks_in "$home" show "$id" --full) || fail "the answered row is gone"
+  assert_contains "$show" "state: done" "the answer did not close the held ship"
+  [ "$(printf '%s\n' "$show" | grep -oF "PR not confirmed merged $url" | wc -l | tr -d ' ')" = 1 ] \
+    || fail "the answered row does not carry the unconfirmed-PR note exactly once: $show"
+  assert_not_contains "$show" "pr:$url" "the answer recorded the unconfirmed pull request as a pr link"
+  pass "an answer before cleanup replay keeps the retained unconfirmed-PR note"
 }
 
 test_unusable_pending_close_record_names_its_reason() {
@@ -2304,6 +2332,7 @@ test_retained_row_artifacts_survive_captain_answers
 test_interrupted_cleanup_keeps_the_captain_call_recoverable
 test_answer_before_cleanup_replay_preserves_the_retained_report
 test_answer_before_cleanup_replay_notes_a_retained_gerrit_change
+test_answer_before_cleanup_replay_keeps_a_retained_unconfirmed_pr_note
 test_unusable_pending_close_record_names_its_reason
 test_relocated_report_does_not_wedge_an_answer_before_replay
 test_teardown_retains_captain_calls_in_a_relocated_backlog

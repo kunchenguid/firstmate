@@ -1339,6 +1339,10 @@ apply_pending_retained_artifact() {  # <task-id>
       fm_backlog_mutate "$DATA" update "$id" "${args[@]}" \
         || { report_retained_artifact_failure "$id" "$marker"; return 1; }
       ;;
+    --note)
+      ! fm_backlog_open_pr_note_arg_valid "${args[1]-}" \
+        || RETAINED_CLOSE_ARGS=("${args[@]}")
+      ;;
   esac
 }
 
