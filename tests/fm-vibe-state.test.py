@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Exercise the Vibe state reader through its executable interface."""
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 READER = Path(__file__).resolve().parents[1] / "bin/fm-vibe-state.py"
 
@@ -102,6 +104,31 @@ class VibeStateTest(unittest.TestCase):
         journal.parent.mkdir()
         journal.write_text("")
         self.assertEqual(self.verdict(), "idle")
+
+    def test_checkpoint_publication_during_replay_is_unknown(self):
+        spec = importlib.util.spec_from_file_location("vibe_state_reader", READER)
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        journal_dir = self.session / "journal"
+        journal = journal_dir / "0002.jsonl"
+        original_glob = Path.glob
+        for initial, latest in (("completed", "in_progress"), ("in_progress", "completed")):
+            with self.subTest(initial=initial):
+                self.write(self.session / "CURRENT", {"generation": "0001"})
+                self.checkpoint(initial)
+                self.write(journal, {"sequence": 2, "payload": {"delta": [{"op": "set_envelope", "state": {"latestTurn": {"status": latest}}}]}})
+
+                def publish_checkpoints(path, pattern):
+                    if path == journal_dir:
+                        for generation in ("0002", "0003"):
+                            self.write(self.session / "generations" / generation / "projection-state.json", {"snapshot_sequence": 2, "snapshot": {"latestTurn": {"status": latest}}})
+                            self.write(self.session / "CURRENT", {"generation": generation})
+                        self.projection.unlink()
+                        journal.unlink()
+                    return original_glob(path, pattern)
+
+                with mock.patch.object(Path, "glob", publish_checkpoints):
+                    self.assertEqual(reader.classify(self.session.parent, self.work), "unknown")
 
     def test_covered_journal_segments_are_skipped(self):
         self.write(self.projection, {"snapshot_sequence": 5, "snapshot": {"latestTurn": {"status": "completed"}}})

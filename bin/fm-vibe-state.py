@@ -79,6 +79,8 @@ def classify(root, work):
                     for delta in payload.get("delta", []):
                         if delta.get("op") == "set_envelope":
                             snapshot = delta["state"]
+        if json.loads((session / "CURRENT").read_text()) != current:
+            return "unknown"
         turn = snapshot["latestTurn"]
         if turn is None:
             return "unknown"

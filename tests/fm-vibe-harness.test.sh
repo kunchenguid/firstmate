@@ -319,14 +319,14 @@ def record_config(config):
             json.dump({"home": os.environ.get("VIBE_HOME"), "model": config.get_active_model().alias, "cwd": os.getcwd(), "custom_credential": os.environ.get("CUSTOM_PROVIDER_API_KEY")}, fh)
 
 class AgentManager:
-    def __init__(self, orchestrator, *, harness_files, initial_policy):
-        assert initial_policy == "auto-approve"
+    def __init__(self, orchestrator, *, harness_files, initial_policy=None):
+        assert initial_policy in (None, "auto-approve")
         config = orchestrator.config
         roots = [Path(os.environ["VIBE_HOME"])]
         if harness_files.cwd == harness_files.trusted_root and harness_files.cwd is not None:
             roots.append(Path(harness_files.cwd) / ".vibe")
         for kind in ("agent", "policy"):
-            for root in roots:
+            for root in roots[:1] if kind == "policy" else roots:
                 model_file = root / (kind + "-model")
                 if model_file.is_file():
                     config.active_model = model_file.read_text().strip()
@@ -372,6 +372,7 @@ if os.path.basename(sys.argv[1]) == "vibe":
 
 for name in (
     "vibe", "vibe.app_server", "vibe.app_server._cached_layers",
+    "vibe.app_server._auto_approve_option", "vibe.app_server.protocol",
     "vibe.app_server._model_catalog_service", "vibe.app_server._org_config_service", "vibe.app_server._session_model",
     "vibe.core.agents", "vibe.core.agents.manager",
     "vibe.core", "vibe.core.config", "vibe.core.config.default_orchestrator",
@@ -381,13 +382,22 @@ for name in (
 
 async def apply_cached_layers(orch, org_config, *, model_catalog):
     return None
+class FakeOrchestrator:
+    def __init__(self, config):
+        self.config = config
+        self.layers = []
+    def copy(self):
+        return copy.deepcopy(self)
+
 async def build_default_orchestrator(*, harness_files=None):
     manager = harness_files or FakeHarnessFiles()
     trusted = manager.cwd is not None and manager.cwd == manager.trusted_root
     config = FakeConfig(os.environ.get("VIBE_ACTIVE_MODEL") or configured_model(manager.cwd, trusted))
-    return types.SimpleNamespace(config=config, layers=[])
+    return FakeOrchestrator(config)
 
 sys.modules["vibe.app_server._cached_layers"].apply_cached_layers = apply_cached_layers
+sys.modules["vibe.app_server.protocol"].SessionOptions = lambda **kwargs: types.SimpleNamespace(approval_policy=None, **kwargs)
+sys.modules["vibe.app_server._auto_approve_option"].resolve_start_auto_approve = lambda options, agents: types.SimpleNamespace(approval_policy="auto-approve")
 sys.modules["vibe.app_server._model_catalog_service"].ModelCatalogService = object
 sys.modules["vibe.app_server._org_config_service"].OrgConfigService = object
 sys.modules["vibe.app_server._session_model"].set_session_active_model_override = set_session_active_model_override
@@ -699,6 +709,18 @@ for profile in agent policy; do
     printf 'mistral-5-0-flash\n' > "$profile_root/$profile-model"
     id="vibe-$profile-$scope"
     fm_test_spawn_brief "$home" "$id"
+    if [ "$profile:$scope" = policy:project ]; then
+      printf 'high\n' > "$profile_root/policy-thinking"
+      out=$(VIBE_HOME="$profile_home" FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --model mistral-large-4 --effort low --backend tmux) || fail "project policy changed valid pins: $out"
+      check_vibe_launch "$case_dir/$id.launch" "$profile_home" mistral-large-4 low
+      if out=$(VIBE_HOME="$profile_home" FM_HOME="$home" PATH="$fakebin:$PATH" FM_FAKE_ENTER_LOG="$case_dir/profile-control.enter" "$ROOT/bin/fm-control.sh" vibe-ctrl-off relaunch --model mistral-large-4 --effort low 2>&1); then
+        fail 'project policy replacement proceeded without its required note'
+      fi
+      assert_contains "$out" 'requires --note' 'project policy changed valid replacement pins'
+      assert_absent "$case_dir/profile-control.enter" 'project policy replacement stopped the old worker'
+      rm -f "$profile_root/policy-model" "$profile_root/policy-thinking"
+      continue
+    fi
     if out=$(VIBE_HOME="$profile_home" FM_FAKE_LAUNCH_LOG="$case_dir/$id.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" --scout --harness vibe --model mistral-large-4 --effort low --backend tmux); then
       fail "$profile $scope: spawn accepted an overridden model pin"
     fi
@@ -739,7 +761,7 @@ if [ -n "$native_vibe" ] && [ "$("$native_vibe" --version 2>/dev/null)" = 'vibe 
   assert_contains "$out" 'overridden by native startup configuration' 'native agent override was not validated'
   out=$(HOME="$native_home" VIBE_HOME="$native_home" python3 "$ROOT/bin/fm-vibe-config.py" "$native_vibe" "$wt" oracle-flash low) || fail "native matching model pin refused: $out"
   [ "$out" = oracle-flash ] || fail 'native matching pin returned the wrong model'
-  printf '[models.oracle-flash]\nthinking = "high"\n' > "$native_home/agents/auto-approve.toml"
+  printf 'bypass_tool_permissions = true\n[models.oracle-flash]\nthinking = "high"\n' > "$native_home/agents/auto-approve.toml"
   if out=$(HOME="$native_home" VIBE_HOME="$native_home" python3 "$ROOT/bin/fm-vibe-config.py" "$native_vibe" "$wt" oracle-flash low 2>&1); then
     fail 'native approval policy silently changed the requested thinking level'
   fi
@@ -805,11 +827,32 @@ agents.mkdir()
 allowlist = root / "allowlist"
 capture = root / "launched.json"
 probe = root / "probe"
-probe.write_text('#!' + sys.executable + '\nimport json, os, sys\nwith open(sys.argv[1], "w") as f: json.dump({k: os.environ.get(k) for k in ("MISTRAL_API_KEY", "CUSTOM_PROVIDER_API_KEY", "custom_provider_api_key")}, f)\n')
+probe.write_text('#!' + sys.executable + '\nimport json, os, sys\nwith open(sys.argv[1], "w") as f: json.dump({k: os.environ.get(k) for k in ("MISTRAL_API_KEY", "CUSTOM_PROVIDER_API_KEY", "custom_provider_api_key", "PRIMARY_KEY", "B_SECONDARY_KEY")}, f)\n')
 probe.chmod(0o755)
 native_python = Path(executable).resolve().read_text().splitlines()[0][2:]
 trust = subprocess.run([native_python, "-c", "from pathlib import Path; import sys; from vibe.core.config.layers.project import trusted_folders_manager; trusted_folders_manager.trust(Path(sys.argv[1]))", str(worker.parent)], env=env, text=True, capture_output=True)
 assert trust.returncode == 0, trust.stderr
+def store_managed_config(document, context):
+    store = subprocess.run([native_python, "-c", """
+import asyncio
+import os
+import sys
+from vibe.core.config import load_dotenv_values
+from vibe.core.config.default_orchestrator import build_default_orchestrator
+from vibe.core.config.harness_files import init_harness_files_manager
+from vibe.app_server._org_config_service import OrgConfigService, store_cached_managed_config
+init_harness_files_manager("user", "project")
+os.environ.pop("MISTRAL_API_KEY", None)
+load_dotenv_values()
+async def store():
+    orchestrator = await build_default_orchestrator()
+    key = OrgConfigService.key_for(orchestrator)
+    assert key is not None
+    store_cached_managed_config(key.disk_key, sys.argv[1])
+asyncio.run(store())
+""", document], cwd=worker, env=context, text=True, capture_output=True)
+    assert store.returncode == 0, store.stderr
+
 for source in ("home", "fragment", "ancestor", "agent", "policy", "environment", "enforced"):
     for encoding in (("utf-8-sig", "utf-16") if source == "home" else ("utf-8",)):
         (home / "config.toml").write_text(settings)
@@ -829,35 +872,17 @@ for source in ("home", "fragment", "ancestor", "agent", "policy", "environment",
         elif source == "policy":
             (home / "config.toml").write_text('agent_paths = [' + json.dumps(str(agents)) + ']\n' + settings)
             candidate = agents / "auto-approve.toml"
-            candidate.write_text(provider)
+            candidate.write_text('bypass_tool_permissions = true\n' + provider)
         elif source == "environment":
             env["VIBE_PROVIDERS"] = json.dumps([{"name": "custom", "api_base": "https://example.invalid/v1", "api_key_env_var": "CUSTOM_PROVIDER_API_KEY"}])
         else:
-            store = subprocess.run([native_python, "-c", """
-import asyncio
-import os
-import sys
-from vibe.core.config import load_dotenv_values
-from vibe.core.config.default_orchestrator import build_default_orchestrator
-from vibe.core.config.harness_files import init_harness_files_manager
-from vibe.app_server._org_config_service import OrgConfigService, store_cached_managed_config
-init_harness_files_manager("user", "project")
-os.environ.pop("MISTRAL_API_KEY", None)
-load_dotenv_values()
-async def store():
-    orchestrator = await build_default_orchestrator()
-    key = OrgConfigService.key_for(orchestrator)
-    assert key is not None
-    store_cached_managed_config(key.disk_key, sys.argv[1])
-asyncio.run(store())
-""", provider], cwd=worker, env=env, text=True, capture_output=True)
-            assert store.returncode == 0, store.stderr
+            store_managed_config(provider, env)
         snapshot = run("--environment", executable, "", worker).stdout.strip()
         assert "CUSTOM_PROVIDER_API_KEY" in json.loads(snapshot)["unset"], (source, encoding, snapshot)
         assert run(executable, worker, "default", "low", "", snapshot).stdout.strip() == "oracle-large"
         destination = dict(env, CUSTOM_PROVIDER_API_KEY="destination-custom", custom_provider_api_key="destination-lower", MISTRAL_API_KEY="destination-key")
         run("--launch", snapshot, root / "sessions", probe, capture, launch_env=destination)
-        assert json.loads(capture.read_text()) == {"MISTRAL_API_KEY": None, "CUSTOM_PROVIDER_API_KEY": None, "custom_provider_api_key": None}
+        assert json.loads(capture.read_text()) == {"MISTRAL_API_KEY": None, "CUSTOM_PROVIDER_API_KEY": None, "custom_provider_api_key": None, "PRIMARY_KEY": None, "B_SECONDARY_KEY": None}
         for name in ("CUSTOM_PROVIDER_API_KEY", "custom_provider_api_key"):
             allowlist.write_text('VIBE_PROVIDERS\n' + name + '\n' if source == "environment" else name + '\n')
             failed = run("--environment", executable, allowlist, worker, success=False)
@@ -867,6 +892,38 @@ asyncio.run(store())
         if candidate:
             candidate.unlink()
         env.pop("VIBE_PROVIDERS", None)
+
+(home / "config.toml").write_text('default_approval_policy = "ask"\nagent_paths = [' + json.dumps(str(agents)) + ']\n' + settings.replace('active_model = "oracle-large"', 'active_model = "oracle-flash"'))
+(agents / "auto-approve.toml").write_text('active_model = "oracle-large"\nbypass_tool_permissions = false\n')
+failed = run(executable, worker, "default", "medium", success=False)
+assert "does not support effort 'medium'" in failed.stderr, failed.stderr
+assert run(executable, worker, "default", "low").stdout.strip() == "oracle-flash"
+(agents / "auto-approve.toml").write_text('active_model = "oracle-large"\nbypass_tool_permissions = true\n')
+assert run(executable, worker, "default", "medium").stdout.strip() == "oracle-large"
+(agents / "auto-approve.toml").unlink()
+(home / "config.toml").write_text('default_approval_policy = "ask"\n' + settings)
+project_policies = worker / ".vibe" / "agents"
+project_policies.mkdir(parents=True)
+(project_policies / "auto-approve.toml").write_text('active_model = "oracle-flash"\n[models.oracle-large]\nthinking = "high"\n')
+assert run(executable, worker, "oracle-large", "low").stdout.strip() == "oracle-large"
+(project_policies / "auto-approve.toml").unlink()
+
+account_home = root / "account-home"
+account_home.mkdir()
+(account_home / "config.toml").write_text(settings + '[[providers]]\nname = "mistral"\napi_base = "https://api.mistral.ai/v1"\nbackend = "mistral"\napi_key_env_var = "PRIMARY_KEY"\n')
+(account_home / ".env").write_text('PRIMARY_KEY=dotenv-primary\nB_SECONDARY_KEY=dotenv-secondary\n')
+account_env = dict(env, HOME=str(account_home), VIBE_HOME=str(account_home), PRIMARY_KEY="ambient-primary", B_SECONDARY_KEY="ambient-secondary")
+store_managed_config("", account_env)
+managed = 'active_model = "oracle-flash"\n[[providers]]\nname = "secondary"\napi_base = "https://example.invalid/v1"\napi_key_env_var = "B_SECONDARY_KEY"\n'
+store_managed_config(managed, dict(account_env, PRIMARY_KEY="dotenv-primary"))
+snapshot = run("--environment", executable, "", worker, launch_env=account_env).stdout.strip()
+assert {"PRIMARY_KEY", "B_SECONDARY_KEY"} <= set(json.loads(snapshot)["unset"]), snapshot
+assert run(executable, worker, "default", "low", "", snapshot, launch_env=account_env).stdout.strip() == "oracle-flash"
+run("--launch", snapshot, root / "sessions", probe, capture, launch_env=dict(account_env, PRIMARY_KEY="destination-primary", B_SECONDARY_KEY="destination-secondary"))
+assert json.loads(capture.read_text()) == {"MISTRAL_API_KEY": None, "CUSTOM_PROVIDER_API_KEY": "ambient-custom", "custom_provider_api_key": None, "PRIMARY_KEY": None, "B_SECONDARY_KEY": None}
+allowlist.write_text('B_SECONDARY_KEY\n')
+failed = run("--environment", executable, allowlist, worker, launch_env=account_env, success=False)
+assert "config/launch-env-allowlist forwards B_SECONDARY_KEY" in failed.stderr, failed.stderr
 
 flat = json.dumps({"HOME": str(home), "VIBE_HOME": str(home)})
 run("--launch", flat, root / "sessions", probe, capture, success=False)

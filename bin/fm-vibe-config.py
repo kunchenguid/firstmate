@@ -83,8 +83,7 @@ def _add_credential_var(names, value, source):
     names.add(var)
 
 
-async def discover_credential_vars():
-    orchestrator, _ = await startup_configuration()
+def credential_vars(orchestrator):
     names = {"MISTRAL_API_KEY"}
     for provider in orchestrator.config.providers:
         _add_credential_var(names, provider.api_key_env_var, "startup configuration")
@@ -96,6 +95,11 @@ async def discover_credential_vars():
             for provider in document.get("providers", []):
                 _add_credential_var(names, provider.get("api_key_env_var"), "startup configuration")
     return sorted(names)
+
+
+async def discover_credential_vars():
+    orchestrator, _ = await startup_configuration()
+    return credential_vars(orchestrator)
 
 
 def read_configuration(raw):
@@ -179,10 +183,12 @@ def check_update_modal(installed_version):
 
 async def startup_configuration(alias="", effort=""):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        from vibe.app_server._auto_approve_option import resolve_start_auto_approve
         from vibe.app_server._cached_layers import apply_cached_layers
         from vibe.app_server._model_catalog_service import ModelCatalogService
         from vibe.app_server._org_config_service import OrgConfigService
         from vibe.app_server._session_model import set_session_active_model_override, set_session_reasoning_effort_override
+        from vibe.app_server.protocol import SessionOptions
         from vibe.core.agents.manager import AgentManager
         from vibe.core.config import load_dotenv_values
         from vibe.core.config.default_orchestrator import build_default_orchestrator
@@ -192,6 +198,11 @@ async def startup_configuration(alias="", effort=""):
         init_harness_files_manager("user", "project")
         manager = get_harness_files_manager().for_session(Path.cwd()).trusting(Path.cwd())
         orchestrator = await build_default_orchestrator(harness_files=manager)
+        base_credentials = {name.upper() for name in credential_vars(orchestrator)}
+        for name in list(os.environ):
+            if name.upper() in base_credentials:
+                del os.environ[name]
+        load_dotenv_values()
         await apply_cached_layers(
             orchestrator,
             OrgConfigService(),
@@ -203,7 +214,9 @@ async def startup_configuration(alias="", effort=""):
             failures = await set_session_active_model_override(orchestrator, alias, reason="worker model pin")
             if failures:
                 raise ValidationError(f"error: Vibe model '{alias}' is not available in the installed configuration; refusing fallback")
-        await asyncio.to_thread(AgentManager, orchestrator, harness_files=manager, initial_policy="auto-approve")
+        agents = await asyncio.to_thread(AgentManager, orchestrator.copy(), harness_files=manager)
+        options = resolve_start_auto_approve(SessionOptions(auto_approve=True), agents)
+        await asyncio.to_thread(AgentManager, orchestrator, harness_files=manager, initial_policy=options.approval_policy)
         if effort and effort != "default":
             failures = await set_session_reasoning_effort_override(orchestrator, effort.strip().lower(), reason="worker thinking pin")
             if failures:
