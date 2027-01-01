@@ -174,6 +174,27 @@ EOF
   pass "grok spawn answers the folder-trust dialog once and succeeds once it clears, leaving the opt-in unanswered"
 }
 
+test_grok_gate_late_dialog_gets_its_own_clear_window() {
+  local rec case_dir home proj wt fakebin grok_home id out status enters
+  rec=$(make_spawn_case gate-late)
+  IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
+$rec
+EOF
+  enters="$case_dir/enters"
+  status=0
+  out=$(FM_FAKE_GROK_TRUST=late FM_FAKE_GROK_LATE_READS=5 \
+    run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
+    grok --mode no-mistakes --yolo off) || status=$?
+  expect_code 0 "$status" "a folder-trust dialog first shown on the last poll should still get time to clear ($out)"
+  assert_contains "$out" "spawned $id harness=grok" "a late-dialog grok spawn did not report success"
+  [ "$(count_bare_enters "$enters")" -eq 2 ] \
+    || fail "expected the launch Enter plus one trust-dialog Enter, got $(count_bare_enters "$enters")"
+  [ "$(cat "$fakebin/.grok-pane")" = training ] \
+    || fail "the spawn returned before the late answered dialog cleared"
+  [ -s "$fakebin/.spawn-window" ] || fail "a late dialog that cleared closed the endpoint"
+  pass "a grok folder-trust dialog that renders on the last poll gets its own window to clear"
+}
+
 test_grok_gate_stuck_dialog_fails_without_hammering_enter() {
   local rec case_dir home proj wt fakebin grok_home id out status enters
   rec=$(make_spawn_case gate-stuck)
@@ -388,6 +409,7 @@ test_grok_teardown_removes_pointer_and_token
 test_fm_lock_recognizes_grok_holder
 test_grok_gate_absent_launch_succeeds
 test_grok_gate_dialog_is_answered_once_then_clears
+test_grok_gate_late_dialog_gets_its_own_clear_window
 test_grok_gate_stuck_dialog_fails_without_hammering_enter
 test_grok_gate_training_opt_in_receives_no_key
 test_grok_gate_training_opt_in_beside_the_dialog_sends_no_key

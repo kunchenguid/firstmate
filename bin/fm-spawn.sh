@@ -6382,7 +6382,9 @@ agy_spawn_fail() {  # <detail>
 # pane, then confirms the dialog cleared. A blank or failed viewport read only
 # costs its poll. The dialog counts as cleared after two consecutive non-blank
 # captures without it, or one showing Grok's Ctrl+c:cancel footer, which means
-# the brief turn is already past the dialog. A launch that shows no dialog within
+# the brief turn is already past the dialog. The answer restarts the poll
+# budget, so a dialog that renders late still gets the full window to clear.
+# A launch that shows no dialog within
 # the poll budget succeeds as it did before this gate existed; the gate does
 # not prove the worker started. Enter is the key both verified backends
 # deliver; `y` also accepts on that TUI and is not sent, because a late `y`
@@ -6416,6 +6418,7 @@ grok_answer_trust_dialog() {
           return 1
         fi
         GROK_TRUST_ANSWERED=1
+        i=0
       fi
     elif printf '%s\n' "$pane" | fm_busy_grok_tail_busy; then
       return 0

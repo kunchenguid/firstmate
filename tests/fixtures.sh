@@ -109,8 +109,9 @@ fm_test_fake_gh_axi() {
 # footer; quoted shows every dialog line beside the busy footer, as a brief
 # quoting the dialog would; dialog pads its option rows with trailing spaces;
 # both shows the dialog and the training opt-in together; blank never becomes
-# busy; readfail fails one capture-pane read, then shows blank. No opt-in
-# screen draws the busy footer.
+# busy; readfail fails one capture-pane read, then shows blank; late shows
+# blank for FM_FAKE_GROK_LATE_READS captures, then behaves like dialog. No
+# opt-in screen draws the busy footer.
 #
 # The pane path defaults to empty when FM_FAKE_PANE_PATH is unset. Window
 # cleanup and option operations are no-ops. Launch logging is env-gated, so
@@ -207,6 +208,17 @@ grok_render() {
     blank)
       printf '%s\n' 'shell'
       ;;
+    late)
+      reads=$(cat "$(grok_state_path).late-reads" 2>/dev/null) || reads=0
+      reads=$((reads + 1))
+      printf '%s\n' "$reads" > "$(grok_state_path).late-reads"
+      if [ "$reads" -gt "${FM_FAKE_GROK_LATE_READS:-0}" ]; then
+        grok_write_state dialog
+        grok_render
+        return 0
+      fi
+      printf '%s\n' 'shell'
+      ;;
     *) return 1 ;;
   esac
   return 0
@@ -224,6 +236,10 @@ grok_on_enter() {
         quoted) grok_write_state quoted ;;
         blank) grok_write_state blank ;;
         readfail) grok_write_state readfail ;;
+        late)
+          rm -f "$(grok_state_path).late-reads"
+          grok_write_state late
+          ;;
         *) grok_write_state busy ;;
       esac
       ;;
