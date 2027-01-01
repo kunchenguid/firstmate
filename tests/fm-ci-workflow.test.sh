@@ -785,6 +785,45 @@ RUBY
   pass "CI keeps the 15-minute packing layout, 30-minute caps, lint cache, and warning-only budget check"
 }
 
+# The Repo invariants allow-list step, run as GitHub runs it (bash -eo
+# pipefail) inside fixture repos: allow-listed roots pass, while an unlisted
+# scratch root, a personal fleet root, and a root name made only of newline
+# bytes (which command substitution would strip to nothing) each fail.
+test_root_allow_list_rejects_every_unlisted_root() {
+  local script tmp repo name expected status
+  script=$(ruby -ryaml -e '
+steps = YAML.load_file(ARGV[0]).fetch("jobs").fetch("invariants").fetch("steps")
+step = steps.find { |s| s["name"] == "Tracked root paths must be allow-listed" } or raise "allow-list step missing"
+print step.fetch("run")
+' "$CI_WORKFLOW") || fail "could not read the root allow-list step"
+  tmp=$(fm_test_tmproot fm-ci-root-allow-list)
+  while IFS=' ' read -r name expected; do
+    repo="$tmp/$name"
+    git init -q "$repo" || fail "git init failed for $name"
+    mkdir -p "$repo/bin" && : >"$repo/bin/fm-x.sh" && : >"$repo/README.md"
+    case $name in
+      allowed) ;;
+      scratch) mkdir -p "$repo/.tmp-ax" && : >"$repo/.tmp-ax/.tasks.toml" ;;
+      fleet) mkdir -p "$repo/data" && : >"$repo/data/x" ;;
+      newline) : >"$repo/"$'\n\n' ;;
+      *) fail "unknown fixture $name" ;;
+    esac
+    git -C "$repo" add -A || fail "git add failed for $name"
+    status=0
+    (cd "$repo" && bash --noprofile --norc -eo pipefail -c "$script") >/dev/null 2>&1 || status=$?
+    case $expected in
+      pass) [ "$status" = 0 ] || fail "the allow-list step must pass the $name fixture, exited $status" ;;
+      fail) [ "$status" != 0 ] || fail "the allow-list step must reject the $name fixture" ;;
+    esac
+  done <<'FIXTURES'
+allowed pass
+scratch fail
+fleet fail
+newline fail
+FIXTURES
+  pass "the root allow-list step passes listed roots and rejects scratch, fleet, and newline-only roots"
+}
+
 test_ci_matrices_match_executable_partitions
 test_ci_keeps_the_timecap_safeguards
 test_pr_pushes_supersede_within_one_pr
@@ -804,3 +843,4 @@ test_every_job_belongs_to_exactly_one_timeout_tier
 test_fast_tier_shares_one_short_tripwire
 test_normal_tier_shares_one_budget
 test_heavy_tier_keeps_a_step_tripwire_under_a_job_backstop
+test_root_allow_list_rejects_every_unlisted_root
