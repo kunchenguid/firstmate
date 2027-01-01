@@ -1549,7 +1549,7 @@ detect_stale_no_mistakes_daemon() {
   [ -n "$pid" ] || return 0
   running=$(lsof -a -p "$pid" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
   [ -n "$running" ] || return 0
-  bin=$(readlink -f "$bin" 2>/dev/null || echo "$bin")
+  bin=$(fm_cursor_canonical_path "$bin")
   if [ "$running" != "$bin" ]; then
     echo "STALE_DAEMON: no-mistakes daemon (pid $pid) runs a different build than the installed no-mistakes; restart it with 'no-mistakes daemon restart' before the next pipeline run (add --force only on the captain's word when runs are active)"
   fi

@@ -664,7 +664,17 @@ test_stale_no_mistakes_daemon() {
     fakebin=$(make_fake_toolchain "$case_dir")
     sleep 300 &
     daemon_pid=$!
-    [ "$exe" = current ] && exe=$(readlink -f "$fakebin/no-mistakes")
+    [ "$exe" = current ] && exe="$(cd "$fakebin" && pwd -P)/no-mistakes"
+    if [ "$exe" = linked ]; then
+      mkdir "$case_dir/install"
+      mv "$fakebin/no-mistakes" "$case_dir/install/no-mistakes"
+      ln -s ../install/no-mistakes "$fakebin/no-mistakes-current"
+      ln -s no-mistakes-current "$fakebin/no-mistakes"
+      exe="$(cd "$case_dir/install" && pwd -P)/no-mistakes"
+      # shellcheck disable=SC2016 # $1 and $@ expand in the generated fake readlink.
+      printf '#!/bin/sh\n[ "$1" != -f ] || exit 1\nexec "%s" "$@"\n' "$(command -v readlink)" > "$fakebin/readlink"
+      chmod +x "$fakebin/readlink"
+    fi
     # shellcheck disable=SC2016 # $4 expands in the generated fake lsof.
     printf '#!/bin/sh\nprintf "p%%s\\nftxt\\nn%%s\\n" "$4" "%s"\n' "$exe" > "$fakebin/lsof"
     chmod +x "$fakebin/lsof"
@@ -678,6 +688,7 @@ test_stale_no_mistakes_daemon() {
     esac
   done <<'ROWS'
 daemon running the installed executable stays silent^daemon running (pid PID)^current^silent
+symlinked install without readlink -f stays silent^daemon running (pid PID)^linked^silent
 daemon running a replaced executable reports^daemon running (pid PID)^/nix/store/old/bin/no-mistakes^stale
 no daemon running stays silent^daemon not running^/nix/store/old/bin/no-mistakes^silent
 unreadable daemon pid stays silent^daemon running (pid 99999999)^^silent
