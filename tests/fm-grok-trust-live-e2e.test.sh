@@ -12,7 +12,9 @@
 # It submits no prompt. It is opt-in because Grok records the decision in the
 # operator's real ~/.grok/trusted_folders.toml (the binary names that path).
 # The guard removes only its own throwaway primary-path entry before it exits,
-# so entries other Grok sessions write meanwhile survive.
+# and only when the store is unchanged since cleanup read it, through a temp
+# file renamed over the store. Otherwise it leaves the store untouched and
+# prints the store path and the entry left behind.
 # Run it after every Grok Build upgrade:
 #   FM_GROK_TRUST_LIVE=1 bin/fm-test-run.sh tests/fm-grok-trust-live-e2e.test.sh
 set -u
@@ -37,23 +39,58 @@ ORIGIN_ABSENT=0
 remove_own_entry() {
   [ -n "$PRIMARY_REAL" ] && [ -f "$STORE" ] || return 0
   python3 - "$STORE" "$PRIMARY_REAL" "$ORIGIN_ABSENT" <<'PY'
-import os, sys
+import os, shutil, sys, tempfile
 store, primary, origin_absent = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 header = '[folders."%s"]' % primary
+
+def leave(reason):
+    print("# left the trust entry %s in %s: %s" % (header, store, reason))
+    sys.exit(0)
+
+def read():
+    with open(store, "rb") as f:
+        return f.read()
+
+try:
+    original = read()
+    lines = original.decode("utf-8").splitlines(keepends=True)
+except (OSError, UnicodeDecodeError) as e:
+    leave("could not read it (%s)" % e)
+entries = sum(1 for line in lines if line.strip() == header)
+if entries == 0:
+    sys.exit(0)
+if entries > 1:
+    leave("it holds %d such tables" % entries)
 kept, skipping = [], False
-with open(store, encoding="utf-8") as f:
-    for line in f:
-        stripped = line.strip()
-        if stripped.startswith("["):
-            skipping = stripped == header
-        if not skipping:
-            kept.append(line)
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("["):
+        skipping = stripped == header
+    if not skipping:
+        kept.append(line)
 text = "".join(kept)
-if origin_absent and not text.strip():
-    os.remove(store)
-else:
-    with open(store, "w", encoding="utf-8") as f:
-        f.write(text)
+
+tmp = None
+try:
+    if not (origin_absent and not text.strip()):
+        fd, tmp = tempfile.mkstemp(prefix=".fm-grok-trust-", dir=os.path.dirname(store))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        shutil.copymode(store, tmp)
+    # Another Grok session may have saved a trust choice since the first read;
+    # replacing the store then would erase it.
+    if read() != original:
+        leave("the store changed while the guard was cleaning up")
+    if tmp is None:
+        os.remove(store)
+    else:
+        os.replace(tmp, store)
+        tmp = None
+except OSError as e:
+    leave("the rewrite failed (%s)" % e)
+finally:
+    if tmp is not None:
+        os.unlink(tmp)
 PY
 }
 
