@@ -21,7 +21,9 @@
 //   left edge when it crosses the right edge, while the hull row's asymmetric `*`/`.`
 //   starfield streams one column every IDLE_TICKS_PER_PHASE ticks (~1.3 seconds), so
 //   the stars visibly move left past the chasing ship instead of just twinkling in
-//   place.
+//   place; and one `>` presence marker per live worker rides the same top row as
+//   a band anchored to the right edge, so the saucer always passes in front of a
+//   marker it crosses.
 // - WORKING (a run is thinking): the sprite becomes the single-row compact `=( * )`
 //   saucer (yellow) on the banner row - the two-row pose is not rendered in warp - the
 //   saucer sweeps right one column every TICKS_PER_MOVE ticks (~880ms per column)
@@ -36,9 +38,16 @@
 //   column per move and never teleporting. The whole ease is bounded to
 //   SETTLE_EASE_MOVES moves, after which the marquee drift continues indefinitely.
 //
+// Presence markers are opt-in with the variant itself: they exist only on this
+// spaceship, which config/calm-ship must select, and a home that never selected it
+// renders nothing new. The marker source is the home's own semantic busy-state records,
+// read on a slow background tick (~11 seconds) rather than per frame, so rendering a
+// frame stays pure string building with no filesystem, shell, or network access. A
+// home with nothing running yields no markers and the plain banner.
+//
 // Ticks, not wall-clock timestamps, drive every state change, so tests can seek time
-// exactly. One scheduler drives the star clock and the saucer clock; both stop
-// together when the widget is disposed.
+// exactly. One scheduler drives the star clock, the saucer clock, and the idle
+// presence read; all stop together when the widget is disposed.
 //
 // Continuity: one caller-owned animation instance survives hide/show within the same
 // Pi session and Calm extension lifetime. Disposing the widget freezes column,
@@ -47,6 +56,8 @@
 // state, including mid-drift and mid-warp. A fresh session or new extension lifetime
 // calls reset() and starts at the left edge. State is never a module-level or
 // process-global singleton.
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 
 // The idle rest pose is two rows: the three-cell `(|)` saucer chevron over the
@@ -95,6 +106,13 @@ export const CALM_WORKING_SPACESHIP_TICKS_PER_MOVE = 4;
  * transition is bounded and never jumps.
  */
 export const CALM_WORKING_SPACESHIP_SETTLE_EASE_MOVES = 3;
+/**
+ * Presence refresh cadence: one read of the home's own busy-state records every Nth tick
+ * (~11s at 220ms), so the banner never touches the filesystem per frame.
+ */
+export const CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS = 50;
+/** Blank cells between adjacent presence markers in the idle top row, so they spread out. */
+export const CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP = 2;
 
 export type CalmWorkingSpaceshipAnimation = {
   /** Render one frame that exactly fits `width`, clamping the track to it first. */
@@ -122,6 +140,11 @@ export type CalmWorkingSpaceshipAnimation = {
    * Settling starts the bounded pace ease back into the idle drift.
    */
   setWorking(active: boolean): void;
+  /**
+   * Set how many presence markers the idle top row draws: one `>` per live worker the
+   * caller counted. Idle only; the caller owns what counts as live.
+   */
+  setPresenceCount(count: number): void;
 };
 
 /** Longest sprite start column that still fits in `width` usable cells. */
@@ -142,6 +165,7 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
   let nextMoveIn = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
   let moveInterval = CALM_WORKING_SPACESHIP_IDLE_TICKS_PER_MOVE;
   let easeMovesRemaining = 0;
+  let presenceCount = 0;
   let width: number | undefined;
   let renderedPosition = position;
   let renderedSpan = span;
@@ -195,14 +219,33 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
 
   const craft = (text: string): string => `${YELLOW}${text}${RESET}`;
 
+  // Presence band, right-aligned: one `>` cell per live worker, the whole band
+  // anchored to the right edge. When the row is too narrow for every marker, keep the
+  // rightmost ones and drop the excess.
+  const presenceMarkerColumns = (width: number): number[] => {
+    const placed: number[] = [];
+    if (presenceCount === 0 || width <= 0) return placed;
+    const gap = CALM_WORKING_SPACESHIP_PRESENCE_MARKER_GAP;
+    const kept = Math.min(presenceCount, Math.max(0, Math.floor((width + gap) / (gap + 1))));
+    if (kept === 0) return placed;
+    const start = width - (kept + (kept - 1) * gap);
+    for (let index = 0; index < kept; index += 1) {
+      placed.push(start + index * (gap + 1));
+    }
+    return placed;
+  };
+
   // The idle top (saucer) row: a sparse blue dot field with the saucer drawn over it.
   // The dots sit on absolute columns, so the sparse pattern stays stable as the
   // saucer sweeps instead of sliding with it.
   const saucerRow = (width: number): string => {
+    const markerColumns = new Set(presenceMarkerColumns(width));
     let cells = "";
     for (let column = 0; column < width; column += 1) {
       if (column >= position && column < position + SAUCER_IDLE_WIDTH) {
         cells += YELLOW + SAUCER_IDLE[column - position] + RESET;
+      } else if (markerColumns.has(column)) {
+        cells += ">" + RESET;
       } else {
         cells += BLUE + (column % 3 === 0 ? "." : " ") + RESET;
       }
@@ -253,6 +296,10 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
       }
       // The track bound depends on the sprite the mode renders.
       if (width !== undefined) applyWidth(width);
+    },
+
+    setPresenceCount(count: number): void {
+      presenceCount = count;
     },
 
     tick(): void {
@@ -316,6 +363,8 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
         // `|^|` hull below keeps the streaming starfield (the asymmetric cycle slides,
         // so the stars visibly move left past the chasing ship). The saucer and hull
         // are both three cells wide, so the hull centers directly beneath the saucer.
+        // The presence markers overlay that same top row, drawn before the saucer so
+        // the sweeping saucer always passes in front of a marker it crosses.
         frame = [
           saucerRow(nextWidth),
           field(0, position) +
@@ -340,15 +389,35 @@ export function createCalmWorkingSpaceshipAnimation(): CalmWorkingSpaceshipAnima
  * cadences cannot outlive the widget or duplicate. Disposing freezes the shared
  * animation in place; the next widget bound to the same animation resumes without
  * applying hidden wall time.
+ * `presenceSource` is optional: without it the idle row keeps its plain dotted fill,
+ * and with it the source is called once at install and then only on the slow refresh
+ * tick, so no caller can put a state read in the render path.
  */
 export function createCalmWorkingSpaceshipWidget(
   tui: TUI,
   animation: CalmWorkingSpaceshipAnimation = createCalmWorkingSpaceshipAnimation(),
+  presenceSource?: () => number,
 ): Component & { dispose(): void } {
   let disposed = false;
+  let presenceTicks = 0;
+  // The only filesystem access in this presentation happens here on the schedule tick,
+  // never inside render(). The production reader returns zero on an unreadable or
+  // missing state directory, so with it a failed read clears the marks; the catch only
+  // guards a throwing source.
+  const refreshPresence = (): void => {
+    if (!presenceSource) return;
+    try {
+      animation.setPresenceCount(presenceSource());
+    } catch {
+      // Keep the last known markers; a state read must never break the banner.
+    }
+  };
+  refreshPresence();
   const timer = setInterval(() => {
     if (disposed) return;
     animation.tick();
+    presenceTicks += 1;
+    if (presenceTicks % CALM_WORKING_SPACESHIP_PRESENCE_REFRESH_TICKS === 0) refreshPresence();
     tui.requestRender();
   }, CALM_WORKING_SPACESHIP_TICK_MS);
   // The animation must never keep Pi's process alive on its own.
@@ -365,4 +434,102 @@ export function createCalmWorkingSpaceshipWidget(
       animation.restoreLastRendered();
     },
   };
+}
+
+/** The semantic busy-state record version the reader accepts. */
+const CALM_WORKING_SPACESHIP_BUSY_STATE_VERSION = "v1";
+/** The one busy-state token that proves a live turn. */
+const CALM_WORKING_SPACESHIP_BUSY_STATE_LIVE = "busy";
+/** The full documented state vocabulary; anything else is not a record. */
+const CALM_WORKING_SPACESHIP_BUSY_STATES = new Set(["busy", "idle", "unknown"]);
+/** A documented token field value. */
+const CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE = /^[A-Za-z0-9._-]+$/;
+/** A documented numeric field value. */
+const CALM_WORKING_SPACESHIP_BUSY_NUMBER_RE = /^[0-9]+$/;
+
+/**
+ * The gen and state tokens of one valid `state/<id>.busy-state` record, or undefined for
+ * a missing, unreadable, malformed, or unrecognised record. `bin/fm-busy-lib.sh` owns the
+ * one-line grammar, so the reader accepts exactly its documented fields and tokens.
+ */
+function busyRecordOf(record: string): { gen: string; state: string } | undefined {
+  const line = record.replace(/\n$/, "");
+  if (line.trim().length === 0 || line.includes("\n")) return undefined;
+  const fields = line.trim().split(/ +/);
+  if (fields[0] !== CALM_WORKING_SPACESHIP_BUSY_STATE_VERSION) return undefined;
+  const values = new Map<string, string>();
+  for (const field of fields.slice(1)) {
+    const separator = field.indexOf("=");
+    if (separator <= 0) return undefined;
+    const key = field.slice(0, separator);
+    switch (key) {
+      case "gen":
+      case "seq":
+      case "state":
+      case "source":
+      case "event":
+      case "ts":
+        values.set(key, field.slice(separator + 1));
+        break;
+      default:
+        return undefined;
+    }
+  }
+  const gen = values.get("gen") ?? "";
+  const seq = values.get("seq") ?? "";
+  const state = values.get("state") ?? "";
+  const source = values.get("source") ?? "";
+  const event = values.get("event") ?? "";
+  const ts = values.get("ts") ?? "";
+  if (!CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE.test(gen)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE.test(source)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE.test(event)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_NUMBER_RE.test(seq)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_NUMBER_RE.test(ts)) return undefined;
+  if (!CALM_WORKING_SPACESHIP_BUSY_STATES.has(state)) return undefined;
+  return { gen, state };
+}
+
+/** The worker's armed gen token, or undefined for a missing, unreadable, or invalid sidecar. */
+function armedGenOf(stateDir: string, id: string): string | undefined {
+  try {
+    const gen = readFileSync(join(stateDir, `${id}.busy-gen`), "utf8").replace(/\n$/, "");
+    if (!CALM_WORKING_SPACESHIP_BUSY_TOKEN_RE.test(gen)) return undefined;
+    return gen;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Count the home's live workers from its own semantic busy-state records, one
+ * `state/<id>.busy-state` file per tracked worker. A record draws one mark exactly when
+ * its state token is busy and its gen token equals the worker's armed
+ * `state/<id>.busy-gen`. Idle, unknown, missing, unreadable, malformed, unrecognised,
+ * and gen-mismatched records draw none. One directory listing plus one small record read
+ * per tracked worker, and one gen-sidecar read per busy record, on the caller's slow
+ * tick, with no shell-out or network access. A missing or unreadable state directory
+ * yields zero, so a home with nothing running shows the bare banner.
+ */
+export function readCalmPresenceMarkerCount(stateDir: string): number {
+  let entries: string[];
+  try {
+    entries = readdirSync(stateDir);
+  } catch {
+    return 0;
+  }
+  let count = 0;
+  for (const entry of entries) {
+    if (!entry.endsWith(".busy-state")) continue;
+    const id = entry.slice(0, -".busy-state".length);
+    try {
+      const record = busyRecordOf(readFileSync(join(stateDir, entry), "utf8"));
+      if (!record || record.state !== CALM_WORKING_SPACESHIP_BUSY_STATE_LIVE) continue;
+      if (armedGenOf(stateDir, id) !== record.gen) continue;
+      count += 1;
+    } catch {
+      // An unreadable record draws no mark.
+    }
+  }
+  return count;
 }

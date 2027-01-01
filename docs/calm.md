@@ -79,6 +79,22 @@ In a home that loads both Firstmate Calm and the standalone Pi Calm extension, t
 The standalone boat takes the row during an agent run, so a selected spaceship returns at the next session start, or when Calm is turned back on.
 The banner is absent from that run's settle until the next session start or a Calm toggle.
 
+### Spaceship idle presence markers
+
+While the spaceship banner is idle, it can also show one `>` mark for each worker in this home whose own semantic busy-state record says busy right now.
+The band rides the top row of the two-row resting pose, right-aligned, the row the saucer drifts along.
+It exists only when `config/calm-ship` selects the spaceship, so a home that never selected it sees nothing new.
+One mark means one live worker, the same single live agent that worker's own busy-state record reports, and the mark carries no colour of its own.
+A worker with no busy record, a missing or mismatched armed gen, or one reading idle or unknown, draws none, and a home with nothing running shows the plain banner.
+A worker whose harness has no armed semantic writer draws no mark even while it is busy, because the classifier reads a rendered tail, a session log, a transcript, or a native backend verdict for it instead of a record; `bin/fm-busy-lib.sh`'s per-harness trust table owns which harnesses those are.
+The marks are read from the home's own per-worker busy record under the semantic busy-state contract [`bin/fm-busy-lib.sh`](../bin/fm-busy-lib.sh) owns ([architecture](architecture.md#busy-state-is-semantic-per-adapter) owns its boundaries): a mark draws only when `state/<id>.busy-state` reads `busy` and its gen matches the worker's armed `state/<id>.busy-gen`.
+The marks are read at install and then on a slow background tick of about 11 seconds, never once per frame, and each read is one directory listing plus one small record read per tracked worker and one gen-sidecar read per busy record, with no shell-out and no network access, so drawing a frame stays pure text.
+A stale record is only as fresh as its own timestamp: the banner reports the busy-state verdict it last read and can never prove more than that.
+The band sits at the right edge of the row.
+The saucer sweeps the full row and always passes in front of a mark it crosses.
+A row too narrow for every mark keeps the rightmost ones and drops the rest.
+The marks use the terminal's default foreground only, with no theme lookup and no truecolor, matching the banner's existing colour contract.
+
 ### What Calm hides on Pi
 
 Calm hides these rows:
@@ -180,7 +196,7 @@ How Calm handles that shared slot depends on whether Calm was already on when th
 - `.pi/extensions/lib/fm-calm-operational-user-layout.ts` owns the zero-height operational-user row adapter.
 - `.pi/extensions/lib/fm-calm-pending-operational-layout.ts` owns the queued-row adapter and its session capability check.
 - `.pi/extensions/lib/fm-calm-working-ship.ts` owns the default boat's animated working presentation over the sprite geometry both harnesses share in `.claude/mods/firstmate-calm/lib/fm-calm-working-ship-sprite.ts`.
-- `.pi/extensions/lib/fm-calm-working-spaceship.ts` owns the selectable ambient spaceship banner, its idle drift and settle, and its own warp geometry.
+- `.pi/extensions/lib/fm-calm-working-spaceship.ts` owns the selectable ambient spaceship banner, its idle drift and settle, its idle presence markers, and its own warp geometry.
 
 ### Pi regression entry points
 
