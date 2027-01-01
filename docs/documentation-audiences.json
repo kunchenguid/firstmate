@@ -390,6 +390,10 @@
       "audience": "maintainer-architecture"
     },
     {
+      "path": "docs/backup-restore.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/calm-mode-feasibility.md",
       "audience": "maintainer-verification"
     },

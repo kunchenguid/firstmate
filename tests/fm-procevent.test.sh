@@ -236,6 +236,8 @@ for lease_entry in reconcile ensure-listening; do
       || fail "$lease_entry kept its runner alive after the owning home's lease expired"
     sleep 0.1
   done
+  assert_not_contains "$(lease_pe "$LEASE_HOME" list)" "failed" \
+    "an intentional lease shutdown must not report a runner failure"
   lease_pe "$LEASE_HOME" retire "$lease_id" >/dev/null
   pass "$lease_entry refreshes at detached launch and still stops after owner lease expiry"
 done
@@ -647,6 +649,7 @@ SH
 cat > "$ADAPTER_ROOT/bin/fm-procevent-applying.sh" <<'SH'
 #!/usr/bin/env bash
 case "${1-}" in
+  relisten) [ -e "$FM_HOME/state/relisten" ] ;;
   autohandle)
     printf '%s %s\n' "$2" "$3" >> "$FM_HOME/state/applied"
     "$FM_PROCEVENT_UNDER_TEST" handled "$2" "$3" >/dev/null
@@ -678,6 +681,45 @@ pe_adapter() {  # <home> <command>...: run the runner against the fixture adapte
   FM_ROOT_OVERRIDE="$ADAPTER_ROOT" FM_PROCEVENT_UNDER_TEST="$ROOT/bin/fm-procevent.sh" \
     FM_HOME="$home" "$ROOT/bin/fm-procevent.sh" "$@"
 }
+
+HCAP="$TMP_ROOT/capture-cleanup"; new_home "$HCAP"
+fm_test_track_procevent_home "$HCAP"
+CAP_BIN="$TMP_ROOT/capture-cleanup-bin"; mkdir "$CAP_BIN"
+cat > "$CAP_BIN/rm" <<'SH'
+#!/usr/bin/env bash
+for path in "$@"; do
+  case "$path" in
+    */.cleanup-src.runner-failure)
+      if [ -f "$FM_HOME/state/procevent-inbox/cleanup-src.1.result" ]; then
+        printf 'blocked\n' > "$FM_HOME/cleanup-blocked"
+        exit 1
+      fi
+      ;;
+  esac
+done
+exec "$REAL_RM" "$@"
+SH
+chmod +x "$CAP_BIN/rm"
+CAP_RM=$(command -v rm)
+: > "$HCAP/state/relisten"
+CAP_SOURCE="$TMP_ROOT/capture-cleanup-source"
+cat > "$CAP_SOURCE" <<'SH'
+#!/usr/bin/env bash
+if [ ! -e "$FM_HOME/empty-polled" ]; then
+  : > "$FM_HOME/empty-polled"
+  exit 75
+fi
+rm -f -- "$FM_HOME/state/relisten"
+printf 'completed result\n'
+SH
+chmod +x "$CAP_SOURCE"
+pe_adapter "$HCAP" register applying cleanup-src -- "$CAP_SOURCE" >/dev/null
+PATH="$CAP_BIN:$PATH" REAL_RM="$CAP_RM" FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 \
+  pe_adapter "$HCAP" start cleanup-src >/dev/null || fail "runner abandoned the relisten or the committed result"
+assert_present "$HCAP/cleanup-blocked" "fixture did not fail cleanup after capture"
+assert_present "$HCAP/state/procevent-inbox/cleanup-src.1.handled" "failed cleanup prevented handling the committed result"
+pe_adapter "$HCAP" retire cleanup-src >/dev/null
+pass "failed failure-record cleanup neither blocks relistening nor discards the capture"
 
 HPUBLISH="$TMP_ROOT/hpublish"; new_home "$HPUBLISH"
 fm_test_track_procevent_home "$HPUBLISH"
@@ -2220,7 +2262,24 @@ for _ in $(seq 1 50); do kill -0 "$orphan_leader" 2>/dev/null || break; sleep 0.
 kill -0 "$orphan_leader" 2>/dev/null && fail "the runner leader survived SIGKILL"
 kill -0 -"$orphan_leader" 2>/dev/null || fail "fixture invalid: the owned child group did not survive the leader"
 
-orphan_out=$(pe "$HG" reconcile)
+FM_HOME="$HG" bash -c '
+  . "$1/bin/fm-wake-lib.sh"
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || exit 1
+  trap "fm_lock_release \"\$FM_WAKE_QUEUE_LOCK\"" EXIT
+  printf "held\n" > "$FM_HOME/queue-held"
+  while [ ! -e "$FM_HOME/release-queue" ] && [ "$SECONDS" -lt 20 ]; do sleep 0.05; done
+' _ "$ROOT" &
+orphan_queue_holder=$!
+wait_for "$HG/queue-held" || fail "could not hold the queue lock for the stranded wake"
+pe "$HG" reconcile > "$HG/reconcile.out" &
+orphan_reconciler=$!
+orphan_announcing=0
+wait_for "$HG/state/procevent/.orphan-src.stranded" 30 && orphan_announcing=1
+: > "$HG/release-queue"
+wait "$orphan_queue_holder"
+wait "$orphan_reconciler" || fail "reconcile failed to announce the strand"
+[ "$orphan_announcing" -eq 1 ] || fail "the stranded wake did not wait for the queue lock"
+orphan_out=$(cat "$HG/reconcile.out")
 kill -0 -"$orphan_leader" 2>/dev/null \
   || fail "reconcile signalled an ambiguous leaderless process group: $orphan_out"
 assert_contains "$orphan_out" "started=0" \
@@ -2325,10 +2384,7 @@ kill -0 -"$sr_leader" 2>/dev/null && fail "fixture invalid: the owned group outl
 # Drift the live state root away from what the claim recorded.
 chmod 750 "$HSR/state" || fail "could not drift the state-root identity"
 
-sr_out=$(pe "$HSR" reconcile)
-assert_contains "$sr_out" "started=1" "a dead generation was not reclaimed after the state root drifted: $sr_out"
-# Reporting a start is not the same fact as listening: the previous behavior
-# reported exactly this while the replacement silently failed to claim.
+pe "$HSR" reconcile >/dev/null || fail "reconcile failed to restart the dead generation"
 wait_for_lines "$SR_LOG" 2 \
   || fail "reconcile reported a start but no replacement source ever ran: $(cat "$SR_LOG")"
 sr_new=$(sed -n '2p' "$FM_PROCEVENT_CLAIM_ROOT/state-root-src.claim")
@@ -2675,6 +2731,247 @@ uf_owner=$(pe "$HUF" list | awk '$1 == "unstartable-src" { print $3 }')
 pe "$HUF" retire unstartable-src >/dev/null 2>&1 || true
 pass "reconcile reports a launch it could not confirm instead of counting it as a start"
 
+for wake_lock_name in .wake-queue.lock .watcher-down.lock; do
+  HWL="$TMP_ROOT/announcement-${wake_lock_name#.}"; new_home "$HWL"
+  pe_register "$HWL" lavish blocked-wake-src -- /bin/echo recovered >/dev/null
+  wl_registration="$HWL/state/procevent/blocked-wake-src.source"
+  awk '/^argv:$/ { print; exit } { print }' "$wl_registration" > "$HWL/invalid-registration"
+  cat "$HWL/invalid-registration" > "$wl_registration"
+  FM_HOME="$HWL" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    lock="$FM_HOME/state/$2"
+    fm_lock_acquire_wait "$lock" || exit 1
+    trap "fm_lock_release \"\$lock\"" EXIT
+    printf "held\n" > "$FM_HOME/wake-held"
+    while [ ! -e "$FM_HOME/release" ] && [ "$SECONDS" -lt 20 ]; do sleep 0.05; done
+  ' _ "$ROOT" "$wake_lock_name" &
+  WL_HOLDER=$!
+  wait_for "$HWL/wake-held" || fail "could not hold $wake_lock_name"
+  (
+    wl_rc=0
+    FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HWL" reconcile > "$HWL/reconcile.out" || wl_rc=$?
+    printf '%s\n' "$wl_rc" > "$HWL/reconciled"
+  ) &
+  WL_RECONCILER=$!
+  wl_finished=0
+  wait_for "$HWL/reconciled" 60 && wl_finished=1
+  : > "$HWL/release"
+  wait "$WL_HOLDER"
+  wait "$WL_RECONCILER"
+  [ "$wl_finished" -eq 1 ] || fail "failure announcement waited for $wake_lock_name"
+  [ "$(cat "$HWL/reconciled")" -eq 1 ] || fail "unexpected reconcile status under $wake_lock_name"
+  assert_contains "$(cat "$HWL/reconcile.out")" "failed=1" "lock contention hid the failed launch"
+  [ "$(launch_failed_wake_count "$HWL" blocked-wake-src)" -eq 0 ] || fail "wake bypassed $wake_lock_name"
+  FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HWL" reconcile >/dev/null \
+    && fail "the invalid registration unexpectedly recovered"
+  [ "$(launch_failed_wake_count "$HWL" blocked-wake-src)" -eq 1 ] \
+    || fail "the failed announcement was not retried after releasing $wake_lock_name"
+  pe "$HWL" retire blocked-wake-src >/dev/null
+done
+pass "failure announcements yield on lock contention and retry"
+
+# Hold a later source lock until the first runner has passed the launch stamp
+# and exited at the FIFO boundary. This rules out observing its transient claim.
+HRF="$TMP_ROOT/hrf"; new_home "$HRF"
+RF_BIN="$TMP_ROOT/runner-failure-bin"
+mkdir "$RF_BIN"
+cat > "$RF_BIN/mkfifo" <<'SH'
+#!/usr/bin/env bash
+case "${*: -1}" in
+  */.aa-failed-src.*.launch-pipe|*/.remote-preemption-src.*.launch-pipe)
+    printf 'attempt\n' >> "$FM_HOME/attempts"
+    printf 'private fixture diagnostic\n' >&2
+    exit 1
+    ;;
+esac
+exec "$REAL_MKFIFO" "$@"
+SH
+chmod +x "$RF_BIN/mkfifo"
+RF_MKFIFO=$(command -v mkfifo)
+RF_SOURCE="$TMP_ROOT/runner-failure-source"
+cat > "$RF_SOURCE" <<'SH'
+#!/usr/bin/env bash
+if ( : <&7 ) 2>/dev/null; then
+  printf 'inherited\n' > "$FM_HOME/registration-fd"
+fi
+[ -e "$FM_HOME/recover" ] || exit 75
+grep -cF "source aa-failed-src runner exited" "$FM_HOME/state/.wake-queue" > "$FM_HOME/wakes-before-capture"
+printf 'recovered\n'
+SH
+chmod +x "$RF_SOURCE"
+pe_register "$HRF" lavish aa-failed-src -- "$RF_SOURCE" >/dev/null \
+  || fail "could not register the runner failure fixture"
+rf_registration="$HRF/state/procevent/aa-failed-src.source"
+cp "$rf_registration" "$HRF/valid-registration"
+awk '/^argv:$/ { print; exit } { print }' "$HRF/valid-registration" > "$rf_registration"
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=1 pe "$HRF" reconcile >/dev/null \
+  && fail "an invalid registration unexpectedly confirmed its launch"
+[ "$(launch_failed_wake_count "$HRF" aa-failed-src)" -eq 1 ] \
+  || fail "an unconfirmed launch did not announce its failure"
+cat "$HRF/valid-registration" > "$rf_registration"
+for rf_attempt in 1 2; do
+  pe_register "$HRF" lavish zz-hold-src -- "$BLOCKER" "$HRF/release" "held" >/dev/null
+  RF_READY="$HRF/ready-$rf_attempt"; RF_RELEASE="$HRF/unlock-$rf_attempt"
+  hold_source_lock zz-hold-src "$RF_READY" "$RF_RELEASE"
+  wait_for "$RF_READY" || fail "could not hold the later source lock"
+  (
+    for _ in $(seq 1 600); do
+      if [ "$(grep -c . "$HRF/attempts" 2>/dev/null)" = "$rf_attempt" ] \
+        && [ ! -e "$FM_PROCEVENT_CLAIM_ROOT/aa-failed-src.claim" ]; then
+        : > "$HRF/finished-$rf_attempt"
+        break
+      fi
+      sleep 0.05
+    done
+    : > "$RF_RELEASE"
+  ) &
+  RF_RELEASER=$!
+  rf_rc=0
+  rf_out=$(PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" \
+    FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 pe "$HRF" reconcile) || rf_rc=$?
+  wait "$RF_RELEASER"
+  wait "$HOLDER_PID" 2>/dev/null || true
+  assert_present "$HRF/finished-$rf_attempt" "fixture did not wait for the failed runner to exit"
+  compgen -G "$HRF/state/procevent/aa-failed-src.*.last-launch" >/dev/null \
+    || fail "fixture did not advance the launch stamp"
+  if first_result "$HRF" aa-failed-src >/dev/null; then
+    fail "fixture unexpectedly captured a result"
+  fi
+  assert_contains "$rf_out" "failed=1" "reconcile missed a failure after the launch stamp"
+  [ "$rf_rc" -ne 0 ] || fail "reconcile succeeded after the runner failed: $rf_out"
+  rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+  [ "$rf_owner" = failed ] || fail "list hid the failed runner: $rf_owner"
+  [ "$(launch_failed_wake_count "$HRF" aa-failed-src)" -eq 2 ] \
+    || fail "expected separate wakes for the unconfirmed launch and the continuing runner failure"
+  pe "$HRF" retire zz-hold-src >/dev/null
+done
+rf_wake=$(launch_failed_wake_payloads "$HRF" aa-failed-src)
+assert_contains "$rf_wake" "runner exited with status 1 before capturing a result" \
+  "wake explains the pre-capture exit"
+case "$rf_wake" in
+  *"private fixture diagnostic"*) fail "wake copied the runner's diagnostic" ;;
+esac
+rf_out=$(pe "$HRF" start aa-failed-src) || fail "standalone source failure should stay silent"
+assert_contains "$rf_out" "no-result" "the failed retry produced no result"
+rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$rf_owner" = failed ] || fail "a failed retry cleared the runner failure"
+: > "$HRF/recover"
+pe "$HRF" start aa-failed-src >/dev/null || fail "retry could not capture a result"
+first_result "$HRF" aa-failed-src >/dev/null || fail "retry did not capture a result"
+assert_absent "$HRF/registration-fd" "the registered poll inherited the private registration"
+rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$rf_owner" = none ] || fail "a successful retry did not clear the runner failure"
+PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" pe "$HRF" start aa-failed-src >/dev/null 2>&1 \
+  && fail "fixture runner did not fail before replacement"
+rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$rf_owner" = failed ] || fail "fixture did not record the failure before replacement"
+rm -f -- "$HRF/wakes-before-capture"
+pe_register "$HRF" lavish zz-hold-src -- /bin/echo held >/dev/null
+hold_source_lock zz-hold-src "$HRF/retry-ready" "$HRF/retry-unlock"
+wait_for "$HRF/retry-ready" || fail "could not hold the later source lock for the recovery"
+FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 pe "$HRF" reconcile > "$HRF/recovery.out" &
+RF_RECONCILER=$!
+rf_recovered=0
+for _ in $(seq 1 100); do
+  if [ -s "$HRF/wakes-before-capture" ] && [ ! -e "$FM_PROCEVENT_CLAIM_ROOT/aa-failed-src.claim" ]; then
+    rf_recovered=1
+    break
+  fi
+  sleep 0.1
+done
+: > "$HRF/retry-unlock"
+wait "$HOLDER_PID"
+wait "$RF_RECONCILER" || fail "reconcile reported a failure after the retry recovered"
+[ "$rf_recovered" -eq 1 ] || fail "ownerless retry did not complete before confirmation"
+[ "$(cat "$HRF/wakes-before-capture")" -eq 2 ] \
+  || fail "ownerless retry ran before reconcile announced the new episode"
+pe "$HRF" retire zz-hold-src >/dev/null
+PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" pe "$HRF" start aa-failed-src >/dev/null 2>&1 \
+  && fail "fixture runner did not fail before replacement"
+pe "$HRF" register lavish aa-failed-src -- /bin/echo recovered >/dev/null
+rf_owner=$(pe "$HRF" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$rf_owner" = none ] || fail "replacement inherited the failed runner: $rf_owner"
+pe "$HRF" retire aa-failed-src >/dev/null
+pass "a runner failure after its launch stamp is visible once per registration episode"
+
+HFL="$TMP_ROOT/failure-lock"; new_home "$HFL"
+FL_BIN="$TMP_ROOT/failure-lock-bin"; mkdir "$FL_BIN"
+cat > "$FL_BIN/rm" <<'SH'
+#!/usr/bin/env bash
+case "${*: -1}" in
+  */.aa-failed-src.*.output)
+    if [ -n "${FAILURE_LOCK_TEST:-}" ]; then
+      printf 'ready\n' > "$FM_HOME/exiting"
+      for _ in $(seq 1 250); do
+        [ ! -e "$FM_HOME/exit-now" ] || break
+        sleep 0.02
+      done
+    fi
+    ;;
+esac
+exec "$REAL_RM" "$@"
+SH
+chmod +x "$FL_BIN/rm"
+pe_register "$HFL" lavish aa-failed-src -- /bin/echo recovered >/dev/null
+RF_RM=$(command -v rm)
+PATH="$FL_BIN:$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" REAL_RM="$RF_RM" \
+  FAILURE_LOCK_TEST=1 pe "$HFL" start aa-failed-src > "$HFL/start.out" 2>&1 &
+FL_RUNNER=$!
+wait_for "$HFL/exiting" || fail "runner did not reach staged-output cleanup: $(cat "$HFL/start.out")"
+hold_source_lock aa-failed-src "$HFL/locked" "$HFL/release"
+wait_for "$HFL/locked" || fail "could not hold the source lock during exit cleanup"
+: > "$HFL/exit-now"
+fl_rc=0
+wait "$FL_RUNNER" || fl_rc=$?
+: > "$HFL/release"
+wait "$HOLDER_PID"
+[ "$fl_rc" -eq 1 ] || fail "runner did not exit with the expected setup failure"
+fl_owner=$(pe "$HFL" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$fl_owner" = failed ] || fail "exit lock contention hid the recorded setup failure: $fl_owner"
+pe "$HFL" start aa-failed-src >/dev/null || fail "could not retry the failed runner"
+fl_owner=$(pe "$HFL" list | awk '$1 == "aa-failed-src" { print $3 }')
+[ "$fl_owner" = none ] || fail "successful capture did not clear the recorded setup failure: $fl_owner"
+pe "$HFL" retire aa-failed-src >/dev/null
+pass "source lock contention during exit preserves a known setup failure"
+
+HRP="$TMP_ROOT/remote-preemption"; new_home "$HRP"
+RP_SOURCE="$TMP_ROOT/preempted-poll"
+cat > "$RP_SOURCE" <<'SH'
+#!/usr/bin/env bash
+if [ ! -e "$FM_HOME/preempted" ]; then
+  : > "$FM_HOME/preempted"
+  exit 76
+fi
+if [ ! -e "$FM_HOME/window-finished" ]; then
+  printf 'polling\n' > "$FM_HOME/window"
+  while [ ! -e "$FM_HOME/finish-window" ] && [ "$SECONDS" -lt 30 ]; do sleep 0.05; done
+  [ -e "$FM_HOME/finish-window" ] || exit 1
+  : > "$FM_HOME/window-finished"
+  exit 75
+fi
+printf 'polling\n' > "$FM_HOME/next-window"
+while [ "$SECONDS" -lt 30 ]; do sleep 0.05; done
+exit 1
+SH
+chmod +x "$RP_SOURCE"
+pe_register "$HRP" remote-reply remote-preemption-src -- "$RP_SOURCE" >/dev/null
+PATH="$RF_BIN:$PATH" REAL_MKFIFO="$RF_MKFIFO" pe "$HRP" start remote-preemption-src >/dev/null 2>&1 \
+  && fail "fixture did not record the initial runner failure"
+FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 pe "$HRP" start remote-preemption-src >/dev/null &
+RP_RUNNER=$!
+wait_for "$HRP/window" || fail "runner did not relisten after preemption"
+rp_rc=0
+rp_out=$(pe "$HRP" reconcile) || rp_rc=$?
+[ "$rp_rc" -ne 0 ] || fail "preemption cleared the recorded runner failure"
+assert_contains "$rp_out" "failed=1" "reconcile missed the existing failure after preemption"
+: > "$HRP/finish-window"
+wait_for "$HRP/next-window" || fail "runner did not relisten after a completed empty window"
+rp_out=$(pe "$HRP" reconcile) || fail "the completed empty window did not clear the runner failure"
+assert_contains "$rp_out" "failed=0" "reconcile retained the runner failure after recovery"
+pe "$HRP" retire remote-preemption-src >/dev/null
+wait "$RP_RUNNER" 2>/dev/null || true
+pass "preemption preserves the runner failure until an empty window completes"
+
 # --- a launch that finished before the first poll is still confirmed ---------
 # Confirmation has to read evidence a finished runner leaves behind. A runner
 # removes its own runner record on the way out, so a source that claims, runs
@@ -2727,6 +3024,45 @@ assert_contains "$fc_out" "failed=0" \
 pe "$HFC" retire aa-fast-src >/dev/null 2>&1 || true
 pe "$HFC" retire zz-hold-src >/dev/null 2>&1 || true
 pass "a launch that finished before confirmation looked is still reported as started"
+
+HCL="$TMP_ROOT/confirm-lock"; new_home "$HCL"
+CL_BIN="$TMP_ROOT/confirm-lock-bin"; mkdir "$CL_BIN"
+cat > "$CL_BIN/mkfifo" <<'SH'
+#!/usr/bin/env bash
+case "${*: -1}" in
+  */.confirm-lock-src.*.launch-pipe)
+    printf 'held\n' > "$FM_HOME/locked"
+    while [ ! -e "$FM_HOME/release" ] && [ "$SECONDS" -lt 15 ]; do sleep 0.05; done
+    ;;
+esac
+exec "$REAL_MKFIFO" "$@"
+SH
+chmod +x "$CL_BIN/mkfifo"
+CL_MKFIFO=$(command -v mkfifo)
+pe_register "$HCL" lavish confirm-lock-src -- /bin/echo released >/dev/null
+pe_register "$HCL" lavish zz-confirm-peer -- /bin/echo ready >/dev/null
+hold_source_lock zz-confirm-peer "$HCL/peer-ready" "$HCL/peer-release"
+wait_for "$HCL/peer-ready" || fail "could not hold the peer source lock"
+(
+  PATH="$CL_BIN:$PATH" REAL_MKFIFO="$CL_MKFIFO" FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 \
+    pe "$HCL" reconcile > "$HCL/reconcile.out"
+  printf '%s\n' "$?" > "$HCL/reconciled"
+) &
+CL_RECONCILER=$!
+cl_completed=0
+cl_locked=0
+wait_for "$HCL/locked" && cl_locked=1
+: > "$HCL/peer-release"
+wait "$HOLDER_PID"
+wait_for "$HCL/reconciled" 60 && cl_completed=1
+: > "$HCL/release"
+wait "$CL_RECONCILER"
+[ "$cl_locked" -eq 1 ] || fail "fixture never held the launched source lock"
+[ "$cl_completed" -eq 1 ] || fail "reconcile waited for the source lock beyond the confirmation deadline"
+assert_contains "$(cat "$HCL/reconcile.out")" "uncertain=1" "confirmed launch could not be classified under the held lock"
+pe "$HCL" retire confirm-lock-src >/dev/null
+pe "$HCL" retire zz-confirm-peer >/dev/null
+pass "launch classification shares the confirmation deadline"
 
 # --- a zero-padded confirm window is read as base 10 -------------------------
 # The window's validator reads base 10, so `08` is a value it accepts. Read as
