@@ -93,9 +93,9 @@ exit "${FM_PROBE_EXIT:-0}"
 SH
 cat > "$REMOTE_ROOT/bin/fm-timeout-job.sh" <<'SH'
 #!/bin/bash
-# Ignored signals are inherited by sleep. A stray TERM must not make this
-# exit 0 before the worker records a timeout; only KILL can stop it, and the
-# long sleep is a bound for a kill that never lands.
+# Ignored signals are inherited by sleep. A stray TERM must not end this job
+# before the worker records a timeout; the worker's KILL still stops it, and
+# the sleep bounds a kill that never lands.
 trap '' HUP INT TERM
 exec sleep 30
 SH
