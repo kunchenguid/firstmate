@@ -732,8 +732,8 @@
 # path is the primary checkout. The spawn does not write
 # ~/.grok/trusted_folders.toml. grok_wait_for_working reads the visible
 # viewport after launch, sends Enter once while the complete dialog is on
-# screen, and reports success only once the dialog is gone and the brief turn
-# is busy. Enter is the preselected "Yes, proceed". The training opt-in can
+# screen, and reports success only once the dialog is gone and the pane shows
+# Grok's busy footer. Enter is the preselected "Yes, proceed". The training opt-in can
 # share the next screen and is never answered. No dialog is success once that
 # busy proof appears. The gate covers standard launches on backends with a
 # visible-viewport capture; elsewhere the supervisor answers the dialog.
@@ -6382,29 +6382,13 @@ agy_spawn_fail() {  # <detail>
 # `y` also accepts on that TUI and is not sent, because a late `y` would land
 # in the composer. The "Help improve Grok" training opt-in can share the next
 # screen and receives no key. Herdr's native busy verdict can be true before
-# the dialog paints and while it is still up, so a busy verdict counts only
-# after the dialog has been answered or the pane itself shows Grok's
-# Ctrl+c:cancel footer, and only across two consecutive captures.
+# the dialog paints, while it is still up, and on a screen after it that does
+# not run the brief, so only Grok's Ctrl+c:cancel footer on the pane itself
+# counts as busy, and only across two consecutive captures.
 # bin/fm-grok-trust-lib.sh owns the dialog and opt-in predicates, including
 # the rule that a pane with that footer is never the dialog.
 GROK_TRUST_ANSWERED=0
 GROK_GATE_DETAIL=
-
-grok_pane_is_working() {  # <plain-pane-capture>
-  case "$(fm_busy_classify "$BACKEND" "$T" grok "$ID" "$STATE" "$1" rendered)" in
-    busy*) return 0 ;;
-  esac
-  return 1
-}
-
-grok_pane_counts_as_working() {  # <plain-pane-capture>
-  grok_pane_is_working "$1" || return 1
-  # Answered: Herdr native busy is enough once the dialog is gone. Not yet
-  # answered: the footer has to be on this pane, so a native-busy frame that
-  # arrives before the dialog does not finish the gate.
-  [ "$GROK_TRUST_ANSWERED" -eq 1 ] && return 0
-  printf '%s\n' "$1" | fm_busy_grok_tail_busy
-}
 
 grok_wait_for_working() {
   local pane capture_rc i=0 streak=0
@@ -6431,7 +6415,7 @@ grok_wait_for_working() {
         fi
         GROK_TRUST_ANSWERED=1
       fi
-    elif grok_pane_counts_as_working "$pane"; then
+    elif printf '%s\n' "$pane" | fm_busy_grok_tail_busy; then
       streak=$((streak + 1))
       [ "$streak" -ge 2 ] && return 0
     else

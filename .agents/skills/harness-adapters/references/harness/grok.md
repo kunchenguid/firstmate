@@ -45,7 +45,8 @@ On 2027-01-01 Grok Build 1.0.122 still printed that primary path.
 Both Enter and `y` cleared the dialog on that version, left the process alive, and wrote the trust entry for the primary checkout only.
 Enter is the key the spawn sends: it selects the preselected "Yes, proceed", and it is one of the named keys both verified backends deliver.
 A literal `y` is accepted by that TUI and is not used, because a late `y` would land in the composer.
-`../../../bin/fm-spawn.sh` reads the visible pane after launch, sends Enter once only while the complete dialog is on screen, and reports success only after that dialog is gone and the brief turn is busy.
+`../../../bin/fm-spawn.sh` reads the visible pane after launch, sends Enter once only while the complete dialog is on screen, and reports success only after that dialog is gone and the pane shows Grok's `Ctrl+c:cancel` busy footer on two consecutive captures.
+A backend's native busy verdict does not count, because Herdr's can read busy while the dialog, or a screen after it that does not run the brief, is up.
 No dialog is success once that busy proof appears.
 A pane showing Grok's `Ctrl+c:cancel` busy footer is a running turn, never the dialog, even when the brief quotes every dialog line.
 That gate covers only standard launches on backends with a visible-viewport capture.
