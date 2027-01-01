@@ -71,6 +71,7 @@
 FM_BACKEND_HERDR_ROOT="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}/../.." && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-${FM_ROOT:-$FM_BACKEND_HERDR_ROOT}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+FM_BACKEND_HERDR_CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 # Shared composer-content classifier (empty|pending|unknown, and the fleet-wide
 # dead-shell-vs-agent-composer rule). Owned by bin/fm-composer-lib.sh, reused by
@@ -2463,7 +2464,7 @@ fm_backend_herdr_pane_agent_state() {  # <session> <pane_id>
       printf 'unknown'
       return 0
     fi
-    if [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/herdr-unregistered-live" ]; then
+    if [ ! -e "$FM_BACKEND_HERDR_CONFIG_DIR/herdr-unregistered-live" ]; then
       printf 'no-agent'
       return 0
     fi
