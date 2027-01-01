@@ -365,6 +365,24 @@ EOF
   pass "grok spawn with no dialog succeeds even when the brief turn never shows busy"
 }
 
+test_grok_gate_failed_read_before_any_dialog_succeeds() {
+  local rec case_dir home proj wt fakebin grok_home id out status enters
+  rec=$(make_spawn_case gate-readfail)
+  IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
+$rec
+EOF
+  enters="$case_dir/enters"
+  out=$(FM_FAKE_GROK_TRUST=readfail run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
+    grok --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a transient viewport read failure before any dialog should not fail the spawn ($out)"
+  assert_contains "$out" "spawned $id harness=grok" "a grok spawn with one failed viewport read did not report success"
+  [ "$(count_bare_enters "$enters")" -eq 1 ] \
+    || fail "a failed viewport read must not send an answer key, got $(count_bare_enters "$enters")"
+  [ -s "$fakebin/.spawn-window" ] || fail "a transient viewport read failure closed the endpoint"
+  pass "a transient grok viewport read failure before any dialog only costs its poll"
+}
+
 test_grok_hook_requires_registered_token
 test_grok_teardown_removes_pointer_and_token
 test_fm_lock_recognizes_grok_holder
@@ -380,3 +398,4 @@ test_grok_raw_launch_skips_the_gate
 test_grok_gate_scout_answers_the_dialog
 test_grok_gate_secondmate_answers_the_dialog
 test_grok_gate_never_busy_launch_without_a_dialog_succeeds
+test_grok_gate_failed_read_before_any_dialog_succeeds

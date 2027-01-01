@@ -733,8 +733,9 @@
 # ~/.grok/trusted_folders.toml. grok_answer_trust_dialog reads the visible
 # viewport after launch, sends Enter once while the complete dialog is on
 # screen, and reports success once the dialog has cleared. Enter is the
-# preselected "Yes, proceed". A launch that shows no dialog succeeds as
-# before; the gate does not prove the worker started. The training opt-in can
+# preselected "Yes, proceed". A launch that shows no dialog, including one
+# whose viewport reads fail, succeeds as before; the gate does not prove the
+# worker started. The training opt-in can
 # follow the dialog and is never answered. The gate covers standard launches
 # on backends with a visible-viewport capture; elsewhere the supervisor
 # answers the dialog.
@@ -6378,9 +6379,10 @@ agy_spawn_fail() {  # <detail>
 # disposable copy (Grok Build 1.0.122). The spawn does not write
 # ~/.grok/trusted_folders.toml. This gate answers the preselected
 # "Yes, proceed" with one Enter while the complete dialog is on the visible
-# pane, then confirms the dialog cleared: two consecutive non-blank captures
-# without it, or one showing Grok's Ctrl+c:cancel footer, which means the
-# brief turn is already past the dialog. A launch that shows no dialog within
+# pane, then confirms the dialog cleared. A blank or failed viewport read only
+# costs its poll. The dialog counts as cleared after two consecutive non-blank
+# captures without it, or one showing Grok's Ctrl+c:cancel footer, which means
+# the brief turn is already past the dialog. A launch that shows no dialog within
 # the poll budget succeeds as it did before this gate existed; the gate does
 # not prove the worker started. Enter is the key both verified backends
 # deliver; `y` also accepts on that TUI and is not sent, because a late `y`
@@ -6392,16 +6394,15 @@ GROK_TRUST_ANSWERED=0
 GROK_GATE_DETAIL=
 
 grok_answer_trust_dialog() {
-  local pane capture_rc i=0 cleared=0
+  local pane capture_rc i=0 cleared=0 read_failed=
   local max=${FM_GROK_READY_POLLS:-60} interval=${FM_GROK_POLL_INTERVAL:-0.5}
   while [ "$i" -lt "$max" ]; do
     capture_rc=0
     pane=$(fm_backend_visible_capture "$BACKEND" "$T" "$W" 2>/dev/null) || capture_rc=$?
     if [ "$capture_rc" -ne 0 ]; then
-      GROK_GATE_DETAIL="grok readiness could not read the visible viewport of backend '$BACKEND' (viewport capture exited $capture_rc), so the folder-trust dialog could neither be answered nor ruled out"
-      return 1
-    fi
-    if [ -z "$pane" ]; then
+      cleared=0
+      [ "$GROK_TRUST_ANSWERED" -eq 1 ] && read_failed="; viewport capture exited $capture_rc after the answer"
+    elif [ -z "$pane" ]; then
       cleared=0
     elif grok_pane_shows_trust_dialog "$pane"; then
       cleared=0
@@ -6426,7 +6427,7 @@ grok_answer_trust_dialog() {
     [ "$i" -ge "$max" ] || sleep "$interval"
   done
   [ "$GROK_TRUST_ANSWERED" -eq 0 ] && return 0
-  GROK_GATE_DETAIL="grok folder-trust dialog did not clear after it was answered in window $T"
+  GROK_GATE_DETAIL="grok folder-trust dialog did not clear after it was answered in window $T$read_failed"
   return 1
 }
 

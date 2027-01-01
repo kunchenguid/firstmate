@@ -47,6 +47,7 @@ Enter is the key the spawn sends: it selects the preselected "Yes, proceed", and
 A literal `y` is accepted by that TUI and is not used, because a late `y` would land in the composer.
 `../../../bin/fm-spawn.sh` reads the visible pane after launch, sends Enter once only while the complete dialog is on screen, and reports success once the dialog has cleared.
 It fails the spawn only when Enter could not be delivered, the answered dialog never cleared, or the dialog and the training opt-in were on screen together.
+A failed viewport read only costs its poll; it never fails the spawn by itself.
 A launch that shows no dialog within the poll budget succeeds as it did before the gate, so the spawn does not prove the worker started.
 A pane showing Grok's `Ctrl+c:cancel` busy footer is a running turn, never the dialog, even when the brief quotes every dialog line, and it ends the poll early.
 That gate covers only standard launches on backends with a visible-viewport capture.
