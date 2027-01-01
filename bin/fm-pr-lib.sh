@@ -1113,7 +1113,7 @@ fm_pr_github_read_record() {  # <host> <owner> <repo> <number>
 # FM_PR_WRITE_REFUSAL names why.
 # shellcheck disable=SC2034 # FM_PR_WRITE_REFUSAL is read by the callers
 fm_pr_write_author_check() {  # <pr-url>
-  local url=${1-} home=${FM_HOME:-$_FM_PR_LIB_ROOT} meta line account author
+  local url=${1-} home=${FM_HOME:-${FM_ROOT_OVERRIDE:-$_FM_PR_LIB_ROOT}} meta line account author
   FM_PR_WRITE_REFUSAL=
   [ -f "${FM_CONFIG_OVERRIDE:-$home/config}/pr-author-write-guard" ] || return 0
   if ! fm_pr_url_parse "$url"; then

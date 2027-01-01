@@ -158,6 +158,24 @@ test_author_reads_use_the_url_host() {
   pass "author reads use the URL host, not an inherited GH_HOST"
 }
 
+test_guard_selects_the_startup_home() {
+  local status=0 other="$TMP_ROOT/override-home"
+  mkdir -p "$other/config" "$other/state"
+  reset_home
+  : > "$HOME_DIR/config/pr-author-write-guard"
+  FM_HOME=$HOME_DIR FM_ROOT_OVERRIDE=$other FAKE_ACCOUNT=owner FAKE_AUTHOR=owner PATH="$FAKEBIN:$PATH" WROTE=$WROTE \
+    "$SCRIPT" "$PR" edit --body-file "$BODY" 2>/dev/null || status=$?
+  expect_code 0 "$status" "write with both home variables set"
+  assert_present "$WROTE.read" "FM_HOME must take precedence over FM_ROOT_OVERRIDE"
+  reset_home
+  : > "$other/config/pr-author-write-guard"
+  env -u FM_HOME FM_ROOT_OVERRIDE="$other" FAKE_ACCOUNT=owner FAKE_AUTHOR=owner PATH="$FAKEBIN:$PATH" WROTE="$WROTE" \
+    "$SCRIPT" "$PR" edit --body-file "$BODY" 2>/dev/null || status=$?
+  expect_code 0 "$status" "write with only FM_ROOT_OVERRIDE set"
+  assert_present "$WROTE.read" "FM_ROOT_OVERRIDE must select the home when FM_HOME is unset"
+  pass "guard on: the home is FM_HOME, else FM_ROOT_OVERRIDE"
+}
+
 fm_test_run \
   test_guard_off_runs_write_on_foreign_pr \
   test_guard_on_refuses_foreign_pr \
@@ -168,4 +186,5 @@ fm_test_run \
   test_every_action_targets_only_the_checked_url \
   test_resolve_thread_checks_the_thread_pr \
   test_unknown_action_or_option_is_refused \
-  test_author_reads_use_the_url_host
+  test_author_reads_use_the_url_host \
+  test_guard_selects_the_startup_home
