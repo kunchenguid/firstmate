@@ -11,7 +11,8 @@
 #
 # It submits no prompt. It is opt-in because Grok records the decision in the
 # operator's real ~/.grok/trusted_folders.toml (the binary names that path).
-# The guard snapshots those bytes and writes them back before it exits.
+# The guard removes only its own throwaway primary-path entry before it exits,
+# so entries other Grok sessions write meanwhile survive.
 # Run it after every Grok Build upgrade:
 #   FM_GROK_TRUST_LIVE=1 bin/fm-test-run.sh tests/fm-grok-trust-live-e2e.test.sh
 set -u
@@ -30,16 +31,30 @@ SESSION=grok
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-grok-trust-live.XXXXXX")
 PRIMARY=$LAB/primary
 LINKED=$LAB/linked
-SNAPSHOT=$LAB/before.toml
+PRIMARY_REAL=
 ORIGIN_ABSENT=0
 
-restore_store() {
-  if [ "$ORIGIN_ABSENT" = 1 ]; then
-    rm -f "$STORE"
-  elif [ -f "$SNAPSHOT" ]; then
-    mkdir -p "$(dirname "$STORE")"
-    cp -p "$SNAPSHOT" "$STORE"
-  fi
+remove_own_entry() {
+  [ -n "$PRIMARY_REAL" ] && [ -f "$STORE" ] || return 0
+  python3 - "$STORE" "$PRIMARY_REAL" "$ORIGIN_ABSENT" <<'PY'
+import os, sys
+store, primary, origin_absent = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+header = '[folders."%s"]' % primary
+kept, skipping = [], False
+with open(store, encoding="utf-8") as f:
+    for line in f:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            skipping = stripped == header
+        if not skipping:
+            kept.append(line)
+text = "".join(kept)
+if origin_absent and not text.strip():
+    os.remove(store)
+else:
+    with open(store, "w", encoding="utf-8") as f:
+        f.write(text)
+PY
 }
 
 session_for() {
@@ -49,7 +64,7 @@ session_for() {
 cleanup() {
   local rc=$? encoded dir
   "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
-  restore_store
+  remove_own_entry
   if [ -d "$LINKED" ]; then
     for dir in "$LINKED" "$PRIMARY"; do
       [ -d "$dir" ] || continue
@@ -67,11 +82,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ -f "$STORE" ]; then
-  cp -p "$STORE" "$SNAPSHOT"
-else
-  ORIGIN_ABSENT=1
-fi
+[ -f "$STORE" ] || ORIGIN_ABSENT=1
 
 git -C "$LAB" init -q -b main "$PRIMARY"
 git -C "$PRIMARY" config user.email test@example.com

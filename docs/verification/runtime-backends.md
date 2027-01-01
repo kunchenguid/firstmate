@@ -484,9 +484,11 @@ The next screen showed `Help improve Grok` with `[Opt out]` and `[Opt in]`, plus
 The spawn sends Enter once, and only while the complete dialog is visible, and it never sends a second key.
 It still does not write `~/.grok/trusted_folders.toml` itself.
 The gate runs only for standard launches on backends with a visible-viewport capture; a raw launch and a backend without that capture keep the supervisor-answered dialog.
-The portable regression is `tests/fm-grok-harness.test.sh`: a rendered dialog, including one whose option rows carry trailing padding, is answered once and then must show a busy turn, a missing dialog succeeds on that busy turn, and the training opt-in, the project picker, a one-line quote of the question, and every dialog line quoted beside the busy footer receive no answer key.
+On 2027-01-01 three live Grok 1.0.122 workers showed that opt-in as non-modal: each kept working beside it with the busy footer.
+The spawn confirms the answered dialog cleared and does not prove the worker started; a launch that shows no dialog succeeds as before the gate.
+The portable regression is `tests/fm-grok-harness.test.sh`: a rendered dialog, including one whose option rows carry trailing padding, is answered once and succeeds once it clears, a dialog that never clears fails, a missing dialog succeeds busy or not, and the training opt-in, the project picker, a one-line quote of the question, and every dialog line quoted beside the busy footer receive no answer key.
 A raw launch skips the gate there, and `tests/fm-backend-orca.test.sh` shows a Grok spawn on a backend without a visible-viewport capture succeeds without it.
-The opt-in live guard launches the installed binary in a private tmux server, reads it through the same viewport capture and the `bin/fm-grok-trust-lib.sh` predicates the spawn uses, sends one Enter, and restores the trust file's prior bytes, because the binary records the decision in the operator's real store:
+The opt-in live guard launches the installed binary in a private tmux server, reads it through the same viewport capture and the `bin/fm-grok-trust-lib.sh` predicates the spawn uses, sends one Enter, and then removes only its own throwaway entry from the trust file, because the binary records the decision in the operator's real store:
 
 ```sh
 FM_GROK_TRUST_LIVE=1 bin/fm-test-run.sh tests/fm-grok-trust-live-e2e.test.sh

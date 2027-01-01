@@ -134,7 +134,7 @@ assert_no_trust_store() {  # <grok-home> <user-home>
   assert_absent "$2/.grok/trusted_folders.toml" "spawn wrote the throwaway HOME trust store"
 }
 
-test_grok_gate_absent_launch_succeeds_on_the_busy_footer() {
+test_grok_gate_absent_launch_succeeds() {
   local rec case_dir home proj wt fakebin grok_home id out status enters
   rec=$(make_spawn_case gate-absent)
   IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
@@ -150,10 +150,10 @@ EOF
     || fail "a gate-absent launch must send only the launch Enter, got $(count_bare_enters "$enters")"
   assert_no_trust_store "$grok_home" "$home/user-home"
   [ -s "$fakebin/.spawn-window" ] || fail "a successful grok spawn closed its endpoint"
-  pass "grok spawn with no folder-trust dialog succeeds once the brief turn is busy"
+  pass "grok spawn with no folder-trust dialog succeeds and sends no answer key"
 }
 
-test_grok_gate_dialog_is_answered_once_then_busy() {
+test_grok_gate_dialog_is_answered_once_then_clears() {
   local rec case_dir home proj wt fakebin grok_home id out status enters
   rec=$(make_spawn_case gate-dialog)
   IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
@@ -167,10 +167,11 @@ EOF
   assert_contains "$out" "spawned $id harness=grok" "dialog grok spawn did not report success"
   [ "$(count_bare_enters "$enters")" -eq 2 ] \
     || fail "expected the launch Enter plus one trust-dialog Enter, got $(count_bare_enters "$enters")"
-  [ "$(cat "$fakebin/.grok-pane")" = busy-banner ] \
-    || fail "the spawn returned before the answered dialog turned into a busy turn"
+  [ "$(cat "$fakebin/.grok-pane")" = training ] \
+    || fail "the spawn returned before the answered dialog cleared"
+  [ -s "$fakebin/.spawn-window" ] || fail "a spawn whose answered dialog cleared into the training opt-in closed its endpoint"
   assert_no_trust_store "$grok_home" "$home/user-home"
-  pass "grok spawn answers the folder-trust dialog once, then confirms the brief turn"
+  pass "grok spawn answers the folder-trust dialog once and succeeds once it clears, leaving the opt-in unanswered"
 }
 
 test_grok_gate_stuck_dialog_fails_without_hammering_enter() {
@@ -184,12 +185,12 @@ EOF
   out=$(FM_FAKE_GROK_TRUST=stuck run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
     grok --mode no-mistakes --yolo off) || status=$?
   [ "$status" -ne 0 ] || fail "a folder-trust dialog that never clears must fail the spawn"
-  assert_contains "$out" "did not start processing its brief after the folder-trust dialog was answered" \
+  assert_contains "$out" "folder-trust dialog did not clear after it was answered" \
     "a stuck folder-trust dialog failed without its concrete reason"
   [ "$(count_bare_enters "$enters")" -eq 2 ] \
     || fail "the gate must answer the dialog exactly once, got $(count_bare_enters "$enters") Enter sends"
   [ ! -s "$fakebin/.spawn-window" ] || fail "a failed grok readiness gate left its endpoint running"
-  assert_grep 'failed: grok did not start processing its brief after the folder-trust dialog was answered' \
+  assert_grep 'failed: grok folder-trust dialog did not clear after it was answered' \
     <(sed -E 's/ \[at=[0-9]+\]//' "$home/state/$id.status") \
     "a stuck folder-trust dialog did not record the failure"
   pass "a grok folder-trust dialog that never clears fails the spawn and closes the endpoint"
@@ -205,10 +206,11 @@ EOF
   out=$(FM_FAKE_GROK_TRUST=training run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
     grok --mode no-mistakes --yolo off)
   status=$?
-  expect_code 0 "$status" "a training opt-in beside a busy turn should not block the spawn ($out)"
+  expect_code 0 "$status" "a lone training opt-in should not fail the spawn ($out)"
   [ "$(count_bare_enters "$enters")" -eq 1 ] \
     || fail "the training opt-in must receive no key, got $(count_bare_enters "$enters") Enter sends"
-  pass "grok spawn does not answer the training opt-in"
+  [ -s "$fakebin/.spawn-window" ] || fail "a lone training opt-in closed the endpoint the supervisor needs"
+  pass "grok spawn leaves a lone training opt-in unanswered and its window open"
 }
 
 test_grok_gate_training_opt_in_beside_the_dialog_sends_no_key() {
@@ -236,12 +238,10 @@ test_grok_gate_project_picker_receives_no_key() {
 $rec
 EOF
   enters="$case_dir/enters"
-  status=0
   out=$(FM_FAKE_GROK_TRUST=picker run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
-    grok --mode no-mistakes --yolo off) || status=$?
-  [ "$status" -ne 0 ] || fail "a project picker must not be treated as a started brief"
-  assert_contains "$out" "did not start processing its brief" \
-    "an unanswered project picker failed without its concrete reason"
+    grok --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a project picker with no folder-trust dialog should not fail the spawn ($out)"
   [ "$(count_bare_enters "$enters")" -eq 1 ] \
     || fail "the project picker must receive no key, got $(count_bare_enters "$enters") Enter sends"
   pass "grok spawn does not answer the project picker"
@@ -287,33 +287,15 @@ test_grok_raw_launch_skips_the_gate() {
 $rec
 EOF
   enters="$case_dir/enters"
-  out=$(FM_FAKE_GROK_TRUST=blank run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
+  out=$(FM_FAKE_GROK_TRUST=stuck run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
     'grok --always-approve --no-memory' --mode no-mistakes --yolo off)
   status=$?
-  expect_code 0 "$status" "a raw grok launch that never shows a busy turn should still succeed ($out)"
+  expect_code 0 "$status" "a raw grok launch should succeed as before the gate ($out)"
   assert_contains "$out" "spawned $id harness=grok" "raw grok spawn did not report success"
   [ "$(count_bare_enters "$enters")" -eq 1 ] \
-    || fail "a raw grok launch must send only the launch Enter, got $(count_bare_enters "$enters")"
+    || fail "a raw grok launch must leave its folder-trust dialog to the supervisor, got $(count_bare_enters "$enters") Enter sends"
   [ -s "$fakebin/.spawn-window" ] || fail "a raw grok spawn closed its endpoint"
   pass "a raw grok launch command skips the folder-trust gate"
-}
-
-test_grok_gate_one_busy_frame_does_not_finish_before_the_dialog() {
-  local rec case_dir home proj wt fakebin grok_home id out status enters
-  rec=$(make_spawn_case gate-race)
-  IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
-$rec
-EOF
-  enters="$case_dir/enters"
-  out=$(FM_FAKE_GROK_TRUST=race run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
-    grok --mode no-mistakes --yolo off)
-  status=$?
-  expect_code 0 "$status" "a busy frame before the folder-trust dialog should still be answered ($out)"
-  [ "$(count_bare_enters "$enters")" -eq 2 ] \
-    || fail "one busy frame before the dialog must not finish the gate, got $(count_bare_enters "$enters") Enter sends"
-  [ "$(cat "$fakebin/.grok-pane")" = busy-banner ] \
-    || fail "the spawn returned before the dialog that followed the busy frame was answered"
-  pass "grok spawn waits through one premature busy frame for the folder-trust dialog"
 }
 
 test_grok_gate_scout_answers_the_dialog() {
@@ -365,29 +347,29 @@ EOF
   pass "grok secondmate answers the folder-trust dialog"
 }
 
-test_grok_gate_never_busy_fails() {
+test_grok_gate_never_busy_launch_without_a_dialog_succeeds() {
   local rec case_dir home proj wt fakebin grok_home id out status enters
   rec=$(make_spawn_case gate-blank)
   IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
 $rec
 EOF
   enters="$case_dir/enters"
-  status=0
   out=$(FM_FAKE_GROK_TRUST=blank run_grok_gate "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id" "$enters" \
-    grok --mode no-mistakes --yolo off) || status=$?
-  [ "$status" -ne 0 ] || fail "a grok launch that never shows a busy turn must fail"
-  assert_contains "$out" "did not start processing its brief" \
-    "a launch that never became busy failed without its concrete reason"
+    grok --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a grok launch that shows no dialog should succeed as before the gate, busy or not ($out)"
+  assert_contains "$out" "spawned $id harness=grok" "a never-busy grok spawn did not report success"
   [ "$(count_bare_enters "$enters")" -eq 1 ] \
     || fail "a launch with no dialog must not send an extra Enter, got $(count_bare_enters "$enters")"
-  pass "grok spawn fails when the brief turn never becomes busy and no dialog appears"
+  [ -s "$fakebin/.spawn-window" ] || fail "a never-busy grok spawn with no dialog closed its endpoint"
+  pass "grok spawn with no dialog succeeds even when the brief turn never shows busy"
 }
 
 test_grok_hook_requires_registered_token
 test_grok_teardown_removes_pointer_and_token
 test_fm_lock_recognizes_grok_holder
-test_grok_gate_absent_launch_succeeds_on_the_busy_footer
-test_grok_gate_dialog_is_answered_once_then_busy
+test_grok_gate_absent_launch_succeeds
+test_grok_gate_dialog_is_answered_once_then_clears
 test_grok_gate_stuck_dialog_fails_without_hammering_enter
 test_grok_gate_training_opt_in_receives_no_key
 test_grok_gate_training_opt_in_beside_the_dialog_sends_no_key
@@ -395,7 +377,6 @@ test_grok_gate_project_picker_receives_no_key
 test_grok_gate_brief_quote_is_not_the_dialog
 test_grok_gate_quoted_dialog_beside_the_busy_footer_is_a_running_turn
 test_grok_raw_launch_skips_the_gate
-test_grok_gate_one_busy_frame_does_not_finish_before_the_dialog
 test_grok_gate_scout_answers_the_dialog
 test_grok_gate_secondmate_answers_the_dialog
-test_grok_gate_never_busy_fails
+test_grok_gate_never_busy_launch_without_a_dialog_succeeds

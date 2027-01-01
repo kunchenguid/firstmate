@@ -45,17 +45,18 @@ On 2027-01-01 Grok Build 1.0.122 still printed that primary path.
 Both Enter and `y` cleared the dialog on that version, left the process alive, and wrote the trust entry for the primary checkout only.
 Enter is the key the spawn sends: it selects the preselected "Yes, proceed", and it is one of the named keys both verified backends deliver.
 A literal `y` is accepted by that TUI and is not used, because a late `y` would land in the composer.
-`../../../bin/fm-spawn.sh` reads the visible pane after launch, sends Enter once only while the complete dialog is on screen, and reports success only after that dialog is gone and the pane shows Grok's `Ctrl+c:cancel` busy footer on two consecutive captures.
-A backend's native busy verdict does not count, because Herdr's can read busy while the dialog, or a screen after it that does not run the brief, is up.
-No dialog is success once that busy proof appears.
-A pane showing Grok's `Ctrl+c:cancel` busy footer is a running turn, never the dialog, even when the brief quotes every dialog line.
+`../../../bin/fm-spawn.sh` reads the visible pane after launch, sends Enter once only while the complete dialog is on screen, and reports success once the dialog has cleared.
+It fails the spawn only when Enter could not be delivered, the answered dialog never cleared, or the dialog and the training opt-in were on screen together.
+A launch that shows no dialog within the poll budget succeeds as it did before the gate, so the spawn does not prove the worker started.
+A pane showing Grok's `Ctrl+c:cancel` busy footer is a running turn, never the dialog, even when the brief quotes every dialog line, and it ends the poll early.
 That gate covers only standard launches on backends with a visible-viewport capture.
 A raw launch command, or a backend without that capture (Orca, cmux, Paseo, T3 Code), keeps the supervisor route: verify the worker's real location, then answer with `../../../bin/fm-send.sh <target> --key Enter`.
 The spawn still does not write `~/.grok/trusted_folders.toml`.
 Grok records the answer itself, keyed by the primary checkout path the dialog prints, not the linked worktree, and that entry persists for every later Grok run on that checkout.
 Check the worker's real location from the endpoint, never from the path the dialog prints, before treating a stuck gate as an isolation failure.
-The "Help improve Grok" training opt-in can share the screen after the gate clears.
-The spawn never sends a key for it.
+The "Help improve Grok" training opt-in can follow the gate.
+The spawn never sends a key for it, and a lone opt-in does not fail the spawn, so the window stays open for the supervisor.
+On 2027-01-01 three live Grok 1.0.122 workers showed the opt-in as non-modal: each kept working beside it with the busy footer.
 
 ## Training opt-in
 

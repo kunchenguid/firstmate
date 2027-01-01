@@ -102,15 +102,14 @@ fm_test_fake_gh_axi() {
 # and FM_FAKE_ENTER_LOG records each bare Enter key.
 # A staged `grok --always-approve` launch paints a Grok pane after the launch
 # Enter. FM_FAKE_GROK_TRUST selects it: unset or absent shows the busy footer
-# (no folder-trust dialog); dialog shows the dialog until one later Enter;
-# stuck keeps that dialog; race shows one busy footer then the dialog;
-# training and picker show those screens with no dialog to answer; brief
-# shows every dialog element except a separate question line, with no busy
-# footer, once before the busy footer;
-# quoted shows every dialog line beside the busy footer, as a brief quoting
-# the dialog would; dialog pads its option rows with trailing spaces; both
-# shows the dialog and the training opt-in together; blank never becomes busy.
-# The post-answer screen keeps the training banner next to the footer.
+# (no folder-trust dialog); dialog shows the dialog until one later Enter,
+# then the training opt-in; stuck keeps that dialog; training and picker show
+# those screens with no dialog to answer; brief shows every dialog element
+# except a separate question line, with no busy footer, once before the busy
+# footer; quoted shows every dialog line beside the busy footer, as a brief
+# quoting the dialog would; dialog pads its option rows with trailing spaces;
+# both shows the dialog and the training opt-in together; blank never becomes
+# busy. No opt-in screen draws the busy footer.
 #
 # The pane path defaults to empty when FM_FAKE_PANE_PATH is unset. Window
 # cleanup and option operations are no-ops. Launch logging is env-gated, so
@@ -179,16 +178,6 @@ grok_render() {
       printf '%s\n' '[Opt out] [Opt in]'
       printf '%s\n' 'Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,'
       ;;
-    race)
-      printf '%s\n' 'Ctrl+c:cancel'
-      grok_write_state dialog
-      ;;
-    busy-banner)
-      printf '%s\n' 'Help improve Grok'
-      printf '%s\n' '[Opt out] [Opt in]'
-      printf '%s\n' 'Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,'
-      printf '%s\n' 'Ctrl+c:cancel'
-      ;;
     busy)
       printf '%s\n' 'Ctrl+c:cancel'
       ;;
@@ -196,7 +185,6 @@ grok_render() {
       printf '%s\n' 'Help improve Grok'
       printf '%s\n' '[Opt out] [Opt in]'
       printf '%s\n' 'Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,'
-      printf '%s\n' 'Ctrl+c:cancel'
       ;;
     picker)
       printf '%s\n' 'Run Grok Build in a project directory?'
@@ -229,7 +217,6 @@ grok_on_enter() {
       case "$mode" in
         dialog|stuck) grok_write_state dialog ;;
         both) grok_write_state both ;;
-        race) grok_write_state race ;;
         training) grok_write_state training ;;
         picker) grok_write_state picker ;;
         brief) grok_write_state brief ;;
@@ -239,7 +226,7 @@ grok_on_enter() {
       esac
       ;;
     dialog)
-      [ "$mode" = stuck ] || grok_write_state busy-banner
+      [ "$mode" = stuck ] || grok_write_state training
       ;;
   esac
 }
