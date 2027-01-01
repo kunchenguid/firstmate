@@ -1126,6 +1126,12 @@ Both flags are home-local and not inherited by secondmate homes.
 Parking never stops a worker whose newest declared wait is `paused [wait=job]` (the tag counts before the first colon or at the start of the note), the tag the generated instructions tell a worker to put on a wait for its own background job; a `paused:` line without the tag, and a `done: PR <url>` line, stay parkable.
 A worker started with instructions from before the tag writes no tag, so its own-job wait can still park.
 While a park record is still pending, the watcher applies the usual declared-wait rechecks to the lane; a confirmed park stays quiet.
+The optional local, gitignored `config/park-maintainer-checks` file lists GitHub checks that wait on a maintainer, such as a suite that runs only after a maintainer adds a label.
+Write one exact check name per line; blank lines and `#` comment lines are ignored, and there are no patterns.
+When every check that is not green on a GitHub pull request is named there, the park gate reads CI as `awaiting_maintainer` and may park the lane; any other red or pending check keeps it unclean, and so does a named check that the base branch requires.
+A parked lane does not relaunch while only named checks are red.
+Only the park gate and its relaunch check read the list, so a named check still blocks `bin/fm-pr-merge.sh` and away-mode merges as a red check.
+With no file, or an empty one, the gate behaves as before; GitLab merge requests ignore the file.
 The full behavior contract and command details are owned by [`bin/fm-park.sh`](../bin/fm-park.sh); the watcher calls its `tick` command on each check sweep.
 
 ## PR registration scan (config/pr-register-scan)
@@ -4064,13 +4070,15 @@ The generation's first launch is immediate, later launches share its monotonic p
 
 **Confirm detached launches**
 
-`FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS` (default 3, range 1..600) bounds how long `reconcile` waits for the runners it just started to prove they are running: never less than the configured value, and at most one second more, because the wait is measured on a whole-second clock.
+`FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS` (default 3, range 1..600) sets the shared confirmation window for runners that `reconcile` just started.
+The deadline is at least the configured number of seconds after the window opens and at most one second later because the clock counts whole seconds.
 
-- Starting a runner is detached and its errors are not visible to the caller, so `reconcile` reports a start only after the source is observed owned or its launch-pacing stamp has advanced or appeared, and reports every unconfirmed launch as `failed=` and a non-zero exit instead.
-- Both signals are durable evidence a runner claimed: ownership is the only evidence a runner still blocked on its source ever shows, and the stamp - written after the claim and before the source command runs, and removed only by registration replacement - covers a runner that claimed, ran and exited between two polls.
-- A healthy launch therefore confirms on the first poll and the window only bounds a launch that has not yet proved itself - one that died before claiming, or one merely too slow to claim inside the window; confirmation cannot tell those apart, and a launch that proves itself on a later cycle closes its failure episode without a retraction wake.
-- Confirmation takes the source lock only once a claim exists, because a runner needs that lock to claim and polling it earlier would starve the launch being confirmed.
-- All of a cycle's launches share one window, so a home full of sources that cannot start costs the same bounded wait as one.
+- `reconcile` confirms a detached launch from a live claim for that registration or a new or advanced launch-pacing stamp.
+  The stamp is written after claiming and before polling, so it can confirm a launch even after the runner has exited.
+  Reconcile checks separately for runner failures before reporting the outcome.
+- While looking for a live owner, confirmation checks for a recorded claim before trying the source lock, so it leaves the lock available for runners that have yet to claim.
+- All of a cycle's launches and their final classification share one window.
+  If the source lock is still busy at the deadline, an unconfirmed launch counts as `failed=` and a confirmed launch awaiting classification counts as `uncertain=`.
 
 **Keep confirmation below the watcher interval**
 
@@ -4079,26 +4087,40 @@ Keep this window well below `FM_POLL`.
 
 Raising the confirm window lengthens every supervision cycle and delays wake delivery by up to that much.
 
-**Report launch failures**
+**Report launch and poll failures**
 
-A detached launch that never confirms is reported as `failed=` with a non-zero exit on every `reconcile`, rather than counted as `started` and retried silently as though it were healthy, so a wedged source stays visible instead of presenting as armed.
+An unconfirmed launch or a runner failure still present when `reconcile` classifies a launch or checks a live retry counts in `failed=`.
+Any counted failure makes `reconcile` exit non-zero.
+An ownerless source eligible for retry appears as `failed` in `list` when its current registration has a recorded runner failure.
+A task-owned source in that state appears as `task:<id>/failed` when there is no open round.
+An unconfirmed launch without runner failure evidence can still appear as `none`.
+
 The `failed=` count reaches only the command's caller because `bin/fm-watch.sh` discards `reconcile` output and exit status.
-For that reason, `reconcile` also publishes a durable `check` wake once per failure episode, with key `procevent:<id>:launch-failed:<registration-identity>-<episode-nonce>`.
-Later cycles stay silent for that episode until a launch confirms.
-A later fresh failure gets a fresh key, because the watcher never re-surfaces a key it has already surfaced.
+For that reason, `reconcile` also attempts to publish a durable `check` wake once per failure episode, with key `procevent:<id>:launch-failed:<registration-identity>-<episode-nonce>`.
+Publication tries the wake queue and any required watcher recovery lock without waiting.
+If either lock is busy, reconciliation continues and can try the wake again if the failure remains observable on a later cycle.
+A fresh episode gets a fresh key because the watcher surfaces each key once.
 
-- The announcement changes nothing about the launch: `reconcile` keeps relaunching the source every cycle exactly as before, and nothing is retried differently, throttled, or recovered from that signal.
-- The wake reports only the observed failure: the launch did not prove that it took the claim within the window.
-- If the failure persists, inspect the source command and adapter binary named in the registration.
-  The wake names both, along with the attached `bin/fm-procevent.sh start <source-id>` command that reproduces the refusal on stderr.
-  The detached launch discards that output.
-- A later cycle that finds the source owned ends the episode automatically.
-  A runner that was merely slow to claim needs no operator action.
-- A source stranded on a claim nothing may automatically displace is announced the same way, once per stranded claim generation, as described above.
-- `bin/fm-watch.sh` surfaces both under their own headlines - `process-event source stranded` and `process-event source failed to start` - rather than as a captured result.
+- An unconfirmed-launch wake says the runner did not prove it took the claim within the window.
+  A later confirmed launch ends the episode or, if a runner failure was recorded, lets reconciliation report that failure separately.
+- A runner-failure wake reports a recorded nonzero runner exit during poll setup or processing before capture.
+  Recording is best-effort and requires the current registration.
+  A runner that disappears without recording an exit has no runner-failure status to report.
+  Reconcile attempts to announce an existing ownerless runner failure before starting the retry.
+  A retry taking the claim or advancing the stamp does not clear that failure.
+  Durable capture, a verified extension duplicate or empty poll, or a completed empty remote-reply window clears the episode when cleanup succeeds.
+  Remote poll preemption preserves the failure.
+  Recovery bookkeeping tries the source lock without waiting.
+  If the lock is busy or cleanup fails, the runner reports the cleanup problem on stderr and continues processing the poll outcome.
+  Replacing or retiring the registration also ends the episode.
+- Reconcile continues to retry eligible sources, including when a wake cannot be queued.
+  If the failure persists, inspect the command and adapter in the registration.
+  Run `bin/fm-procevent.sh start <source-id>` attached to see diagnostics that a detached launch discards.
+- The watcher presents launch and runner failures under `process-event source failed to start` and stranded claims under `process-event source stranded`.
 
 An extension invocation cleanup refusal prevents a replacement launch and increments `uncertain=` instead of `failed=`.
-It also publishes one durable wake per source failure episode using the `launch-failed` key family and `process-event source failed to start` headline.
+It also publishes one durable wake per cleanup-refusal episode using the `launch-failed` key family and `process-event source failed to start` headline.
+Stranded-claim and extension cleanup-refusal wakes use the ordinary blocking append path.
 The payload points to the extension host's cleanup diagnostic in the source's home and effective state root, without copying package diagnostics into the wake.
 Reconciliation preserves the registration and retries cleanup on later cycles.
 Successful reconciliation cleanup, an attached start that acquires the claim, or reconciliation observing a live owner clears the cleanup announcement marker, so another refusal on the same registration receives a fresh wake key.
@@ -4501,6 +4523,7 @@ Firstmate's skills live in two separate places with different audiences:
 
 - [docs/architecture.md](architecture.md) - maintainer architecture for the crew, supervision, worktrees, secondmates, and project modes.
 - [docs/extension-bindings.md](extension-bindings.md) - maintainer architecture for the narrow trusted external `process-event-adapter/1` package, binding, handshake, and evidence boundary.
+- [docs/backup-restore.md](backup-restore.md) - back up a firstmate home by hand and restore it, including over existing records.
 - [docs/remote-secondmates.md](remote-secondmates.md) - current setup, routing, transfer, recovery, and safety behavior for whole-home remote second mates.
 - [docs/calm.md](calm.md) - current `/calm` behavior on Pi and Claude Code and its supported presentation limits.
 - [docs/voice-relay.md](voice-relay.md) - the optional spoken interface: setup on both machines, measured round-trip cost, what a spoken answer may read, and what this build does not do yet.
