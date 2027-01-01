@@ -1916,6 +1916,14 @@ assert_contains "$(cat "$TMP_ROOT/symlinked-record.out")" "the runner record is 
 [ -L "$unsafe_record" ] || fail "start removed a symlinked runner record instead of refusing it"
 rm -f -- "$unsafe_record"
 pass "an extension launch refuses a runner record that is not one small regular file"
+unsafe_owner=$(FM_HOME="$H_UNSAFE_RECORD" "$PROCEVENT" list | awk '$1 == "unsafe-record-source" { print $3 }')
+[ "$unsafe_owner" = failed ] || fail "the refused extension launch did not record a failure"
+unsafe_retry=$(FM_HOME="$H_UNSAFE_RECORD" "$PROCEVENT" start unsafe-record-source) \
+  || fail "the extension could not retry after removing the unsafe record"
+assert_contains "$unsafe_retry" "no-result: unsafe-record-source (exit 75)" "the verified host did not report an empty poll"
+unsafe_owner=$(FM_HOME="$H_UNSAFE_RECORD" "$PROCEVENT" list | awk '$1 == "unsafe-record-source" { print $3 }')
+[ "$unsafe_owner" = none ] || fail "a normal empty extension poll left a stale failure"
+pass "a verified empty extension poll clears the earlier runner failure"
 fi
 
 # --- owner tokens, overridden state, sweep, and legacy compatibility --------
