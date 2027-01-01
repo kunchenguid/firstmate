@@ -8,7 +8,8 @@
 # fm-watch.sh (the gate-opening stamp of fm_nm_run_gate_opened_at). Crew-state binds
 # an EXECUTING run (pending, running, fixing or ci) on the task's branch
 # regardless of head (fm_nm_run_is_executing); every other run still needs
-# strict branch-and-head identity. Both callers then recognize a provable
+# strict branch-and-head identity, apart from crew-state's delivered-PR
+# exemption (fm_nm_run_manages_task_pr). Both callers then recognize a provable
 # pipeline-owned continuation through fm_nm_runs_status_for_worktree below:
 # crew-state for an ACTIVE run - parked, or executing with the daemon answered
 # down - so a fix round never reads as an older
