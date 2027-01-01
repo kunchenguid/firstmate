@@ -25,6 +25,8 @@ REPLACEMENT_OWNER_PID=
 STALL_WORKER_PID=
 STALL_REPLACEMENT_PID=
 STALL_JOB_GROUP=
+TAKEOVER_LATE_PID=
+TAKEOVER_OWNER_PID=
 QUIET_WORKER_PID=
 SCAN_LANE_PID=
 mkdir -p "$REMOTE_ROOT/bin" "$REMOTE_HOME" "$ACCOUNT_HOME" "$RUNTIME_BIN"
@@ -47,6 +49,8 @@ cleanup_remote_job_fixture() {
     wait "$stall_pid" 2>/dev/null || true
   done
   [ -z "$STALL_JOB_GROUP" ] || kill -KILL -- "-$STALL_JOB_GROUP" 2>/dev/null || true
+  [ -z "$TAKEOVER_LATE_PID" ] || kill -KILL "$TAKEOVER_LATE_PID" 2>/dev/null || true
+  [ -z "$TAKEOVER_OWNER_PID" ] || kill -KILL "$TAKEOVER_OWNER_PID" 2>/dev/null || true
   if [ -f "$STATE_ROOT/worker.pid" ]; then
     fm_remote_job_stop_worker_tree "$(cat "$STATE_ROOT/worker.pid")" || true
   fi
@@ -1200,6 +1204,127 @@ wait "$STALL_REPLACEMENT_PID" 2>/dev/null || true
 STALL_REPLACEMENT_PID=
 STALL_JOB_GROUP=
 pass "an ousted worker in shutdown leaves the replacement quarantine untouched"
+
+# Two workers can judge one abandoned lock in the same moment: a crashed
+# worker's supervisor restarts it while ensure starts another, and both wait
+# out the same freshness window. The slower one used to finish its removal
+# against the lock the faster one had just taken, and each then reclaimed the
+# other's running jobs as orphans with exit 125. Hold one worker after it has
+# read the dead owner's record and before it reads the lock's age, let a second
+# worker take the lock over and start a job, then release the first. The hold
+# is a uname shim: a serving worker's startup runs uname only for that age
+# read, once per wait in its acquisition loop.
+TAKEOVER_HOME="$TMP_ROOT/takeover-account"
+TAKEOVER_STATE="$TMP_ROOT/takeover-jobs"
+TAKEOVER_BIN="$TMP_ROOT/takeover-bin"
+TAKEOVER_CALLS="$TMP_ROOT/takeover-calls"
+TAKEOVER_HOLD="$TMP_ROOT/takeover-hold"
+TAKEOVER_HELD="$TMP_ROOT/takeover-held"
+TAKEOVER_STARTED="$TMP_ROOT/takeover-started"
+TAKEOVER_SIDE_EFFECT="$TMP_ROOT/takeover-side-effect"
+mkdir -p "$TAKEOVER_HOME" "$TAKEOVER_BIN" "$TAKEOVER_STATE/worker.lock"
+chmod 700 "$TAKEOVER_HOME" "$TAKEOVER_STATE" "$TAKEOVER_STATE/worker.lock"
+sleep 0.01 &
+TAKEOVER_DEAD_PID=$!
+wait "$TAKEOVER_DEAD_PID" 2>/dev/null || true
+printf '%s\n' "$TAKEOVER_DEAD_PID" > "$TAKEOVER_STATE/worker.lock/pid"
+printf 'stale\n' > "$TAKEOVER_STATE/worker.lock/start"
+printf 'stale\n' > "$TAKEOVER_STATE/worker.lock/command"
+chmod 600 "$TAKEOVER_STATE/worker.lock"/*
+# A lock dated ahead of the clock stays inside the freshness window, so the
+# first worker keeps waiting on it for as long as the fixture needs.
+touch -t 203701010000 "$TAKEOVER_STATE/worker.lock"
+cat > "$TAKEOVER_BIN/uname" <<SH
+#!/bin/sh
+printf 'x' >> '$TAKEOVER_CALLS'
+if [ -e '$TAKEOVER_HOLD' ]; then
+  : > '$TAKEOVER_HELD'
+  while [ -e '$TAKEOVER_HOLD' ]; do '$(command -v sleep)' 0.05; done
+fi
+exec '$(command -v uname)' "\$@"
+SH
+chmod +x "$TAKEOVER_BIN/uname"
+takeover_age_reads() {
+  if [ -f "$TAKEOVER_CALLS" ]; then wc -c < "$TAKEOVER_CALLS" | tr -d ' '; else printf '0\n'; fi
+}
+# shellcheck disable=SC2031 # Cadence fixture PATH changes stayed in their subshells.
+HOME="$TAKEOVER_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$TAKEOVER_STATE" \
+  FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux PATH="$TAKEOVER_BIN:$PATH" \
+  "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --serve \
+  > "$TMP_ROOT/takeover-late.out" 2> "$TMP_ROOT/takeover-late.err" &
+TAKEOVER_LATE_PID=$!
+# Several age reads prove the worker is going round its acquisition wait, so
+# the read it is held at follows a look at the dead owner's record.
+for _ in $(seq 1 300); do
+  [ "$(takeover_age_reads)" -ge 3 ] && break
+  sleep 0.05
+done
+[ "$(takeover_age_reads)" -ge 3 ] \
+  || fail "the first worker never waited on the abandoned lock (stderr: $(cat "$TMP_ROOT/takeover-late.err"))"
+: > "$TAKEOVER_HOLD"
+for _ in $(seq 1 300); do
+  [ -f "$TAKEOVER_HELD" ] && break
+  sleep 0.05
+done
+assert_present "$TAKEOVER_HELD" "the first worker was not held while judging the abandoned lock"
+touch -t 200001010000 "$TAKEOVER_STATE/worker.lock"
+HOME="$TAKEOVER_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$TAKEOVER_STATE" \
+  FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --serve \
+  > "$TMP_ROOT/takeover-owner.out" 2> "$TMP_ROOT/takeover-owner.err" &
+TAKEOVER_OWNER_PID=$!
+for _ in $(seq 1 300); do
+  [ "$(cat "$TAKEOVER_STATE/worker.lock/pid" 2>/dev/null || true)" = "$TAKEOVER_OWNER_PID" ] \
+    && [ -f "$TAKEOVER_STATE/worker.ready" ] && break
+  sleep 0.05
+done
+[ "$(cat "$TAKEOVER_STATE/worker.lock/pid" 2>/dev/null || true)" = "$TAKEOVER_OWNER_PID" ] \
+  && [ -f "$TAKEOVER_STATE/worker.ready" ] \
+  || fail "the second worker did not take over the abandoned lock (stderr: $(cat "$TMP_ROOT/takeover-owner.err"))"
+FM_REMOTE_JOB_STATE_ROOT="$TAKEOVER_STATE" FM_REMOTE_JOB_TIMEOUT=20 \
+  fm_remote_job_stage "$TAKEOVER_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" \
+  fm-hold-job.sh "$TAKEOVER_STARTED" "$TAKEOVER_SIDE_EFFECT" < /dev/null > /dev/null
+TAKEOVER_JOB="$TAKEOVER_STATE/jobs/$FM_REMOTE_JOB_ID"
+for _ in $(seq 1 100); do
+  [ -f "$TAKEOVER_STARTED" ] && break
+  sleep 0.05
+done
+assert_present "$TAKEOVER_STARTED" "the live owner's command did not start"
+TAKEOVER_JOB_SUPERVISOR=$(cat "$TAKEOVER_JOB/.claim/supervisor")
+# What the first worker reads once released is the lock directory's age, and a
+# live owner's lock is as old as its tenure: age it past the freshness window.
+touch -t 200001010000 "$TAKEOVER_STATE/worker.lock"
+rm -f -- "$TAKEOVER_HOLD"
+for _ in $(seq 1 600); do
+  kill -0 "$TAKEOVER_LATE_PID" 2>/dev/null || break
+  [ "$(cat "$TAKEOVER_STATE/worker.lock/pid" 2>/dev/null || true)" = "$TAKEOVER_OWNER_PID" ] || break
+  sleep 0.05
+done
+[ "$(cat "$TAKEOVER_STATE/worker.lock/pid" 2>/dev/null || true)" = "$TAKEOVER_OWNER_PID" ] \
+  || fail "a worker that had judged the old lock abandoned removed the live owner's lock"
+if kill -0 "$TAKEOVER_LATE_PID" 2>/dev/null; then
+  fail "a worker that found a live owner kept running beside it"
+fi
+TAKEOVER_LATE_RC=0
+wait "$TAKEOVER_LATE_PID" 2>/dev/null || TAKEOVER_LATE_RC=$?
+TAKEOVER_LATE_PID=
+[ "$TAKEOVER_LATE_RC" -eq 0 ] \
+  || fail "the first worker did not stand down for the live owner (exit $TAKEOVER_LATE_RC: $(cat "$TMP_ROOT/takeover-late.err"))"
+kill -0 "$TAKEOVER_OWNER_PID" 2>/dev/null || fail "the live owner stopped during the late takeover attempt"
+if [ "$(fm_remote_job_read_state "$TAKEOVER_JOB" 2>/dev/null || true)" != running ] \
+  || ! kill -0 "$TAKEOVER_JOB_SUPERVISOR" 2>/dev/null; then
+  fail "the live owner's running job was cancelled by the late takeover attempt"
+fi
+kill -TERM "$TAKEOVER_OWNER_PID"
+for _ in $(seq 1 100); do
+  kill -0 "$TAKEOVER_OWNER_PID" 2>/dev/null || break
+  sleep 0.05
+done
+if kill -0 "$TAKEOVER_OWNER_PID" 2>/dev/null; then
+  fail "the live owner did not finish its own TERM shutdown (stderr: $(cat "$TMP_ROOT/takeover-owner.err"))"
+fi
+wait "$TAKEOVER_OWNER_PID" 2>/dev/null || true
+TAKEOVER_OWNER_PID=
+pass "a worker that judged a lock abandoned leaves the live owner that replaced it alone"
 
 # An idle worker must not busy-poll its queue: between passes it sleeps one
 # second, so its only steady cost is that sleep and the once-a-second heartbeat
