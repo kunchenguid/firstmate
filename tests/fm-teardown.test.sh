@@ -5830,7 +5830,7 @@ test_person_shell_in_worktree_refuses_until_it_leaves() {
 }
 
 test_command_shells_and_programs_on_other_terminals_are_reaped() {
-  local case_dir rc runner program script rcrun
+  local case_dir rc runner program script rcrun rccluster
   case_dir=$(make_case other-terminal-leaks)
   write_meta "$case_dir" no-mistakes ship
   land_shippable_commit "$case_dir"
@@ -5844,14 +5844,16 @@ test_command_shells_and_programs_on_other_terminals_are_reaped() {
   program=$TERMINAL_PID
   start_in_terminal "$case_dir/wt" "$case_dir/rcrun.pid" bash --rcfile /dev/null -c 'sleep 300; :'
   rcrun=$TERMINAL_PID
+  start_in_terminal "$case_dir/wt" "$case_dir/rccluster.pid" bash --rcfile /dev/null -ic 'sleep 300; :'
+  rccluster=$TERMINAL_PID
 
   rc=0
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
   expect_code 0 "$rc" "other-terminal-leaks: teardown should succeed"
   if kill -0 "$runner" 2>/dev/null || kill -0 "$script" 2>/dev/null || kill -0 "$program" 2>/dev/null \
-     || kill -0 "$rcrun" 2>/dev/null; then
-    kill -KILL "$runner" "$script" "$program" "$rcrun" 2>/dev/null || true
+     || kill -0 "$rcrun" 2>/dev/null || kill -0 "$rccluster" 2>/dev/null; then
+    kill -KILL "$runner" "$script" "$program" "$rcrun" "$rccluster" 2>/dev/null || true
     fail "other-terminal-leaks: a leaked command on its own terminal survived"
   fi
   pass "a leaked command shell, script, or program on its own terminal is still reaped"

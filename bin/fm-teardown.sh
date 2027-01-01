@@ -2573,17 +2573,19 @@ task_endpoint_terminal() {
 }
 
 process_is_person_shell() {  # <pid> <task-terminal>
-  local tty comm arg value=0
+  local tty comm args arg value=0 command_option=' (-[efilux]*c[efilux]* |--command)'
   local -a argv
   tty=$(LC_ALL=C ps -p "$1" -o tty= 2>/dev/null | tr -d '[:space:]') || return 1
   case "$tty" in ''|'?'|'??'|"$2") return 1 ;; esac
   comm=$(LC_ALL=C ps -p "$1" -o comm= 2>/dev/null) || return 1
+  args=$(LC_ALL=C ps -p "$1" -o args= 2>/dev/null) || args=
+  case "$args" in "$comm"|"$comm "*) args="argv0${args#"$comm"}" ;; esac
   comm=${comm##*/}
   case "${comm#-}" in
     sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh) ;;
     *) return 1 ;;
   esac
-  read -r -a argv <<< "$(LC_ALL=C ps -p "$1" -o args= 2>/dev/null)"
+  read -r -a argv <<< "$args"
   for arg in ${argv[@]+"${argv[@]:1}"}; do
     if [ "$value" = 1 ]; then
       value=0
@@ -2591,13 +2593,15 @@ process_is_person_shell() {  # <pid> <task-terminal>
     fi
     case "${comm#-}:$arg" in
       *:--init-command*) return 0 ;;
-      # A later -c makes the startup file's shell a command.
-      *:--rcfile|*:--init-file|*:-rcfile|*:-init-file) [[ " ${argv[*]} " != *" -c "* ]]; return ;;
       fish:-C*|fish:-[!-]*C*|*:-s*|*:-[!-]*s*) return 0 ;;
+      # A path value may hold spaces, so only a later command option is trusted.
+      *:--rcfile|*:--init-file|*:-rcfile|*:-init-file| \
+        fish:-[po]|fish:-[!-]*[po]|fish:--profile|fish:--profile-startup|fish:--debug-output)
+        [[ ! " ${argv[*]} " =~ $command_option ]]; return ;;
       *:--command=*) return 1 ;;
       *:[-+][oO]|*:-[!-]*[oO]|zsh:--emulate) value=1 ;;
-      fish:-[pdDf]|fish:-[!-]*[pdDf]|fish:--profile|fish:--profile-startup) value=1 ;;
-      fish:--debug|fish:--debug-output|fish:--debug-stack-frames|fish:--features) value=1 ;;
+      fish:-[dDf]|fish:-[!-]*[dDf]) value=1 ;;
+      fish:--debug|fish:--debug-stack-frames|fish:--features) value=1 ;;
       *:-*|*:+*) ;;
       *) return 1 ;;
     esac
