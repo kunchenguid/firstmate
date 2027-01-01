@@ -5803,6 +5803,15 @@ test_person_shell_in_worktree_refuses_until_it_leaves() {
   assert_present "$case_dir/state/task-x1.meta" "person-shell-refusal: teardown removed task metadata"
 
   kill -KILL "$person_shell"
+  start_in_terminal "$case_dir/wt" "$case_dir/stdin.pid" bash --noprofile --norc -s foo
+  person_shell=$TERMINAL_PID
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "person-shell-refusal: a shell reading its terminal under -s is a person's, not a script run"
+  kill -0 "$person_shell" 2>/dev/null || fail "person-shell-refusal: the -s shell was killed"
+
+  kill -KILL "$person_shell"
   for ((i = 0; i < 50; i++)); do
     kill -0 "$person_shell" 2>/dev/null || break
     sleep 0.1

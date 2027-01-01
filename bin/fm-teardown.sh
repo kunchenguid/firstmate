@@ -325,8 +325,9 @@
 #     shell (issue #7420: a pane that inherited the worktree as its cwd). A
 #     shell running no command string or script, on a terminal other than the
 #     task endpoint's, REFUSES the reap, also under --force: nothing is signaled and
-#     (only sh, bash, zsh, dash, ksh, mksh, fish, csh and tcsh count; nu and pwsh do not)
-#     the folders and records stay until it leaves. task_endpoint_terminal owns
+#     the folders and records stay until it leaves. Only sh, bash, zsh, dash,
+#     ksh, mksh, fish, csh and tcsh count; nu and pwsh do not.
+#     task_endpoint_terminal owns
 #     which backends can tell the task's terminal apart; the others reap as
 #     above. state/teardown-processes.log durably records each refusal and each
 #     signal (time, task, verdict, pid, ppid, terminal, command), because the
@@ -2588,12 +2589,14 @@ process_is_person_shell() {  # <pid> <task-terminal>
       value=0
       continue
     fi
-    case "$arg" in
-      --init-command*|--rcfile|--init-file|-rcfile|-init-file) return 0 ;;
-      -C) [ "${comm#-}" = fish ] && return 0 ;;
-      --command=*) return 1 ;;
-      [-+][oO]|-[!-]*[oO]) value=1 ;;
-      -*|+*) ;;
+    case "${comm#-}:$arg" in
+      *:--init-command*|*:--rcfile|*:--init-file|*:-rcfile|*:-init-file) return 0 ;;
+      fish:-C*|fish:-[!-]*C*|*:-s*|*:-[!-]*s*) return 0 ;;
+      *:--command=*) return 1 ;;
+      *:[-+][oO]|*:-[!-]*[oO]|zsh:--emulate) value=1 ;;
+      fish:-[pdDf]|fish:-[!-]*[pdDf]|fish:--profile|fish:--profile-startup) value=1 ;;
+      fish:--debug|fish:--debug-output|fish:--debug-stack-frames|fish:--features) value=1 ;;
+      *:-*|*:+*) ;;
       *) return 1 ;;
     esac
   done
