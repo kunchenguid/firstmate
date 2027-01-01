@@ -100,6 +100,7 @@ init_changed_fixture_repo() {
     fm-documentation-audiences.test.sh \
     fm-test-isolation-proof.test.sh \
     fm-test-run.test.sh \
+    fm-vibe-harness.test.sh \
     fm-test-fixtures.test.sh \
     fm-cd-pretool-check.test.sh \
     fm-daemon.test.sh \
@@ -330,6 +331,32 @@ test_changed_remote_inheritance_selects_generation_contract() {
   done
   rm -rf "$tmp"
   pass "changed inheritance sender, receiver and counter select the focused generation contract"
+}
+
+# The Vibe Python regression is owned by the shell harness suite, so every
+# changed-file representation must select that suite exactly once.
+test_changed_vibe_state_selects_harness() {
+  local tmp repo base mode listed
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-vibe-state.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+  base=$(git -C "$repo" rev-parse HEAD)
+  : >"$repo/tests/fm-vibe-state.test.py"
+
+  for mode in untracked staged committed modified deleted; do
+    case "$mode" in
+      staged) git -C "$repo" add tests/fm-vibe-state.test.py ;;
+      committed) git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm vibe-state-add ;;
+      modified) base=HEAD; printf '\n' >>"$repo/tests/fm-vibe-state.test.py" ;;
+      deleted) rm "$repo/tests/fm-vibe-state.test.py" ;;
+    esac
+    listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base "$base") \
+      || fail "$mode Vibe state test must resolve to its harness suite"
+    [ "$listed" = tests/fm-vibe-harness.test.sh ] \
+      || fail "$mode Vibe state test selected unexpected suites: $listed"
+  done
+  rm -rf "$tmp"
+  pass "changed Vibe state test selects its harness for every file state"
 }
 
 test_changed_dependency_selection_and_unmapped_failure() {
@@ -2005,6 +2032,7 @@ test_task_marker_refuses_the_primary_checkout
 test_changed_runner_surfaces_select_their_family
 test_shell_line_ending_policy_selects_runner_contract
 test_changed_remote_inheritance_selects_generation_contract
+test_changed_vibe_state_selects_harness
 test_changed_dependency_selection_and_unmapped_failure
 test_changed_bin_reference_selects_per_script_not_per_family
 test_changed_uses_bounded_automatic_concurrency
