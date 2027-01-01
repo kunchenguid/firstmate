@@ -2797,7 +2797,7 @@ handle_paused_stale() {  # <window> <task> <hash>
 # identical line, but its stamp moves. An unreadable stamp never wakes by itself.
 wait_gate_check() {  # <window> <task>
   local win=$1 task=$2 key statusf wait gate_file checked_file line state src reason
-  local run worktree opened saved_line saved_opened rest part step checksum
+  local run worktree opened saved_line saved_opened gate step checksum
   run=
   [ -e "$CONFIG/parked-gate-wake" ] || return 0
   key=$(window_key "$win")
@@ -2854,23 +2854,13 @@ wait_gate_check() {  # <window> <task>
   reason="check: validation gate after $wait: $task ${line#*source: run-step · }"
   fm_wake_append check "wait-gate-$task" "$reason" || exit 1
   printf '%s\n%s\n' "$line" "$opened" > "$gate_file"
-  step='' checksum=''
-  rest="$line · "
-  while [ -n "$rest" ]; do
-    part=${rest%% · *}
-    rest=${rest#* · }
-    case "$part" in
-      "parked at "?*) step=${part#parked at }; step=${step%%:*} ;;
-      "$FM_GATE_FINDINGS_CHECKSUM_PREFIX"?*) checksum=${part#"$FM_GATE_FINDINGS_CHECKSUM_PREFIX"} ;;
-    esac
-  done
-  case "$run|$step|$checksum" in
-    *[[:space:]]*|*"||"*|"|"*|*"|") ;;
-    *)
-      printf '%s\n' "$run|$step|$checksum" > "$STATE/.parked-gate-wake-$task"
-      printf '%s\n' "$run|$step|$checksum" > "$STATE/.wait-gate-taken-$key"
-      ;;
-  esac
+  if gate=$(crew_gate_components "$line"); then
+    IFS=$'\t' read -r run step checksum <<EOF
+$gate
+EOF
+    printf '%s\n' "$run|$step|$checksum" > "$STATE/.parked-gate-wake-$task"
+    printf '%s\n' "$run|$step|$checksum" > "$STATE/.wait-gate-taken-$key"
+  fi
   wake "$reason"
 }
 
@@ -2881,16 +2871,14 @@ wait_gate_check() {  # <window> <task>
 # stamped no later than the report was written; without a stamp, it is taken once.
 wait_gate_take_parked_report() {  # <key> <task> <state-line> <opened>
   local taken="$STATE/.wait-gate-taken-$1" marker="$STATE/.parked-gate-wake-$2"
-  local line="$3" opened=$4 report run step checksum
+  local line="$3" opened=$4 report gate run step checksum
   report=$(cat "$marker" 2>/dev/null) || return 1
   [ -z "$opened" ] || [ "$opened" -le "$(stat_mtime "$marker")" ] || return 1
-  IFS='|' read -r run step checksum <<EOF
-$report
+  gate=$(crew_gate_components "$line") || return 1
+  IFS=$'\t' read -r run step checksum <<EOF
+$gate
 EOF
-  case "$line" in
-    *" · parked at $step:"*" · $FM_GATE_FINDINGS_CHECKSUM_PREFIX$checksum · "*"run: $run") ;;
-    *) return 1 ;;
-  esac
+  [ "$run|$step|$checksum" = "$report" ] || return 1
   [ "$(cat "$taken" 2>/dev/null || true)" != "$report" ] || return 1
   printf '%s\n' "$report" > "$taken"
 }
