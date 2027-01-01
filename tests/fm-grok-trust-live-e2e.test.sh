@@ -95,6 +95,8 @@ export PATH
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-backend.sh"
 fm_backend_source tmux || fail "fm_backend_source tmux failed"
+# shellcheck source=bin/fm-busy-lib.sh
+. "$ROOT/bin/fm-busy-lib.sh"
 # shellcheck source=bin/fm-grok-trust-lib.sh
 . "$ROOT/bin/fm-grok-trust-lib.sh"
 

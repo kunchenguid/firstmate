@@ -104,7 +104,9 @@ fm_test_fake_gh_axi() {
 # Enter. FM_FAKE_GROK_TRUST selects it: unset or absent shows the busy footer
 # (no folder-trust dialog); dialog shows the dialog until one later Enter;
 # stuck keeps that dialog; race shows one busy footer then the dialog;
-# training, picker, and brief show those screens with no dialog to answer;
+# training and picker show those screens with no dialog to answer; brief
+# shows every dialog element except a separate question line, with no busy
+# footer, once before the busy footer;
 # quoted shows every dialog line beside the busy footer, as a brief quoting
 # the dialog would; dialog pads its option rows with trailing spaces; both
 # shows the dialog and the training opt-in together; blank never becomes busy.
@@ -201,7 +203,10 @@ grok_render() {
       ;;
     brief)
       printf '%s\n' 'Do you trust the contents of this directory?  Yes, proceed y / No, quit n'
-      printf '%s\n' 'Ctrl+c:cancel'
+      printf '%s\n' 'posing security risks.'
+      printf '%s\n' 'Yes, proceed                 y'
+      printf '%s\n' 'No, quit                     n'
+      grok_write_state busy
       ;;
     quoted)
       printf '%s\n' 'Do you trust the contents of this directory?'

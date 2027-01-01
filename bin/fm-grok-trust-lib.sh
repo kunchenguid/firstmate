@@ -4,6 +4,8 @@
 # post-launch gate and by the live guard tests/fm-grok-trust-live-e2e.test.sh,
 # so one owner answers "is the complete folder-trust dialog on screen" and "is
 # the training opt-in on screen" for the spawn and for the installed binary.
+# The dialog verdict reads Grok's busy footer through fm_busy_grok_tail_busy,
+# so a caller sources bin/fm-busy-lib.sh first.
 #
 # Every function takes one plain pane capture as $1 and prints nothing.
 # The wording was recorded from Grok Build 1.0.122 on 2027-01-01: the question
@@ -14,9 +16,14 @@
 # grok_pane_shows_trust_dialog <plain-pane-capture>
 # True only for the complete dialog. A launch brief can quote the question and
 # both option labels on one line, so the question must sit on a line without
-# an option label. Rows are compared after trailing whitespace is dropped, so
-# a capture that pads rows to the pane width still matches.
+# an option label. A pane showing Grok's busy footer is a running turn, never
+# the dialog, even when the brief quotes every dialog line. Rows are compared
+# after trailing whitespace is dropped, so a capture that pads rows to the
+# pane width still matches.
 grok_pane_shows_trust_dialog() {
+  if printf '%s\n' "$1" | fm_busy_grok_tail_busy; then
+    return 1
+  fi
   printf '%s\n' "$1" | awk '
     {
       gsub(/\r/, "")

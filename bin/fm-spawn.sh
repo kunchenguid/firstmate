@@ -6384,10 +6384,9 @@ agy_spawn_fail() {  # <detail>
 # screen and receives no key. Herdr's native busy verdict can be true before
 # the dialog paints and while it is still up, so a busy verdict counts only
 # after the dialog has been answered or the pane itself shows Grok's
-# Ctrl+c:cancel footer, and only across two consecutive captures. A pane with
-# that footer is a running turn, never the dialog, even when the brief quotes
-# the dialog's lines. bin/fm-grok-trust-lib.sh owns the dialog and opt-in
-# predicates.
+# Ctrl+c:cancel footer, and only across two consecutive captures.
+# bin/fm-grok-trust-lib.sh owns the dialog and opt-in predicates, including
+# the rule that a pane with that footer is never the dialog.
 GROK_TRUST_ANSWERED=0
 GROK_GATE_DETAIL=
 
@@ -6419,7 +6418,7 @@ grok_wait_for_working() {
     fi
     if [ -z "$pane" ]; then
       streak=0
-    elif ! printf '%s\n' "$pane" | fm_busy_grok_tail_busy && grok_pane_shows_trust_dialog "$pane"; then
+    elif grok_pane_shows_trust_dialog "$pane"; then
       streak=0
       if grok_pane_shows_training_opt_in "$pane"; then
         GROK_GATE_DETAIL="grok showed the folder-trust dialog and the training opt-in together in window $T; Firstmate did not send a key"
