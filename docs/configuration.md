@@ -1420,6 +1420,7 @@ It is independent of a worker's own background-job completion, which this notice
 
 The same flag covers a gate that opens after a worker already reported `done:` or `paused:`, which the notice above misses when the pipeline has moved the run off the task's history or the gate is one the worker must answer itself:
 
+- A `done:` or `paused:` report still counts when the only later lines are a `needs-decision` keyed `nm-<run>-*` for the parked run and its `resolved` line. A later `working:` line, another run's decision, or any other status ends it.
 - The current-state read (`bin/fm-crew-state.sh`) also binds a run parked at a gate on the PR the task recorded as delivered (`pr=`) without head equality, while the newest status is `done:` or a declared `paused:` wait; a task reporting `working:` keeps the strict head rule.
 - When an idle ship's run parks at a new gate, the watcher queues one `check: validation gate after <done|paused>: <task> <gate detail>` wake, with or without an `ask-user` finding.
 - It reads that state at most once per window per `FM_STALE_ESCALATE_SECS` and keeps the gate identity in `state/.wait-gate-*` markers, which are watcher internals.

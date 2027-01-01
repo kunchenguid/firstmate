@@ -5884,7 +5884,7 @@ runs[1]{id,branch,status,head,pr}:
 }
 
 test_gate_on_delivered_pr_run_reports_parked_over_done_and_paused() {
-  local d shape out
+  local d shape status out
   for shape in rebased unfetched; do
     make_delivered_pr_gate_case "dlv-done-$shape" "$shape" https://github.com/o/r/pull/7
     d=$DLV_CASE
@@ -5903,6 +5903,16 @@ test_gate_on_delivered_pr_run_reports_parked_over_done_and_paused() {
     out=$(run_crew_state "$d" dlv)
     assert_contains "$out" "state: parked" "$shape: a gate on the delivered PR's run outranks a declared wait"
     assert_contains "$out" "parked at test" "$shape: the gate is named over the wait"
+
+    for status in done paused; do
+      make_delivered_pr_gate_case "dlv-answered-$status-$shape" "$shape" https://github.com/o/r/pull/7
+      d=$DLV_CASE
+      printf '%s\n' "$status: PR https://github.com/o/r/pull/7 green, waits until 2099-01-01T00:00Z" \
+        'needs-decision [key=nm-01RUN-test]: pick A or B' 'resolved [key=nm-01RUN-test]: took A' \
+        > "$d/state/dlv.status"
+      out=$(run_crew_state "$d" dlv)
+      assert_contains "$out" "parked at test" "$shape: an answered gate decision keeps the $status report"
+    done
   done
   pass "a gate on the delivered PR's run reports parked over done and paused"
 }
@@ -5923,6 +5933,13 @@ test_gate_on_another_pr_run_keeps_the_strict_head_rule() {
   out=$(run_crew_state "$d" dlv)
   assert_not_contains "$out" "source: run-step" "a working task is not answered by a parked run on its delivered PR"
   assert_not_contains "$out" "state: parked" "a working task is not reported parked"
+  make_delivered_pr_gate_case dlv-other-run-decision rebased https://github.com/o/r/pull/7
+  d=$DLV_CASE
+  printf '%s\n' 'done: PR https://github.com/o/r/pull/7 checks green' \
+    'needs-decision [key=nm-02OTHER-test]: pick A or B' 'resolved [key=nm-02OTHER-test]: took A' \
+    > "$d/state/dlv.status"
+  out=$(run_crew_state "$d" dlv)
+  assert_not_contains "$out" "source: run-step" "another run's decision ends the done report"
   make_delivered_pr_gate_case dlv-terminal rebased https://github.com/o/r/pull/7
   d=$DLV_CASE
   FM_FAKE_AXI_STATUS="$(run_failed fm/feat-dlv | sed 's|pr: ""|pr: "https://github.com/o/r/pull/7"|')"

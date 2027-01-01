@@ -2877,6 +2877,16 @@ test_gate_wake_with_paused_supersession() {
   pid=$!
   wait_for_exit "$pid" 100 || { reap "$pid"; fail "away mode did not wake for a human-owed gate of a paused ship"; }
   grep -F "validation gate after paused: wg" "$out" >/dev/null || fail "the away-mode gate wake is wrong: $(cat "$out")"
+
+  make_wait_gate_case wait-gate-supersession-answered 'paused: PR https://example.test/pr/3 green, waits on the maintainer until 2099-01-01T00:00Z
+needs-decision [key=nm-01RUN-test]: pick A or B
+resolved [key=nm-01RUN-test]: took A'
+  dir=$WG_DIR; state="$dir/state"; out="$dir/watch.out"
+  : > "$dir/config/paused-wait-supersession"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a gate supersession cannot report stayed silent after an answered decision"; }
+  grep -F "validation gate after paused: wg" "$out" >/dev/null || fail "the answered paused gate wake is wrong: $(cat "$out")"
   unset FM_FAKE_CREW_STATE
   pass "paused-wait-supersession skips only the human-owed gates it reports itself"
 }
@@ -2922,6 +2932,53 @@ paused: PR https://example.test/pr/3 green, waits on the answer until 2099-01-01
   grep -F "validation gate after paused: wg" "$out" >/dev/null || fail "the reopened gate wake is wrong: $(cat "$out")"
   unset FM_FAKE_CREW_STATE
   pass "an open decision keeps a gate opening quiet, and an answered one does not suppress its reopening"
+}
+
+gate_wake_status_round() {  # <dir> <out> <nm-home> <appended-status>
+  local dir=$1 out=$2 nm=$3 state="$1/state" pid
+  printf '%s\n' "$4" >> "$state/wg.status"
+  printf '%s' "$(seen_sig "$state/wg.status")" > "$state/.seen-wg_status"
+  : > "$out"
+  rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out" NM_HOME="$nm"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "after '$4' the gate woke: $(cat "$out")"
+  wait_poll_cycle "$state" "$pid" || fail "after '$4' the gate woke: $(cat "$out")"
+  reap "$pid"
+  [ ! -s "$out" ] || fail "after '$4' the gate woke: $(cat "$out")"
+  ack_stopped_cycle "$state" || true
+}
+
+test_gate_reopened_after_an_escalated_answer_wakes() {
+  local dir state out pid gate nm
+  gate='state: parked · source: run-step · parked at test: 1 finding(s) · ask-user: authority decision · run: 01RUN'
+  make_wait_gate_case wait-gate-escalated 'done: PR https://example.test/pr/3 checks green
+needs-decision [key=nm-01RUN-test]: pick A or B'
+  dir=$WG_DIR; state="$dir/state"; out="$dir/watch.out"; nm="$dir/nm"
+  mkdir -p "$dir/wt" "$nm"
+  printf 'worktree=%s\n' "$dir/wt" >> "$state/wg.meta"
+  set_gate_opened_at "$nm" 01RUN 1700000000
+  export FM_FAKE_CREW_STATE=$gate
+  gate_wake_status_round "$dir" "$out" "$nm" ''
+  gate_wake_status_round "$dir" "$out" "$nm" 'resolved [key=nm-01RUN-test]: took A'
+
+  set_gate_opened_at "$nm" 01RUN 1700000600
+  : > "$out"
+  rm -f "$state/.wait-gate-checked-$(watch_window_key "$WG_WINDOW")"
+  wait_gate_watch_bg "$dir" "$WG_WINDOW" "$out" NM_HOME="$nm"
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a gate reopened after an escalated, answered decision did not wake"; }
+  grep -F "validation gate after done: wg" "$out" >/dev/null || fail "the reopened gate wake is wrong: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the reopened gate wake"
+
+  set_gate_opened_at "$nm" 01RUN 1700001200
+  gate_wake_status_round "$dir" "$out" "$nm" 'needs-decision [key=nm-02OTHER-test]: pick C or D
+resolved [key=nm-02OTHER-test]: took C'
+  gate_wake_status_round "$dir" "$out" "$nm" 'done: PR https://example.test/pr/3 checks green
+working: addressing review feedback
+resolved [key=nm-01RUN-test]: took A'
+  unset FM_FAKE_CREW_STATE
+  pass "answering a run's gate keeps its done report, while other later lines end it"
 }
 
 test_stamped_gate_survives_status_log_answer() {
@@ -4674,6 +4731,7 @@ fm_test_run \
   test_stamped_gate_survives_a_busy_poll \
   test_gate_wake_with_paused_supersession \
   test_gate_wake_skips_open_decision \
+  test_gate_reopened_after_an_escalated_answer_wakes \
   test_stamped_gate_survives_status_log_answer \
   test_stamped_gate_survives_a_status_verb_change \
   test_gate_wake_records_ask_user_report \

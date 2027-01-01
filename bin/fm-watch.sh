@@ -2805,11 +2805,7 @@ wait_gate_check() {  # <window> <task>
   checked_file="$STATE/.wait-gate-checked-$key"
   statusf="$STATE/$task.status"
   [ ! -L "$statusf" ] || return 0
-  if [ "$(status_line_verb "$(last_status_line "$statusf")")" = "done" ]; then
-    wait="done"
-  elif status_is_paused "$(status_declared_wait_line "$statusf")"; then
-    wait=paused
-  else
+  if ! wait=$(status_gate_wait "$statusf"); then
     wait_gate_busy_clear "$key"
     rm -f "$checked_file"
     return 0
@@ -2823,7 +2819,8 @@ wait_gate_check() {  # <window> <task>
     case "$state" in ''|unknown) ;; *) [ "$src" != run-step ] || wait_gate_busy_clear "$key" ;; esac
     return 0
   fi
-  if [ "$wait" = paused ] && [ -e "$CONFIG/paused-wait-supersession" ] && ! afk_present \
+  if status_is_paused "$(status_declared_wait_line "$statusf")" \
+    && [ -e "$CONFIG/paused-wait-supersession" ] && ! afk_present \
     && run=$(crew_gate_awaits_human_decision "$task" "$line") \
     && ! status_has_open_needs_decision "$statusf" "$run"; then
     return 0
@@ -2839,6 +2836,10 @@ wait_gate_check() {  # <window> <task>
       esac
       ;;
   esac
+  if [ -n "$run" ] && ! wait=$(status_gate_wait "$statusf" "$run"); then
+    wait_gate_busy_clear "$key"
+    return 0
+  fi
   saved_line='' saved_opened=''
   [ ! -f "$gate_file" ] || { IFS= read -r saved_line || true; IFS= read -r saved_opened || true; } < "$gate_file"
   if [ "$saved_line" = "$line" ] \
