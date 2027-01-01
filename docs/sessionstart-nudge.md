@@ -339,7 +339,8 @@ So this path is intentionally fail-open and cannot use the run tier.
 
 Grok's guaranteed-loading alternative is a global token-guarded hook like the pattern used by `bin/fm-spawn.sh`.
 That alternative expands trust and writes outside this repository.
-So Firstmate never installs it or grants folder trust automatically.
+So Firstmate never installs it and never writes Grok's trust store.
+A Grok worker spawn can answer Grok's folder-trust dialog, and Grok then trusts that project's primary checkout; [`grok.md`](../.agents/skills/harness-adapters/references/harness/grok.md) owns that gate.
 
 ### Cursor
 
