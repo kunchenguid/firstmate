@@ -95,11 +95,11 @@ fm_abacusai_write_settings() {  # <fm-bin-dir> <state-dir> <id> <busy-gen>
   final=$(fm_abacusai_settings_path "$state" "$id")
   temp=$(umask 077 && mktemp "$state/.$id.abacusai-settings.XXXXXX") || return 1
   if ! jq -n --arg start "$start" --arg submit "$submit" --arg tool "$tool" --arg stop "$stop" \
-      --arg failure "$failure" --arg end "$end" '
+      --arg failure "$failure" --arg session_end "$end" '
     def hook($cmd): [{hooks: [{type: "command", command: $cmd, timeout: 10}]}];
     {hooks: {SessionStart: hook($start), UserPromptSubmit: hook($submit),
       PostToolUse: hook($tool),
-      Stop: hook($stop), StopFailure: hook($failure), SessionEnd: hook($end)}}
+      Stop: hook($stop), StopFailure: hook($failure), SessionEnd: hook($session_end)}}
   ' > "$temp"; then
     rm -f "$temp"
     return 1
