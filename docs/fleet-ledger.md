@@ -29,13 +29,23 @@ Readers must ignore members and events they do not recognize, so later versions 
 
 | Event              | Extra members                                  | Written when |
 | ------------------ | ---------------------------------------------- | ------------ |
-| `task.dispatched`  | `kind`, `project`, `harness`, `model`          | A new worker or second mate is launched. A relaunch of an existing task is not recorded. |
+| `task.dispatched`  | `kind`, `project`, `harness`, `model`, `effort`, `resolution`, `override` | A new worker or second mate is launched. A relaunch of an existing task is not recorded. |
 | `task.status`      | `state`, `key`, `text`                         | A complete, nonblank line in the task's status log is captured. |
 | `task.pr_ready`    | `pr`                                           | Firstmate records the task's PR as ready for review. |
 | `task.merged`      | `via` (`"pr"` or `"local"`), plus `pr` when `via` is `"pr"` | The task's PR merge is recorded, or its local-only branch landed. |
 | `task.cleaned_up`  | none                                           | The task's worker and local copy were removed. |
 
 `task.dispatched` members: `kind` is `ship`, `scout`, or `secondmate`; `project` is the project directory name, or `null` for a remote second mate; `harness` names the agent tool; `model` is the requested model, or `null` for the tool's default.
+`effort` records the requested launch effort, including a configured pin for a local second mate, or `null` when neither supplies a value.
+`resolution` contains `status`, `confidence`, and `profile` from the task's saved [typed dispatch resolution](configuration.md#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) as read at launch.
+When dispatch policy is enforced, the ledger uses the same snapshot as the launch check.
+The ledger uses the saved `suggested` profile when the saved `profile` is `null`.
+For a launch that proceeds without an enforced dispatch decision, the ledger writes `null` for `resolution` if the saved file is unreadable or fails to contain exactly one JSON object matching the task.
+In older saved resolutions, a missing `confidence` or `suggested` field is treated as `null`.
+`override` is the reason passed to `--dispatch-override`.
+Without a reason, it is `"default"` when `config/crew-dispatch.json` is active and the new worker launch follows an enforced `clear` resolution, or `null` otherwise.
+A remote second mate launch carries `null` for `effort`, `resolution`, and `override`.
+Older ledger entries can omit these three fields.
 
 `task.pr_ready` members: `pr` is the PR's full URL.
 It is written each time firstmate records a PR for the task, so registering a replacement PR, or the same PR again, writes another record; recording the PR again as part of merging it writes none.
@@ -47,7 +57,7 @@ It is written each time firstmate records a PR for the task, so registering a re
 Example:
 
 ```json
-{"v":1,"ts":1790132857,"event":"task.dispatched","task":"fix-login","kind":"ship","project":"webapp","harness":"claude","model":null}
+{"v":1,"ts":1790132857,"event":"task.dispatched","task":"fix-login","kind":"ship","project":"webapp","harness":"claude","model":null,"effort":"high","resolution":{"status":"clear","confidence":0.9,"profile":{"harness":"claude","model":null,"effort":"high"}},"override":"default"}
 {"v":1,"ts":1790132870,"event":"task.status","task":"fix-login","state":"working","key":null,"text":" bug reproduced"}
 {"v":1,"ts":1790133400,"event":"task.status","task":"fix-login","state":"done","key":null,"text":" PR https://github.com/acme/webapp/pull/7 checks green"}
 {"v":1,"ts":1790133410,"event":"task.pr_ready","task":"fix-login","pr":"https://github.com/acme/webapp/pull/7"}
@@ -72,7 +82,7 @@ Example:
 - Writes are plain appends with no forced flush to disk, so a machine crash can lose the newest records.
 - The file is never rotated and grows until truncated.
   To truncate it, stop reading, then empty it with `: > state/fleet-ledger.jsonl`; later records append to the empty file.
-- The ledger copies status text verbatim from the home's `state/` directory and adds no scrubbing, so give its readers exactly the trust you give `state/`.
+- The ledger publishes status text and dispatch override reasons without scrubbing, so give its readers exactly the trust you give `state/`.
 
 ## Not included
 
@@ -83,7 +93,6 @@ These are possible follow-ups, deliberately left out of this version:
 - whether a worker is currently working or idle, and when a turn ends; see the [runtime backend event sources](architecture.md#runtime-session-backends) for native activity observations;
 - sequence numbers and gap detection;
 - rotation and continuity across rotated files;
-- backfill or replay of events from before the ledger was turned on;
-- secret scrubbing beyond what status lines already contain, and privacy guarantees stronger than those of `state/`.
+- backfill or replay of events from before the ledger was turned on.
 
 `bin/fm-fleet-ledger.sh`'s header owns the writer mechanics and lists every producer.
