@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Claude channel trust](#claude-channel-trust-configclaude-channel-trust), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
@@ -2114,11 +2114,7 @@ An absent file defaults to bypass, preserving `--dangerously-skip-permissions` f
 Auto uses a model reviewer and avoids managed policies that block bypass-permission sessions.
 It is selected by an explicit setting or the firstmate-invoked failover below.
 Only the permission flag changes between the two modes.
-The environment prefix, session settings, model, effort flags, and the task-channel `--add-dir` grant below stay the same in both.
-
-Every Firstmate-built Claude command line, in both modes, also passes `--add-dir` for exactly this task's Firstmate channel directories, resolved to real paths: a secondmate gets the parent home's `state/<id>.inbox` it reads its steers from; a ship or scout worker gets this home's `state/operational-inbox` (its launch record), `state/<id>.inbox` (its steers), `data/<id>` (its brief and report), and the code root's `.agents/skills`.
-The grant exists because Claude Code path-checks the Read/Glob/Grep file tools against cwd plus `--add-dir`, and since 2.1.257 the first outside read in `auto` mode parks the pane on a one-time interactive question, while a "Block" answer there writes `permissions.blockReadsOutsideWorkingDirectories` into user settings and then refuses the same reads under bypass too.
-It never covers the whole `state/` or anything wider.
+The environment prefix, session settings, model, effort flags, and [task-channel grants](#claude-channel-trust-configclaude-channel-trust) stay the same in both.
 
 Any other value or an unreadable file refuses every spawn from that home, whichever harness it would launch.
 This happens before any endpoint, worktree, or task record exists.
@@ -2131,6 +2127,31 @@ Both approval-mode files follow the primary-authoritative [`secondmate-provision
 T3 Code owns its provider command and always uses `full-access`, so `backend=t3code` accepts the default `bypass` posture and refuses `auto` before mutation; [`t3code-backend.md`](t3code-backend.md#active-limits) owns that backend limit.
 
 The [Claude adapter reference](../.agents/skills/harness-adapters/references/harness/claude.md) records the permission-mode observations and the distinct startup dialogs.
+
+## Claude channel trust (config/claude-channel-trust)
+
+Firstmate-built Claude commands pass `--add-dir` for the task's channel directories in either permission mode.
+A secondmate gets the parent home's `state/<id>.inbox` for its steers.
+A ship or scout gets the launching home's `state/operational-inbox` for its launch record, `state/<id>.inbox` for its steers, `data/<id>` for its brief and report, and `.agents/skills` under the code root.
+These grants exclude the whole `state/` directory and the code root.
+Claude Code checks Read, Glob, and Grep paths against the working directory and the `--add-dir` grants.
+Since 2.1.257, an outside read in `auto` mode can stop on a one-time question.
+Choosing "Block" writes `permissions.blockReadsOutsideWorkingDirectories` to user settings and also blocks those reads in bypass mode.
+
+To opt in to trust registration for the same directories, write `on` to the launching home's `config/claude-channel-trust`.
+An absent file or any value other than `on` leaves the setting off.
+Firstmate still registers workspace trust for the launch directory when channel trust is off.
+Changes apply at the next Claude spawn or relaunch.
+Firstmate reads this setting from the parent home when launching a secondmate.
+Set it separately in the secondmate's home for Claude workers that the secondmate launches.
+Turning the setting off stops future channel registration and leaves existing trust entries in place.
+
+With the setting on, Firstmate records channel trust before launch in the store selected by the [worker account configuration](#worker-account-pin-configclaude-account-configpi-account).
+This clears the separate added-directory startup prompt [observed in Claude Code 2.1.326](verification/runtime-backends.md#added-task-channel-directories).
+Registration applies to every Claude launch; raw `claude` commands and T3 Code launches get no Firstmate `--add-dir` grants, so their channel entries go unused.
+Channel entries grant directory trust only and leave external `CLAUDE.md` import consent to the existing workspace rules.
+Firstmate refuses the launch if a channel resolves away from its declared path under its configured root or if preparation or registration fails.
+If a custom launcher uses a separate store, such as a container-private `.claude.json`, register the worker-visible paths in that store to clear the same prompt.
 
 ## Codex permission mode (config/codex-permission-mode)
 
