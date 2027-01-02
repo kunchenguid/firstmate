@@ -1083,6 +1083,17 @@ No existing setting enables this behavior.
 The flag is used only for answer words, takes effect on the next command, and is not inherited by secondmate homes.
 Removing it restores the default intake without rewriting existing records.
 
+## One open hold per origin (config/hold-one-per-origin)
+
+The optional local, gitignored `config/hold-one-per-origin` presence flag makes a captain hold refuse when another open captain hold in the same home already records the same origin.
+Create an empty file to enable it.
+The refusal names the existing task, so the caller can re-hold that task or declare a genuinely separate question with `--separate-gate`.
+`bin/fm-captain-hold.sh --help` owns what counts as an open hold, how origins are compared, and the recorded separate-gate line.
+With the file absent, `hold` accepts any number of open holds for one origin.
+No existing setting enables this behavior.
+The flag takes effect on the next command and is not inherited by secondmate homes.
+Enabling it leaves duplicates that are already open unchanged, and removing it restores the default without rewriting existing records.
+
 ## PR hold settlement (config/hold-pr-settle)
 
 The optional local, gitignored `config/hold-pr-settle` presence flag enables settlement of explicitly declared PR-dependent captain holds.

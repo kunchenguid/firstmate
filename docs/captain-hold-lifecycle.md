@@ -76,6 +76,9 @@ Repeat and edge cases:
 - If an incomplete hold leaves a stamp above an earlier answer, the [completion durability boundary](#recording-a-reviewed-inventory-complete) applies.
   When the task already records its previous origin, replaying the earlier `answer --release` can remove that stamp, and normal work completion can retain the answer, but neither transition changes the stored origin: neither can certify the failed move's new origin.
   Re-running `hold` completes the move, and re-running the same `answer --release` also normalizes a release interrupted before its stamp was removed.
+- With [one open hold per origin enabled](configuration.md#one-open-hold-per-origin-confighold-one-per-origin), `hold` checks for another open hold with the same origin before it creates, stamps, or holds a task.
+  Because the origin line is written last, one home-wide lock covers the check and the whole hold, so two concurrent holds for one origin cannot both pass.
+  If the origin write fails, the task is held without the new association and does not count as that origin's open hold until `hold` is re-run.
 - The reason may contain parentheses, semicolons, quotes, and line breaks.
   [`bin/fm-hold-reason-lib.sh`](../bin/fm-hold-reason-lib.sh) owns the storage encoding and compatibility rules; [`bin/fm-tasks-axi.sh --help`](../bin/fm-tasks-axi.sh) owns the public read commands and output contract.
 
@@ -579,6 +582,10 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
 - Answer-time resolution works through a bound channel with task-id keys.
   This includes the `release` mode, mode-matched replay idempotence, and the refusal of drifted, mode-mismatched, absent, unheld, and already-closed keys.
 - The chat channel reaches the same intake.
+- `test_one_open_hold_per_origin_is_opt_in` verifies that an unconfigured home accepts a second hold for one origin, and that an opted-in home refuses it unchanged while allowing a re-hold, a declared separate gate (also after its release), a shared hold, and a new hold after the answer.
+- `test_hold_answered_during_the_origin_check_does_not_refuse` verifies that a hold answered after the listing but before its row is read does not block a new hold.
+- `test_hung_origin_listing_refuses_and_frees_the_lock` verifies that a hung listing refuses its hold without writes and lets a waiting hold for another origin proceed.
+- `test_concurrent_holds_for_one_origin_keep_one` verifies that concurrent holds for one origin accept exactly one.
 - `test_answer_words_are_opt_in` verifies default intake and records, both without configuration and with pre-existing settings only.
 - With answer words enabled, `test_option_answers_keep_their_displayed_words` exercises the option-word guard: `answer` refuses a decision file that is only an option selection, the intake skips an option selection with an empty or blank label and closes it once the label arrives, a blank label on a free-text answer is not recorded as displayed words, the record keeps the raw selection with its displayed meaning, each answered fixture exposes one `Selected answer:` field cut at the first newline of a multi-line decision, and a reconciled close exposes none.
 - `test_release_is_attended_only` exercises the attended-only release: the away posture record and the away daemon flag each refuse `answer --release` and a `release` intake line without writing, while no record and a quiet record release, and a closing answer is not gated.
