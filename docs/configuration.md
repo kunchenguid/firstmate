@@ -1166,6 +1166,15 @@ With the file absent, bootstrap reads no Treehouse state and prints no pool repo
 Only the file's presence is read, at each bootstrap run.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Stale daemon report (config/stale-daemon-report)
+
+The optional local, gitignored `config/stale-daemon-report` presence flag opts this home into a read-only report at bootstrap when the running `no-mistakes` daemon is left over from another build.
+With the flag present, bootstrap prints a `STALE_DAEMON:` line when the daemon runs a different executable than the installed binary; the supervisor restarts the daemon, and workers never do.
+With the file absent, bootstrap does not query the daemon and prints no such line.
+Only the file's presence is read, at each bootstrap run.
+The flag is a home-local preference and is not inherited by secondmate homes.
+[`bin/fm-bootstrap.sh`](../bin/fm-bootstrap.sh)'s header owns the exact detection rules.
+
 ## Squash commit summary (config/pr-squash-summary)
 
 The optional local, gitignored `config/pr-squash-summary` presence flag opts this home into writing the commit text of the GitHub squash merges `bin/fm-pr-merge.sh` performs.
@@ -3067,6 +3076,7 @@ Bootstrap also reports a `TANGLE:` line when `FM_ROOT` is on a named non-default
 In a read-only session that did not get the fleet lock, the same line is advisory and omits the checkout command.
 
 With the opt-in [Treehouse pool report](#treehouse-pool-report-configtreehouse-pool-report), bootstrap also prints `TREEHOUSE_POOL_REPORT:` findings.
+With the opt-in [stale daemon report](#stale-daemon-report-configstale-daemon-report), bootstrap also prints a `STALE_DAEMON:` line.
 
 **Project refresh at startup**
 
