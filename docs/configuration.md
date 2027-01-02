@@ -917,6 +917,13 @@ With it present, the watcher's native push path checks that a surviving task rec
 A live task's window still alarms.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Herdr unregistered live panes (config/herdr-unregistered-live)
+
+The optional local, gitignored `config/herdr-unregistered-live` presence flag opts this home into keeping a running Herdr worker whose agent registration Herdr dropped.
+It is off by default: with the file absent, a pane with no registration reads as agent-free, so relaunch and husk replacement can proceed, as before.
+With it present, the process view of such a pane decides, under the [stale agent registration check](herdr-backend.md#stale-agent-registrations).
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Codex done head latch (config/done-head-latch)
 
 The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.

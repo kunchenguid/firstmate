@@ -755,6 +755,96 @@ prompt_helper_process_info() {  # <shell-pid>
   printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":%s,"foreground_process_group_id":%s,"foreground_processes":[{"pid":99998,"name":"starship","argv":["/usr/local/bin/starship","prompt","--continuation"]},{"pid":%s,"name":"zsh","argv0":"zsh","argv":["-zsh"],"cmdline":"-zsh"}]}}}' "$1" "$1" "$1"
 }
 
+# Intent: keeping a running worker whose Herdr registration dropped is opt-in
+# through config/herdr-unregistered-live, and without it the verdict is main's.
+# Every setting x `agent get` error x process view combination runs.
+test_unregistered_pane_verdicts_with_and_without_the_opt_in() {
+  local sleep_bin shell_pid dir resp log fb n setting code view expected info got read_view
+  sleep_bin=$(command -v sleep) || fail "sleep not found"
+  "$sleep_bin" 300 &
+  shell_pid=$!
+  while read -r setting code view expected; do
+    dir="$TMP_ROOT/unregistered-$setting-$code-$view"
+    resp="$dir/responses"; log="$dir/log"
+    mkdir -p "$resp" "$dir/home/config"; : > "$log"
+    [ "$setting" = off ] || : > "$dir/home/config/herdr-unregistered-live"
+    case "$view" in
+      harness) info='{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":4242,"foreground_process_group_id":4243,"foreground_processes":[{"pid":4243,"name":"claude","argv0":"claude","argv":["claude"],"cmdline":"claude"}]}}}' ;;
+      editor) info='{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":4242,"foreground_process_group_id":4243,"foreground_processes":[{"pid":4243,"name":"vim","argv0":"vim","argv":["vim"],"cmdline":"vim"}]}}}' ;;
+      shell) info=$(shell_only_process_info "$shell_pid") ;;
+      unreadable) info= ;;
+    esac
+    # The classifier runs twice (verdict, then husk check), so script both.
+    # Without the opt-in the process view is never read, so no slot for it.
+    n=1
+    for _ in verdict husk; do
+      printf '{"result":{"pane":{"pane_id":"w1:p2"}}}\n' > "$resp/$n.out"; n=$((n + 1))
+      printf '{"error":{"code":"%s"}}\n' "$code" > "$resp/$n.out"; n=$((n + 1))
+      if [ "$setting" = on ] && [ "$code" = agent_not_found ]; then
+        printf '%s\n' "$info" > "$resp/$n.out"; n=$((n + 1))
+      fi
+    done
+    fb=$(make_herdr_fakebin "$dir")
+    got=$(PATH="$fb:$PATH" FM_HOME="$dir/home" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+      FM_BACKEND_HERDR_IDLE_SHELL_PROOF_POLLS=1 \
+      bash -c '. "$0/bin/backends/herdr.sh"
+        printf "%s," "$(fm_backend_herdr_pane_agent_state fmtest w1:p2)"
+        fm_backend_herdr_tab_is_husk fmtest w1:p2 && printf husk || printf refused' "$ROOT")
+    if [ "$got" != "$expected" ]; then
+      kill "$shell_pid" 2>/dev/null || true
+      fail "unregistered pane (opt-in $setting, $code, $view view) must read $expected, got '$got'"
+    fi
+    read_view=no
+    if grep -q "process-info" "$log"; then read_view=yes; fi
+    if [ "$setting" = off ] && [ "$read_view" = yes ]; then
+      kill "$shell_pid" 2>/dev/null || true
+      fail "without the opt-in an unregistered pane must not have its process view read ($code, $view)"
+    fi
+  done <<'CASES'
+off agent_not_found harness no-agent,husk
+off agent_not_found editor no-agent,husk
+off agent_not_found shell no-agent,husk
+off agent_not_found unreadable no-agent,husk
+off internal_error harness unknown,refused
+off internal_error editor unknown,refused
+off internal_error shell unknown,refused
+off internal_error unreadable unknown,refused
+on agent_not_found harness live,refused
+on agent_not_found editor unknown,refused
+on agent_not_found shell no-agent,husk
+on agent_not_found unreadable no-agent,husk
+on internal_error harness unknown,refused
+on internal_error editor unknown,refused
+on internal_error shell unknown,refused
+on internal_error unreadable unknown,refused
+CASES
+  kill "$shell_pid" 2>/dev/null || true
+  pass "herdr unregistered pane: main's verdicts without config/herdr-unregistered-live, process view decides with it"
+}
+
+# Intent: fm-spawn shadows FM_HOME to a secondmate's home only to pick its
+# workspace label, so the spawning home's opt-in must still protect the worker.
+test_unregistered_opt_in_comes_from_the_spawning_home_under_a_label_home_shadow() {
+  local dir log resp fb out status
+  dir="$TMP_ROOT/unregistered-shadow"; resp="$dir/responses"; log="$dir/log"
+  mkdir -p "$resp" "$dir/spawner/config" "$dir/label/config"; : > "$log"
+  : > "$dir/spawner/config/herdr-unregistered-live"
+  printf '{"result":{"tabs":[{"tab_id":"w1:t2","label":"fm-shadow1","workspace_id":"w1"}]}}\n' > "$resp/1.out"
+  printf '{"result":{"panes":[{"pane_id":"w1:p2","tab_id":"w1:t2"}]}}\n' > "$resp/2.out"
+  printf '{"result":{"pane":{"pane_id":"w1:p2"}}}\n' > "$resp/3.out"
+  printf '{"error":{"code":"agent_not_found"}}\n' > "$resp/4.out"
+  printf '%s\n' '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":4242,"foreground_process_group_id":4243,"foreground_processes":[{"pid":4243,"name":"claude","argv0":"claude","argv":["claude"],"cmdline":"claude"}]}}}' > "$resp/5.out"
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" FM_HOME="$dir/spawner" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/backends/herdr.sh"
+      FM_HOME="$1" fm_backend_herdr_create_task fmtest:w1 fm-shadow1 /tmp/proj' "$ROOT" "$dir/label" 2>&1 )
+  status=$?
+  [ "$status" -ne 0 ] || fail "create_task must refuse a running unregistered worker when the spawning home opted in"
+  assert_contains "$out" "already exists" "create_task did not report the duplicate label"
+  assert_not_contains "$(cat "$log")" $'\x1f''pane'$'\x1f''close' "create_task must not close the running worker's pane"
+  pass "herdr unregistered pane: the opt-in comes from the spawning home, not the shadowed label home"
+}
+
 test_transient_prompt_helper_settles_into_stale_agent() {
   local sleep_bin shell_pid out
   sleep_bin=$(command -v sleep) || fail "sleep not found"
@@ -6678,6 +6768,8 @@ test_pane_agent_session_ref_degrades_to_nothing_when_not_resumable
 test_registered_agent_with_a_live_foreground_process_stays_alive
 test_pane_owns_session_proves_the_foreground_occupant
 test_registered_agent_with_a_non_shell_foreground_process_stays_alive
+test_unregistered_pane_verdicts_with_and_without_the_opt_in
+test_unregistered_opt_in_comes_from_the_spawning_home_under_a_label_home_shadow
 test_transient_prompt_helper_settles_into_stale_agent
 test_exhausted_settle_window_keeps_a_non_shell_foreground_live
 test_registered_agent_with_an_agent_descendant_outside_the_foreground_stays_alive

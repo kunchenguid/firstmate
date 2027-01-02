@@ -71,6 +71,7 @@
 FM_BACKEND_HERDR_ROOT="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}/../.." && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-${FM_ROOT:-$FM_BACKEND_HERDR_ROOT}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+FM_BACKEND_HERDR_CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 # Shared composer-content classifier (empty|pending|unknown, and the fleet-wide
 # dead-shell-vs-agent-composer rule). Owned by bin/fm-composer-lib.sh, reused by
@@ -2392,7 +2393,8 @@ fm_backend_herdr_pane_owns_session() {  # <session> <pane_id> <pid>
 
 # fm_backend_herdr_pane_agent_state: classify <pane_id> in <session> as one of
 # dead|no-agent|stale-agent|live|unknown, from the JSON body of two read-only
-# calls plus, for a registered agent, the pane's process-level view - never
+# calls plus, for a registered agent (and, opted in, an `agent_not_found`
+# pane), the pane's process-level view - never
 # from process exit status, since a business-logic "not found" response is a
 # normal, expected outcome here, not a call failure (real herdr 0.7.1 exits 1
 # for it; the canned-response test fakes exit 0; parsing only the JSON keeps
@@ -2412,6 +2414,13 @@ fm_backend_herdr_pane_owns_session() {  # <session> <pane_id> <pid>
 #                 stability across a server restart"), and what a future
 #                 `resume_agents_on_restore = false` restore would produce too
 #                 (a plain shell, never an agent).
+#                 With the home-local config/herdr-unregistered-live presence
+#                 flag (default off), the pane process view must also hold no
+#                 harness process: a registration can drop while its harness
+#                 keeps running (a vendor auto-update can do this), so a
+#                 harness process reads `live` with no registered status and
+#                 another non-shell foreground process reads `unknown`. A
+#                 shell-only or unreadable view stays `no-agent`.
 #   stale-agent - `agent get` reports a registered agent_status (working, idle,
 #                 done, or blocked) but fm_backend_herdr_pane_process_state
 #                 proves the pane is shell-only: the registered agent's process
@@ -2451,7 +2460,19 @@ fm_backend_herdr_pane_agent_state() {  # <session> <pane_id>
   out=$(fm_backend_herdr_cli "$session" agent get "$pane_id" 2>&1)
   code=$(printf '%s' "$out" | jq -r '.error.code // empty' 2>/dev/null)
   if [ -n "$code" ]; then
-    [ "$code" = "agent_not_found" ] && printf 'no-agent' || printf 'unknown'
+    if [ "$code" != "agent_not_found" ]; then
+      printf 'unknown'
+      return 0
+    fi
+    if [ ! -e "$FM_BACKEND_HERDR_CONFIG_DIR/herdr-unregistered-live" ]; then
+      printf 'no-agent'
+      return 0
+    fi
+    case "$(fm_backend_herdr_pane_process_state "$session" "$pane_id")" in
+      agent) printf 'live' ;;
+      other) printf 'unknown' ;;
+      *) printf 'no-agent' ;;
+    esac
     return 0
   fi
   status=$(printf '%s' "$out" | jq -r '.result.agent.agent_status // empty' 2>/dev/null)

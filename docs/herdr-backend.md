@@ -887,6 +887,16 @@ The first agent or shell sample in that window decides.
 No registered status outranks the process view, because an agent killed mid-turn leaves `working` behind just as a quit one leaves `idle`.
 The native busy verdict is verified the same way, so a shell-only pane never reads busy.
 
+A pane with no registration (`agent get` answers `agent_not_found`) is assumed agent-free by default.
+A vendor auto-update can drop the registration while the harness keeps running.
+With [`config/herdr-unregistered-live`](configuration.md#herdr-unregistered-live-panes-configherdr-unregistered-live) set, the check also runs in this direction, and the classifier reads the process view for that pane:
+
+| What the process view shows | Verdict |
+| --- | --- |
+| A harness process | `live`, with no registered status. |
+| A foreground holding a non-shell, non-harness process | `unknown`, which refuses relaunch and husk replacement. |
+| Shell-only, or an unreadable process view | `no-agent`. |
+
 ### Process-view version support
 
 The `pane process-info` subcommand that this process-level proof depends on is present in every supported release client from the 0.7.1 floor upward (measured 2026-09-10 on the pinned 0.7.1, 0.7.3, 0.7.4, and 0.7.5 release clients - [verification](verification/runtime-backends.md) "Stale agent registration").
@@ -903,7 +913,7 @@ The generic Herdr agent-liveness probe reuses that pane classifier, then applies
 | --- | --- |
 | A structurally gone pane, or a pane read from a session positively reported as having no running server | `missing` |
 | A restored agent-less shell, or a stale registration over a shell-only pane | `dead` |
-| A registered agent with a live process | `alive` |
+| A `live` pane verdict | `alive` |
 | Every other unexpected read | `unreadable` |
 
 Neither the stopped-server exception nor the stale-registration verdict widens husk detection or any close authority.
