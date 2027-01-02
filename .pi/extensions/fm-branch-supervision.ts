@@ -523,6 +523,10 @@ function parseVisibleOutcomeRecord(value: unknown): VisibleOutcomeRecord | null 
   return row ? { version: 1, ...row } : null;
 }
 
+function outcomeDisplayText(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f]/g, " ");
+}
+
 function sameOutcome(left: OutcomeRow, right: OutcomeRow): boolean {
   return left.seq === right.seq &&
     left.task === right.task &&
@@ -1025,7 +1029,7 @@ export default function (pi: ExtensionAPI) {
   function deliverRoutineOutcome(row: OutcomeRow): void {
     const message = {
       customType: "fm-branch-merge",
-      content: `${MERGE_NOTE_BOAT} ${row.task}: ${row.summary}`,
+      content: `${MERGE_NOTE_BOAT} ${row.task}: ${outcomeDisplayText(row.summary)}`,
       display: !row.silent,
     };
     if (mainStreaming) pi.sendMessage(message, { deliverAs: "nextTurn" });
@@ -1071,7 +1075,7 @@ export default function (pi: ExtensionAPI) {
   async function processingRequestInput(rows: UnprocessedOutcome[]): Promise<string> {
     const through = rows[rows.length - 1].seq;
     const listed = rows
-      .map((row) => `[seq ${row.seq}, recorded ${row.recordedAgo} ago] ${row.task}: ${row.summary}`)
+      .map((row) => `[seq ${row.seq}, recorded ${row.recordedAgo} ago] ${row.task}: ${outcomeDisplayText(row.summary)}`)
       .join("\n");
     const body = `${PROCESSING_INSTRUCTION.replace("{N}", String(through))}\n\n${listed}`;
     try {
@@ -2506,7 +2510,7 @@ ${context.command}
     const record = parseVisibleOutcomeRecord(entry.data);
     if (!record || record.verdict === "routine") return undefined;
     return new Text(
-      `${theme.fg("customMessageText", VISIBLE_OUTCOME_ANCHOR)}${theme.fg("dim", record.verdict === "notice" ? ` ${record.summary}` : ` [seq ${record.seq}] ${record.task}: ${record.summary}`)}`,
+      `${theme.fg("customMessageText", VISIBLE_OUTCOME_ANCHOR)}${theme.fg("dim", record.verdict === "notice" ? ` ${outcomeDisplayText(record.summary)}` : ` [seq ${record.seq}] ${record.task}: ${outcomeDisplayText(record.summary)}`)}`,
       1,
       0,
     );

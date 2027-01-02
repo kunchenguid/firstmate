@@ -362,6 +362,8 @@ same(rows.map(notes.outcomeNoteLine), [
   "⚓ [seq 4] fm-d: decision answered",
   "⛵ fm-e: reconciled the backlog",
 ], "Pi's line for each row");
+same(notes.outcomeNoteLine({ seq: 9, epoch: 0, task: "fm-x", verdict: "captain", summary: "tests \u001b[31mFAILED\u001b[0m\tnow\u0007\u007f", silent: false }),
+  "⚓ [seq 9] fm-x: tests  [31mFAILED [0m now  ", "control characters in a summary render as spaces");
 const cursor = notes.parseOutcomeMarker(readFileSync(process.env.NOTES_START_CURSOR, "utf8"));
 same(notes.replayOutcomeNotes(rows, notes.parseOutcomeMarker(read(".branch-outcomes-cursor")), 4), [],
   "the markers after the drain read seq 5 would drop its sailboat, so the replay judges by the session-start cursor");
