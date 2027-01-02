@@ -1585,7 +1585,7 @@ test_server_ensure_starts_a_firstmate_owned_server() {
   dir="$TMP_ROOT/server-owned-default"; mkdir -p "$dir/session"
   out=$(run_owned_server_ensure "$dir")
   status=$?
-  expect_code 0 $status "server_ensure should start a stopped server the session directory does not mark as externally owned"
+  expect_code 0 "$status" "server_ensure should start a stopped server the session directory does not mark as externally owned"
   [ "$(cat "$dir/starts" 2>/dev/null)" = started ] || fail "server_ensure did not start exactly one Firstmate-owned server: $out"
   pass "fm_backend_herdr_server_ensure: still starts a stopped server when no ownership marker is present"
 }
@@ -1612,7 +1612,7 @@ test_server_ensure_uses_a_running_externally_managed_server() {
   : > "$dir/running"
   out=$(run_owned_server_ensure "$dir")
   status=$?
-  expect_code 0 $status "server_ensure should use a running externally managed server: $out"
+  expect_code 0 "$status" "server_ensure should use a running externally managed server: $out"
   [ ! -e "$dir/sleep-count" ] || fail "server_ensure waited on a running externally managed server with no replacement in progress"
   [ ! -e "$dir/starts" ] || fail "server_ensure started a server that an external owner manages"
   pass "fm_backend_herdr_server_ensure: a running externally managed server is used at once"
@@ -1624,7 +1624,7 @@ test_server_ensure_waits_out_a_server_replacement() {
   : > "$dir/session/firstmate-server-replacing"
   out=$(run_owned_server_ensure "$dir" FM_HERDR_FLIP_AFTER=3 FM_HERDR_FLIP=up)
   status=$?
-  expect_code 0 $status "server_ensure should proceed once the replaced server reports running: $out"
+  expect_code 0 "$status" "server_ensure should proceed once the replaced server reports running: $out"
   [ ! -e "$dir/starts" ] || fail "server_ensure started a server during a replacement"
   [ "$(cat "$dir/sleep-count")" = 3 ] || fail "server_ensure should have waited until the replacement ended on the third wait, got $(cat "$dir/sleep-count")"
   pass "fm_backend_herdr_server_ensure: a replacement marker makes it wait without starting, then proceed once the server is running"
@@ -1637,7 +1637,7 @@ test_server_ensure_holds_callers_off_a_running_server_during_a_replacement() {
   : > "$dir/running"
   out=$(run_owned_server_ensure "$dir" FM_HERDR_FLIP_AFTER=4 FM_HERDR_FLIP=clear)
   status=$?
-  expect_code 0 $status "server_ensure should proceed once the replacement marker clears: $out"
+  expect_code 0 "$status" "server_ensure should proceed once the replacement marker clears: $out"
   [ ! -e "$dir/starts" ] || fail "server_ensure started a server during a replacement"
   [ "$(cat "$dir/sleep-count" 2>/dev/null)" = 4 ] || fail "server_ensure released its caller to a running server while the replacement marker remained: $(cat "$dir/sleep-count" 2>/dev/null) waits"
   pass "fm_backend_herdr_server_ensure: a running server is not used while a replacement marker remains"
@@ -1649,7 +1649,7 @@ test_server_ensure_resumes_ownership_after_a_replacement_clears() {
   : > "$dir/session/firstmate-server-replacing"
   out=$(run_owned_server_ensure "$dir" FM_HERDR_FLIP_AFTER=2 FM_HERDR_FLIP=clear)
   status=$?
-  expect_code 0 $status "server_ensure should start its own server once a replacement ends with the server down: $out"
+  expect_code 0 "$status" "server_ensure should start its own server once a replacement ends with the server down: $out"
   [ "$(cat "$dir/starts" 2>/dev/null)" = started ] || fail "server_ensure did not start its own server after the replacement marker cleared"
   pass "fm_backend_herdr_server_ensure: with no owner marker, a cleared replacement hands back to the Firstmate-owned start"
 }
@@ -4034,6 +4034,54 @@ test_projection_reclaim_refusal_matrix_is_non_mutating() {
   [ "$(sed -n 's/^workspace_label=//p' "$journal")" = "$label" ] \
     || fail "reclaim refusal matrix rewrote the bound workspace label"
   pass "herdr presentation reclaim: legacy, cross-home, ambiguous, live/unknown, and focus-unknown cases refuse without mutation"
+}
+
+test_projection_reset_requires_exact_absence() {
+  local dir home state journal scenario out status
+  dir="$TMP_ROOT/projection-reset"; home="$dir/home"; state="$dir/state"
+  mkdir -p "$home" "$state"
+  home=$(cd "$home" && pwd -P)
+  for scenario in gone workspace-present workspace-unknown pane-present token-present cross-home wrong-session wrong-endpoint legacy; do
+    journal="$state/$scenario.herdr-presentation"
+    out=$(CASE="$scenario" bash -c '
+      . "$0/bin/backends/herdr.sh"
+      id=$1; home=$2; state=$3
+      token=$(fm_backend_herdr_projection_journal_create "$state" "$id") || exit 10
+      journal="$state/$id.herdr-presentation"
+      if [ "$CASE" != legacy ]; then
+        label=$(fm_backend_herdr_projection_workspace_label "$id" "$token")
+        fm_backend_herdr_projection_journal_bind "$journal" "$id" "$home" fmtest \
+          w2 w2:t2 w2:p2 w1 firstmate "$label" "fm-$id" || exit 11
+      fi
+      cp "$journal" "$journal.before"
+      fm_backend_herdr_workspace_presence_state() {
+        case "$CASE" in workspace-present) echo present ;; workspace-unknown) echo unknown ;; *) echo dead ;; esac
+      }
+      fm_backend_herdr_pane_presence_state() {
+        case "$CASE" in pane-present) echo present ;; *) echo dead ;; esac
+      }
+      fm_backend_herdr_projection_token_workspace_gone() { [ "$CASE" != token-present ]; }
+      session=fmtest; workspace=w2
+      case "$CASE" in
+        cross-home) mkdir -p "$home/other"; home="$home/other" ;;
+        wrong-session) session=other ;;
+        wrong-endpoint) workspace=w3 ;;
+      esac
+      result=$(fm_backend_herdr_projection_journal_reset_gone "$session" "$journal" "$id" "$home" "$workspace" w2:t2 w2:p2)
+      status=$?
+      if [ "$CASE" = gone ]; then
+        [ "$status" = 0 ] && [ "$result" != "$token" ] || exit 12
+        fm_backend_herdr_projection_journal_snapshot "$journal" "$id" || exit 13
+        [ "$FM_BACKEND_HERDR_JOURNAL_VERSION" = 1 ] && [ "$result" = "$FM_BACKEND_HERDR_JOURNAL_PROJECTION_ID" ] || exit 14
+      else
+        cmp -s "$journal" "$journal.before" || exit 15
+      fi
+      printf "%s" "$status"
+    ' "$ROOT" "$scenario" "$home" "$state") || fail "projection reset case $scenario failed"
+    case "$scenario" in gone) status=0 ;; workspace-unknown|pane-present) status=1 ;; *) status=2 ;; esac
+    [ "$out" = "$status" ] || fail "projection reset $scenario returned $out, expected $status"
+  done
+  pass "herdr projection reset: exact gone binding renews atomically; foreign, surviving, and unknown shapes retain journal"
 }
 
 test_projection_reclaim_replaces_only_exact_husk_and_advances_binding() {
@@ -6801,6 +6849,7 @@ test_presentation_session_lock_path_is_shared_across_homes
 test_presentation_session_lock_path_rejects_malformed_socket
 test_projection_order_rejects_malformed_socket
 test_projection_reclaim_refusal_matrix_is_non_mutating
+test_projection_reset_requires_exact_absence
 test_projection_reclaim_replaces_only_exact_husk_and_advances_binding
 test_projection_recovery_is_read_only_and_refuses_live_duplicate_risk
 test_workspace_find_matches_only_this_homes_own_label
