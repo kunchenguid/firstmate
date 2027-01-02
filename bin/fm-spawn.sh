@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--code-mode] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--code-mode] [--account <entry>] [--opt-in-tools <list>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -72,7 +72,7 @@
 #   first in the private launch-brief overlay, including the exact task-owned
 #   steering inbox. This never rewrites a project's instruction files or a
 #   secondmate's charter.
-#        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--account <entry>]
+#        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--code-mode] [--account <entry>]
 #   --relaunch launches a replacement agent for an EXISTING task into that
 #   task's own recorded worktree, reusing its recorded endpoint when that
 #   endpoint still exists, instead of creating either from scratch. It is
@@ -119,6 +119,18 @@
 #   overlay; an existing managed scope is refused. The profile's own gateway
 #   may run only while idle; a mid-turn, ambiguous or unreadable gateway is
 #   refused without changing it. No profile config or SOUL is edited.
+#   --code-mode launches this one claude crewmate/scout with
+#   CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 on its launch command, leaving every
+#   other worker and the user's settings untouched (Code Mode turns off Claude
+#   in Chrome, Remote Control and computer use for that session). It is refused
+#   on any other harness, a raw launch, backend=t3code, and a secondmate,
+#   including a secondmate --relaunch. --model passes through unchanged, so
+#   an alias follows the latest model of the installed Claude Code. The task
+#   records code_mode=1, which a claude relaunch replays because a Code Mode
+#   session resumes only with Code Mode on. Claude asks a one-time question per
+#   config dir before the first Code Mode session, defaulting to "No"; the
+#   spawn prints a notice when that store shows no accepted answer, and the
+#   harness-adapters skill owns how to answer it.
 #   --model <name> and --effort <low|medium|high|xhigh|max|ultra> are concrete profile
 #   axes chosen by firstmate at intake. They are only threaded into harnesses whose
 #   installed CLIs were verified to support that axis; unsupported axes are omitted
@@ -1110,6 +1122,7 @@ MODEL_SET=0
 EFFORT_SET=0
 HERMES_PROFILE=
 HERMES_PROFILE_SET=0
+CODE_MODE=0
 BACKEND_SET=0
 MODE_SET=0
 YOLO_SET=0
@@ -1215,6 +1228,7 @@ for a in "$@"; do
     KIND_SET=1
     ;;
   --relaunch) RELAUNCH=1 ;;
+  --code-mode) CODE_MODE=1 ;;
   --herdr-resume-lock-wait) HERDR_RESUME_LOCK_WAIT=1 ;;
   --harness) want_value=harness ;;
   --harness=*)
@@ -1306,6 +1320,10 @@ done
 }
 if [ "$KIND" = secondmate ] && [ "$HERMES_PROFILE_SET" = 1 ]; then
   echo 'error: --hermes-profile is for crewmate/scout launches, never a secondmate' >&2
+  exit 1
+fi
+if [ "$KIND" = secondmate ] && [ "$CODE_MODE" = 1 ]; then
+  echo 'error: --code-mode is for crewmate/scout launches, never a secondmate' >&2
   exit 1
 fi
 [ "$EFFORT_SET" -eq 0 ] || [ -n "$EFFORT" ] || {
@@ -2343,6 +2361,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ -z "$EFFORT" ] || shared_args+=(--effort "$EFFORT")
   [ -z "$DISPATCH_OVERRIDE" ] || shared_args+=(--dispatch-override "$DISPATCH_OVERRIDE")
   [ "$HERMES_PROFILE_SET" -eq 0 ] || shared_args+=(--hermes-profile "$HERMES_PROFILE")
+  [ "$CODE_MODE" -eq 0 ] || shared_args+=(--code-mode)
   [ -z "$BACKEND_ARG" ] || shared_args+=(--backend "$BACKEND_ARG")
   # One delivery contract applies to every pair in a batch, exactly like the shared
   # harness. Each pair still re-validates it against its own brief, so a batch
@@ -2563,6 +2582,10 @@ if [ "$RELAUNCH" -eq 0 ]; then
   fi
   fm_backend_validate_spawn "$BACKEND" || exit 1
   fm_backend_source "$BACKEND" || exit 1
+  if [ "$BACKEND" = t3code ] && [ "$CODE_MODE" = 1 ]; then
+    echo "error: --code-mode needs a Firstmate-built claude launch command; backend=t3code starts the agent itself" >&2
+    exit 1
+  fi
   if [ "$KIND" = secondmate ] && ! fm_backend_capable "$BACKEND" secondmate; then
     echo "error: backend=$BACKEND does not support --secondmate spawns yet" >&2
     exit 1
@@ -2718,6 +2741,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
+  if [ "$KIND" = secondmate ] && [ "$CODE_MODE" = 1 ]; then
+    echo 'error: --code-mode is for crewmate/scout launches, never a secondmate' >&2
+    exit 1
+  fi
   # A secondmate whose endpoint is gone already has ONE owner for that
   # recovery: the session-start liveness sweep respawns it with
   # `fm-spawn.sh <id> --secondmate`, which stands its home's own workspace back
@@ -3545,6 +3572,19 @@ if [ "$HERMES_PROFILE_SET" -eq 1 ] && [ "$HARNESS" != hermes ]; then
   echo "error: --hermes-profile requires --harness hermes" >&2
   exit 1
 fi
+if [ "$RELAUNCH" -eq 1 ] && [ "$CODE_MODE" -eq 0 ] && [ "$(fm_meta_get "$RELAUNCH_META" code_mode)" = 1 ]; then
+  if [ "$HARNESS" = claude ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+    CODE_MODE=1
+  else
+    echo "notice: task $ID ran in Claude Code Mode; the replacement on '$HARNESS' launches without it" >&2
+  fi
+fi
+if [ "$CODE_MODE" -eq 1 ]; then
+  if [ "$HARNESS" != claude ] || [ "$RAW_LAUNCH" -eq 1 ]; then
+    echo "error: --code-mode requires the canonical --harness claude launch; harness '${HARNESS:-unknown}' has no Claude Code Mode" >&2
+    exit 1
+  fi
+fi
 if [ "$HARNESS" = hermes ]; then
   # shellcheck source=bin/fm-hermes-lib.sh
   . "$SCRIPT_DIR/fm-hermes-lib.sh"
@@ -3836,6 +3876,11 @@ if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ]; then
   else
     unset CLAUDE_CONFIG_DIR
   fi
+fi
+if [ "$CODE_MODE" -eq 1 ] && ! grep -Eq '"codeModeCaveatsAcceptedV1"[[:space:]]*:[[:space:]]*true' "${CLAUDE_CONFIG_DIR:-${HOME:-}}/.claude.json" 2>/dev/null; then
+  code_mode_accept_env=
+  [ -z "${CLAUDE_CONFIG_DIR:-}" ] || code_mode_accept_env="CLAUDE_CONFIG_DIR=$(shell_quote "$CLAUDE_CONFIG_DIR") "
+  echo "notice: no accepted Code Mode confirmation found in ${CLAUDE_CONFIG_DIR:-${HOME:-}}/.claude.json; the worker will wait on Claude's one-time 'Yes, turn on Code Mode' question (Down, then Enter; Enter alone declines). Accept it once beforehand with: ${code_mode_accept_env}CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude" >&2
 fi
 
 secondmate_registry_value() {
@@ -7889,7 +7934,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes opt_in_tools forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home code_mode kind mode yolo branch tasktmp base_branch upstream_consent closes opt_in_tools forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7937,6 +7982,7 @@ preserve_relaunch_meta() {
   # task record stays byte-identical.
   [ -z "$OMP_PROFILE_PIN" ] || echo "omp_profile=$OMP_PROFILE_PIN"
   [ "$HARNESS" != hermes ] || { echo "hermes_profile=$HERMES_PROFILE"; echo "hermes_home=$HERMES_PROFILE_HOME"; }
+  [ "$CODE_MODE" -eq 0 ] || echo "code_mode=1"
   # The abacusai release, which gates fm-control's version-pinned interrupt
   # screen read; written only for an abacusai task.
   [ -z "${ABACUSAI_VERSION:-}" ] || echo "abacusai_version=$ABACUSAI_VERSION"
@@ -8357,6 +8403,7 @@ if [ -n "$WORKER_ACCOUNT" ]; then
 elif [ "$HARNESS" = claude ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
   LAUNCH="CLAUDE_CONFIG_DIR=$(shell_quote "$CLAUDE_CONFIG_DIR") $LAUNCH"
 fi
+[ "$CODE_MODE" -eq 0 ] || LAUNCH="CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 $LAUNCH"
 # Like CLAUDE_CONFIG_DIR above, FM_HOME cannot be left to pane inheritance:
 # every worker gets its home explicitly, or its bin/*.sh scripts fall back to
 # their own code root as the home.
