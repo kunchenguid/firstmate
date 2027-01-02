@@ -3894,6 +3894,237 @@ EOF
   pass "Pi session transitions auto-arm through a generation owner across /new /resume /fork/reload, stale callbacks, and quit"
 }
 
+test_pi_replacement_queue_reminders() {
+  local repo home out status
+  repo="$TMP_ROOT/pi-replay-root"
+  home="$TMP_ROOT/pi-replay-home"
+  mkdir -p "$home/state/extensions/pi-primary-watch" "$home/config"
+  install_pi_watch_extension_fixture "$repo"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+while [ -f "$0" ] && [ ! -f "$FM_HOME/stop" ]; do sleep 0.1; done
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" node --input-type=module 2>&1 <<'EOF'
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const state = process.env.FM_HOME + "/state";
+const queue = state + "/.wake-queue";
+const handoff = state + "/extensions/pi-primary-watch/session-replacement-actionable.json";
+const handlers = new Map();
+const prompts = [];
+let idle;
+let blockSend;
+let branchRows;
+let rejectWithRows;
+const accepted = [];
+let arm;
+const mod = await import(pathToFileURL(process.env.FM_ROOT_OVERRIDE + "/.pi/extensions/fm-primary-pi-watch.ts").href);
+mod.default({
+  on(event, handler) { handlers.set(event, handler); },
+  registerCommand() {},
+  registerTool(tool) { if (tool.name === "fm_watch_arm_pi") arm = tool; },
+  sendUserMessage(message) {
+    if (blockSend) return blockSend();
+    prompts.push(message);
+    if (idle && !message.includes("check: fence-")) {
+      handlers.get("before_agent_start")({ prompt: message });
+      if (idle === "ack") writeFileSync(queue, "");
+    }
+  },
+  events: {
+    on() {},
+    emit(event, offer) {
+      if (event !== "fm-branch-supervision:dispatch" || !offer.eligible) return;
+      if (rejectWithRows !== undefined) {
+        accepted.push(offer.message);
+        offer.accept(Promise.reject(new Error("branch unavailable")));
+        writeFileSync(queue, rejectWithRows);
+        rejectWithRows = undefined;
+      } else if (branchRows) {
+        accepted.push(offer.message);
+        offer.accept();
+        writeFileSync(queue, branchRows);
+      }
+    },
+  },
+});
+writeFileSync(state + "/.lock", process.pid + "\n");
+let token = 0;
+function consume(prompt) {
+  handlers.get("message_start")({ message: { role: "user", content: prompt } });
+}
+function append(...messages) {
+  const pending = existsSync(handoff) ? JSON.parse(readFileSync(handoff)).pending : [];
+  for (const message of messages) {
+    pending.push({ version: 1, token: "1-2-" + ++token, message, predecessorArmPid: "" });
+  }
+  writeFileSync(handoff, JSON.stringify({ version: 2, pending }));
+}
+async function replay(...messages) {
+  const start = prompts.length;
+  const fence = "check: fence-" + token;
+  append(...messages, fence);
+  if (!start || replacing) await handlers.get("session_start")({ reason: "new" }, {});
+  else await arm.execute("reload", {}, undefined, undefined, {});
+  for (const end = performance.now() + Number(process.env.FM_PI_TEST_WAIT_MS); performance.now() < end;) {
+    if (prompts.at(-1)?.includes(fence)) {
+      consume(prompts.at(-1));
+      return prompts.slice(start, -1);
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error("missing fence: " + prompts.join(" | "));
+}
+let replacing = false;
+const old = Array.from({ length: 9 }, (_, i) => "stale: window-" + i);
+const recovery = "check: rearm-resurface";
+const row = "1\t10\tcheck\tstartup-network\tcheck: startup-network\n";
+try {
+  writeFileSync(queue, "");
+  assert.deepEqual(await replay(...old, "signal: old.status"), []);
+  assert.ok(!existsSync(handoff));
+  writeFileSync(queue, row);
+  idle = "consume";
+  assert.equal((await replay(...old, "signal: old.status", recovery)).length, 1);
+  assert.equal(readFileSync(queue, "utf8"), row);
+  assert.ok(!existsSync(handoff));
+  assert.equal((await replay(recovery)).length, 1);
+  idle = "ack";
+  assert.equal((await replay(...old, recovery)).length, 1);
+  assert.equal(readFileSync(queue, "utf8"), "");
+  assert.ok(!existsSync(handoff));
+  assert.equal((await replay(recovery)).length, 1);
+  for (const first of ["check: PR degraded after ready", "heartbeat"]) {
+    for (idle of [undefined, "ack"]) {
+      writeFileSync(queue, row);
+      const result = await replay(first, ...old, "signal: old.status", recovery);
+      assert.equal(result.length, 1);
+      assert.ok(result[0].includes(first));
+      assert.equal(readFileSync(queue, "utf8"), idle ? "" : row);
+      if (!idle) consume(result[0]);
+      assert.ok(!existsSync(handoff));
+    }
+  }
+  idle = undefined;
+  writeFileSync(queue, row);
+  const batch = await replay(...old, recovery);
+  assert.equal(batch.length, 1);
+  assert.equal(JSON.parse(readFileSync(handoff)).pending.length, 1);
+  assert.equal(readFileSync(queue, "utf8"), row);
+  consume(batch[0]);
+  assert.ok(!existsSync(handoff));
+  // Interrupted before acknowledgement: the same work must resurface.
+  const retry = await replay(recovery);
+  assert.equal(retry.length, 1);
+  writeFileSync(queue, row + "2\t11\tcheck\tnew\tcheck: new\n");
+  const next = await replay(old[0]);
+  assert.equal(next.length, 1);
+  writeFileSync(queue, "");
+  [...retry, ...next].forEach(consume);
+  assert.deepEqual(await replay(...old), []);
+  const alarms = await replay(recovery, "signal: old.status\n\nwatcher: FAILED - repair", "heartbeat");
+  assert.equal(alarms.length, 3);
+  alarms.forEach(consume);
+  writeFileSync(state + "/routine.meta", "project=/projects/routine\nwindow=fm-routine\n");
+  branchRows = "2\t21\tsignal\tdecision.status\tneeds-decision: decision.status\n";
+  for (const main of ["signal: decision.status", recovery]) {
+    writeFileSync(queue, "1\t20\tsignal\troutine.status\tsignal: routine.status\n" + branchRows);
+    const result = await replay("signal: routine.status", main);
+    assert.deepEqual(accepted.splice(0), ["signal: routine.status"]);
+    assert.equal(result.length, 1);
+    assert.ok(result[0].includes(main));
+    consume(result[0]);
+    assert.equal(readFileSync(queue, "utf8"), branchRows);
+  }
+  const decision = branchRows;
+  const mixed = decision + "3\t22\tsignal\troutine.status\tsignal: routine.status\n";
+  for (const extra of ["", "4\t23\tcheck\tnew\tcheck: new\n"]) {
+    for (const trailing of [recovery, old[0], "signal: decision.status"]) {
+      writeFileSync(queue, mixed);
+      branchRows = decision + extra;
+      const result = await replay("signal: decision.status", "signal: routine.status", trailing);
+      assert.deepEqual(accepted.splice(0), ["signal: routine.status"]);
+      assert.equal(readFileSync(queue, "utf8"), branchRows);
+      assert.equal(result.length, extra ? 2 : 1);
+      assert.ok(result[0].includes("signal: decision.status"));
+      if (extra) assert.ok(result[1].includes(trailing));
+      result.forEach(consume);
+    }
+  }
+  branchRows = undefined;
+  const routine = "1\t20\tsignal\troutine.status\tsignal: routine.status\n";
+  const refreshed = routine + "2\t21\tcheck\tnew\tcheck: new\n";
+  for (idle of ["consume", "ack"]) {
+    writeFileSync(queue, routine);
+    rejectWithRows = refreshed;
+    const result = await replay(...old, recovery);
+    assert.deepEqual(accepted.splice(0), [old[0]]);
+    assert.equal(result.length, 1);
+    assert.ok(result[0].includes(old[0]));
+    assert.equal(readFileSync(queue, "utf8"), idle === "ack" ? "" : refreshed);
+    assert.ok(!existsSync(handoff));
+  }
+  idle = undefined;
+  writeFileSync(queue, routine);
+  rejectWithRows = "";
+  const mandatory = await replay(old[0], recovery);
+  assert.deepEqual(accepted.splice(0), [old[0]]);
+  assert.equal(mandatory.length, 2);
+  assert.ok(mandatory[0].includes(old[0]));
+  assert.ok(mandatory[1].includes(recovery));
+  mandatory.forEach(consume);
+  writeFileSync(queue, row);
+  const [cleanup] = await replay(old[0]);
+  writeFileSync(handoff, "{broken");
+  consume(cleanup);
+  assert.match(prompts.at(-1), /could not clear/);
+  await handlers.get("session_shutdown")({ reason: "new" }, {});
+  replacing = true;
+  assert.equal(JSON.parse(readFileSync(handoff)).pending[0].delivered, true);
+  const live = await replay("signal: live.status");
+  assert.equal(live.length, 1);
+  assert.match(live[0], /signal: live.status/);
+  consume(live[0]);
+  for (idle of ["consume", "ack"]) {
+    writeFileSync(queue, row);
+    const started = Promise.withResolvers();
+    const sending = Promise.withResolvers();
+    blockSend = () => { started.resolve(); return sending.promise; };
+    append(...old, recovery);
+    await arm.execute("reload", {}, undefined, undefined, {});
+    await started.promise;
+    await handlers.get("session_shutdown")({ reason: "new" }, {});
+    blockSend = undefined;
+    const resumed = replay();
+    sending.reject(new Error("old session closed"));
+    assert.equal((await resumed).length, 1);
+    assert.equal(readFileSync(queue, "utf8"), idle === "ack" ? "" : row);
+    assert.ok(!existsSync(handoff));
+    if (idle === "consume") assert.equal((await replay(recovery)).length, 1);
+  }
+  idle = undefined;
+  for (const data of ["1\t12\tstale\tunknown\tstale: unknown\n", "malformed\n", null]) {
+    if (data === null) unlinkSync(queue);
+    else writeFileSync(queue, data);
+    const fallback = await replay("stale: unknown");
+    assert.equal(fallback.length, 1);
+    consume(fallback[0]);
+  }
+} finally {
+  writeFileSync(process.env.FM_HOME + "/stop", "");
+  await handlers.get("session_shutdown")({ reason: "quit" }, {});
+}
+EOF
+  )
+  status=$?
+  expect_code 0 "$status" "Pi replacement must reconcile durable queue reminders: $out"
+  [ -z "$out" ] || fail "Pi replacement queue test printed output: $out"
+  pass "Pi replacement coalesces outstanding queue reminders without acknowledging work"
+}
+
 test_pi_session_replacement_carries_inflight_actionable_close() {
   local repo home plugin log marker_root trigger stop out status
   repo="$TMP_ROOT/pi-session-replacement-handoff-root"
@@ -6596,6 +6827,7 @@ test_pi_arm_distinguishes_session_lock_ownership
 test_pi_arm_reads_a_windows_tagged_session_lock
 test_pi_extension_keeps_marker_of_live_ancestor_session
 test_pi_session_transition_generation_owner
+test_pi_replacement_queue_reminders
 test_pi_session_replacement_carries_inflight_actionable_close
 test_pi_streaming_followup_is_replayed_after_replacement
 test_pi_streaming_time_delivery_keeps_the_successor_chain

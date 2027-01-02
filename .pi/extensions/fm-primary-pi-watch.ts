@@ -21,8 +21,9 @@
 // The successor pipeline never waits for the model to read it: a follow-up
 // queued while main is streaming joins the running run without ever raising
 // before_agent_start, so waiting on that event stalls every later close.
-// Consumption is tracked only so a replacement can replay a follow-up Pi had
-// not consumed. An idle main consumes at a prompt-bearing before_agent_start;
+// Consumption ends live reminder coverage and removes the follow-up from
+// replay, but does not erase coverage for the rest of the same handoff.
+// An idle main consumes at a prompt-bearing before_agent_start;
 // a streaming main consumes at the user message_start carrying the exact wake
 // text. A no-prompt custom trigger cannot consume it, even with equal content.
 // Either user boundary finishes the pending record, and a still-unconsumed
@@ -51,6 +52,7 @@ import {
   branchOfferForWake,
   createBranchDispatchOffer,
   FM_BRANCH_DISPATCH_EVENT,
+  scopeForUnreadWake,
 } from "./lib/fm-branch-dispatch.ts";
 import {
   type CalmPresentationState,
@@ -97,6 +99,7 @@ type WatchToolRenderContext = {
 
 type UnconsumedWake = {
   content: string;
+  batch?: ReadonlySet<string>;
   pending: PendingActionableClose;
 };
 
@@ -535,6 +538,10 @@ function clearReplacementHandoff(pending: PendingActionableClose): void {
   }
 }
 
+function isQueueReminder(message: string): boolean {
+  return /^(?:signal|stale): [^\r\n]+$/.test(message);
+}
+
 function classifyClose(
   stdout: string,
   stderr: string,
@@ -693,17 +700,20 @@ export default function (pi: ExtensionAPI) {
     !calmPresentation.stockExportRendering &&
     !calmTranscriptClassIsVisible(itemClass);
 
+  const replacementCohorts = new WeakMap<PendingActionableClose, { mainBatch?: ReadonlySet<string> }>();
+
   async function sendWake(
     owner: SessionGeneration,
     message: string,
     pending?: PendingActionableClose,
+    batch?: ReadonlySet<string>,
   ): Promise<boolean> {
     if (!generationIsLive(owner)) return false;
     const content = encodeFirstmateOperationalInput(
       "watcher",
       `FIRSTMATE WATCHER WAKE: ${message}\n\nRun bin/fm-wake-drain.sh first and handle the queued wake. Watcher continuity is extension-owned.`,
     );
-    if (pending) owner.unconsumedWakes.set(pending.token, { content, pending });
+    if (pending) owner.unconsumedWakes.set(pending.token, { content, pending, batch });
     try {
       await pi.sendUserMessage(content, { deliverAs: "followUp" });
     } catch (error) {
@@ -780,13 +790,13 @@ export default function (pi: ExtensionAPI) {
     return confirmHandlingDelivery(recovery);
   }
 
-  function offerWakeToBranch(message: string): Promise<void> | null {
+  function offerWakeToBranch(message: string) {
     // lib/fm-branch-dispatch.ts owns the offer rule for one close, shared with
     // the supervision host off Pi (bin/fm-branch-dispatch.mjs offer).
     const { scope, heartbeat, eligible, awayOnly } = branchOfferForWake(state, message, afkPostureRecordPresent(state));
     const offer = createBranchDispatchOffer(message, scope.projects, heartbeat, eligible, awayOnly);
     pi.events?.emit?.(FM_BRANCH_DISPATCH_EVENT, offer);
-    return offer.accepted ? offer.settlement : null;
+    return { scope, branchDelivery: offer.accepted ? offer.settlement : null };
   }
 
   async function deliverActionableWake(
@@ -813,19 +823,42 @@ export default function (pi: ExtensionAPI) {
       // retires nothing.
       if (!confirmed.ok && !confirmed.superseded) {
         await retireFailedRecovery(owner, recovery);
-        return await sendWake(owner, `${message}\n\n${confirmed.detail}`, pending);
+        message += `\n\n${confirmed.detail}`;
+        repairFailed = true;
       }
     }
-    if (!repairFailed) {
-      const branchDelivery = offerWakeToBranch(message);
-      if (branchDelivery) {
-        try {
-          await branchDelivery;
-          return true;
-        } catch {}
+    const offer = repairFailed ? undefined : offerWakeToBranch(message);
+    let scope = offer?.scope;
+    if (offer?.branchDelivery) {
+      try {
+        await offer.branchDelivery;
+        return true;
+      } catch {
+        // A failed branch may have changed the queue. Never suppress its fallback.
+        scope = undefined;
       }
     }
-    return await sendWake(owner, message, pending);
+    const reminder = isQueueReminder(message);
+    const suppressible = scope && (reminder || message === "check: rearm-resurface");
+    scope ??= scopeForUnreadWake(state, false, afkPostureRecordPresent(state));
+    const cohort = replacementCohorts.get(pending);
+    const { unreadSeqs } = scope;
+    if (suppressible) {
+      if (scope.status === "empty" && (reminder || cohort?.mainBatch)) return true;
+      if (unreadSeqs?.length) {
+        const covers = (batch?: ReadonlySet<string>) => batch && unreadSeqs.every((seq) => batch.has(seq));
+        if (covers(cohort?.mainBatch)) return true;
+        if (reminder) {
+          for (const wake of owner.unconsumedWakes.values()) {
+            if (covers(wake.batch)) return true;
+          }
+        }
+      }
+    }
+    const batch = unreadSeqs?.length ? new Set(unreadSeqs) : undefined;
+    const sent = await sendWake(owner, message, pending, batch);
+    if (sent && cohort && batch) cohort.mainBatch = batch;
+    return sent;
   }
 
   function surfaceFailure(owner: SessionGeneration, message: string): void {
@@ -1020,7 +1053,8 @@ export default function (pi: ExtensionAPI) {
           }
           settleClaim("delivered");
           if (!awaitingConsumption) {
-            // The branch handled it, or Pi consumed it before this ran.
+            // Branch settlement, immediate consumption, or a redundant reminder
+            // finishes this token without implying queue acknowledgement.
             pending.delivered = true;
             try {
               finishPendingActionable(owner, pending);
@@ -1341,7 +1375,9 @@ export default function (pi: ExtensionAPI) {
       loadFailure = `watcher: FAILED - Pi extension could not load a replacement-session actionable wake\n${detail}`;
     }
     const inProcessPending = replacementCoordinator.pending.splice(0);
+    const cohort = {};
     for (const actionable of [...pending, ...inProcessPending]) {
+      if (!actionable.delivered) replacementCohorts.set(actionable, cohort);
       enqueuePendingActionable(owner, actionable);
     }
     if (owner.pendingActionables.length > 0) {

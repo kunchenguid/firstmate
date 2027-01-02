@@ -120,6 +120,8 @@ export interface UnreadWakeScope {
    * `eligible` is false.
    */
   eligibleSeqs: string[];
+  /** All unread sequences, including main-only rows. Never an acknowledgement or claim set. */
+  unreadSeqs?: string[];
   /**
    * The exact task ids the eligible signal/stale rows name (a signal row by
    * its status-log key, a stale row through the task metadata recording that
@@ -436,6 +438,7 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
     return UNSAFE_SCOPE;
   }
 
+  const unreadSeqs: string[] = [];
   const eligibleSeqs: string[] = [];
   const eligibleTasks = new Set<string>();
   const needsDecisionKeys: string[] = [];
@@ -453,6 +456,7 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
     const fields = line.split("\t");
     if (fields.length < 5 || !/^[0-9]+$/.test(fields[1])) return UNSAFE_SCOPE;
     const seq = fields[1];
+    unreadSeqs.push(seq);
     const kind = fields[2];
     const key = fields[3];
     if (kind === "heartbeat") {
@@ -586,6 +590,7 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
     status: eligible ? "safe" : "unsafe",
     eligible,
     projects: [...projects],
+    unreadSeqs,
     eligibleSeqs,
     eligibleTasks: [...eligibleTasks],
     corrupted: false,
