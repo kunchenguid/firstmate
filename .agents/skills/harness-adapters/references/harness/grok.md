@@ -1,7 +1,7 @@
 # Grok Build
 
 The xAI `grok` TUI is Claude-Code-compatible.
-Verified initially on 2026-06-29 with 0.2.73, slash submission on 2026-07-03 with 0.2.82, effort on 2026-07-13 with 0.2.99, exit on 2026-07-19 with 0.2.103, and folder trust, the training opt-in, and unsent composer delivery on 2026-09-24 with 1.0.41.
+Verified initially on 2026-06-29 with 0.2.73, slash submission on 2026-07-03 with 0.2.82, effort on 2026-07-13 with 0.2.99, exit on 2026-07-19 with 0.2.103, folder trust, the training opt-in, and unsent composer delivery on 2026-09-24 with 1.0.41, and opt-in automatic answering of the folder-trust gate on 2027-01-01 with 1.0.122.
 Launch shape: `grok --always-approve "$(cat <brief>)"`.
 
 ## Operating facts
@@ -41,15 +41,26 @@ For unavoidable non-project launch, `[hints] project_picker_disabled = true` in 
 The project picker and the folder-trust gate are separate dialogs.
 On 2026-09-24, on those same first dispatches, Grok 1.0.41 rendered a folder-trust gate in a linked git worktree.
 The dialog printed the primary checkout path, because a linked worktree's git root resolves to the main one, so the text reads exactly like a worktree-isolation violation when isolation is intact.
-Check the worker's real location with `/proc/<pid>/cwd`, never the path the dialog prints.
-Answer the gate with the key path's Enter (`../../../bin/fm-send.sh <target> --key Enter`).
-`../../../bin/fm-send.sh` carries only Escape, Enter, and C-c, and a literal `y` has no sanctioned route.
-On 2026-09-24 Grok 1.0.41 persisted that answer to `~/.grok/trusted_folders.toml`, keyed by the path the dialog prints.
-That is the same store `../../../bin/fm-spawn.sh` deliberately does not write and calls a high-blast-radius write.
-In a linked worktree the trust therefore lands on the primary checkout, not the disposable copy, and it persists for every later Grok run there.
-This silently enables Grok project hooks for that checkout.
-Answering the gate is nonetheless the sanctioned route, because `../../../bin/fm-send.sh` has no other way to clear it.
-It is a knowing exception to the store-avoidance stance, not an oversight, so expect the new entry to appear in that file.
+On 2027-01-01 Grok Build 1.0.122 still printed that primary path.
+Both Enter and `y` cleared the dialog on that version, left the process alive, and wrote the trust entry for the primary checkout only.
+The documented default is the supervisor route: verify the worker's real location, then answer with `../../../bin/fm-send.sh <target> --key Enter`.
+Automatic answering is off unless the home has the empty `config/grok-trust-autoanswer` file; [`configuration.md`](../../../../../docs/configuration.md) owns that setting.
+A secondmate home inherits that file from the primary and loses it on the next convergence after the primary removes it.
+When the file is present, `../../../bin/fm-spawn.sh` reads the visible pane after a standard launch, sends Enter once only while the complete dialog is on screen, and reports success once the dialog has cleared.
+Enter is the key it sends: it selects the preselected "Yes, proceed", and it is one of the named keys both verified backends deliver.
+A literal `y` is accepted by that TUI and is not used, because a late `y` would land in the composer.
+It fails the spawn only when Enter could not be delivered, the answered dialog never cleared, or the dialog and the training opt-in were on screen together.
+A failed viewport read only costs its poll; it never fails the spawn by itself.
+A launch that shows no dialog within the poll budget succeeds as it did before the gate, so the spawn does not prove the worker started.
+A pane showing Grok's `Ctrl+c:cancel` busy footer is a running turn, never the dialog, even when the brief quotes every dialog line, and it ends the poll early.
+That automatic answer covers only standard launches on backends with a visible-viewport capture, and only in a home that opted in.
+A raw launch command, or a backend without that capture (Orca, cmux, Paseo, T3 Code), keeps the supervisor route even when the file is present.
+The spawn still does not write `~/.grok/trusted_folders.toml`.
+Grok records the answer itself, keyed by the primary checkout path the dialog prints, not the linked worktree, and that entry persists for every later Grok run on that checkout.
+Check the worker's real location from the endpoint, never from the path the dialog prints, before treating a stuck gate as an isolation failure.
+The "Help improve Grok" training opt-in can follow the gate.
+The spawn never sends a key for it, and a lone opt-in does not fail the spawn, so the window stays open for the supervisor.
+On 2027-01-01 three live Grok 1.0.122 workers showed the opt-in as non-modal: each kept working beside it with the busy footer.
 
 ## Training opt-in
 
@@ -72,7 +83,10 @@ The shared classifier locates the full box and all content rows, so border curso
 ## Worker turn-end hook
 
 Grok fires `Stop` each turn.
-Project hooks require folder trust in `~/.grok/trusted_folders.toml`, which the spawn does not edit, though answering the folder-trust gate above writes it; global `~/.grok/hooks/` is always trusted.
+Project hooks require folder trust in `~/.grok/trusted_folders.toml`.
+The spawn does not edit that file.
+Answering the folder-trust gate lets Grok write the primary checkout's entry.
+Global `~/.grok/hooks/` is always trusted.
 The spawn installs guarded global `fm-turn-end.json` and `fm-turn-end.sh`.
 They act only when workspace `.fm-grok-turnend` matches the registry under `~/.grok/hooks/fm-turn-end.d/`, then touch the task's `state/<id>.turn-ended` through always-set `GROK_WORKSPACE_ROOT`, which equals the worktree.
 This stays outside the worktree, needs no trust grant, and writes only Firstmate files.

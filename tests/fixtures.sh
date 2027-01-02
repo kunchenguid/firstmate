@@ -100,6 +100,18 @@ fm_test_fake_gh_axi() {
 # FM_FAKE_DUPLICATE_WINDOW is printed from list-windows. A staged OpenCode 2
 # launch simulates its busy-state plugin per FM_FAKE_OPENCODE_TURN (see below),
 # and FM_FAKE_ENTER_LOG records each bare Enter key.
+# A staged `grok --always-approve` launch paints a Grok pane after the launch
+# Enter. FM_FAKE_GROK_TRUST selects it: unset or absent shows the busy footer
+# (no folder-trust dialog); dialog shows the dialog until one later Enter,
+# then the training opt-in; stuck keeps that dialog; training and picker show
+# those screens with no dialog to answer; brief shows every dialog element
+# except a separate question line, with no busy footer, once before the busy
+# footer; quoted shows every dialog line beside the busy footer, as a brief
+# quoting the dialog would; dialog pads its option rows with trailing spaces;
+# both shows the dialog and the training opt-in together; blank never becomes
+# busy; readfail fails one capture-pane read, then shows blank; late shows
+# blank for FM_FAKE_GROK_LATE_READS captures, then behaves like dialog. No
+# opt-in screen draws the busy footer.
 #
 # The pane path defaults to empty when FM_FAKE_PANE_PATH is unset. Window
 # cleanup and option operations are no-ops. Launch logging is env-gated, so
@@ -142,6 +154,100 @@ fake_opencode_launched() {
       ;;
   esac
 }
+grok_state_path() {
+  printf '%s/.grok-pane' "$(dirname "$0")"
+}
+grok_read_state() {
+  cat "$(grok_state_path)" 2>/dev/null || true
+}
+grok_write_state() {
+  printf '%s\n' "$1" > "$(grok_state_path)"
+}
+grok_render() {
+  case "$(grok_read_state)" in
+    dialog)
+      printf '%s\n' 'Do you trust the contents of this directory?'
+      printf '%s\n' 'Grok Build may run or modify contents in this directory,'
+      printf '%s\n' 'posing security risks.'
+      printf '%s\n' 'Yes, proceed                 y          '
+      printf '%s\n' 'No, quit                     n          '
+      ;;
+    both)
+      printf '%s\n' 'Do you trust the contents of this directory?'
+      printf '%s\n' 'posing security risks.'
+      printf '%s\n' 'Yes, proceed                 y'
+      printf '%s\n' 'No, quit                     n'
+      printf '%s\n' '[Opt out] [Opt in]'
+      printf '%s\n' 'Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,'
+      ;;
+    busy)
+      printf '%s\n' 'Ctrl+c:cancel'
+      ;;
+    training)
+      printf '%s\n' 'Help improve Grok'
+      printf '%s\n' '[Opt out] [Opt in]'
+      printf '%s\n' 'Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,'
+      ;;
+    picker)
+      printf '%s\n' 'Run Grok Build in a project directory?'
+      ;;
+    brief)
+      printf '%s\n' 'Do you trust the contents of this directory?  Yes, proceed y / No, quit n'
+      printf '%s\n' 'posing security risks.'
+      printf '%s\n' 'Yes, proceed                 y'
+      printf '%s\n' 'No, quit                     n'
+      grok_write_state busy
+      ;;
+    quoted)
+      printf '%s\n' 'Do you trust the contents of this directory?'
+      printf '%s\n' 'posing security risks.'
+      printf '%s\n' 'Yes, proceed                 y'
+      printf '%s\n' 'No, quit                     n'
+      printf '%s\n' 'Ctrl+c:cancel'
+      ;;
+    blank)
+      printf '%s\n' 'shell'
+      ;;
+    late)
+      reads=$(cat "$(grok_state_path).late-reads" 2>/dev/null) || reads=0
+      reads=$((reads + 1))
+      printf '%s\n' "$reads" > "$(grok_state_path).late-reads"
+      if [ "$reads" -gt "${FM_FAKE_GROK_LATE_READS:-0}" ]; then
+        grok_write_state dialog
+        grok_render
+        return 0
+      fi
+      printf '%s\n' 'shell'
+      ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+grok_on_enter() {
+  local mode=${FM_FAKE_GROK_TRUST:-absent}
+  case "$(grok_read_state)" in
+    armed)
+      case "$mode" in
+        dialog|stuck) grok_write_state dialog ;;
+        both) grok_write_state both ;;
+        training) grok_write_state training ;;
+        picker) grok_write_state picker ;;
+        brief) grok_write_state brief ;;
+        quoted) grok_write_state quoted ;;
+        blank) grok_write_state blank ;;
+        readfail) grok_write_state readfail ;;
+        late)
+          rm -f "$(grok_state_path).late-reads"
+          grok_write_state late
+          ;;
+        *) grok_write_state busy ;;
+      esac
+      ;;
+    dialog)
+      [ "$mode" = stuck ] || grok_write_state training
+      ;;
+  esac
+}
 case "$*" in
   *"#{pane_current_path}"*) printf '%s\n' "${FM_FAKE_PANE_PATH:-}"; exit 0 ;;
 esac
@@ -167,6 +273,13 @@ case "${1:-}" in
     exit 0
     ;;
   capture-pane)
+    if [ "$(grok_read_state)" = readfail ]; then
+      grok_write_state blank
+      exit 1
+    fi
+    if grok_render; then
+      exit 0
+    fi
     if ! fake_opencode_composer_drawn; then
       :
     elif [ -f "$(fake_opencode_plugin).fake-pending" ]; then
@@ -209,6 +322,9 @@ case "${1:-}" in
             if [ -f "$staged" ] && grep -q -- 'opencode.* --standalone --prompt' "$staged"; then
               fake_opencode_launched
             fi
+            if [ -f "$staged" ] && grep -q -- 'grok --always-approve' "$staged"; then
+              grok_write_state armed
+            fi
             ;;
         esac
       fi
@@ -224,6 +340,7 @@ case "${1:-}" in
         rm -f "$(fake_opencode_plugin).fake-pending"
         fake_opencode_turn_starts
       fi
+      grok_on_enter
     fi
     if [ -n "${FM_FAKE_LAUNCH_LOG:-}" ]; then
       prev=

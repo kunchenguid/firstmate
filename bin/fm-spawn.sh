@@ -728,6 +728,17 @@
 # that count. A viewport read that fails outright fails readiness at once.
 # grok uses a firstmate-owned global hook under ${GROK_HOME:-$HOME/.grok}/hooks
 # plus a gitignored .fm-grok-turnend worktree pointer and a state token.
+# A linked worktree can park that TUI on a folder-trust dialog whose printed
+# path is the primary checkout. The spawn does not write
+# ~/.grok/trusted_folders.toml. grok_answer_trust_dialog reads the visible
+# viewport after launch, sends Enter once while the complete dialog is on
+# screen, and reports success once the dialog has cleared. Enter is the
+# preselected "Yes, proceed". A launch that shows no dialog, including one
+# whose viewport reads fail, succeeds as before; the gate does not prove the
+# worker started. The training opt-in can
+# follow the dialog and is never answered. The gate runs only when this home
+# has config/grok-trust-autoanswer, and only for standard launches on backends
+# with a visible-viewport capture; otherwise the supervisor answers the dialog.
 # muse installs no hook at all - its plugin engine is off in the default build - so
 # it writes state/<id>.muse-session to bind the pane to muse's own session event
 # log; muse, gemini, devin, commandcode, cortex, kiro, abacusai, and quarscope are crewmate/scout only and are refused for --secondmate.
@@ -1058,6 +1069,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-kimi-trust-lib.sh
 . "$SCRIPT_DIR/fm-kimi-trust-lib.sh"
+# shellcheck source=bin/fm-grok-trust-lib.sh
+. "$SCRIPT_DIR/fm-grok-trust-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
 # shellcheck source=bin/fm-gate-refuse-lib.sh
@@ -3215,6 +3228,13 @@ launch_template() {
   # --dangerously-skip-permissions. grok's turn-end signal does NOT ride the
   # launch command - it is a Stop-event hook installed below (global hook +
   # per-task pointer), so the template is identical for ship/scout/secondmate.
+  # A fresh primary checkout parks the TUI on a folder-trust dialog, and no
+  # launch flag suppresses it (Grok Build 1.0.122). When the home has
+  # config/grok-trust-autoanswer, the post-launch gate
+  # (grok_answer_trust_dialog) answers the preselected "Yes, proceed" with one
+  # Enter when the complete dialog is visible, then confirms it cleared before
+  # the spawn reports success. Without that file the dialog stays for the
+  # supervisor. The spawn does not write the trust store.
   grok) printf '%s' 'grok --always-approve __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Cursor Agent CLI. --trust suppresses the workspace-trust prompt, which
   # --yolo does NOT cover and which would otherwise block every spawn, since
@@ -6355,6 +6375,73 @@ agy_spawn_fail() {  # <detail>
   rovo_endpoint_cleanup
 }
 
+# grok carries its brief on the launch command, so it needs no delivery gate.
+# A primary checkout Grok has never trusted parks the TUI on the folder-trust
+# dialog, and a linked worktree prints that primary path rather than the
+# disposable copy (Grok Build 1.0.122). The spawn does not write
+# ~/.grok/trusted_folders.toml. This gate answers the preselected
+# "Yes, proceed" with one Enter while the complete dialog is on the visible
+# pane, then confirms the dialog cleared. A blank or failed viewport read only
+# costs its poll. The dialog counts as cleared after two consecutive non-blank
+# captures without it, or one showing Grok's Ctrl+c:cancel footer, which means
+# the brief turn is already past the dialog. The answer restarts the poll
+# budget, so a dialog that renders late still gets the full window to clear.
+# A launch that shows no dialog within
+# the poll budget succeeds as it did before this gate existed; the gate does
+# not prove the worker started. Enter is the key both verified backends
+# deliver; `y` also accepts on that TUI and is not sent, because a late `y`
+# would land in the composer. The "Help improve Grok" training opt-in can
+# follow the dialog and receives no key; the window stays open for the
+# supervisor. bin/fm-grok-trust-lib.sh owns the dialog and opt-in predicates,
+# including the rule that a pane with that footer is never the dialog.
+GROK_TRUST_ANSWERED=0
+GROK_GATE_DETAIL=
+
+grok_answer_trust_dialog() {
+  local pane capture_rc i=0 cleared=0 read_failed=
+  local max=${FM_GROK_READY_POLLS:-60} interval=${FM_GROK_POLL_INTERVAL:-0.5}
+  while [ "$i" -lt "$max" ]; do
+    capture_rc=0
+    pane=$(fm_backend_visible_capture "$BACKEND" "$T" "$W" 2>/dev/null) || capture_rc=$?
+    if [ "$capture_rc" -ne 0 ]; then
+      cleared=0
+      [ "$GROK_TRUST_ANSWERED" -eq 1 ] && read_failed="; viewport capture exited $capture_rc after the answer"
+    elif [ -z "$pane" ]; then
+      cleared=0
+    elif grok_pane_shows_trust_dialog "$pane"; then
+      cleared=0
+      if grok_pane_shows_training_opt_in "$pane"; then
+        GROK_GATE_DETAIL="grok showed the folder-trust dialog and the training opt-in together in window $T; Firstmate did not send a key"
+        return 1
+      fi
+      if [ "$GROK_TRUST_ANSWERED" -eq 0 ]; then
+        if ! spawn_send_key "$T" Enter; then
+          GROK_GATE_DETAIL="grok folder-trust dialog was visible in window $T but Enter could not be delivered"
+          return 1
+        fi
+        GROK_TRUST_ANSWERED=1
+        i=0
+      fi
+    elif printf '%s\n' "$pane" | fm_busy_grok_tail_busy; then
+      return 0
+    elif [ "$GROK_TRUST_ANSWERED" -eq 1 ]; then
+      cleared=$((cleared + 1))
+      [ "$cleared" -ge 2 ] && return 0
+    fi
+    i=$((i + 1))
+    [ "$i" -ge "$max" ] || sleep "$interval"
+  done
+  [ "$GROK_TRUST_ANSWERED" -eq 0 ] && return 0
+  GROK_GATE_DETAIL="grok folder-trust dialog did not clear after it was answered in window $T$read_failed"
+  return 1
+}
+
+grok_spawn_fail() {  # <detail>
+  printf '%s\n' "$(status_stamp_line "failed: $1")" >>"$STATE/$ID.status"
+  echo "error: $1; inspect window $T" >&2
+  rovo_endpoint_cleanup
+}
+
 # polytoken's launch-then-confirm gate, in the same shape as agy's: the brief
 # rides the launch command (--prompt submits it after the TUI attaches), so
 # readiness is positive proof the brief is being processed rather than proof a
@@ -7626,9 +7713,10 @@ EOF
     # grok fires a Stop hook at every turn boundary (verified, grok 0.2.73), the
     # clean equivalent of codex's notify= and pi's turn_end. But grok only loads
     # PROJECT hooks (<worktree>/.grok/hooks/, <worktree>/.claude/settings.local.json)
-    # after the folder is granted hook-trust, which is not automatic and which
-    # firstmate cannot establish at launch without editing grok's own managed
-    # trust store (a high-blast-radius write). GLOBAL hooks in ~/.grok/hooks/ are
+    # after the folder is granted hook-trust. The spawn does not write that
+    # store. Answering the folder-trust dialog lets Grok record the primary
+    # checkout, which is that same grant and still persists for every later
+    # Grok run there. GLOBAL hooks in ~/.grok/hooks/ are
     # always trusted and load on first launch with no gate. So the turn-end hook
     # lives OUTSIDE the worktree as a single firstmate-owned global hook that is a
     # guarded no-op for every non-firstmate grok session: it fires only when the
@@ -8858,6 +8946,16 @@ if [ "$HARNESS" = agy ]; then
     else
       agy_spawn_fail "agy never showed its folder-trust dialog on an unregistered worktree in window $T, so the brief could not be confirmed to run there"
     fi
+    exit 1
+  fi
+fi
+# grok's gate is opt-in (config/grok-trust-autoanswer; absent means off) and
+# scoped to the canonical template on backends that can read the visible
+# viewport. A home that has not opted in, a raw launch, or a backend without
+# that read keeps the supervisor-answered dialog.
+if [ "$HARNESS" = grok ] && [ "$RAW_LAUNCH" -eq 0 ] && [ -e "$CONFIG/grok-trust-autoanswer" ] && fm_backend_visible_capture_supported "$BACKEND"; then
+  if ! grok_answer_trust_dialog; then
+    grok_spawn_fail "$GROK_GATE_DETAIL"
     exit 1
   fi
 fi

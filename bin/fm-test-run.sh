@@ -380,6 +380,7 @@ family_for_basename() {
     fm-grok-stop-live-e2e.test.sh|fm-harness-adapter-instructions-live-e2e.test.sh|\
     fm-harness-liveness-drift-live-e2e.test.sh|fm-backend-hc-liveness-live-e2e.test.sh|\
     fm-kimi-trust-prompt-live-e2e.test.sh|\
+    fm-grok-trust-live-e2e.test.sh|\
     fm-devin-signals-live-e2e.test.sh|fm-commandcode-signals-live-e2e.test.sh|fm-cortex-signals-live-e2e.test.sh|fm-abacusai-signals-live-e2e.test.sh|fm-quarscope-signals-live-e2e.test.sh|fm-hermes-signals-live-e2e.test.sh|fm-hermes-profile-safety-live-e2e.test.sh|fm-hermes-gateway-coexistence-live-e2e.test.sh|fm-muse-signals-live-e2e.test.sh|fm-rovo-signals-live-e2e.test.sh|fm-agy-signals-live-e2e.test.sh|fm-kiro-signals-live-e2e.test.sh|fm-polytoken-signals-live-e2e.test.sh|\
     fm-launch-prompt-signals-live-e2e.test.sh|fm-backend-t3code-live-e2e.test.sh|\
     fm-backend-t3code-pr-tools-live-e2e.test.sh|\
@@ -1582,6 +1583,13 @@ families_for_changed_path() {
       # Kimi's folder-prompt predicates are vendor-rendered signal: the Kimi
       # suite replays recorded prompts, and the live guard
       # (fm-kimi-trust-prompt-live-e2e) asks the installed binary.
+      printf '%s\n' pure-contract-unit
+      printf '%s\n' live-harness-optin
+      ;;
+    bin/fm-grok-trust-lib.sh)
+      # Grok's folder-trust predicates are vendor-rendered signal: the Grok
+      # suite replays fake panes through the spawn, and the live guard
+      # (fm-grok-trust-live-e2e) asks the installed binary.
       printf '%s\n' pure-contract-unit
       printf '%s\n' live-harness-optin
       ;;

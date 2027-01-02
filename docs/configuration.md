@@ -13,6 +13,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
+| Answering Grok's first-run folder-trust dialog | [Grok folder-trust auto-answer](#grok-folder-trust-auto-answer-configgrok-trust-autoanswer) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -525,6 +526,17 @@ With the file absent, the emitted branch prompt carries no such exception.
 The per-wake away tail (`awayPostureTailFor` in `.pi/extensions/lib/fm-branch-dispatch.ts`) reads the same flag and adds one clause saying that dispatch is within the mandate only when the file is present; with it absent the tail is unchanged.
 The flag is read each time the prompt is generated, so a new branch conversation or engine session picks up a change.
 The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Grok folder-trust auto-answer (config/grok-trust-autoanswer)
+
+Create the empty `config/grok-trust-autoanswer` file to let this home's Grok spawns answer the folder-trust dialog.
+With the file absent, spawn leaves that dialog for the supervisor, who answers it by hand.
+With the file present, a standard launch on a backend that can read the visible pane sends Enter once while the complete dialog is on screen and succeeds once the dialog has cleared.
+[The Grok adapter reference](../.agents/skills/harness-adapters/references/harness/grok.md) owns the dialog match, the single Enter, the cleared-dialog check, and the training opt-in that stays unanswered.
+A raw launch, and a backend without a visible-viewport capture, keep the supervisor route even when the file is present.
+The spawn never writes `~/.grok/trusted_folders.toml`.
+A secondmate home inherits the file from the primary through the [primary-authoritative configuration contract](../.agents/skills/secondmate-provisioning/SKILL.md), like the other inheritable config items.
+Removing the file from the primary removes it from the secondmate on the next convergence, and a secondmate of a primary without the file stays off.
 
 ## Warm-cache compaction (config/warm-compact)
 

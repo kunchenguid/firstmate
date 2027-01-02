@@ -571,6 +571,40 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   pass "fm-spawn.sh --backend orca: reuses implicit terminal, records metadata, launches harness"
 }
 
+test_spawn_launches_grok_on_orca_without_the_trust_gate() {
+  local proj wt data state config id out grok_home enters
+  id="orcagrokz1"
+  proj="$TMP_ROOT/grok-project"
+  wt="$TMP_ROOT/grok-wt"
+  data="$TMP_ROOT/grok-data"
+  state="$TMP_ROOT/grok-state"
+  config="$TMP_ROOT/grok-config"
+  grok_home="$TMP_ROOT/grok-home"
+  fm_git_worktree "$proj" "$wt" "fm/$id"
+  mkdir -p "$data/$id" "$state" "$config" "$grok_home"
+  : > "$config/grok-trust-autoanswer"
+  write_spawn_brief "$data" "$id"
+  touch "$state/.last-watcher-beat"
+  orca_case grok-spawn
+  printf '1\n' > "$RESP/1.exit"
+  printf '{"ok":true,"result":{"repo":{"id":"repo-grok"}}}\n' > "$RESP/2.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-grok::/orca/wt-grok","path":"%s"},"terminal":{"handle":"term-grok"}}}\n' "$wt" > "$RESP/3.out"
+  out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' GROK_HOME="$grok_home" PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 FM_GROK_READY_POLLS=2 FM_GROK_POLL_INTERVAL=0 \
+    "$ROOT/bin/fm-spawn.sh" "$id" "$proj" grok --mode no-mistakes --yolo off --backend orca 2>&1 )
+  expect_code 0 $? "a grok spawn on Orca, which has no visible-viewport capture, should succeed"$'\n'"$out"
+  assert_contains "$out" "spawned $id harness=grok kind=ship" \
+    "grok spawn on Orca did not report success"
+  enters=$(grep -cxF $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-grok'$'\x1f''--enter'$'\x1f''--json' "$LOG" || true)
+  [ "$enters" -eq 1 ] \
+    || fail "grok spawn on Orca must send only the launch Enter, not a folder-trust Enter it could not have seen a dialog for; got $enters"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close' \
+    "grok spawn on Orca closed the terminal it launched"
+  rm -rf "/tmp/fm-$id"
+  pass "fm-spawn.sh --backend orca: grok launches without the visible-viewport folder-trust gate"
+}
+
 test_spawn_refuses_orca_secondmate_before_home_mutation() {
   local home subhome data state config id out status
   id="orcasmz1"
@@ -1378,6 +1412,7 @@ test_worktree_and_terminal_helpers_parse_json
 test_worktree_create_removes_worktree_when_path_missing
 test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails
 test_spawn_writes_orca_metadata_and_launches_harness
+test_spawn_launches_grok_on_orca_without_the_trust_gate
 test_spawn_refuses_orca_secondmate_before_home_mutation
 test_spawn_refuses_orca_when_runtime_not_ready
 test_spawn_refuses_orca_nonisolated_worktree
