@@ -74,7 +74,10 @@ restore_owned_file() { # <relative-path>
 }
 rollback() {
   local status=$? project
-  if [ "$status" -ne 0 ] && [ "$PUBLISHED" -eq 0 ]; then
+  # Success disarms this trap. Bash 3.2 can pass zero here after a failed
+  # source or an unbound variable, even though provisioning stopped early.
+  [ "$status" -ne 0 ] || status=1
+  if [ "$PUBLISHED" -eq 0 ]; then
     [ -z "$STAGE_HOME" ] || rm -rf -- "$STAGE_HOME"
     if [ "$CREATED_HOME" -eq 1 ]; then
       rm -rf -- "$FM_HOME"

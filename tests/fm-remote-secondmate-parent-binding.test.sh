@@ -28,15 +28,17 @@
 set -u
 
 # shellcheck source=tests/lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh" || exit 1
 # shellcheck source=tests/remote-herdr-fixture.sh
 . "$(dirname "${BASH_SOURCE[0]}")/remote-herdr-fixture.sh"
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 
-TMP_ROOT=$(fm_test_tmproot fm-remote-parent-binding)
-mkdir -p "$TMP_ROOT"
-TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
+# The helper returns a physical path. Never let a failed allocation resolve
+# to the checkout and arm the cleanup trap against it.
+TMP_ROOT=$(fm_test_tmproot fm-remote-parent-binding) || exit 1
+[ -d "$TMP_ROOT" ] && [ ! -L "$TMP_ROOT" ] && [ "${TMP_ROOT%/*}" = "$FM_TEST_TMPDIR" ] \
+  && [ -f "$TMP_ROOT/.fm-test-fixture" ] || { echo "invalid provisioning fixture root" >&2; exit 1; }
 PARENT="$TMP_ROOT/parent"
 REMOTE_ROOT="$TMP_ROOT/remote-root"
 REMOTE_HOME="$TMP_ROOT/remote-home"
@@ -88,6 +90,29 @@ printf 'schema=fm-remote-home-provision.v1\nid_b64=%s\ncharter_b64=%s\nparent_ho
   "$(printf publication | base64 | tr -d '\n')" \
   "$(printf 'Publication-order regression charter.\n' | base64 | tr -d '\n')" \
   "$(printf publish-host | base64 | tr -d '\n')" > "$PUBLISH_MANIFEST"
+
+# A partial sync can leave the provisioner without its lock library. Stock
+# macOS Bash 3.2 hands the EXIT trap status zero when that source fails.
+PARTIAL_BIN="$TMP_ROOT/partial-bin"
+mkdir -p "$PARTIAL_BIN"
+cp "$ROOT/bin/fm-remote-home-provision.sh" "$ROOT/bin/fm-project-origin-lib.sh" "$PARTIAL_BIN/" \
+  || fail "could not stage a partial remote checkout"
+provision_partial() {
+  FM_HOME="$TMP_ROOT/partial-home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$PARTIAL_BIN/fm-remote-home-provision.sh" < "$PUBLISH_MANIFEST" > "$TMP_ROOT/partial.out" 2>&1
+}
+if provision_partial; then fail "missing lock library reported a successful provision"; fi
+grep -Fq 'fm-wake-lib.sh' "$TMP_ROOT/partial.out" || fail "provisioning never reached the missing library"
+# Drive the same trap status on shells that preserve the source failure.
+printf 'exit 0\n' > "$PARTIAL_BIN/fm-wake-lib.sh" || fail "could not stage an early exit"
+if provision_partial; then fail "provisioning reported success before publication"; fi
+printf 'exit 17\n' > "$PARTIAL_BIN/fm-wake-lib.sh" || fail "could not stage a failing exit"
+partial_rc=0
+provision_partial || partial_rc=$?
+[ "$partial_rc" -eq 17 ] || fail "provisioning changed an explicit failure status"
+assert_absent "$TMP_ROOT/partial-home" "aborted provisioning must leave no home"
+pass "an aborted remote provision cannot report success before publication"
+
 PATH="$PUBLISH_FAKEBIN:$PATH" FM_HOME="$PUBLISH_HOME" FM_ROOT_OVERRIDE="$ROOT" \
   FM_TEST_REAL_MV="$REAL_MV" FM_TEST_PUBLISH_ENTERED="$PUBLISH_ENTERED" \
   FM_TEST_PUBLISH_RELEASE="$PUBLISH_RELEASE" \
