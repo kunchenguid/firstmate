@@ -8,7 +8,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | What you want to configure | Start here |
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
-| Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
+| Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend), [harness support](#harness-support), and [closing a refused spawn's window](#close-a-refused-spawns-window-configrefused-spawn-close) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
@@ -915,6 +915,16 @@ The optional local, gitignored `config/orphan-terminal-alarms` presence flag opt
 It is off by default: with the file absent, every blocked or question push edge on a mapped window raises a stall exactly as before.
 With it present, the watcher's native push path checks that a surviving task record owns the edge's endpoint; an edge for an endpoint no record owns is only logged to the triage log and committed, with no stall, queued wake, or pane check.
 A live task's window still alarms.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Close a refused spawn's window (config/refused-spawn-close)
+
+The optional local, gitignored `config/refused-spawn-close` presence flag opts this home into freeing the project copy after a failed start.
+It is off by default: with the file absent, only a fresh polytoken spawn closes the window it opened when it is refused before launch, and every other harness keeps the window, with its pool slot, for inspection (Orca and the Herdr projection keep their own abort cleanup).
+With it present, a fresh spawn of any harness that fails before its launch is delivered and leaves no task record closes its endpoint, which returns the pool slot, so a retry of the same task can launch.
+It also removes the staged launch file, and the refusal says the window is closed instead of asking you to inspect it.
+A relaunch and a spawn whose launch was already delivered keep their endpoint.
+The [`bin/fm-spawn.sh`](../bin/fm-spawn.sh) header owns the cleanup contract.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Codex done head latch (config/done-head-latch)
