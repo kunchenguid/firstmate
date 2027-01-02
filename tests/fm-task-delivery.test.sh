@@ -693,30 +693,59 @@ EOF
 # registry token is carried into the brief's contract line, the pipeline's pr and
 # ci steps are skipped, and the worker writes and publishes the text itself.
 test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
-  local home brief plain based
+  local home brief plain based manual_dod
   home="$TMP_ROOT/pr-manual-brief/home"
-  mkdir -p "$home/data" "$home/state"
+  mkdir -p "$home/data" "$home/state" "$home/config"
+  : > "$home/config/wait-no-turns"
   FM_HOME="$home" "$BRIEF" pr-manual-b1 proj --mode no-mistakes --pr manual >/dev/null \
     || fail "a pr=manual no-mistakes brief should scaffold"
   brief="$home/data/pr-manual-b1/brief.md"
   grep -qx "Delivery contract: mode=no-mistakes pr=manual" "$brief" \
     || fail "the brief did not record pr=manual on its delivery contract line"
+  assert_grep 'For manual PR delivery, follow the Definition of done for watcher selection, deadline, and outcome. For other GitHub PR waits, use' "$brief" \
+    "the general wait section must defer to the manual PR step"
+  manual_dod="$TMP_ROOT/pr-manual-brief/definition-of-done.md"
+  awk '/^# Definition of done$/ { section = 1; next } section && /^# / { exit } section' "$brief" > "$manual_dod"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  assert_grep 'Pass `--skip pr,ci` on every `no-mistakes axi run` for this task' "$brief" \
+  assert_grep 'Pass `--skip pr,ci` on every `no-mistakes axi run` for this task' "$manual_dod" \
     "the worker was not told to skip the pr and ci steps"
-  assert_grep 'skip nothing else' "$brief" "nothing stopped the worker skipping validation or the push"
+  assert_grep 'skip nothing else' "$manual_dod" "nothing stopped the worker skipping validation or the push"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  assert_grep 'gh-axi pr edit <number> --title' "$brief" "the worker was not told to update an existing PR's text itself"
+  assert_grep 'gh-axi pr edit <number> --title' "$manual_dod" "the worker was not told to update an existing PR's text itself"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  assert_grep 'gh-axi pr create' "$brief" "the worker was not told to open the PR itself"
-  assert_grep 'Never post a comment or review' "$brief" "the worker was not kept from posting comments"
-  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  assert_grep 'gh-axi pr checks <number> --watch' "$brief" "the worker was not told how to wait for the PR's checks"
-  assert_grep 'done [at=<epoch>]: PR {url} checks green' "$brief" "the CI-green ready report was lost"
-  assert_grep 'is one the /no-mistakes run pushed' "$brief" "the named-head rule was lost"
-  assert_grep 'ask-user findings are never yours to answer' "$brief" "the ask-user escalation rule was lost"
-  assert_no_grep 'checks-passed' "$brief" "the worker was told to wait for a return its skipped ci step never gives"
-  assert_no_grep 'Pass `--skip push' "$brief" "the worker was told to skip the push the named-head rule depends on"
+  assert_grep 'gh-axi pr create' "$manual_dod" "the worker was not told to open the PR itself"
+  assert_grep 'Never post a comment or review' "$manual_dod" "the worker was not kept from posting comments"
+  assert_grep "Consult \`gh-axi pr --help\` for the flags supported by \`pr checks\`" "$manual_dod" \
+    "the manual watch must check its CLI's capabilities"
+  assert_grep "\`gh-axi pr checks <number> --watch --fail-fast\` if both flags are supported, or \`gh-axi pr checks <number> --watch\` if only \`--watch\` is supported" "$manual_dod" \
+    "the manual watch must keep a capable gh-axi"
+  assert_grep "Fall back to \`gh\` only if \`gh-axi\` lacks \`--watch\`" "$manual_dod" \
+    "the worker must use gh only if gh-axi cannot watch"
+  assert_grep "For that fallback, use \`gh pr checks <number> --watch --fail-fast\` if \`gh pr checks --help\` lists \`--fail-fast\`" "$manual_dod" \
+    "the fallback fail-fast watch must depend on CLI support"
+  assert_grep "Otherwise use \`gh pr checks <number> --watch\`" "$manual_dod" \
+    "the plain watch for older gh is missing"
+  assert_grep 'ten-minute elapsed command budget, or the harness limit if shorter' "$manual_dod" \
+    "the manual watch must keep its elapsed budget"
+  assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$manual_dod" \
+    "a poll-based manual wait must stop the watch at the deadline"
+  assert_grep "leaves a specific check apparently stuck pending when the bounded watch returns, you may inspect that check's raw forge conclusion for the current head and attempt." "$manual_dod" \
+    "raw inspection must be optional and limited to the stuck current check"
+  assert_grep "the watch explicitly reports no checks for a project known to have no applicable checks" "$manual_dod" \
+    "an explicit no-checks result must settle the wait for a known check-free project"
+  assert_no_grep "\`gh-axi pr checks <number>\`" "$manual_dod" \
+    "the manual watch must not require a one-shot checks command"
+  assert_grep 'Act immediately on a failure the watch reports for the current attempt, even when other checks are pending' "$manual_dod" \
+    "a reported current failure must take precedence over pending checks"
+  assert_grep "On a confirmed nonretryable CLI error, such as invalid flags or authentication failure, stop watching and report it for recovery. Otherwise, repeat the same bounded watch after a deadline interruption or a confirmed transient CLI error, while checks are pending, while any known expected check is missing, or if the watch reports no checks and the project is not known to be check-free. Space watch starts at least one native polling interval apart when retrying." "$manual_dod" \
+    "retryable outcomes must repeat at the watch cadence and terminal errors must be reported"
+  assert_grep "Proceed to the PR readback when the watch confirms settled success (including optional cancelled jobs it treats as settled) and all known expected checks are present" "$manual_dod" \
+    "settled success must require all known expected checks"
+  assert_grep 'done [at=<epoch>]: PR {url} checks green' "$manual_dod" "the CI-green ready report was lost"
+  assert_grep 'is one the /no-mistakes run pushed' "$manual_dod" "the named-head rule was lost"
+  assert_grep 'ask-user findings are never yours to answer' "$manual_dod" "the ask-user escalation rule was lost"
+  assert_no_grep 'checks-passed' "$manual_dod" "the worker was told to wait for a return its skipped ci step never gives"
+  assert_no_grep 'Pass `--skip push' "$manual_dod" "the worker was told to skip the push the named-head rule depends on"
 
   FM_HOME="$home" "$BRIEF" pr-manual-b3 proj --mode no-mistakes --pr manual --base-branch release/2 >/dev/null \
     || fail "a pr=manual brief with a base branch should scaffold"

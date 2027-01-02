@@ -1377,7 +1377,26 @@ test_workers_wait_without_spending_turns() {
     assert_grep "end your turn at once" "$brief" "$id: a decision wait must end the turn"
     assert_grep "with ONE blocking shell command that returns when the state changes" "$brief" \
       "$id: an external wait must sleep in one blocking shell command"
-    assert_grep "gh pr checks <pr> --watch" "$brief" "$id: the CI wait primitive is missing"
+    assert_grep "For other GitHub PR waits, use \`gh pr checks <pr> --watch --fail-fast\` if \`gh pr checks --help\` lists \`--fail-fast\`" "$brief" \
+      "$id: the fail-fast watch must depend on CLI support"
+    assert_grep "Otherwise use \`gh pr checks <pr> --watch\`" "$brief" \
+      "$id: the plain watch for older gh is missing"
+    assert_grep "enforce the harness limit above as an elapsed command deadline, with a ten-minute budget for poll-based shell sessions" "$brief" \
+      "$id: the watch must have an elapsed deadline"
+    assert_grep "poll only within the remaining budget, and interrupt the live watch at the deadline (send Ctrl-C through \`write_stdin\` where supported)" "$brief" \
+      "$id: a poll-based wait must stop the watch at the deadline"
+    assert_grep "leaves a specific check apparently stuck pending when the bounded watch returns, you may inspect that check's raw forge conclusion for the current head and attempt." "$brief" \
+      "$id: raw inspection must be optional and limited to the stuck current check"
+    assert_grep "the watch explicitly reports no checks for a project known to have no applicable checks" "$brief" \
+      "$id: an explicit no-checks result must settle the wait for a known check-free project"
+    assert_grep 'Act immediately on a failure the watch reports for the current attempt, even when other checks are pending' "$brief" \
+      "$id: a reported current failure must take precedence over pending checks"
+    assert_grep "On a confirmed nonretryable CLI error, such as invalid flags or authentication failure, stop watching and report it for recovery. Otherwise, repeat the same bounded watch after a deadline interruption or a confirmed transient CLI error, while checks are pending, while any known expected check is missing, or if the watch reports no checks and the project is not known to be check-free. Space watch starts at least one native polling interval apart when retrying." "$brief" \
+      "$id: retryable outcomes must repeat at the watch cadence and terminal errors must be reported"
+    assert_grep "Finish the wait when the watch confirms settled success (including optional cancelled jobs it treats as settled) and all known expected checks are present" "$brief" \
+      "$id: settled success must require all known expected checks"
+    assert_grep "For other waits, when the bound passes" "$brief" \
+      "$id: the general rewait rule must exclude PR watches"
     assert_grep "a \`timeout\` of at most 2700 seconds" "$brief" "$id: the Pi ceiling is missing"
     assert_grep "its maximum \`timeout\` of 600000 ms" "$brief" "$id: the Claude Code ceiling is missing"
     assert_grep "empty \`write_stdin\` polls of up to 300000 ms" "$brief" "$id: the Codex ceiling is missing"
