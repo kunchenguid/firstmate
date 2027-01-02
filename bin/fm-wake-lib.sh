@@ -504,8 +504,8 @@ fm_extension_pair_owns_supervision() {  # <state> <extension-dir> <source:marker
 # by a killed daemon, or a daemon that never recorded its identity all fail it,
 # so only a daemon process that is genuinely still running counts as ownership.
 # This proves an OWNER, never freshness: callers keep their own beacon test, so
-# a daemon that stops restarting its watcher still fails supervision once the
-# beacon passes grace.
+# a daemon that stops handling wakes and restarting its watcher still fails
+# supervision once the beacon passes grace.
 fm_afk_daemon_owns_supervision() {
   local state=$1 lockdir pid recorded current
   [ -e "$state/.afk" ] || return 1
