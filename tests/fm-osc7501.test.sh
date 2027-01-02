@@ -550,9 +550,8 @@ t_rovo_reports_through_unknown() {
   pass "rovo: the busy marker drives working; unknown activity still retires it and reports decisions and done"
 }
 
-# Antigravity is the same shape as Rovo - its `esc to cancel` status row is
-# the only activity source and only proves busy - so the signal fold carries
-# it through idle, blocked, and done once the marker leaves the pane.
+# This case drives AGY's foreground busy signal. Once it leaves the pane,
+# the signal fold still reports idle, blocked, and done over unknown activity.
 t_agy_reports_through_unknown() {
   local d=$TMP_ROOT/agy
   mkhome "$d"

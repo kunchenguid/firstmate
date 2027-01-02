@@ -26,8 +26,8 @@
 #      cleanup when the brief cannot be confirmed to run in the worktree.
 #   5. agy is a crewmate/scout adapter only: a secondmate launch is refused,
 #      and nothing is armed as busy wiring because no writer could clear it.
-#   6. The busy signature is the pinned `esc to cancel` status row alone; the
-#      free-floating `Generating...` word must never read busy on its own.
+#   6. The rendered-tail cases exercise the AGY busy signatures owned by
+#      fm_busy_agy_tail_busy in bin/fm-busy-lib.sh.
 #   7. Herdr's registry already tracks agy, and exit detection proves the
 #      agent at process level before trusting any registration (the shared
 #      post-#4115 contract in bin/backends/herdr.sh): a registered status plus
@@ -301,15 +301,96 @@ test_agy_busy_signatures_are_harness_scoped() {
 }
 
 test_agy_classify_reports_unknown_when_the_marker_scrolls_out() {
-  local statedir busy idle
+  local statedir busy idle bg_busy bg_zero bg_prose bg_no_running bg_single bg_stale bg_draft
   statedir="$TMP_ROOT/classify"; mkdir -p "$statedir"
   busy=$(fm_busy_classify tmux fake:win agy agy-case-1 "$statedir" 'turn running
 esc to cancel                                                           Gemini 3.8 Flash · low')
   [ "$busy" = "busy agy-regex" ] || fail "a busy tail must classify busy agy-regex, got '$busy'"
+  bg_busy=$(fm_busy_classify tmux fake:win agy agy-case-bg "$statedir" 'Waiting for background tests
+● [01:05:10] Run unit test suite · running
+────────────────────────────────────────────────────────────────────────────────
+> Type your message
+? for shortcuts · 1 task(s) · /tasks                                    Gemini 4 Neon · high')
+  [ "$bg_busy" = "busy agy-regex" ] || fail "an active background-task footer with a live running task line must classify busy agy-regex, got '$bg_busy'"
+  bg_busy=$(fm_busy_classify tmux fake:win agy agy-case-bg-closing-rule "$statedir" '● [01:05:10] Build · running
+>
+──────────────────────────────────────────────────────────────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_busy" = "busy agy-regex" ] || fail "a live task above the empty composer with only a closing rule must classify busy agy-regex, got '$bg_busy'"
+  bg_busy=$(fm_busy_classify tmux fake:win agy agy-case-bg-draft "$statedir" '● [01:05:10] Build · running
+────────────────────
+> Explain this capture:
+ ● [01:05:10] Build · completed
+────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_busy" = "busy agy-regex" ] || fail "a live task above a populated composer must classify busy agy-regex, got '$bg_busy'"
+  bg_busy=$(fm_busy_classify tmux fake:win agy agy-case-bg-quote "$statedir" '> Earlier quoted output
+● [01:05:10] Build · running
+────────────────────
+>
+────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_busy" = "busy agy-regex" ] || fail "a transcript quote above a live task must classify busy agy-regex, got '$bg_busy'"
+  bg_busy=$(LC_ALL=C fm_busy_classify tmux fake:win agy agy-case-bg-c "$statedir" 'Waiting for background tests
+● [01:05:10] Run unit test suite · running
+? for shortcuts · 2 task(s) · /tasks')
+  [ "$bg_busy" = "busy agy-regex" ] || fail "LC_ALL=C must also classify a live background task as busy agy-regex, got '$bg_busy'"
   idle=$(fm_busy_classify tmux fake:win agy agy-case-2 "$statedir" 'reply landed
 ? for shortcuts                                                         Gemini 3.8 Flash · low')
   [ "$idle" = "unknown agy-regex" ] || fail "a scrolled-out marker must classify unknown, got '$idle'"
-  pass "fm-busy-lib: agy classifies busy on its marker and unknown without it"
+  bg_zero=$(fm_busy_classify tmux fake:win agy agy-case-zero "$statedir" '● [01:05:10] Run unit test suite · running
+The previous footer showed 1 task(s) · /tasks.
+? for shortcuts · 0 task(s) · /tasks')
+  [ "$bg_zero" = "unknown agy-regex" ] || fail "a 0 task(s) pinned footer must override a quoted count, got '$bg_zero'"
+  bg_zero=$(fm_busy_classify tmux fake:win agy agy-case-old-footer "$statedir" '● [01:05:10] Run unit test suite · running
+? for shortcuts · 1 task(s) · /tasks
+? for shortcuts · 0 task(s) · /tasks')
+  [ "$bg_zero" = "unknown agy-regex" ] || fail "a 0 task(s) pinned footer must override an earlier footer, got '$bg_zero'"
+  bg_no_running=$(fm_busy_classify tmux fake:win agy agy-case-done "$statedir" '● [01:05:10] Check whether the server is running · completed
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_no_running" = "unknown agy-regex" ] || fail "a task(s) footer without a live running task line must classify unknown, got '$bg_no_running'"
+  bg_single=$(fm_busy_classify tmux fake:win agy agy-case-running-only "$statedir" '● [01:05:10] Run unit test suite · running
+? for shortcuts')
+  [ "$bg_single" = "unknown agy-regex" ] || fail "a running row alone must classify unknown, got '$bg_single'"
+  bg_single=$(fm_busy_classify tmux fake:win agy agy-case-footer-only "$statedir" '? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_single" = "unknown agy-regex" ] || fail "a task count alone must classify unknown, got '$bg_single'"
+  bg_stale=$(fm_busy_classify tmux fake:win agy agy-case-stale "$statedir" "● [01:05:10] Run unit test suite · running
+$(printf 'output line %s\n' {1..11})
+? for shortcuts · 1 task(s) · /tasks")
+  [ "$bg_stale" = "unknown agy-regex" ] || fail "a running row outside the footer window must classify unknown, got '$bg_stale'"
+  bg_prose=$(fm_busy_classify tmux fake:win agy agy-case-prose "$statedir" 'The pane previously showed ● [01:05:10] Build · running
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_prose" = "unknown agy-regex" ] || fail "a positive footer and a running row quoted in prose must classify unknown, got '$bg_prose'"
+  bg_draft=$(fm_busy_classify tmux fake:win agy agy-case-draft "$statedir" '● [01:05:10] Build · completed
+────────────────────
+> Explain this capture:
+ ● [01:05:10] Build · running
+────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_draft" = "unknown agy-regex" ] || fail "a positive footer and a running row pasted into the composer must classify unknown, got '$bg_draft'"
+  bg_draft=$(fm_busy_classify tmux fake:win agy agy-case-draft-controls "$statedir" '● [01:05:10] Build · completed
+────────────────────
+> Explain this capture:
+ ● [01:05:10] Build · running
+ ────────────────────
+ > Type your message
+────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_draft" = "unknown agy-regex" ] || fail "indented controls pasted into a draft must not make its running row classify busy, got '$bg_draft'"
+  bg_draft=$(fm_busy_classify tmux fake:win agy agy-case-long-draft "$statedir" "────────────────────
+> Explain this capture:
+ ● [01:05:10] Build · running
+$(printf ' draft line %s\n' {1..9})
+────────────────────
+? for shortcuts · 1 task(s) · /tasks")
+  [ "$bg_draft" = "unknown agy-regex" ] || fail "a pasted row in a draft extending past the footer window must classify unknown, got '$bg_draft'"
+  bg_draft=$(fm_busy_classify tmux fake:win agy agy-case-clipped-draft "$statedir" ' ● [01:05:10] Build · running
+ draft continuation
+ >
+────────────────────
+? for shortcuts · 1 task(s) · /tasks')
+  [ "$bg_draft" = "unknown agy-regex" ] || fail "a clipped composer with only its closing border must classify unknown, got '$bg_draft'"
+  pass "fm-busy-lib: agy classifies busy on esc-to-cancel or paired live background-task footer and unknown otherwise"
 }
 
 test_agy_tmux_names_the_native_binary_an_agent() {
