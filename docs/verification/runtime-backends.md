@@ -1302,6 +1302,20 @@ not ok - mid-turn absolute cwd rail read 'pending', want empty
 
 The cursorless backends still defer: on a cursorless read (Herdr and Zellij) a full-pane capture of this version answers `unknown` because the status rail below the composer floor row is contiguous non-blank content the selector refuses to outrank, which is the strict posture and not this defect; and very narrow panes where the cwd rail starts in the left half of the row defer the same way.
 
+## Codex mouse-report noise adapter
+
+The named adapter is `fm_composer_codex_mouse_noise_only` in `bin/fm-composer-lib.sh`, used by `fm_task_inbox_ring` for a `codex` target only, and only with [`config/codex-mouse-noise-clear`](../configuration.md#codex-mouse-noise-clear-configcodex-mouse-noise-clear) present.
+It is pinned to the state recorded in issue #7296: codex-cli 0.162.1 under herdr 0.9.4 on macOS arm64, where an idle Codex composer held repeated SGR mouse wheel reports such as `[<65;192;52M`.
+In that state one `C-c` cleared the composer and the next doorbell reached the worker; `Escape` did not clear it.
+The clear was reproduced live on a real Codex pane in Herdr (codex-cli 0.166.0, herdr 0.9.5, macOS arm64, 2026-11-05), and all 3 scenarios passed: noise alone gets one `C-c` then the doorbell, mixed text or a busy agent gets no `C-c`, and a wrapped report is detected.
+The one non-blank row allowed below the composer must match the Codex footer shape `<model> <effort> · <rest>`, where `<effort>` is `minimal`, `low`, `medium`, `high`, or `xhigh`; any other row counts as pending text and sends no `C-c`; with no row below, the selection is the whole composer.
+The portable regressions in `tests/fm-composer-lib.test.sh` and `tests/fm-send-inbox.test.sh` use captured composer shapes: noise alone, including a report wrapped across composer rows, is cleared once and then rung, noise mixed with any other character is never cleared, noise that returns or an unreadable composer after the clear keeps the doorbell skipped with no second `C-c`, and a worker that turns busy before the key is not interrupted.
+Codex 0.180.0 (Herdr 0.9.5) is not supported: with `config/codex-mouse-noise-clear` present, a noise-only composer is not cleared and no key is sent, so issue #7296 stays unfixed on that version.
+The causes are a horizontal rule row below the composer and model names rendered with a space.
+An extra warning row below the Codex footer (`⚠ 1 warning · f2 to view`, seen on codex-cli 0.166.0 and noted on 0.173.0) also makes the clear skip safely, with no key sent.
+So `config/codex-mouse-noise-clear` may do nothing for a launched worker until the warning is dismissed; this was not proven through a real spawn.
+A live check on a real Codex pane is owed again after any Codex or Herdr upgrade past codex-cli 0.166.0 and herdr 0.9.5, the versions where the clear passed live.
+
 ## Steering-inbox doorbell
 
 The steering channel's one behavioral assumption - a real worker agent follows the constant self-describing doorbell line (list the inbox, read and act on its records in numeric order, then `mv` each into `handled/`) - was verified on 2026-08-23 against every installed verified harness, on tmux 3.6a, macOS arm64, on an isolated private socket, driving the REAL `bin/fm-send.sh` end to end (durable record plus doorbell, with one mid-wait re-ring playing the watcher's role).
