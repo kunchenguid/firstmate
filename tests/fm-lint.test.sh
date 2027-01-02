@@ -2253,6 +2253,102 @@ test_require_bounds_refuses_when_enforcement_is_missing() {
   pass "FM_LINT_REQUIRE_BOUNDS refuses missing enforcement and proceeds when enforceable"
 }
 
+test_auto_bounds_apply_where_enforceable_and_name_their_absence() {
+  local tmp fakebin stub_log fixture out rc lone_dir
+  tmp=$(fm_test_tmproot fm-lint-auto-bounds)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/stub.log"
+  stub_log="$tmp/stub.log"
+  fixture="$tmp/clean.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture"
+
+  if fm_lint_bounds_supported; then
+    rc=0
+    out=$(PATH="$fakebin:$PATH" FM_LINT_REQUIRE_BOUNDS=auto \
+      "$LINT" --telemetry "$tmp/auto.tsv" "$fixture" 2>&1) || rc=$?
+    [ "$rc" -eq 0 ] || fail "an enforceable auto-bounds run failed"$'\n'"$out"
+    assert_grep $'meta\tbounds_enforced\t1' "$tmp/auto.roots.tsv" \
+      "auto bounds were not enforced on a host that can enforce them"
+    assert_not_contains "$out" "bounds not applied" \
+      "an enforceable auto-bounds run reported missing bounds"
+  fi
+
+  # Without its sibling watchdog the copy cannot bound a root: auto mode names
+  # the gap and lints unbounded, where FM_LINT_REQUIRE_BOUNDS=1 refuses.
+  lone_dir="$tmp/lone"
+  mkdir -p "$lone_dir"
+  cp "$LINT" "$lone_dir/fm-lint.sh"
+  chmod +x "$lone_dir/fm-lint.sh"
+  : > "$stub_log"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_REQUIRE_BOUNDS=auto \
+    "$lone_dir/fm-lint.sh" --telemetry "$tmp/lone.tsv" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a watchdog-less auto-bounds run did not lint unbounded (exit $rc)"$'\n'"$out"
+  assert_contains "$out" "bounds not applied: bin/fm-timeout-lib.sh is missing" \
+    "auto mode did not name the missing watchdog"
+  assert_contains "$out" "linting unbounded under FM_LINT_REQUIRE_BOUNDS=auto" \
+    "auto mode did not say it linted unbounded"
+  [ -s "$stub_log" ] || fail "a watchdog-less auto-bounds run never invoked ShellCheck"
+  assert_grep $'meta\tbounds_enforced\t0' "$tmp/lone.roots.tsv" \
+    "a watchdog-less auto-bounds run claimed enforced bounds"
+
+  # A memory limit the host cannot apply (macOS rejects ulimit -v; elsewhere a
+  # hard limit below FM_LINT_ROOT_MEMORY_KIB stands in) is named, not refused.
+  : > "$stub_log"
+  rc=0
+  out=$(
+    ulimit -Sv 4194304 2>/dev/null && ulimit -Hv 4194304 2>/dev/null
+    PATH="$fakebin:$PATH" FM_LINT_REQUIRE_BOUNDS=auto FM_LINT_ROOT_MEMORY_KIB=8388608 \
+      "$LINT" --telemetry "$tmp/nomem.tsv" "$fixture" 2>&1
+  ) || rc=$?
+  [ "$rc" -eq 0 ] || fail "an unenforceable memory limit under auto bounds failed the run (exit $rc)"$'\n'"$out"
+  assert_contains "$out" "bounds not applied: per-root memory limit FM_LINT_ROOT_MEMORY_KIB=8388608" \
+    "auto mode did not name the unenforceable memory limit"
+  assert_contains "$out" "linting unbounded under FM_LINT_REQUIRE_BOUNDS=auto" \
+    "auto mode did not say it linted unbounded"
+  [ -s "$stub_log" ] || fail "an auto-bounds run without a memory limit never invoked ShellCheck"
+  assert_grep $'meta\tbounds_enforced\t0' "$tmp/nomem.roots.tsv" \
+    "an auto-bounds run without a memory limit claimed enforced bounds"
+  pass "FM_LINT_REQUIRE_BOUNDS=auto enforces bounds where it can and names their absence otherwise"
+}
+
+# fm_lint_gate_command: print the tracked no-mistakes commands.lint value.
+fm_lint_gate_command() {
+  if command -v ruby >/dev/null 2>&1; then
+    ruby -ryaml -e 'puts((YAML.load_file(ARGV[0]) || {}).dig("commands", "lint").to_s)' \
+      "$ROOT/.no-mistakes.yaml"
+  else
+    python3 -c 'import sys, yaml; print(((yaml.safe_load(open(sys.argv[1])) or {}).get("commands") or {}).get("lint") or "")' \
+      "$ROOT/.no-mistakes.yaml"
+  fi
+}
+
+test_gate_lint_requests_ci_bounds() {
+  local tmp cmd record rc
+  tmp=$(fm_test_tmproot fm-lint-gate-bounds)
+  cmd=$(fm_lint_gate_command) || fail "could not parse commands.lint from .no-mistakes.yaml"
+  [ -n "$cmd" ] || fail ".no-mistakes.yaml has no commands.lint"
+  # Run the configured gate command against stand-in scripts that record the
+  # bounds request the real lint owner would receive.
+  mkdir -p "$tmp/gate/bin" "$tmp/gate/tests"
+  record="$tmp/bounds.log"
+  # shellcheck disable=SC2016 # The stand-in expands its own environment at run time.
+  printf '#!/bin/sh\nprintf "%%s\\n" "${FM_LINT_REQUIRE_BOUNDS-unset}" >> "%s"\n' "$record" \
+    > "$tmp/gate/bin/fm-lint.sh"
+  chmod +x "$tmp/gate/bin/fm-lint.sh"
+  printf 'exit 0\n' > "$tmp/gate/tests/fm-pi-primary-types.test.sh"
+
+  rc=0
+  ( cd "$tmp/gate" && env -u FM_LINT_REQUIRE_BOUNDS sh -c "$cmd" ) || rc=$?
+  [ "$rc" -eq 0 ] || fail "the gate lint command failed against stand-ins (exit $rc): $cmd"
+  rc=0
+  ( cd "$tmp/gate" && FM_LINT_REQUIRE_BOUNDS=1 sh -c "$cmd" ) || rc=$?
+  [ "$rc" -eq 0 ] || fail "the gate lint command failed under required bounds (exit $rc): $cmd"
+  [ "$(cat "$record")" = "$(printf 'auto\n1')" ] \
+    || fail "the gate lint must request auto bounds and keep an explicit requirement; got:"$'\n'"$(cat "$record")"
+  pass "the pre-push gate lint requests CI's bounds and keeps an explicit requirement"
+}
+
 test_pinned_shellcheck_memory_limit() {
   if ! pinned_ready; then
     pass "SKIP (ShellCheck $REQUIRED not resolved): pinned memory-envelope check"
@@ -2477,6 +2573,8 @@ test_memory_fallback_spends_only_the_remaining_root_deadline
 test_memory_evidence_outranks_findings_and_signal_reasons
 test_source_excerpt_with_oom_text_stays_findings
 test_require_bounds_refuses_when_enforcement_is_missing
+test_auto_bounds_apply_where_enforceable_and_name_their_absence
+test_gate_lint_requests_ci_bounds
 test_pinned_shellcheck_memory_limit
 test_sidecar_result_exit_reflects_final_status
 test_roots_sidecar_records_per_root_lifecycle
