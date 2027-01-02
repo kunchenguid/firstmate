@@ -63,7 +63,6 @@ Operators lose lane time because current evidence cannot distinguish that reques
 
 This issue covers worker stream observation and its existing inspection path.
 Provider retries, automatic recovery, primary supervision instrumentation, and secondmate wake-stall redesign are excluded.
-Additional vendor versions require separate real verification before entering the verified-version set.
 
 ---
 ## Planning Contract
@@ -77,8 +76,7 @@ Additional vendor versions require separate real verification before entering th
   The observed interval includes foreground request preparation and authentication, which the inspection reason and documentation must make clear.
 - KTD3. Serialize generated extension writes and carry increasing request identity through the writer (R4-R6).
   Compare substantive content snapshots rather than mutable object identity; close handlers reset local activity before waiting for disk writes.
-- KTD4. Verify the selected executable against an explicit version set, initially Pi 1.2.0 only (R2-R3).
-  Unverified versions keep legacy wiring and emit an actionable opt-in diagnostic rather than claiming stream protection.
+- KTD4. Gate instrumentation on the selected executable's version using the [current configuration contract](../configuration.md#environment-variables) (R2-R3).
 - KTD5. Reuse the existing wedge timer and deferrals, adding a stream evidence identity that is rechecked at notification time (R8-R10).
   A timer belongs to one generation/request/activity episode; changing that identity resets it.
 - KTD6. Keep normal model progress separate from the legacy native progress marker (R1-R2, R7).

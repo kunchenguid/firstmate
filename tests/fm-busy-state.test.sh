@@ -595,14 +595,17 @@ test_kimi_unverified_gate() {
 
 test_pi_stream_version_floor_accepts_verified_rejects_unverified() {
   local version
-  version=1.2.0
-  fm_busy_pi_stream_version_supported "$version" \
-    || fail "Pi $version must pass the verified stream gate"
-  for version in '' 1.1.9 0.82.0 1.2 1.2.1 1.3.0 1.10.0 2.0.0 1.4.0 1.x.0 1.2.0.1 1.2.0-beta.3 1.2.0+build .1.2.0 1.2.0. 1000000000.0.0 'pi 1.4.0'; do
+  # 1.10.0 is the regression: each part compares as a number, so it clears
+  # 1.2.0 even though "1.10.0" sorts before "1.2.0" as a string.
+  for version in 1.2.0 1.10.0 1.2.1 1.3.0 1.4.0 2.0.0 999999999.0.0; do
+    fm_busy_pi_stream_version_supported "$version" \
+      || fail "Pi $version must pass the verified stream gate"
+  done
+  for version in '' 1.1.9 1.1.10 0.82.0 0.99.99 1.2 01.2.0 1.02.0 1.x.0 1.2.0.1 1.2.0-beta.3 1.2.0+build .1.2.0 1.2.0. ' 1.2.0' 1000000000.0.0 'pi 1.4.0' $'1.2.0\n1.1.0'; do
     fm_busy_pi_stream_version_supported "$version" \
       && fail "Pi '${version:-<empty>}' must not pass the verified stream gate"
   done
-  pass "Pi stream gate accepts only the verified release, rejects newer, older, prerelease, and malformed"
+  pass "Pi stream gate is a numeric floor at 1.2.0: 1.10.0 passes; older, prerelease, and malformed versions stay unverified"
 }
 
 test_cursor_ignores_rendered_and_native_signals() {
