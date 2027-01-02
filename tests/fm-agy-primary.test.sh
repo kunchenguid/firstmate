@@ -539,6 +539,8 @@ test_turnend_guard_agy_async_rewake() {
   local dir out1
   dir=$(make_primary_dir "$TMP_ROOT/stop-async")
   write_async_fixtures "$dir"
+  # A legacy marker cannot prove which lock owner was prompted.
+  printf 'c-async 1\n' > "$dir/state/.agy-rewake-asked"
   AGY_CHILD_CMD=$ASYNC_CHILD_CMD
   run_under_agy FM_HOME="$dir" FM_AGY_REWAKE_POLL=1 2>/dev/null </dev/null || fail "the wake arrived before the Stop hook returned"
   assert_two_async_wakes "$dir" "plain arm"
@@ -556,6 +558,37 @@ test_turnend_guard_agy_async_rewake() {
   assert_contains "$(printf '%s' "$out1" | jq -r '.reason // empty')" "signal: state/task1.status" "the default park must deliver the wake as a follow-up turn"
   [ ! -s "$dir/state/sent" ] || fail "without config/agy-async the hook must not use the async channel"
   pass "fm-turnend-guard-agy: async rewake opts in via config/agy-async, registers once, ends turns at once, and defaults to synchronous park"
+}
+
+test_turnend_guard_agy_async_restart() {
+  local dir payload first old_pid
+  dir=$(make_primary_dir "$TMP_ROOT/stop-async-restart")
+  write_async_fixtures "$dir"
+  payload='{"conversationId":"c-resume","executionNum":0,"terminationReason":"NO_TOOL_CALL"}'
+  first=$(run_agy_stop "$dir" "$payload")
+  assert_contains "$first" "[supervision-register]" "the original owner must ask once"
+  old_pid=$(cat "$dir/state/.lock")
+
+  # Leave both the dead owner's lock and its unanswered prompt in place.
+  AGY_CHILD_CMD='
+    set -e
+    stop() { printf "%s" "$PAYLOAD" | "$FM_HOME/bin/fm-turnend-guard-agy.sh"; }
+    stop > "$FM_HOME/state/resumed"
+    : > "$FM_HOME/state/release-arm"
+    stop > "$FM_HOME/state/repeated"
+    ANTIGRAVITY_CONVERSATION_ID=c-resume ANTIGRAVITY_LS_ADDRESS=localhost:1 ANTIGRAVITY_CSRF_TOKEN=tok \
+      ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
+    "$FM_HOME/bin/fm-agy-rewake.sh" ensure c-resume
+    stop > "$FM_HOME/state/registered"
+  '
+  run_under_agy FM_HOME="$dir" PAYLOAD="$payload" FM_AGY_PARK_POLL=1 FM_AGY_PARK_TIMEOUT=3 FM_AGY_REWAKE_POLL=1 \
+    || fail "the resumed owner must register and ensure the channel"
+  [ "$(cat "$dir/state/.lock")" != "$old_pid" ] || fail "Stop must reclaim the dead owner's lock"
+  assert_contains "$(cat "$dir/state/resumed")" "[supervision-register]" "a new owner must get a fresh prompt"
+  assert_contains "$(cat "$dir/state/repeated")" "signal: state/task1.status" "a repeated Stop must park instead of asking again"
+  [ ! -e "$dir/state/.agy-rewake-asked" ] || fail "registration must clear the prompt marker"
+  assert_equals "{}" "$(cat "$dir/state/registered")" "the registered owner must end the turn immediately"
+  pass "fm-turnend-guard-agy: a resumed conversation gets one registration prompt per lock owner"
 }
 
 test_turnend_guard_agy_async_rewake_delivery_retry_and_exhaustion() {
@@ -977,6 +1010,7 @@ fm_test_run \
   test_turnend_guard_agy_non_normal_termination_reasons \
   test_turnend_guard_agy_loop_ceiling \
   test_turnend_guard_agy_supersession \
+  test_turnend_guard_agy_async_restart \
   test_turnend_guard_agy_async_rewake \
   test_turnend_guard_agy_async_rewake_delivery_retry_and_exhaustion \
   test_turnend_guard_agy_async_rewake_delivers_last_procevent_result \
