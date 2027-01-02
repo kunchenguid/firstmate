@@ -17,6 +17,9 @@ RUNTIME_BIN="$TMP_ROOT/runtime-bin"
 FAKE_PERL_LOG="$TMP_ROOT/perl.log"
 REAL_GIT=$(command -v git)
 OTHER_PID=
+CRASHED_WORKER_PGID=
+RECOVERY_REFUSED_PID=
+REPLACEMENT_REFUSED_PID=
 RECOVERY_WORKER_PID=
 REPEAT_WORKER_PID=
 RESTART_SUPERVISOR_PID=
@@ -33,6 +36,9 @@ mkdir -p "$REMOTE_ROOT/bin" "$REMOTE_HOME" "$ACCOUNT_HOME" "$RUNTIME_BIN"
 # tests/fm-remote-job-orphan-reap.test.sh pins. Stop the whole worker tree.
 cleanup_remote_job_fixture() {
   [ -z "$OTHER_PID" ] || kill "$OTHER_PID" 2>/dev/null || true
+  [ -z "$CRASHED_WORKER_PGID" ] || kill -KILL -- "-$CRASHED_WORKER_PGID" 2>/dev/null || true
+  [ -z "$RECOVERY_REFUSED_PID" ] || kill -KILL "$RECOVERY_REFUSED_PID" 2>/dev/null || true
+  [ -z "$REPLACEMENT_REFUSED_PID" ] || kill -KILL "$REPLACEMENT_REFUSED_PID" 2>/dev/null || true
   [ -z "$RECOVERY_WORKER_PID" ] || kill "$RECOVERY_WORKER_PID" 2>/dev/null || true
   [ -z "$REPEAT_WORKER_PID" ] || kill "$REPEAT_WORKER_PID" 2>/dev/null || true
   [ -z "$RESTART_SUPERVISOR_PID" ] || kill -KILL "$RESTART_SUPERVISOR_PID" 2>/dev/null || true
@@ -54,6 +60,22 @@ cleanup_remote_job_fixture() {
 }
 trap cleanup_remote_job_fixture EXIT
 
+# A worker that should refuse can start serving instead. A foreground wait then
+# holds the shard until CI cancels it.
+wait_refusing_worker() { # <pid> <failure>
+  local pid=$1 message=$2 i=0
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 150 ]; do
+    i=$((i + 1))
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "$message"
+  fi
+  wait "$pid"
+}
+
 cp "$ROOT/bin/fm-remote-job-lib.sh" "$ROOT/bin/fm-remote-job-worker.sh" \
   "$ROOT/bin/fm-remote-delta-read.sh" "$REMOTE_ROOT/bin/"
 printf 'fixture\n' > "$REMOTE_ROOT/AGENTS.md"
@@ -71,7 +93,11 @@ exit "${FM_PROBE_EXIT:-0}"
 SH
 cat > "$REMOTE_ROOT/bin/fm-timeout-job.sh" <<'SH'
 #!/bin/bash
-sleep 3
+# Ignored signals are inherited by sleep. A stray TERM must not end this job
+# before the worker records a timeout; the worker's KILL still stops it, and
+# the sleep bounds a kill that never lands.
+trap '' HUP INT TERM
+exec sleep 30
 SH
 cat > "$REMOTE_ROOT/bin/fm-delay-job.sh" <<'SH'
 #!/bin/bash
@@ -454,6 +480,8 @@ NEW_WORKER_PID=$(cat "$STATE_ROOT/worker.pid")
 pass "worker identity binds the canonical configured code root"
 
 CRASHED_WORKER_PID=$NEW_WORKER_PID
+CRASHED_WORKER_PGID=$(fm_remote_job_process_pgid "$CRASHED_WORKER_PID") \
+  || fail "the stale-ownership fixture could not resolve its process group"
 kill -KILL "$CRASHED_WORKER_PID"
 wait "$CRASHED_WORKER_PID" 2>/dev/null || true
 assert_present "$STATE_ROOT/worker.lock" "an unclean exit did not retain the worker ownership lock"
@@ -478,11 +506,20 @@ wait "$OTHER_PID" 2>/dev/null || true
 OTHER_PID=
 pass "stale ownership is reclaimed without signaling a reused pid"
 
+# The unclean kill leaves the restart supervisor running, and the pid overwrite
+# hides it from ensure. Stop that group now that the unrelated pid is confirmed
+# untouched, so it cannot claim or signal the next job.
+NEW_WORKER_PGID=$(fm_remote_job_process_pgid "$NEW_WORKER_PID" 2>/dev/null || true)
+if [ -n "$CRASHED_WORKER_PGID" ] && [ "$CRASHED_WORKER_PGID" != "$NEW_WORKER_PGID" ]; then
+  kill -KILL -- "-$CRASHED_WORKER_PGID" 2>/dev/null || true
+fi
+CRASHED_WORKER_PGID=
+
 FM_REMOTE_JOB_TIMEOUT=1
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" fm-timeout-job.sh < /dev/null > /dev/null
 JOB_ID=$FM_REMOTE_JOB_ID
 fm_remote_job_wait "$ACCOUNT_HOME" "$JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
-[ "$FM_REMOTE_JOB_EXIT" -eq 124 ] || fail "the worker did not terminate an over-time job"
+[ "$FM_REMOTE_JOB_EXIT" -eq 124 ] || fail "the worker did not terminate an over-time job (exit $FM_REMOTE_JOB_EXIT)"
 fm_remote_job_reap "$ACCOUNT_HOME" "$JOB_ID" || fail "the timed-out job could not be reaped"
 pass "the worker enforces the job timeout and publishes its result"
 
@@ -501,7 +538,7 @@ JOB_ID=$FM_REMOTE_JOB_ID
 printf '%s\n' "$(fm_remote_job_read_deadline "$FIRST_JOB_DIR")" > "$STATE_ROOT/jobs/$JOB_ID/queue_deadline"
 fm_remote_job_wait "$ACCOUNT_HOME" "$FIRST_JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
 fm_remote_job_wait "$ACCOUNT_HOME" "$JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
-[ "$FM_REMOTE_JOB_EXIT" -eq 124 ] || fail "an expired queued job did not publish a timeout result"
+[ "$FM_REMOTE_JOB_EXIT" -eq 124 ] || fail "an expired queued job did not publish a timeout result (exit $FM_REMOTE_JOB_EXIT)"
 assert_absent "$QUEUED_SIDE_EFFECT" "the worker executed a queued job after its durable deadline"
 fm_remote_job_reap "$ACCOUNT_HOME" "$FIRST_JOB_ID" || fail "the blocking job could not be reaped"
 fm_remote_job_reap "$ACCOUNT_HOME" "$JOB_ID" || fail "the expired queued job could not be reaped"
@@ -752,8 +789,11 @@ fm_remote_job_probe "$ACCOUNT_HOME" && fail "quarantined worker ownership still 
 set +e
 HOME="$ACCOUNT_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" \
   FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" \
-  >> "$TMP_ROOT/worker.out" 2>> "$TMP_ROOT/worker.err"
+  >> "$TMP_ROOT/worker.out" 2>> "$TMP_ROOT/worker.err" &
+REPLACEMENT_REFUSED_PID=$!
+wait_refusing_worker "$REPLACEMENT_REFUSED_PID" "a replacement worker ignored quarantined ownership"
 REPLACEMENT_RC=$?
+REPLACEMENT_REFUSED_PID=
 set -e
 [ "$REPLACEMENT_RC" -ne 0 ] || fail "a replacement worker ignored quarantined ownership"
 assert_present "$STATE_ROOT/worker.lock/quarantine" "a replacement removed quarantined ownership"
@@ -789,8 +829,11 @@ touch -t 200001010000 "$RECOVERY_STATE/worker.lock"
 set +e
 HOME="$RECOVERY_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$RECOVERY_STATE" \
   FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" \
-  > "$TMP_ROOT/recovery-refused.out" 2> "$TMP_ROOT/recovery-refused.err"
+  > "$TMP_ROOT/recovery-refused.out" 2> "$TMP_ROOT/recovery-refused.err" &
+RECOVERY_REFUSED_PID=$!
+wait_refusing_worker "$RECOVERY_REFUSED_PID" "quarantine recovery ignored a recorded live process"
 RECOVERY_REFUSED_RC=$?
+RECOVERY_REFUSED_PID=
 set -e
 [ "$RECOVERY_REFUSED_RC" -ne 0 ] || fail "quarantine recovery ignored a recorded live process"
 assert_present "$RECOVERY_STATE/worker.lock/quarantine" "a live recorded process lost quarantine protection"
