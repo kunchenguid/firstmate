@@ -31,6 +31,9 @@ The 2026-12-18 `tests/fm-quarscope-harness.test.sh` serial hint of 12000 ms is p
 The 2026-12-18 `tests/fm-quarscope-signals-live-e2e.test.sh` hint of 400 ms is the measured skipped opt-in run (394 ms) on that host.
 Replace these provisional hints with Ubuntu timing-artifact maxima at the next CI refresh; this is not whole-shard CI timing evidence.
 
+The 2026-12-01 `tests/fm-spawn-browser-relay.test.sh` serial hint is a provisional local measurement of 9042 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-spawn-browser-relay.test.sh` samples (8389-9042 ms) on a macOS arm64 host; the 2026-11-30 `tests/fm-spawn-browser-relay-live-e2e.test.sh` hint (167 ms, opt-in gate skipped) is a single local sample.
+Replace both with Ubuntu timing-artifact medians at the next CI refresh; they are not whole-shard CI timing evidence.
+
 ## Parallel lanes
 
 The two parallel lanes use longest-processing-time assignment over the committed hints.
