@@ -481,8 +481,8 @@ PY
 # The native Stop park keys on vendor-owned facts: the version the running Codex
 # reports, the SessionStart payload and its source, which process a hook and a
 # tool shell descend from, asynchronous Stop hooks, and codex queue delivery.
-# A managed Codex app-server replaces its process under a running session when
-# it upgrades or restarts, and the thread then resumes in the new process. This case
+# A per-client stdio Codex app-server replaces its process under a running session
+# when it upgrades or restarts, and the thread then resumes in the new process. This case
 # replays that against the installed app-server with the tracked SessionStart and
 # Stop hooks, a loopback model that runs exactly the commands the protocol asks
 # for, and a registered custom check as the only supervision source, so no task

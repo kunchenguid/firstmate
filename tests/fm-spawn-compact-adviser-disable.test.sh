@@ -179,11 +179,12 @@ test_secondmate_launch() {
     printf 'charter for sm-%s\n' "$setting" > "$sm/data/charter.md"
     printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$sm/.gitignore"
     git -C "$sm" init -q -b main
+    # A secondmate launch names the codex spawn resolves, so the probe is in place first.
+    install_env_probe "$FAKEBIN_DIR" codex
     out=$(run_case_spawn "sm-$setting" "$sm" --secondmate)
     status=$?
     expect_code 0 "$status" "secondmate spawn with allowlist=$setting should succeed: $out"
     assert_pane_export_precedes_launch "$PANE_LOG" "secondmate, allowlist $setting"
-    install_env_probe "$FAKEBIN_DIR" codex
     seen=$(emitted_launch_env "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
       || fail "secondmate, allowlist $setting: the emitted launch failed to run"
     assert_equals 1 "$seen" \
@@ -203,6 +204,8 @@ test_launch_exports_task_inbox() {
     rec=$(make_case "inbox-$kind" codex "$id")
     read_case "$rec"
     : > "$HOME_DIR/config/launch-env-allowlist"
+    # A secondmate launch names the codex spawn resolves, so the probe is in place first.
+    install_env_probe "$FAKEBIN_DIR" codex FM_TASK_INBOX
     if [ "$kind" = ship ]; then
       out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
     else
@@ -217,7 +220,6 @@ test_launch_exports_task_inbox() {
     fi
     status=$?
     expect_code 0 "$status" "$kind spawn should succeed: $out"
-    install_env_probe "$FAKEBIN_DIR" codex FM_TASK_INBOX
     seen=$(emitted_launch_env "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
       || fail "$kind: the emitted launch failed to run"
     want="$(cd "$HOME_DIR/state" && pwd -P)/$id.inbox"
@@ -242,6 +244,8 @@ test_launch_exports_active_home() {
       read_case "$rec"
       [ "$setting" = absent ] || : > "$HOME_DIR/config/launch-env-allowlist"
       want=$HOME_DIR
+      # A secondmate launch names the codex spawn resolves, so the probe is in place first.
+      install_env_probe "$FAKEBIN_DIR" codex FM_HOME
       case "$kind" in
       ship) out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off) ;;
       scout) out=$(run_case_spawn "$id" "$PROJ_DIR" --scout) ;;
@@ -273,7 +277,6 @@ printf '%s\n' \"\${FM_HOME-unset}\"") \
         || fail "$kind (allowlist=$setting): pane pre-launch exports failed to run"
       assert_equals "$want" "$pane_seen" \
         "a $kind pane shell (allowlist=$setting) must override an inherited foreign FM_HOME before launch"
-      install_env_probe "$FAKEBIN_DIR" codex FM_HOME
       seen=$(emitted_launch_env "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") \
         || fail "$kind (allowlist=$setting): the emitted launch failed to run"
       [ "$seen" != "$ROOT" ] || fail "$kind (allowlist=$setting): FM_HOME must not be the code root"

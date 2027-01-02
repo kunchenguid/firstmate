@@ -24,6 +24,11 @@ before anything is printed, and an argv that cannot be read to exactly
 its declared length yields no identity rather than a partial one. No
 pid, no verification, no output - exit 1.
 
+bin/fm-session-lock-lib.sh also imports this file as a module on macOS,
+even where ps runs, to read a Codex app-server candidate's unflattened
+argv through _procargs: ps's flattened args cannot tell a shared-server
+flag from the same text inside a config value.
+
 Usage: fm-procinfo.py <pid>
 """
 import ctypes

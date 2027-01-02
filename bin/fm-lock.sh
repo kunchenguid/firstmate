@@ -86,6 +86,8 @@ me=$(fm_session_lock_anchor_pid) || {
     echo "error: cannot identify this harness session on Windows: it publishes no session pid this build recognizes (see FM_WIN_HARNESS_PID_VARS in bin/fm-session-lock-lib.sh; CLAUDE_PID is taken only together with CLAUDE_CODE_SESSION_ID); operate read-only until resolved" >&2
   elif fm_harness_ancestry_under_omp_worker; then
     echo "error: cannot locate harness process in ancestry: this command runs under an omp daemon worker (a bash call with \`name\`), whose ancestry belongs to whichever omp started that shared worker; rerun it as an ordinary bash call without \`name\`" >&2
+  elif fm_harness_ancestry_under_codex_shared_server; then
+    echo "error: cannot locate harness process in ancestry: this command runs under Codex's shared app-server daemon (--managed-daemon or a non-stdio --listen), which hosts every client's sessions and outlives each one, so it can never own this home's lock; start the Codex session in its own process (\`codex --no-daemon\`) and run the session start again; operate read-only until resolved" >&2
   else
     echo "error: cannot locate harness process in ancestry" >&2
   fi

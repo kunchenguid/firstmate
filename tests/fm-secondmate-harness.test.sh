@@ -1230,6 +1230,61 @@ SH
   pass "C9 spawn: secondmate launch pins supervision to its own harness"
 }
 
+# A Codex secondmate is a primary in its own home, so its hooks must run in a
+# process of its own: under the shared app-server daemon it can never take its
+# home lock. The flag rides only when the codex on PATH advertises it, and the
+# launch names that same probed executable. The supported launch is then run
+# for real, from a pane whose PATH resolves a different (stale) codex first,
+# against a bash-backed native `codex` that runs fm-lock.sh as that session
+# would, proving the secondmate's own probed process takes its own home lock.
+test_spawned_codex_secondmate_runs_in_its_own_process() {
+  local w sm launchlog launch fakebin advertised help_flag out rc
+  for advertised in yes no; do
+    w="$TMP_ROOT/spawn-codex-no-daemon-$advertised"
+    sm="$w/sm"
+    launchlog="$w/launch.log"
+    fakebin="$w/tmux-sm/fakebin"
+    mkdir -p "$w/home/config" "$w/native" "$w/stale" "$fakebin"
+    printf '#!/usr/bin/env bash\nexit 31\n' > "$w/stale/codex"
+    chmod +x "$w/stale/codex"
+    printf 'codex\n' > "$w/home/config/secondmate-harness"
+    make_seeded_home "$sm" sm
+    ln -s "$BASH" "$w/native/codex"
+    cat > "$w/session.sh" <<SH
+printf '%s\n' "\$\$" > "$w/session.pid"
+case " \$* " in *" --no-daemon "*) ;; *) exit 30 ;; esac
+env -u CLAUDECODE -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE \
+  FM_HOME="$sm" bash "$ROOT/bin/fm-lock.sh"
+SH
+    help_flag=
+    [ "$advertised" = no ] || help_flag='      --no-daemon'
+    cat > "$fakebin/codex" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = --help ]; then
+  printf '%s\n' 'Options:' '      --no-alt-screen' '$help_flag'
+  exit 0
+fi
+exec "$w/native/codex" "$w/session.sh" "\$@"
+SH
+    chmod +x "$fakebin/codex"
+    spawn_secondmate_capture "$w" sm "$sm" "$launchlog" >/dev/null 2>&1
+    launch=$(cat "$launchlog")
+    if [ "$advertised" = no ]; then
+      assert_not_contains "$launch" "--no-daemon" \
+        "Codex secondmate launch passed --no-daemon to a codex that does not advertise it"
+      continue
+    fi
+    assert_contains "$launch" "'$fakebin/codex' --dangerously-bypass-approvals-and-sandbox --no-daemon " \
+      "Codex secondmate launch did not run the probed codex in its own process"
+    rc=0
+    out=$(cd "$sm" && PATH="$w/stale:$fakebin:$BASE_PATH" bash -c "$launch" 2>&1) || rc=$?
+    expect_code 0 "$rc" "the Codex secondmate session could not take its own home lock: $out"
+    [ "$(cat "$sm/state/.lock")" = "$(cat "$w/session.pid")" ] \
+      || fail "the Codex secondmate lock does not name its own session process: $(cat "$sm/state/.lock")"
+  done
+  pass "C10 spawn: a Codex secondmate runs in its own process when codex supports it and takes its own home lock"
+}
+
 # The harness fallback chain (secondmate-harness -> crew-harness -> own) still
 # resolves correctly with no model/effort tokens anywhere in the chain, and a
 # crew/scout (non-secondmate) launch is entirely unaffected by this feature: no
@@ -2991,6 +3046,7 @@ test_spawn_explicit_effort_overrides_secondmate_harness_token
 test_spawn_explicit_harness_does_not_inherit_secondmate_harness_tokens
 test_spawn_explicit_harness_uses_explicit_profile_axes
 test_spawned_secondmate_uses_its_harness_supervision_model
+test_spawned_codex_secondmate_runs_in_its_own_process
 test_spawn_fallback_chain_and_crew_scout_unaffected
 test_bootstrap_sweep_propagates_and_reconverges
 test_bootstrap_sweep_propagates_when_tracked_current
