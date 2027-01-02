@@ -3,20 +3,21 @@
 #
 # Both a merge performed by this home and a merge detected by its existing poll
 # use this operation, so neither outcome depends on an agent remembering it.
-# This operation publishes the poll's local actionable row; the watcher
-# immediately delivers that row as observation handling, not a second outcome
-# path.
+# This operation publishes the local actionable row for either origin; for a
+# poll the watcher immediately delivers that row as observation handling, not a
+# second outcome path.
 #
 # The destination is the home's role, never the caller's choice:
 #   - a secondmate home reports upward on its parent channel, resolved and
 #     appended through bin/fm-parent-channel-lib.sh under its channel contract;
 #   - a main home reports to the captain through the durable wake queue.
-# A poll observed in a secondmate home also receives a local durable wake after
-# the upward write, so the mate can handle its own poll observation.
+# A secondmate home also receives a local durable wake after the upward write,
+# whichever origin reported the merge, so the mate can run its own landing
+# cleanup even when its parent ran the merge command in the mate's home.
 # No new state file and no new transport are involved.
 #
 # Normal operation deduplicates the task's latest canonical PR identity through
-# the merge-notification marker owned by bin/fm-pr-lib.sh. Main-home wake keys
+# the merge-notification marker owned by bin/fm-pr-lib.sh. Local wake keys
 # also include that PR identity so distinct PRs for a reused task remain
 # distinct in queue presentation. The outcome is published before the marker
 # is committed, so a failed commit stays eligible for at-least-once retry and
@@ -36,11 +37,11 @@ FM_MERGE_OUTCOME_ALREADY_RECORDED=false
 
 # fm_merge_outcome_report <home> <state> <task-id> <pr-url> <origin> [authority]
 #
-# <origin> says who observed the merge, because that decides whether the
-# existing poll path also needs a local wake:
-#   self - this home performed the merge.
-#   poll - this home's merge poll detected the merge, so the canonical outcome
-#          also wakes this home after any upward hop needed by a secondmate.
+# <origin> says who observed the merge; both publish the same outcome, and wake
+# this home after any upward hop needed by a secondmate:
+#   self - the merge command ran in this home, which does not prove that this
+#          home's own session ran it.
+#   poll - this home's merge poll detected the merge.
 # Optional <authority> is away, attended, or external (the retired yolo and
 # away-grant values are still accepted for a persisted authority written before
 # the words model landed). Away, external, and the retired tags are appended to
@@ -100,7 +101,7 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
   if [ -n "$destination" ]; then
     fm_parent_channel_append_once "$destination" "$(status_stamp_line "$line")" || status=1
   fi
-  if [ "$status" -eq 0 ] && { [ "$origin" = poll ] || [ -z "$destination" ]; }; then
+  if [ "$status" -eq 0 ]; then
     fm_wake_append check "merged-$id-$FM_PR_URL" \
       "check: merge landed: $id $FM_PR_URL$suffix" || status=1
   fi

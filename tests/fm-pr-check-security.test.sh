@@ -4470,7 +4470,17 @@ test_self_merge_and_poll_publish_one_outcome() {
     || fail "merge-outcome-committed: could not arm merge poll"
   run_merge_entry "$dir" task-a "$url" >"$dir/merge.out" 2>"$dir/merge.err" \
     || fail "merge-outcome-committed: merge entrypoint failed: $(cat "$dir/merge.err")"
+  [ "$(grep -c -F "check: merge landed: task-a $url" "$state/.wake-queue")" -eq 1 ] \
+    || fail "merge-outcome-committed: the merge did not leave this home exactly one landing wake"
+  retire_contributions_observer "$dir"
   add_stop_custom_check "$dir"
+  # This home's own landing wake surfaces as a recovery wake first.
+  FM_TEST_GH_STATE=MERGED run_watcher_bounded "$dir/home" "$dir/fakebin" >"$dir/recovery.out" 2>"$dir/recovery.err" \
+    || fail "merge-outcome-committed: recovery cycle failed: $(cat "$dir/recovery.err")"
+  grep -F 'check: rearm-resurface' "$dir/recovery.out" >/dev/null \
+    || fail "merge-outcome-committed: the landing wake did not surface: $(cat "$dir/recovery.out")"
+  ack_watcher_cycle "$state" || fail "merge-outcome-committed: recovery acknowledgement failed"
+  rm -f "$state/.last-check"
   set +e
   FM_TEST_GH_STATE=MERGED run_watcher_bounded "$dir/home" "$dir/fakebin" \
     >"$dir/watch.out" 2>"$dir/watch.err"
@@ -4482,6 +4492,8 @@ test_self_merge_and_poll_publish_one_outcome() {
     || fail "merge-outcome-committed: self and poll reports produced duplicate merge outcomes"
   assert_no_grep "check: $state/task-a.check.sh: merged" "$state/.wake-queue" \
     "merge-outcome-committed: absorbed poll published a second outcome"
+  assert_no_grep "$url" "$state/.wake-queue" \
+    "merge-outcome-committed: absorbed poll queued another landing wake"
   assert_poll_absent "$state" task-a
 
   # Interleaving two: self publication lands but its marker commit fails. After
@@ -4561,6 +4573,8 @@ test_merged_poll_reports_upward_from_a_secondmate_home_once() {
     "merged-poll-upward: a merge this home did not perform was never reported upward"
   [ "$(grep -c -F "$url" "$replies")" -eq 1 ] \
     || fail "merged-poll-upward: one detected merge produced more than one upward line"
+  [ "$(grep -c -F "check: merge landed: task-a $url" "$state/.wake-queue")" -eq 1 ] \
+    || fail "merged-poll-upward: the detected merge did not leave this home exactly one landing wake"
   ack_watcher_cycle "$state" || fail "merged-poll-upward: acknowledgement failed"
 
   # Re-registered for the same, already-reported merge: the absorbed duplicate
@@ -4574,6 +4588,8 @@ test_merged_poll_reports_upward_from_a_secondmate_home_once() {
   [ "$rc" -eq 0 ] || fail "merged-poll-upward: second watcher cycle failed: $(cat "$dir/watch-2.err")"
   [ "$(grep -c -F "$url" "$replies")" -eq 1 ] \
     || fail "merged-poll-upward: an absorbed duplicate detection reported the merge again"
+  assert_no_grep "$url" "$state/.wake-queue" \
+    "merged-poll-upward: an absorbed duplicate detection queued another landing wake"
   pass "a merge detected by the poll is reported upward from a secondmate home exactly once"
 }
 

@@ -3213,6 +3213,8 @@ test_secondmate_merge_reports_upward_once() {
   # child's ready line on the same channel from fm-pr-check itself.
   assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url" <(sed -E 's/ \[at=[0-9]+\]//' "$replies") \
     "secondmate-merge-reports: the registration's ready line was not reported upward"
+  [ "$(grep -c -F "check: merge landed: task-x1 $url" "$case_dir/state/.wake-queue")" -eq 1 ] \
+    || fail "secondmate-merge-reports: the merge did not leave this home exactly one landing wake"
 
   # The same merge again: the forge accepts it in this fixture, so only the
   # at-most-once contract can keep the parent from being told twice.
@@ -3222,7 +3224,9 @@ test_secondmate_merge_reports_upward_once() {
     || fail "secondmate-merge-reports: a repeat merge of the same PR duplicated the upward line"
   [ "$(parent_reply_lines "$replies" "$url")" -eq 2 ] \
     || fail "secondmate-merge-reports: a repeat merge changed the upward lines: $(cat "$replies")"
-  pass "a merge a secondmate home performs itself is reported upward exactly once"
+  [ "$(grep -c -F "$url" "$case_dir/state/.wake-queue")" -eq 1 ] \
+    || fail "secondmate-merge-reports: a repeat merge queued another landing wake"
+  pass "a merge a secondmate home performs itself is reported upward and wakes that home exactly once"
 }
 
 test_secondmate_merge_reports_on_the_local_route() {
@@ -3241,7 +3245,11 @@ test_secondmate_merge_reports_on_the_local_route() {
     "secondmate-merge-local: the landed PR did not reach the parent home's channel"
   [ ! -e "$case_dir/state/parent-replies.status" ] \
     || fail "secondmate-merge-local: a local-route report also wrote the remote reply channel"
-  pass "a locally routed secondmate home reports the landed PR into its parent's own channel"
+  [ "$(grep -c -F "check: merge landed: task-x1 $url" "$case_dir/state/.wake-queue")" -eq 1 ] \
+    || fail "secondmate-merge-local: the merge did not leave this home exactly one landing wake"
+  assert_absent "$TMP_ROOT/secondmate-merge-local/parent/state/.wake-queue" \
+    "secondmate-merge-local: the landing wake was queued in the parent home"
+  pass "a locally routed secondmate home reports the landed PR into its parent's own channel and wakes itself"
 }
 
 test_failed_merge_reports_nothing() {
@@ -3337,6 +3345,11 @@ test_main_home_merge_leaves_a_durable_wake() {
     || fail "main-merge-wake: one merge produced more than one durable record"
   assert_absent "$case_dir/state/parent-replies.status" \
     "main-merge-wake: a main home wrote a parent reply channel it does not have"
+
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
+    >"$case_dir/stdout2" 2>"$case_dir/stderr2" || fail "main-merge-wake: repeat merge failed"
+  [ "$(grep -c -F "$url" "$case_dir/state/.wake-queue")" -eq 1 ] \
+    || fail "main-merge-wake: a repeat merge queued another landing wake"
   pass "a merge a main home performs itself leaves one durable wake naming the PR"
 }
 
