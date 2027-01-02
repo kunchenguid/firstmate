@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Live drift guard for the Antigravity CLI adapter's vendor-controlled surface:
-# process name, trust dialog, rendered busy/interrupt/exit behavior.
+# process name, trust dialog, rendered busy/interrupt/exit behavior, and how much
+# of an AGENTS.md agy loads as a rule.
 # Opt-in because it submits real prompts (no echo provider exists for agy).
+# FM_AGY_LIVE_MODEL selects the rule-cap probe's model; without it agy uses its
+# own default (agy -p rejects --effort for some models, so none is pinned).
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -30,7 +33,7 @@ pass() {
   printf 'ok - %s\n' "$1"
 }
 
-fm_live_gate opt-in FM_AGY_SIGNALS_LIVE agy tmux
+fm_live_gate opt-in FM_AGY_SIGNALS_LIVE agy jq tmux
 [ -n "$AGY_BIN" ] || fail "agy is not installed"
 
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-agy-signals.XXXXXX") || fail "could not create the isolated agy lab"
@@ -54,6 +57,8 @@ cp -R "$HOME/.gemini" "$AGY_HOME/.gemini" || fail "could not stage the throwaway
 . "$ROOT/bin/fm-busy-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-timeout-lib.sh"
 
 "$REAL_TMUX" -L "$SOCKET" new-session -d -s "$SESSION" -n control -c "$WORKSPACE" \
   || fail "could not start the isolated tmux server"
@@ -188,6 +193,35 @@ for _ in $(seq 1 60); do
 done
 [ -n "$gone" ] || fail "/quit never stopped the real agy process"
 pass "/quit stops the real agy process"
+
+# bin/fm-sessionstart-agy.sh supplies every AGENTS.md line past the first 24,000
+# bytes, so a real agy must load every whole line within that limit. 400 lines of
+# 100 bytes put line 240 exactly on it.
+mkdir -p "$LAB/cap" || fail "could not create the rule-cap workspace"
+git -C "$LAB/cap" init -q || fail "could not initialize the rule-cap workspace"
+for n in $(seq 1 400); do
+  printf 'RULE-LINE-%04d %084d\n' "$n" 0
+done > "$LAB/cap/AGENTS.md"
+CAP_REAL=$(cd "$LAB/cap" && pwd -P) || fail "could not resolve the rule-cap workspace"
+AGY_SETTINGS="$AGY_HOME/.gemini/antigravity-cli/settings.json"
+mkdir -p "$(dirname "$AGY_SETTINGS")" || fail "could not prepare the lab agy settings store"
+[ -f "$AGY_SETTINGS" ] || printf '{}\n' > "$AGY_SETTINGS"
+jq --arg logical "$LAB/cap" --arg real "$CAP_REAL" \
+  '.trustedWorkspaces = (((.trustedWorkspaces // []) + [$logical, $real]) | unique)' \
+  "$AGY_SETTINGS" > "$LAB/cap-settings.json" \
+  || fail "could not prepare trust for the rule-cap workspace"
+mv "$LAB/cap-settings.json" "$AGY_SETTINGS" \
+  || fail "could not stage trust for the rule-cap workspace"
+AGY_MODEL_ARGS=()
+[ -z "${FM_AGY_LIVE_MODEL:-}" ] || AGY_MODEL_ARGS=(--model "$FM_AGY_LIVE_MODEL")
+answer=$(cd "$LAB/cap" && HOME="$AGY_HOME" fm_run_timed 240 "$AGY_BIN" -p \
+  "Without running any tool or reading any file, reply with only LAST=<number>, the highest RULE-LINE number visible in your rules." \
+  ${AGY_MODEL_ARGS[@]+"${AGY_MODEL_ARGS[@]}"} </dev/null 2>"$LAB/cap-stderr.log") || true
+last=$(printf '%s\n' "$answer" | sed -n 's/.*LAST=0*\([0-9][0-9]*\).*/\1/p' | tail -1)
+[ -n "$last" ] || fail "agy $("$AGY_BIN" --version) did not report the last rule line it loaded: $answer $(cat "$LAB/cap-stderr.log" 2>/dev/null)"
+[ "$last" -ge 240 ] \
+  || fail "agy $("$AGY_BIN" --version) loaded only $last lines of 100 bytes, below the 24,000 bytes bin/fm-sessionstart-agy.sh assumes"
+pass "agy loads the part of AGENTS.md the session-start hook does not supply"
 
 cleanup
 trap - EXIT

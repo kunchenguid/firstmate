@@ -1,5 +1,6 @@
 <!-- fm:supervision-protocol:v3 harness=agy -->
 Mode: Antigravity Stop-hook-owned supervision.
+agy loads only the first 24,000 bytes of `AGENTS.md`, so the session-start hook injects the rest as an `AGENTS.md, continued.` message beside the digest; it is part of your operating contract and carries the same authority.
 
 When this session owns supervision and away mode is not active:
 1. Drain first with `bin/fm-wake-drain.sh`.
