@@ -1693,6 +1693,116 @@ fm_backend_herdr_projection_order_best_effort() {  # <session> <created-workspac
   return 0
 }
 
+# fm_backend_herdr_home_workspace_regroup_best_effort: put a home workspace
+# that THIS spawn just re-created back directly above that home's surviving
+# projected children.
+#
+# A secondmate respawn after its old endpoint was killed or lost re-creates
+# the 2ndmate-<id> workspace, and Herdr appends it to the end of the list,
+# leaving the home's projected children (└ ... · p:<token>, whose labels do
+# not name an owner) stranded under whichever parent now precedes them.
+# <home> is the re-created workspace's own FM_HOME. Its children are found by
+# exact workspace id from that home's own state/*.meta records in <session>,
+# never by label, so a same-labeled or foreign child is never mistaken for
+# one of them; a child must still carry a projection label (new-format, or
+# legacy for this home's own label) to count.
+#
+# The sole move target is <created-workspace-id>, which the caller must have
+# captured from its own workspace-create response. It moves to the index of
+# the first such child. No child, or a workspace already directly above the
+# first one, is a silent no-op.
+# The caller holds the named-session presentation lock.
+#
+# This is presentation-only and always returns success.
+# Every unavailable, ambiguous, failed, or unverifiable step prints a warning
+# and leaves the workspace where Herdr put it.
+# It never moves a child, retries, or calls any close/delete/rename primitive.
+fm_backend_herdr_home_workspace_regroup_best_effort() {  # <session> <created-workspace-id> <home>
+  local session=$1 created=$2 home=$3 label owned meta list analysis current target
+  local socket mover response move_status focus_before
+  label=$(FM_HOME="$home" fm_backend_herdr_workspace_label)
+  owned=$(
+    for meta in "$home"/state/*.meta; do
+      [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+      awk -F= -v session="$session" '
+        $1 == "backend" { backend = substr($0, length($1) + 2) }
+        $1 == "herdr_session" { ses = substr($0, length($1) + 2) }
+        $1 == "herdr_workspace_id" { ws = substr($0, length($1) + 2) }
+        END { if (backend == "herdr" && ses == session && ws != "") print ws }
+      ' "$meta" 2>/dev/null
+    done | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null
+  ) || owned=
+  [ -n "$owned" ] && [ "$owned" != '[]' ] || return 0
+  list=$(fm_backend_herdr_cli "$session" workspace list 2>/dev/null) || {
+    echo "warning: herdr could not list workspaces to regroup re-created workspace '$label' above its workers; leaving it in Herdr's current order" >&2
+    return 0
+  }
+  analysis=$(printf '%s' "$list" | jq -r --arg created "$created" --arg label "$label" --argjson owned "$owned" '
+    def is_child:
+      (.label | type) == "string"
+      and ((.label | test("^└ .+ · p:[A-Za-z0-9_-]{22}$"))
+        or ((.label | startswith($label + "/")) and (.label | test(" · p:[A-Za-z0-9_-]{22}$"))));
+    (.result.workspaces // null) as $spaces
+    | select(($spaces | type) == "array")
+    | ([range(0; $spaces | length) | select($spaces[.].workspace_id == $created)]) as $matches
+    | select(($matches | length) == 1 and $spaces[$matches[0]].label == $label)
+    | select(([$spaces[] | select(.label == $label)] | length) == 1)
+    | ([range(0; $spaces | length)
+        | select(($spaces[.].workspace_id as $ws | $owned | any(.[]; . == $ws)) and ($spaces[.] | is_child))
+      ]) as $children
+    | if ($children | length) == 0 then "none"
+      else "\($matches[0])\t\($children | min)"
+      end
+  ' 2>/dev/null) || analysis=
+  [ -n "$analysis" ] || {
+    echo "warning: herdr found an ambiguous layout around re-created workspace '$label'; leaving it in Herdr's current order" >&2
+    return 0
+  }
+  [ "$analysis" != none ] || return 0
+  current=${analysis%%$'\t'*}
+  target=${analysis#*$'\t'}
+  case "$current:$target" in
+    *[!0-9:]*|:*|*:)
+      echo "warning: herdr could not parse the regroup position for re-created workspace '$label'; leaving it in Herdr's current order" >&2
+      return 0
+      ;;
+  esac
+  [ "$current" -ne $((target - 1)) ] || return 0
+  if [ "$current" -lt "$target" ]; then
+    echo "warning: re-created herdr workspace '$label' already sits above its workers with other workspaces between; leaving it in Herdr's current order" >&2
+    return 0
+  fi
+  fm_backend_herdr_workspace_move_capable "$session" || {
+    echo "warning: herdr workspace.move support is unavailable or unverifiable; re-created workspace '$label' stays at the end of the list, away from its workers" >&2
+    return 0
+  }
+  socket=$(fm_backend_herdr_presentation_session_socket_path "$session") || {
+    echo "warning: herdr found an ambiguous named session socket; re-created workspace '$label' stays at the end of the list, away from its workers" >&2
+    return 0
+  }
+  focus_before=$(fm_backend_herdr_projection_focus_snapshot "$session") || {
+    echo "warning: herdr could not capture the exact active workspace and tab; re-created workspace '$label' stays at the end of the list, away from its workers" >&2
+    return 0
+  }
+  mover=${FM_BACKEND_HERDR_WORKSPACE_MOVER:-$FM_BACKEND_HERDR_ROOT/bin/backends/herdr-workspace-move.py}
+  if response=$("$mover" "$socket" "$created" "$target" 2>/dev/null); then
+    move_status=0
+  else
+    move_status=$?
+  fi
+  fm_backend_herdr_projection_focus_restore "$session" "$focus_before" "workspace regroup" || true
+  if [ "$move_status" -ne 0 ] \
+    || ! printf '%s' "$response" | jq -e --arg created "$created" --argjson target "$target" \
+      --argjson before "$(printf '%s' "$list" | jq -c '[.result.workspaces[].workspace_id]')" '
+      ($before | map(select(. != $created))) as $rest
+      | .result.type == "workspace_list"
+      and ([.result.workspaces[].workspace_id] == ($rest[0:$target] + [$created] + $rest[$target:]))
+    ' >/dev/null 2>&1; then
+    echo "warning: herdr move of re-created workspace '$label' failed or returned an unverifiable order" >&2
+  fi
+  return 0
+}
+
 # External server ownership (issue #7320). A service manager such as a systemd
 # user unit can own a session's server, and then only it may start one: a
 # Firstmate-started server races the owner during a unit restart or a
