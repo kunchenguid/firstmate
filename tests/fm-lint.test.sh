@@ -412,6 +412,9 @@ if [ -n "\${FM_TEST_FLAG_LOG:-}" ]; then
 fi
 [ "\$#" -eq 0 ] || shift
 printf '%s\n' "\$@" >> "$log"
+if [ -n "\${FM_TEST_CALL_LOG:-}" ]; then
+  printf '%s\t%s\t%s\n' "\$@" "\$follow" "\$mode" >> "\$FM_TEST_CALL_LOG"
+fi
 exit 0
 SH
   chmod +x "$fakebin/shellcheck"
@@ -648,10 +651,10 @@ test_explicit_path_bypasses_changed_logic() {
   # under the no-args default. Clearing CI/GITHUB_ACTIONS keeps changed-file
   # selection live so this proves the explicit path bypasses it, not that CI
   # already forced full mode. An explicit path must never even consult git.
-  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_JOBS=1 \
     FM_TEST_GIT_MERGE_BASE_OK=0 \
     "$LINT" "$target" 2>&1) || fail "explicit-path lint failed"$'\n'"$out"
-  [ "$(cat "$log")" = "$target" ] \
+  [ "$(cat "$log")" = "$(printf '%s\n%s' "$target" "$target")" ] \
     || fail "explicit path lint did not run on exactly the requested file"$'\n'"logged: $(cat "$log")"
   pass "fm-lint.sh explicit paths bypass changed-file mode selection"
 }
@@ -750,7 +753,7 @@ test_non_dot_decimal_locale_finishes() {
   target="bin/fm-install-shellcheck.sh"
   (
     fm_lint_cap_processes || exit 96
-    PATH="$fakebin:$PATH" LC_ALL=$chosen GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=2 \
+    PATH="$fakebin:$PATH" LC_ALL=$chosen GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_JOBS=2 \
       fm_run_timed 120 "$LINT" "$target"
   ) > "$out_file" 2>&1 &
   pid=$!
@@ -768,13 +771,13 @@ test_non_dot_decimal_locale_finishes() {
   [ "$rc" -eq 0 ] || fail "fm-lint.sh failed under LC_ALL=$chosen"$'\n'"$(cat "$out_file")"
   assert_not_contains "$(cat "$out_file")" "arithmetic" \
     "fm-lint.sh could not read its clock under LC_ALL=$chosen"
-  [ "$(cat "$log")" = "$target" ] \
+  [ "$(cat "$log")" = "$(printf '%s\n%s' "$target" "$target")" ] \
     || fail "fm-lint.sh under LC_ALL=$chosen did not lint exactly the requested root"$'\n'"logged: $(cat "$log")"
   # Telemetry reads decimal timings and CPU samples that the same locale formats.
   local plain telemetry_out field value
   plain=$(cat "$out_file")
   telemetry_out=$(fm_lint_cap_processes || exit 96
-    PATH="$fakebin:$PATH" LC_ALL=$chosen GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=2 \
+    PATH="$fakebin:$PATH" LC_ALL=$chosen GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_JOBS=2 \
     FM_LINT_TELEMETRY="$tmp/telemetry.tsv" fm_run_timed 120 "$LINT" "$target" 2>&1) \
     || fail "telemetry-enabled lint failed under LC_ALL=$chosen"$'\n'"$telemetry_out"
   [ "$telemetry_out" = "$plain" ] \
@@ -856,6 +859,17 @@ fm_lint_assert_flag_log() {
     END { exit (saw && !bad) ? 0 : 1 }
   ' "$flag_log" \
     || fail "ShellCheck flags were not external-sources=$expected_follow exclude=$expected_exclude"$'\n'"$(cat "$flag_log")"
+}
+
+# The local unbounded contract: each root gets sources without dataflow, then
+# dataflow without sources - never both at once.
+fm_lint_assert_two_pass() {
+  local call_log=$1 root expected
+  expected=$(while IFS= read -r root; do
+    printf '%s\tyes\toff\n%s\tno\ton\n' "$root" "$root"
+  done <<< "$2" | LC_ALL=C sort)
+  [ "$(LC_ALL=C sort "$call_log")" = "$expected" ] \
+    || fail "each expected root must receive exactly one invocation per mode"$'\n'"$(cat "$call_log")"
 }
 
 test_changed_mode_drops_external_sources_and_excludes_cross_file_codes() {
@@ -947,55 +961,207 @@ SH
 }
 
 test_main_branch_keeps_external_sources() {
-  local tmp fakebin log flag_log out
+  local tmp fakebin log out
   tmp=$(fm_test_tmproot fm-lint-main-follow)
   fakebin=$(fm_fakebin "$tmp")
   fm_lint_stub_git "$fakebin"
   log="$tmp/shellcheck.log"
-  flag_log="$tmp/flags.log"
   fm_lint_stub_shellcheck "$fakebin" "$log"
 
-  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_JOBS=1 \
     FM_TEST_GIT_BRANCH=main \
-    FM_TEST_FLAG_LOG="$flag_log" "$LINT" 2>&1) \
+    FM_TEST_CALL_LOG="$tmp/calls.log" "$LINT" 2>&1) \
     || fail "main-branch lint failed"$'\n'"$out"
-  fm_lint_assert_flag_log "$flag_log" yes none
+  fm_lint_assert_two_pass "$tmp/calls.log" "$(find bin bin/backends tests -maxdepth 1 -type f -name '*.sh' ! -name '.*' -print)"
   pass "fm-lint.sh on main keeps source following without the local exclusion list"
 }
 
 test_merge_base_less_keeps_external_sources() {
-  local tmp fakebin log flag_log out
+  local tmp fakebin log out
   tmp=$(fm_test_tmproot fm-lint-nomergebase-follow)
   fakebin=$(fm_fakebin "$tmp")
   fm_lint_stub_git "$fakebin"
   log="$tmp/shellcheck.log"
-  flag_log="$tmp/flags.log"
   fm_lint_stub_shellcheck "$fakebin" "$log"
 
-  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_JOBS=1 \
     FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_MERGE_BASE_OK=0 \
-    FM_TEST_FLAG_LOG="$flag_log" "$LINT" 2>&1) \
+    FM_TEST_CALL_LOG="$tmp/calls.log" "$LINT" 2>&1) \
     || fail "merge-base-less lint failed"$'\n'"$out"
-  fm_lint_assert_flag_log "$flag_log" yes none
+  fm_lint_assert_two_pass "$tmp/calls.log" "$(find bin bin/backends tests -maxdepth 1 -type f -name '*.sh' ! -name '.*' -print)"
   pass "fm-lint.sh without a merge-base keeps source following without the local exclusion list"
 }
 
 test_explicit_path_keeps_external_sources() {
-  local tmp fakebin log flag_log out target
+  local tmp fakebin log out target
   tmp=$(fm_test_tmproot fm-lint-explicit-follow)
   fakebin=$(fm_fakebin "$tmp")
   fm_lint_stub_git "$fakebin"
   log="$tmp/shellcheck.log"
-  flag_log="$tmp/flags.log"
   fm_lint_stub_shellcheck "$fakebin" "$log"
   target="bin/fm-install-shellcheck.sh"
 
-  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_JOBS=1 \
     FM_TEST_GIT_BRANCH=feature \
-    FM_TEST_FLAG_LOG="$flag_log" "$LINT" "$target" 2>&1) \
+    FM_TEST_CALL_LOG="$tmp/calls.log" "$LINT" "$target" 2>&1) \
     || fail "explicit-path lint failed"$'\n'"$out"
-  fm_lint_assert_flag_log "$flag_log" yes none
+  fm_lint_assert_two_pass "$tmp/calls.log" "$target"
   pass "fm-lint.sh explicit paths keep source following"
+}
+
+# The dataflow pass does not see sourced files, so it must not judge whether a
+# variable is assigned: a library's variable is fine, a real typo still fails.
+test_two_pass_judges_assignments_with_sources() {
+  if ! pinned_ready; then
+    pass "SKIP (ShellCheck $REQUIRED not resolved): source assignment check"
+    return
+  fi
+  local tmp out rc=0
+  tmp=$(fm_test_tmproot fm-lint-two-pass-assign)
+  printf '#!/usr/bin/env bash\nlib_count=3\n' > "$tmp/lib.sh"
+  cat > "$tmp/root.sh" <<SH
+#!/usr/bin/env bash
+# shellcheck source=$tmp/lib.sh
+. "\$1"
+echo "\$lib_count"
+SH
+  out=$(GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) \
+    || fail "a variable that a sourced file assigns failed the two-pass lint"$'\n'"$out"
+  cat >> "$tmp/root.sh" <<'SH'
+echo "$lib_cuont"
+SH
+  out=$(GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "an unassigned variable did not fail the two-pass lint (exit $rc)"$'\n'"$out"
+  assert_contains "$out" "SC2154" "the unassigned variable was not reported"
+  pass "the local two-pass lint judges variable assignment with sources"
+}
+
+test_two_pass_preserves_source_diagnostics() {
+  if ! pinned_ready; then
+    pass "SKIP (ShellCheck $REQUIRED not resolved): source diagnostics check"
+    return
+  fi
+  local tmp code declaration action out rc
+  tmp=$(fm_test_tmproot fm-lint-source-diagnostics)
+  for code in SC1094 SC2128 SC2178 SC2179 SC2190 SC2164 SC2086; do
+    declaration='items=(one two)'
+    # shellcheck disable=SC2016 # The fixtures intentionally contain unexpanded parameters.
+    case "$code" in
+      SC1094) declaration='for f; do'; action=: ;;
+      SC2128) action='echo "$items"' ;;
+      SC2178) action='items=scalar; echo "${items[@]}"' ;;
+      SC2179) action='items+=scalar; echo "${items[@]}"' ;;
+      SC2190) declaration='declare -A items'; action='items=(value); printf "%s\n" "${items[@]}"' ;;
+      SC2164) declaration='set -e'; action='cd "$1"' ;;
+      SC2086) declaration=':'; action='value=$1; printf "%s\n" $value' ;;
+    esac
+    printf '#!/usr/bin/env bash\n%s\n' "$declaration" > "$tmp/lib.sh"
+    # shellcheck disable=SC2016 # The fixture intentionally contains an unexpanded parameter.
+    printf '#!/usr/bin/env bash\n# shellcheck source=%s/lib.sh\n. "$1"\n%s\n' "$tmp" "$action" > "$tmp/root.sh"
+    rc=0
+    out=$(CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) || rc=$?
+    if [ "$code" = SC2164 ]; then
+      [ "$rc" -eq 0 ] || fail "sourced errexit did not suppress SC2164"$'\n'"$out"
+      assert_not_contains "$out" SC2164 "sourced errexit still reported SC2164"
+      continue
+    fi
+    [ "$rc" -eq 1 ] || fail "$code did not fail lint (exit $rc)"$'\n'"$out"
+    [ "$(printf '%s\n' "$out" | grep -c "$code (")" -eq 1 ] \
+      || fail "$code must be reported exactly once"$'\n'"$out"
+    case "$code" in SC2128|SC2178|SC2179)
+      # shellcheck disable=SC2016 # The fixture intentionally contains an unexpanded parameter.
+      printf '#!/usr/bin/env bash\nitems=(one two)\n# shellcheck source=%s/lib.sh\n. "$1"\n%s\n' "$tmp" "$action" > "$tmp/root.sh"
+      rc=0
+      out=$(CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) || rc=$?
+      [ "$rc" -eq 1 ] || fail "root-local $code did not fail lint"$'\n'"$out"
+      [ "$(printf '%s\n' "$out" | grep -c "$code (")" -eq 1 ] \
+        || fail "root-local $code must be reported exactly once"$'\n'"$out"
+      ;;
+    esac
+  done
+  pass "two-pass lint reports parse and array diagnostics exactly once"
+}
+
+test_two_pass_preserves_numeric_comparison_decisions() {
+  if ! pinned_ready; then
+    pass "SKIP (ShellCheck $REQUIRED not resolved): numeric comparison ownership"
+    return
+  fi
+  local tmp comparison out rc combined combined_rc expected actual
+  tmp=$(fm_test_tmproot fm-lint-number-comparisons)
+  # shellcheck disable=SC2016 # The fixtures intentionally contain unexpanded parameters.
+  for comparison in '[[ "$n" > 1.5 ]]' '[[ "$n" < 1.5 ]]' \
+    '[ "$n" \> 1.5 ]' '[ "$n" \< 1.5 ]' \
+    '[ "$n" \>= 1.5 ]' '[ "$n" \<= 1.5 ]'; do
+    printf '#!/usr/bin/env bash\nn=5\n# shellcheck disable=SC2071\n%s\n' "$comparison" > "$tmp/root.sh"
+    combined_rc=0
+    combined=$(shellcheck --norc --external-sources -- "$tmp/root.sh" 2>&1) || combined_rc=$?
+    rc=0
+    out=$(CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/root.sh" 2>&1) || rc=$?
+    if [ "$comparison" = '[[ "$n" > 1.5 ]]' ]; then
+      [ "$combined_rc" -eq 0 ] || fail "the reported suppressed comparison must pass combined analysis"$'\n'"$combined"
+    fi
+    [ "$rc" -eq "$combined_rc" ] || fail "split numeric comparison changed the verdict"$'\n'"$out"
+    expected=$(printf '%s\n' "$combined" | grep -oE 'SC[0-9]+ \(' | LC_ALL=C sort)
+    actual=$(printf '%s\n' "$out" | grep -oE 'SC[0-9]+ \(' | LC_ALL=C sort)
+    [ "$actual" = "$expected" ] || fail "split numeric comparison changed diagnostics"$'\n'"$out"
+  done
+  pass "two-pass lint preserves suppressed numeric comparison decisions"
+}
+
+test_two_pass_execution_failure_outranks_findings() {
+  local tmp fakebin out rc status reason failing_pass second_status expected_status
+  tmp=$(fm_test_tmproot fm-lint-pass-failure)
+  fakebin=$(fm_fakebin "$tmp")
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/root.sh"
+  cat > "$fakebin/shellcheck" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
+  exit 0
+fi
+pass=dataflow
+case " $* " in *" --external-sources "*) pass=source ;; esac
+printf '%s-pass diagnostic\n' "$pass"
+if [ "$pass" = "$FM_TEST_FAILING_PASS" ]; then
+  exit "$FM_TEST_PASS_STATUS"
+fi
+exit "$FM_TEST_SECOND_STATUS"
+
+SH
+  chmod +x "$fakebin/shellcheck"
+  for failing_pass in source dataflow; do
+    for second_status in 0 1 3; do
+      for status in 2 137 251; do
+        [ "$failing_pass:$status" != source:251 ] || continue
+        case "$status" in 2) reason=error:2 ;; 137) reason=signal:KILL ;; 251) reason=memory ;; esac
+        rc=0
+        out=$(PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_LINT_REQUIRE_BOUNDS=0 \
+          FM_TEST_FAILING_PASS="$failing_pass" FM_TEST_SECOND_STATUS="$second_status" \
+          FM_TEST_PASS_STATUS="$status" "$LINT" --telemetry "$tmp/result.tsv" "$tmp/root.sh" 2>&1) || rc=$?
+        expected_status=$status
+        if [ "$failing_pass" = dataflow ] && [ "$second_status" = 3 ]; then
+          expected_status=3
+          reason=error:3
+        fi
+        [ "$rc" -eq "$expected_status" ] || fail "execution status $expected_status became $rc"$'\n'"$out"
+        assert_contains "$out" 'dataflow-pass diagnostic' "dataflow diagnostics were lost"
+        assert_contains "$out" 'source-pass diagnostic' "source diagnostics were lost"
+        [ "$(printf '%s\n' "$out" | grep -c '^dataflow-pass diagnostic$')" -eq 1 ] \
+          || fail "dataflow ran more than once"$'\n'"$out"
+        [ "$(printf '%s\n' "$out" | grep -c '^source-pass diagnostic$')" -eq 1 ] \
+          || fail "source analysis ran more than once"$'\n'"$out"
+        assert_contains "$out" "reason=$reason rc=$expected_status" "execution failure was masked by findings"
+        awk -F '\t' -v status="$expected_status" -v reason="$reason" \
+          '$1 == "end" && $9 == status && $10 == reason { found=1 } END { exit !found }' \
+          "$tmp/result.roots.tsv" || fail "telemetry masked the execution failure"
+        awk -F '\t' -v status="$expected_status" \
+          '$1 == "result_exit" && $2 == status { found=1 } END { exit !found }' \
+          "$tmp/result.tsv" || fail "final telemetry lost the execution status"
+      done
+    done
+  done
+  pass "two-pass execution failures take precedence while preserving both diagnostics"
 }
 
 test_fast_mode_on_a_local_branch_keeps_source_following() {
@@ -1068,12 +1234,18 @@ SH
   assert_not_contains "$out" "SC2329" "changed-mode local lint still reported SC2329"
 
   rc=0
-  out=$("$lint" "$fixture" 2>&1) || rc=$?
+  out=$(GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0 "$lint" "$fixture" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "explicit-path lint passed a cross-file-only fixture"$'\n'"$out"
   assert_contains "$out" "SC2034" "explicit-path lint did not keep SC2034"
-  assert_contains "$out" "SC2329" "explicit-path lint did not keep SC2329"
+  assert_not_contains "$out" "SC2329" "the local two-pass lint reported SC2329 without sources and dataflow together"
+
+  rc=0
+  out=$(GITHUB_ACTIONS=true CI=true "$lint" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "CI lint passed a cross-file-only fixture"$'\n'"$out"
+  assert_contains "$out" "SC2034" "CI lint did not keep SC2034"
+  assert_contains "$out" "SC2329" "CI lint did not keep SC2329"
   rm -f "$fixture"
-  pass "fm-lint.sh changed mode excludes cross-file codes that explicit paths still report"
+  pass "fm-lint.sh changed mode excludes cross-file codes; explicit paths keep SC2034 and CI keeps SC2329 too"
 }
 
 # One ShellCheck process per root. Passing the whole canonical set in a
@@ -1690,6 +1862,8 @@ test_jobs_are_deterministic_and_complete() {
     pass "SKIP (ShellCheck $REQUIRED not resolved): deterministic bounded jobs check"
     return
   fi
+  # Every run here is a local one, also when CI runs this suite.
+  local -x GITHUB_ACTIONS='' CI='' FM_LINT_REQUIRE_BOUNDS=0
   local tmp good bad_a bad_b out_clean_1 out_clean_2 out_fail_1 out_fail_2 out_fail_2b
   local telemetry telemetry_out cleanup_tmp cleanup_out rc_clean_1 rc_clean_2 rc_fail_1 rc_fail_2 rc_fail_2b rc_bad_jobs
   tmp=$(fm_test_tmproot fm-lint-jobs)
@@ -1743,7 +1917,7 @@ SH
     || fail "telemetry-enabled clean lint failed"
   [ "$telemetry_out" = "$out_clean_2" ] || fail "quiet telemetry changed routine lint output"
   assert_grep $'format\tfm-lint-telemetry-v1' "$telemetry" "telemetry format marker is missing"
-  assert_grep $'analysis_mode\tfull' "$telemetry" "telemetry did not record full analysis mode"
+  assert_grep $'analysis_mode\ttwo-pass' "$telemetry" "telemetry did not record the local two-pass mode"
   assert_grep $'jobs\t2' "$telemetry" "telemetry did not record bounded jobs"
   assert_grep $'root_count\t1' "$telemetry" "telemetry did not record root count"
   assert_grep $'wall_seconds\t' "$telemetry" "telemetry did not record wall time"
@@ -1970,15 +2144,19 @@ if [ "${1:-}" = --version ]; then
 fi
 follow=no
 exclude=none
+mode=on
+include=none
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --external-sources) follow=yes ;;
+    --extended-analysis=false) mode=off ;;
+    --include=*) include=${1#--include=} ;;
     --exclude=*) exclude=${1#--exclude=} ;;
   esac
   shift
 done
 shift
-printf '%s\t%s\n' "$follow" "$exclude" >> "$FM_TEST_FALLBACK_LOG"
+printf '%s\t%s\t%s\t%s\n' "$follow" "$exclude" "$mode" "$include" >> "$FM_TEST_FALLBACK_LOG"
 if [ "$follow" = yes ]; then
   printf 'shellcheck: Heap exhausted;\n' >&2
   exit 251
@@ -1990,14 +2168,18 @@ SH
   for mode in "${modes[@]}"; do
     : > "$log"
     rc=0
-    out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS="$mode" \
+    out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS="$mode" \
       FM_TEST_FALLBACK_LOG="$log" "$LINT" --telemetry "$tmp/pass.$mode.tsv" "$fixture" 2>&1) || rc=$?
     [ "$rc" -eq 0 ] || fail "a clean no-source fallback did not pass (bounded=$mode)"$'\n'"$out"
     assert_grep $'source_directives\t1' "$tmp/pass.$mode.tsv" "telemetry lost the root's source directive"
     assert_grep $'source_followed_directives\t0' "$tmp/pass.$mode.tsv" \
       "telemetry counted a source directive that the passing fallback did not follow"
-    [ "$(cat "$log")" = "$(printf 'yes\tnone\nno\tSC1091,SC2034,SC2153,SC2329')" ] \
-      || fail "the memory failure did not retry without external sources and exclude only cross-file codes"$'\n'"$(cat "$log")"
+    [ "$(awk -F '\t' '{print $1}' "$log")" = "$(printf 'yes\nno')" ] \
+      || fail "memory failure must run sources once then retry without them"$'\n'"$(cat "$log")"
+    [ "$(tail -1 "$log" | cut -f 2)" = SC1091,SC2034,SC2153,SC2329 ] \
+      || fail "the memory retry did not exclude exactly the established cross-file codes"$'\n'"$(cat "$log")"
+    [ "$(tail -1 "$log" | cut -f 3-4)" = "$(printf 'on\tnone')" ] \
+      || fail "the memory retry must use full dataflow without an include filter"
     assert_contains "$out" "hit the memory ceiling with --external-sources (reason=memory rc=251)" \
       "the fallback was not identified in the output"
     assert_contains "$out" "fallback passed with cross-file codes excluded (SC1091,SC2034,SC2153,SC2329)" \
@@ -2039,7 +2221,7 @@ SH
   # shellcheck disable=SC2016 # The fixture intentionally contains an unexpanded parameter.
   printf '#!/usr/bin/env bash\nx=$1\nprintf "%%s\\n" $x\n' > "$fixture"
   rc=0
-  out=$(PATH="$fakebin:$PATH" FM_REAL_SHELLCHECK="$real_shellcheck" \
+  out=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true FM_REAL_SHELLCHECK="$real_shellcheck" \
     FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS="$require_bounds" \
     "$LINT" --telemetry "$tmp/finding.tsv" "$fixture" 2>&1) || rc=$?
   [ "$rc" -eq 1 ] || fail "a real ShellCheck finding in the fallback did not fail lint (exit $rc)"$'\n'"$out"
@@ -2496,6 +2678,10 @@ test_ci_keeps_external_sources_without_local_exclusions
 test_main_branch_keeps_external_sources
 test_merge_base_less_keeps_external_sources
 test_explicit_path_keeps_external_sources
+test_two_pass_judges_assignments_with_sources
+test_two_pass_preserves_source_diagnostics
+test_two_pass_preserves_numeric_comparison_decisions
+test_two_pass_execution_failure_outranks_findings
 test_fast_mode_on_a_local_branch_keeps_source_following
 test_changed_mode_hides_cross_file_codes_that_ci_still_sees
 test_changed_flag_keeps_source_following_in_ci
