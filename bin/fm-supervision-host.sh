@@ -858,7 +858,7 @@ start_detached_owner() {  # <token|--sweep> <predecessor> <log line> <failure li
   shift 4
   out=$(mktemp "$STATE/.supervision-handoff-start.XXXXXX") || exit 1
   set -m
-  FM_SUPERVISION_HOST_READY_TIMEOUT="$READY_TIMEOUT" \
+  FM_HOME="$FM_HOME" FM_SUPERVISION_HOST_READY_TIMEOUT="$READY_TIMEOUT" \
     nohup "$SCRIPT_DIR/fm-supervision-handoff.sh" "$arg" "$predecessor" > "$out" 2>&1 </dev/null &
   pid=$!
   set +m
