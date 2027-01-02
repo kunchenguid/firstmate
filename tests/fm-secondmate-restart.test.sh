@@ -7,7 +7,7 @@
 #
 #   1. The persist request is a GATE. Nothing is stopped until that mate's own
 #      correlated answer lands on the parent channel, and a mate that never
-#      answers keeps its agent and gets the re-read message instead.
+#      answers keeps its agent, gets the re-read message, and is unreached.
 #   2. The order is persist THEN restart, observable in what reaches the pane.
 #   3. The persist request is the task-subset of /stow: it asks for open records
 #      and task status, and explicitly not for the memory, learnings, or
@@ -25,6 +25,8 @@
 #   7. A T3 mate, whose thread keeps its conversation so no replacement can be
 #      launched into it, is routed by both passes to the re-read message on its
 #      thread and never asked to persist for a restart that cannot come.
+#   8. The update's durable record covers every second mate and reads as
+#      unfinished, naming the mates still waiting, until each has an outcome.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -114,6 +116,7 @@ case "${1:-}" in
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
         *pane_current_command*)
+          [ ! -x "$D/on-probe" ] || "$D/on-probe"
           if [ -f "$D/command.$target" ]; then cat "$D/command.$target"; else cat "$D/command"; fi
           printf '\n'; exit 0 ;;
         *pane_current_path*) cat "$D/cwd"; printf '\n'; exit 0 ;;
@@ -265,7 +268,8 @@ test_persist_gates_and_asks_only_for_open_records() {
   out=$(FM_TEST_PERSIST_WAIT=0 run_restart "$dir" fm-sm1); rc=$?
 
   expect_code 3 "$rc" "an unconfirmed persist is a fallback, not a success"$'\n'"$out"
-  assert_contains "$out" "nudged: sm1:" "an unconfirmed persist must fall back to the re-read message"
+  assert_contains "$out" "unreached: sm1:" "a missing persist answer must be reported as unreached"
+  assert_contains "$out" "was sent the re-read message" "an unconfirmed persist must fall back to the re-read message"
   assert_contains "$out" "its open work is written down" "the fallback must name the missing confirmation"
   assert_not_contains "$out" "restarted: sm1" "a mate that never confirmed must not be restarted"
   assert_contains "$out" "summary: 0 of 1 restarted" "the summary must not claim a reload"
@@ -987,6 +991,86 @@ w = { tokens: [],
   pass "T17 a T3 mate is routed to the re-read message by both passes, never restarted"
 }
 
+# --- T18: an update stays unfinished until every mate has an outcome ----------
+run_update_status() {  # <case-dir>
+  FM_ROOT_OVERRIDE="$1/fmrepo" FM_HOME="$1/home" "$ROOT/bin/fm-update.sh" --status 2>/dev/null
+}
+
+test_update_is_unfinished_until_every_mate_has_an_outcome() {
+  local dir out rc id
+  dir=$(new_case outcomes)
+  add_repo_backed_mate "$dir" unprovable claude zellij
+  add_repo_backed_mate "$dir" dirty
+  add_repo_backed_mate "$dir" silent
+  add_repo_backed_mate "$dir" answers
+  printf 'local edit\n' >> "$dir/dirty-home/AGENTS.md"
+  for id in answers idle; do
+    printf -- '- %s - registered (home: %s/%s-home; scope: x; projects: p; added 2026-06-23)\n' \
+      "$id" "$dir" "$id"
+  done > "$dir/home/data/secondmates.md"
+  git -C "$dir/fmrepo" worktree add -q --detach "$dir/idle-home" main
+  printf 'idle\n' > "$dir/idle-home/.fm-secondmate-home"
+  arm_answer "$dir" answers
+
+  # Stopping here is the interrupted run: files updated, no restart attempted.
+  out=$(run_update_in_case "$dir"); rc=$?
+  expect_code 4 "$rc" "an update with mates still waiting must not exit clean"$'\n'"$out"
+  assert_contains "$out" "update: unfinished, no outcome recorded for: answers silent unprovable" \
+    "the update must name exactly the mates still waiting"
+  out=$(run_update_status "$dir"); rc=$?
+  expect_code 4 "$rc" "an interrupted update must still read as unfinished"$'\n'"$out"
+  assert_contains "$out" "skipped: dirty: dirty working tree" "the skipped home must keep its reason"
+  assert_contains "$out" "skipped: idle: no live agent to restart" "a mate with no agent must be accounted for"
+
+  # A pass that forgets a mate leaves the update unfinished rather than silent.
+  out=$(FM_TEST_PERSIST_WAIT=0 run_restart "$dir" fm-answers fm-silent); rc=$?
+  expect_code 4 "$rc" "a pass that leaves a mate out must not finish the update"$'\n'"$out"
+  assert_contains "$out" "update: unfinished, no outcome recorded for: unprovable" \
+    "the pass must name the mate it left out"
+
+  out=$(run_restart "$dir" fm-unprovable); rc=$?
+  expect_code 3 "$rc" "a complete update keeps the ordinary partial-reload status"$'\n'"$out"
+  assert_contains "$out" "update: finished" "the last outcome must finish the update"
+
+  out=$(run_update_status "$dir"); rc=$?
+  expect_code 0 "$rc" "an update with every outcome recorded must read as finished"$'\n'"$out"
+  assert_contains "$out" "restarted: answers (claude)" "the restarted mate must be recorded"
+  assert_contains "$out" "nudged: unprovable: its runtime cannot prove" "the nudged mate must be recorded"
+  assert_contains "$out" "unreached: silent: it did not confirm" "a mate that never answered must be unreached"
+  for id in answers silent unprovable dirty idle; do
+    [ "$(printf '%s\n' "$out" | grep -c "^[a-z]*: ${id}[: ]")" = 1 ] \
+      || fail "$id must have exactly one outcome: $out"
+  done
+  pass "T18 an update is unfinished until each covered mate has exactly one outcome"
+}
+
+# --- T19: killed mid-update, before the action lines are ever printed ---------
+test_killed_update_reads_as_unfinished() {
+  local dir out rc pid waited=0
+  dir=$(new_case killed-update)
+  add_repo_backed_mate "$dir" sm1
+  add_repo_backed_mate "$dir" sm2
+  # shellcheck disable=SC2016 # the probe script expands this, not the test
+  printf '#!/usr/bin/env bash\n: > "$FM_FAKE_DIR/probed"\n/bin/sleep 5\n' > "$dir/fake/on-probe"
+  chmod +x "$dir/fake/on-probe"
+  env PATH="$dir/fakebin:$PATH" FM_FAKE_DIR="$dir/fake" \
+    FM_ROOT_OVERRIDE="$dir/fmrepo" FM_HOME="$dir/home" \
+    "$ROOT/bin/fm-update.sh" >/dev/null 2>&1 &
+  pid=$!
+  while [ ! -e "$dir/fake/probed" ]; do
+    waited=$((waited + 1))
+    [ "$waited" -lt 600 ] || fail "the update never reached its first live mate"
+    /bin/sleep 0.05
+  done
+  kill -9 "$pid"
+  wait "$pid" 2>/dev/null || true
+
+  out=$(run_update_status "$dir"); rc=$?
+  expect_code 4 "$rc" "a killed update must read as unfinished"$'\n'"$out"
+  assert_contains "$out" "no outcome recorded for: sm1 sm2" "a killed update must name every mate it covered"
+  pass "T19 an update killed before it finished still names the mates it owes"
+}
+
 test_persist_gates_and_asks_only_for_open_records
 test_persist_precedes_restart
 test_arrived_answer_precedes_deadline_check
@@ -1011,5 +1095,7 @@ test_result_published_while_reaping_is_honored
 test_already_current_mate_restarts_end_to_end
 test_already_current_unprovable_mate_stays_on_the_nudge_path
 test_t3_mate_stays_on_the_nudge_path
+test_update_is_unfinished_until_every_mate_has_an_outcome
+test_killed_update_reads_as_unfinished
 
 echo "# all fm-secondmate-restart tests passed"

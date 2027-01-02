@@ -84,7 +84,26 @@
 # fm-procevent-when.sh rebind-all to republish those bindings against the new
 # bytes; a failure there is swallowed rather than failing the update.
 #
-# Usage: fm-update.sh [--help]
+# Outcome record. Each run writes one durable record under $STATE/.update-runs/
+# before anything moves, listing every second mate it covers: each registry
+# entry and each live second-mate task record, minus an entry that names this
+# repository itself. A mate's outcome is one line - restarted, nudged,
+# unreached, or skipped with its reason. This script records the skips;
+# bin/fm-secondmate-restart.sh records the rest through --record. Until every
+# covered mate has an outcome the run is unfinished: the closing
+# `update: unfinished, no outcome recorded for: <id>...` line names the mates
+# still waiting, and the exit status is 4. So a run that leaves live mates to
+# restart or nudge ends with 4 until the restart pass accounts for them.
+#   --status [<run>]             print a run's outcomes (default: the latest run)
+#   --record <run> <id> <line>   record one mate's outcome; ignored for a mate the
+#                                run does not cover or already skipped, because a
+#                                later restart does not put a skipped home on the
+#                                new bytes
+#
+# Exit status: 0 every covered mate has an outcome; 4 unfinished; 1 invalid use,
+# a refused config, an unwritable record, or --status with no recorded run.
+#
+# Usage: fm-update.sh [--help | --status [<run>] | --record <run> <id> <line>]
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -92,6 +111,53 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 SECONDMATES_MD="$FM_HOME/data/secondmates.md"
+UPDATE_RUNS="$STATE/.update-runs"
+
+# --- outcome record --------------------------------------------------------
+# One directory per run holding one mate.<id> file per covered mate, empty until
+# its outcome is recorded. Separate files replaced by rename keep one outcome per
+# mate without a lock. The latest file names the newest run.
+
+record_outcome() {  # <run> <id> <line>
+  local file="$UPDATE_RUNS/$1/mate.$2" tmp
+  [ -f "$file" ] || return 0
+  ! grep -q '^skipped: ' "$file" || return 0
+  tmp=$(mktemp "$UPDATE_RUNS/$1/.outcome.XXXXXX") || return 1
+  printf '%s\n' "$3" > "$tmp" && mv -f -- "$tmp" "$file"
+}
+
+report_run() {  # [<run>]
+  local run=${1:-} file waiting=""
+  [ -n "$run" ] || run=$(cat "$UPDATE_RUNS/latest" 2>/dev/null) || run=""
+  if [ -z "$run" ] || [ ! -d "$UPDATE_RUNS/$run" ]; then
+    echo "update: no recorded run"
+    return 1
+  fi
+  echo "update-run: $run"
+  for file in "$UPDATE_RUNS/$run"/mate.*; do
+    [ -f "$file" ] || continue
+    if [ -s "$file" ]; then cat "$file"; else waiting="$waiting ${file##*/mate.}"; fi
+  done
+  if [ -n "$waiting" ]; then
+    echo "update: unfinished, no outcome recorded for:$waiting"
+    return 4
+  fi
+  echo "update: finished, every covered second mate has an outcome"
+}
+
+case "${1:-}" in
+  --status)
+    [ $# -le 2 ] || { echo "error: --status takes at most one run" >&2; exit 1; }
+    report_run "${2:-}"
+    exit
+    ;;
+  --record)
+    [ $# -eq 4 ] || { echo "error: --record needs <run> <id> <line>" >&2; exit 1; }
+    record_outcome "$2" "$3" "$4"
+    exit
+    ;;
+esac
+
 # shellcheck source=bin/fm-ff-lib.sh
 . "$SCRIPT_DIR/fm-ff-lib.sh"
 # shellcheck source=bin/fm-secondmate-restart-lib.sh
@@ -99,7 +165,7 @@ SECONDMATES_MD="$FM_HOME/data/secondmates.md"
 
 "$SCRIPT_DIR/fm-guard.sh" || true
 
-usage() { echo "usage: fm-update.sh [--help]" >&2; }
+usage() { echo "usage: fm-update.sh [--help | --status [<run>] | --record <run> <id> <line>]" >&2; }
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   usage
@@ -154,6 +220,91 @@ EOF
 }
 
 read_self_update_source
+
+# --- open this run's outcome record ----------------------------------------
+
+# Print <id>|<home> for every mate this run covers. A remote home is a path on
+# another host, so it is left empty rather than compared with this repository.
+covered_secondmates() {
+  local id home window meta line
+  while IFS='|' read -r id home window meta; do
+    ! grep -q '^remote_host=.' "$meta" || home=""
+    printf '%s|%s\n' "$id" "$home"
+  done < <(live_secondmate_meta_records "$STATE" "$SECONDMATES_MD")
+  [ -f "$SECONDMATES_MD" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    if secondmate_registry_parse_line "$line"; then
+      [ "$SECONDMATE_REGISTRY_REMOTE" -eq 0 ] || SECONDMATE_REGISTRY_HOME=""
+      printf '%s|%s\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOME"
+    elif malformed_entry_id "$line"; then
+      printf '%s|\n' "${BASH_REMATCH[1]}"
+    fi
+  done < "$SECONDMATES_MD"
+}
+
+# A malformed entry is never updated, but one that still names its mate is
+# recorded as skipped so the mate does not vanish from the run.
+malformed_entry_id() {  # <registry-line>
+  [[ "$1" =~ ^-\ ([A-Za-z0-9._-]+)\ -\  ]]
+}
+
+open_update_run() {
+  local id home root_real
+  mkdir -p "$UPDATE_RUNS" || return 1
+  UPDATE_RUN=$(mktemp -d "$UPDATE_RUNS/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX") || return 1
+  UPDATE_RUN=${UPDATE_RUN##*/}
+  root_real=$(resolve_path "$FM_ROOT")
+  while IFS='|' read -r id home; do
+    if [ -n "$home" ] && [ "$(resolve_path "$home")" = "$root_real" ]; then continue; fi
+    : > "$UPDATE_RUNS/$UPDATE_RUN/mate.$id" || return 1
+  done < <(covered_secondmates)
+  : > "$UPDATE_RUNS/$UPDATE_RUN/skips" || return 1
+  # Last, so an interrupted open never replaces the previous run's record.
+  printf '%s\n' "$UPDATE_RUN" > "$UPDATE_RUNS/.latest.$$" \
+    && mv -f -- "$UPDATE_RUNS/.latest.$$" "$UPDATE_RUNS/latest"
+}
+
+open_update_run || {
+  echo "error: cannot write this update's outcome record under $UPDATE_RUNS; nothing was updated" >&2
+  exit 1
+}
+
+note_skip() {  # <id> <reason>
+  printf 'secondmate %s: skipped: %s\n' "$1" "$2" >> "$UPDATE_RUNS/$UPDATE_RUN/skips"
+}
+
+# Local sweep steps print to this file rather than a pipe, because each step must
+# set this shell's accumulators. Show what the step printed and keep its skips.
+SWEEP_OUT="$UPDATE_RUNS/$UPDATE_RUN/sweep"
+relay_sweep() {
+  cat "$SWEEP_OUT"
+  grep '^secondmate [^ ]*: skipped: ' "$SWEEP_OUT" >> "$UPDATE_RUNS/$UPDATE_RUN/skips" || true
+}
+
+# Record a skip for every covered mate this pass handed to neither action set.
+record_skips() {
+  local file id line reason
+  for file in "$UPDATE_RUNS/$UPDATE_RUN"/mate.*; do
+    [ -f "$file" ] || continue
+    id=${file##*/mate.}
+    ! selector_claimed "fm-$id" || continue
+    reason=""
+    while IFS= read -r line; do
+      case "$line" in
+        "secondmate $id: skipped: "*) reason=${line#"secondmate $id: skipped: "}; break ;;
+      esac
+    done < "$UPDATE_RUNS/$UPDATE_RUN/skips"
+    if [ -z "$reason" ]; then
+      if grep -qx 'kind=secondmate' "$STATE/$id.meta" 2>/dev/null; then
+        reason="this update did not reach a live agent under this id"
+      else
+        reason="no live agent to restart"
+      fi
+    fi
+    record_outcome "$UPDATE_RUN" "$id" "skipped: $id: $reason" \
+      || echo "error: could not record the outcome for $id" >&2
+  done
+}
 
 # --- main firstmate repo ---------------------------------------------------
 
@@ -231,7 +382,7 @@ selector_claimed() {  # <selector>
 claim_settled_secondmate() {  # <id>
   local id=$1
   selector_claimed "fm-$id" && return 0
-  secondmate_agent_may_be_alive "$id" || return 0
+  secondmate_agent_may_be_alive "$id" || { note_skip "$id" "no live agent to restart"; return 0; }
   if fm_secondmate_restart_capable "$STATE/$id.meta"; then
     FF_RESTART_WINDOWS="$FF_RESTART_WINDOWS fm-$id"
   else
@@ -268,7 +419,8 @@ fi
 # Live direct reports first: state/<id>.meta with kind=secondmate carries the
 # authoritative home= path.
 if [ -n "$secondmate_base" ]; then
-  sweep_live_secondmate_metas "$STATE" "$secondmate_base" yes
+  sweep_live_secondmate_metas "$STATE" "$secondmate_base" yes > "$SWEEP_OUT"
+  relay_sweep
 else
   echo "local secondmates: skipped: primary default-branch commit cannot be resolved"
 fi
@@ -283,6 +435,7 @@ if [ -f "$SECONDMATES_MD" ]; then
     esac
     if ! secondmate_registry_parse_line "$line"; then
       echo "secondmate registry: skipped malformed entry: $line" >&2
+      ! malformed_entry_id "$line" || note_skip "${BASH_REMATCH[1]}" "malformed registry entry"
       continue
     fi
     id=$SECONDMATE_REGISTRY_ID
@@ -322,13 +475,20 @@ if [ -f "$SECONDMATES_MD" ]; then
               claim_settled_secondmate "$id"
             fi
             ;;
-          *) echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: malformed update result" >&2 ;;
+          *)
+            echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: malformed update result" >&2
+            note_skip "$id" "malformed update result from $SECONDMATE_REGISTRY_HOST"
+            ;;
         esac
       else
         echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: ${remote_out%%$'\n'*}" >&2
+        note_skip "$id" "on $SECONDMATE_REGISTRY_HOST: ${remote_out%%$'\n'*}"
       fi
     elif [ -n "$secondmate_base" ]; then
-      process_secondmate "$id" "$home" "" "$secondmate_base" yes
+      process_secondmate "$id" "$home" "" "$secondmate_base" yes > "$SWEEP_OUT"
+      relay_sweep
+    else
+      note_skip "$id" "primary default-branch commit cannot be resolved"
     fi
   done < "$SECONDMATES_MD"
 fi
@@ -342,3 +502,9 @@ fi
 echo "reread-firstmate: $reread_firstmate"
 echo "restart-secondmates:${FF_RESTART_WINDOWS:- none}"
 echo "nudge-secondmates:${FF_STEER_WINDOWS:- none}"
+
+record_skips
+update_rc=0
+run_report=$(report_run "$UPDATE_RUN") || update_rc=$?
+printf '%s\n' "${run_report##*$'\n'}"
+exit "$update_rc"

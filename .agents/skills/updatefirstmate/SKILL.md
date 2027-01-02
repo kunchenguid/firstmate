@@ -49,6 +49,11 @@ This touches only the firstmate repo and its own worktrees, never anything under
    - `restart-secondmates: fm-<id>...|none`
    - `nudge-secondmates: fm-<id>...|none`
 
+   A closing `update:` line says whether the update is finished, and names every second mate that still has no recorded outcome.
+   Exit status 4 means unfinished, which is the normal result here whenever either second-mate set is non-empty; step 3 finishes it.
+   If an update was interrupted, `bin/fm-update.sh --status` prints the latest run's outcomes and the mates it still owes; run this procedure again to finish.
+   The script header owns the record and the exit statuses.
+
    The two second-mate sets are disjoint and the script owns the split; do not re-derive it.
    `restart-secondmates:` carries every live mate the pass left on the latest commit, whether it advanced or was already there.
    A mate reaches neither set only because its home was skipped, because it has no live endpoint recorded here, or because its endpoint was positively classified as dead or missing.
@@ -59,8 +64,8 @@ This touches only the firstmate repo and its own worktrees, never anything under
    **Read `AGENTS.md` now** (CLAUDE.md is a real `@AGENTS.md` pointer to it) to refresh your operating instructions before doing anything else, so you are acting on the new instructions rather than the stale ones you were started with.
    When it printed `reread-firstmate: no`, nothing changed for you - skip the re-read.
 
-3. **Restart every second mate the updater named.**
-   Pass the whole `restart-secondmates:` list to one command (skip this step entirely when it says `none`):
+3. **Restart or message every second mate the updater named.**
+   Pass every target from both the `restart-secondmates:` and the `nudge-secondmates:` lines to one command (skip this step only when both say `none`):
    ```sh
    FM_HOME=<this-firstmate-home> bin/fm-secondmate-restart.sh <fm-id>...
    ```
@@ -68,27 +73,21 @@ This touches only the firstmate repo and its own worktrees, never anything under
    This is automatic and needs no per-mate confirmation from the captain.
    Local and remote mates go in the same list; the command owns the transport, the profile each replacement runs on, and the wait.
 
-   It asks every listed mate first to write down the open work it holds only in its conversation, and restarts one only after that mate's own answer comes back.
+   It sends a mate it cannot restart provably the one-line re-read message instead, which never forces, tears down, or discards that mate's work.
+   It asks every other listed mate first to write down the open work it holds only in its conversation, and restarts one only after that mate's own answer comes back.
    A mate that is mid-turn queues the request behind that turn.
    That is the whole point of the step, so do not work around it: it is what keeps a captain call the mate had formed but never registered from being lost with the conversation.
    Its header owns the request, the bound, and the two knobs that change them.
 
-   Read its per-mate lines and its closing `summary:` line as the outcome:
+   Read its per-mate lines and its closing `summary:` and `update:` lines as the outcome:
    - `restarted: <id>` - that mate is now genuinely running the current instructions and launch-time settings.
    - `nudged: <id>: <reason>` - the restart was not safe, so the mate got the older re-read message instead and is still running the conversation and launch-time settings it started with.
      Never report one of these as a clean reload.
-   - `unreached: <id>: <reason>` - no safe running outcome could be confirmed, including an ambiguous relaunch result.
+   - `unreached: <id>: <reason>` - no safe running outcome could be confirmed, including a mate that never answered the request to write down its open work and an ambiguous relaunch result.
+   - `update: unfinished, no outcome recorded for: <id>...` with exit status 4 - those mates are still owed an outcome.
+     Pass them to the same command, and do not report the update as complete until it prints `update: finished`.
 
-4. **Send the re-read message to the rest.**
-   For every target on the `nudge-secondmates:` line (do nothing when it says `none`), send the one-line re-read steer:
-   ```sh
-   FM_HOME=<this-firstmate-home> bin/fm-send.sh <id> 'firstmate was updated to the latest - please re-read your AGENTS.md to pick up the new instructions.'
-   ```
-   These are the mates that are on the latest bytes but could not be restarted provably, so the steer is the most this pass can honestly do for them.
-   It is a gentle steer, not an interruption: the mate already got a safe tracked-files fast-forward, and the steer never forces, tears down, or discards its work.
-   Never describe one of these as reloaded; its agent is still running the wiring it launched with.
-
-5. **Report to the captain in plain outcomes, in one line where you can.**
+4. **Report to the captain in plain outcomes, in one line where you can.**
    Summarize what landed under `AGENTS.md` section 9 without firstmate's internal vocabulary: which parts of the fleet are now on the latest, and which were left as-is and why.
    For example: "Captain, firstmate and both second mates are now on the latest."
    Say plainly when a mate got the message rather than a clean reload, and why - never let a partial reload read as a full one.

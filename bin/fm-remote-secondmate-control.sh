@@ -510,11 +510,14 @@ cmd_sync() {
 }
 
 cmd_update() {
-  local id=$1 update_out root_status
+  local id=$1 update_out root_status update_rc=0
   validate_id "$id"
   validate_home "$id"
-  if ! update_out=$(FM_HOME="$FM_ROOT" FM_ROOT_OVERRIDE="$FM_ROOT" \
-    "$SCRIPT_DIR/fm-update.sh" 2>&1); then
+  update_out=$(FM_HOME="$FM_ROOT" FM_ROOT_OVERRIDE="$FM_ROOT" \
+    "$SCRIPT_DIR/fm-update.sh" 2>&1) || update_rc=$?
+  # 4 means the code root's own second mates still await an outcome. That is that
+  # home's restart pass to finish and says nothing about the code-root update.
+  if [ "$update_rc" -ne 0 ] && [ "$update_rc" -ne 4 ]; then
     [ -z "$update_out" ] || printf '%s\n' "$update_out" >&2
     die "remote code root update failed"
   fi
