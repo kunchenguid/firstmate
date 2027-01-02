@@ -11,6 +11,8 @@
 # where the script takes the optional-binary skip path (86 ms locally).
 # fm-wake-drain-result-replay is a provisional scaled local measurement,
 # pending a refresh from green CI.
+# fm-claude-project-memory-live is not in those runs yet and carries an estimate,
+# pending a refresh from green CI.
 path	duration_ms
 tests/fm-abacusai-harness.test.sh	15000
 tests/fm-abacusai-signals-live-e2e.test.sh	345
@@ -94,6 +96,7 @@ tests/fm-ci-workflow.test.sh	12720
 tests/fm-classify-corr-token.test.sh	23401
 tests/fm-classify-decision-key.test.sh	3759
 tests/fm-claude-account-quota.test.sh	4565
+tests/fm-claude-project-memory-live.test.sh	250
 tests/fm-claude-stop-autoarm-live-e2e.test.sh	87
 tests/fm-claude-stop-autoarm.test.sh	78599
 tests/fm-claude-tool-exclude-live.test.sh	101
