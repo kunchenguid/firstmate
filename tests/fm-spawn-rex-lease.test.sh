@@ -51,13 +51,15 @@ case "\$all" in
   *'send -s '*)
     payload=\${all#* -- }
     case "\$payload" in
-      'treehouse get') printf '%s' '$wt' > "\$D/fg" ;;
+      'treehouse get') printf '%s' '$wt' > "\$D/typed" ;;
       'cd -- '*) path=\${payload#cd -- }; path=\${path#\\'}; path=\${path%\\'}
-        printf '%s' "\$path" > "\$D/fg" ;;
+        printf '%s' "\$path" > "\$D/typed" ;;
       *'encode launch-brief'*|*'Firstmate operational input waiting: read'*)
         [ ! -f "\$D/launch-send-fails" ] || exit 1
         : > "\$D/agent-live" ;;
     esac ;;
+  *'send-key '*' enter'*)
+    if [ -f "\$D/typed" ]; then cat "\$D/typed" > "\$D/fg"; rm -f "\$D/typed"; fi ;;
   *'block call '*' process'*)
     if [ -f "\$D/agent-live" ]; then name=codex; else name=zsh; fi
     printf '{"foreground":{"pid":%s,"name":"%s","path":"/usr/bin/%s","argv0":"%s","cwd":"%s"},"ancestors":[{"pid":99,"name":"bash"}],"last_exit":null}\n' \
