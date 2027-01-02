@@ -744,7 +744,7 @@ An escape-preserving capture of the boat from the spike, taken before the palett
 
 Three further observations, recorded so they are not read as failures: the `ctrl+o` detailed transcript view keeps its per-message timestamp and model headers where hidden assistant rows sat, because those headers are not a render component; on 2.1.272 the `/calm` toggle's answer was a transient toast under the prompt (`firstmate-calm: Calm on`) that expired within a few seconds and never became a transcript row; and the engine logs one benign debug-level warning at load, `options requested but its manifest declares no userConfig`, for every hooks module whose manifest declares no configuration fields, which an empty `userConfig` object does not silence.
 
-### The shipped mod
+### The mod verified on Claude Code 2.1.272
 
 `.claude/mods/firstmate-calm` holds the plugin: its manifest, `hooks/hooks.json` naming the one module, `hooks/register.ts` (the only file that touches `$`), and pure libraries the tests drive under Node: the sprite core both harnesses share, the Raster packing, the presentation policy, and a port of `bin/fm-operational-input.sh`'s `classify` guarded by a corpus parity test.
 `.agents/skills/firstmate-calm` is a symlink to it, so the project's `.claude/skills` scan adopts it, and it carries no `SKILL.md` so other harnesses' skill loaders see nothing.
@@ -912,4 +912,18 @@ ok - Claude Code 2.1.326 (Claude Code) validates the Calm mod strictly at its fo
 ok - Claude Code 2.1.326 (Claude Code) runs the Calm mod's plugin test suites clean: persisted toggle, hidden rows, working notes, the clock-driven working ship, and supervision notes
 ```
 
-The current mod passes the same test on 2.1.322 and 2.1.327 as well.
+That revision passed the same test on 2.1.322 and 2.1.327.
+
+## 2026-11-27 Claude Code 2.1.332 hook registration
+
+The [Claude Code visibility contract](calm.md#claude-code) describes the current renderer behavior.
+The installed engine validated both mod paths and passed the token-free plugin suites.
+
+```text
+$ claude --version
+2.1.332 (Claude Code)
+
+$ bash bin/fm-test-run.sh tests/fm-calm-claude-mod-plugin.test.sh
+ok - Claude Code 2.1.332 (Claude Code) validates the Calm mod strictly at its folder and its auto-load path, hooking exactly the working row, tool and user drawings and /calm, and logging supervision notes
+ok - Claude Code 2.1.332 (Claude Code) runs the Calm mod's plugin test suites clean: persisted toggle, hidden rows, visible assistant text, the clock-driven working ship, and supervision notes
+```

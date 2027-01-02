@@ -48,7 +48,11 @@ test_validate_strict() {
     expect_in_report "$report" "ui.render{component=ToolResult}" "the scan of $path does not hook tool results"
     expect_in_report "$report" "ui.render{component=ToolGroup}" "the scan of $path does not hook tool groups"
     expect_in_report "$report" "ui.render{component=UserMessage}" "the scan of $path does not hook user rows"
-    expect_in_report "$report" "ui.render{component=AssistantMessage}" "the scan of $path does not hook assistant rows"
+    case "$report" in
+      *"ui.render{component=AssistantMessage}"*|*"turn.step"*)
+        fail "Claude Code $CLAUDE_VERSION: $path still intercepts assistant presentation"
+        ;;
+    esac
     expect_in_report "$report" "command.run{command=calm}" "the scan of $path does not serve /calm"
     expect_in_report "$report" "env reads: CLAUDE_CODE_ENABLE_FUNCTION_HOOKS, FM_CONFIG_OVERRIDE, FM_HOME, FM_ROOT_OVERRIDE, FM_STATE_OVERRIDE" "the scan of $path reads a different environment"
     expect_in_report "$report" "env writes: nothing" "the scan of $path writes the environment"
@@ -60,7 +64,7 @@ test_validate_strict() {
         ;;
     esac
   done
-  pass "Claude Code $CLAUDE_VERSION validates the Calm mod strictly at its folder and its auto-load path, hooking exactly the working row, tool, user, and assistant drawings and /calm, and logging supervision notes"
+  pass "Claude Code $CLAUDE_VERSION validates the Calm mod strictly at its folder and its auto-load path, hooking exactly the working row, tool and user drawings and /calm, and logging supervision notes"
 }
 
 test_plugin_suites() {
@@ -77,7 +81,7 @@ test_plugin_suites() {
     printf '%s\n' "$report" >&2
     fail "Claude Code $CLAUDE_VERSION reported Calm mod plugin test failures"
   }
-  pass "Claude Code $CLAUDE_VERSION runs the Calm mod's plugin test suites clean: persisted toggle, hidden rows, working notes, the clock-driven working ship, and supervision notes"
+  pass "Claude Code $CLAUDE_VERSION runs the Calm mod's plugin test suites clean: persisted toggle, hidden rows, visible assistant text, the clock-driven working ship, and supervision notes"
 }
 
 test_validate_strict

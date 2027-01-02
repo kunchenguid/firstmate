@@ -2,8 +2,8 @@
 //
 // A Claude Code "mod" is a plugin whose behavior lives in one hooks module. Claude Code
 // may load this module through its rollout flag or `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS`,
-// but every handler requires that environment variable to equal `1`, so rollout-only
-// loading remains a complete no-op.
+// but every handler requires that environment variable to equal `1` to change presentation.
+// Registered render hooks still run on rollout-only loading, even when they call next().
 // The plugin carries no command, skill, agent, or classic hook of its own; the `/calm`
 // command below exists only once this module has registered it. docs/calm.md owns the
 // captain-facing contract and docs/calm-mode-feasibility.md the version-scoped evidence.
@@ -21,8 +21,8 @@
 // draw as zero-height boxes; a `UserMessage` whose text the canonical operational-input
 // classifier recognizes, or a record-backed doorbell whose record holds a current
 // envelope (read through `$.fs.read`, cached until Calm next invalidates its drawings),
-// draws as zero height; an `AssistantMessage` block recorded as a mid-turn working note
-// draws as zero height. Calm off returns every drawing to the
+// draws as zero height. Assistant text uses the native renderer without a hook.
+// Calm off returns every hooked drawing to the
 // engine. A toggle invalidates every hooked drawing, so rows already on screen redraw.
 // The boat is painted in Claude Code's own theme colors: the family is read from the
 // `theme` setting at load and re-read when a `config.set` changes it.
@@ -38,8 +38,8 @@
 //
 // Loading is lazy and cached within a session: a resumed transcript or a hot reload can
 // draw restored rows before `session.start`, so every hook awaits that session's load of
-// the per-home preference and restored working notes rather than trusting a stale "off".
-// Each `session.start` clears presentation classifications and reloads the new session.
+// the per-home preference rather than trusting a stale "off".
+// Each `session.start` clears presentation state and reloads the new session.
 import type { EngineInterface, Register, RenderElement, RenderInput } from "claude-code";
 import {
   CALM_WORKING_SHIP_TICK_MS,
@@ -58,13 +58,10 @@ import {
 import {
   calmPreferencePath,
   parseCalmPreference,
-  classifyRestoredTranscript,
   recordIsOperational,
   serializeCalmPreference,
-  stepTextIsWorkingNote,
   userTextIsOperational,
   userTextOperationalRecord,
-  workingNoteKey,
 // @ts-ignore TS5097: Node loads this module by its .ts path; see docs/calm-mode-feasibility.md
 } from "../lib/fm-calm-presentation.ts";
 import {
@@ -92,8 +89,6 @@ let preferencePath: string | undefined;
 let activation: Promise<boolean> | undefined;
 let loading: Promise<void> | undefined;
 let ticker: { cancel(): void } | undefined;
-const workingNotes = new Set<string>();
-const finalReplies = new Set<string>();
 // Each doorbell's record verdict, by record path. Records are immutable once published
 // but pruned after seven days, so every invalidation drops the cache and rechecks.
 const doorbellVerdicts = new Map<string, Promise<boolean>>();
@@ -174,13 +169,6 @@ async function load($: EngineInterface): Promise<void> {
   );
   calm = parseCalmPreference(await readText($, preferencePath));
   palette = CALM_SHIP_RASTER_PALETTES[calmShipPaletteFamily(await readTheme($))];
-  try {
-    const restored = classifyRestoredTranscript(await $.session.messages());
-    for (const note of restored.workingNotes) workingNotes.add(note);
-    for (const reply of restored.finalReplies) finalReplies.add(reply);
-  } catch {
-    // A transcript that cannot be read leaves restored narration visible; nothing else changes.
-  }
   if (ticker === undefined) {
     ticker = $.clock.every(CALM_WORKING_SHIP_TICK_MS, () => {
       void repaintShip($);
@@ -199,8 +187,6 @@ async function resetSession($: EngineInterface): Promise<void> {
   calm = false;
   preferencePath = undefined;
   loading = undefined;
-  workingNotes.clear();
-  finalReplies.clear();
   doorbellVerdicts.clear();
   sites.clear();
   sprite.reset();
@@ -464,43 +450,6 @@ export const register: Register = (on) => {
     return result;
   });
 
-  // Record mid-turn narration as it streams: the text blocks of a model step that
-  // stopped to call tools. Subagent steps never draw in the main transcript.
-  on("turn.step", async function* ($, e, next) {
-    if (!(await isActivated($))) {
-      const untouched = next(e);
-      for await (const chunk of untouched) yield chunk;
-      return await untouched.result;
-    }
-    const stream = next(e);
-    const blocks = new Map<number, string>();
-    for await (const chunk of stream) {
-      if (chunk.kind === "text") blocks.set(chunk.index, (blocks.get(chunk.index) ?? "") + chunk.text);
-      yield chunk;
-    }
-    const result = await stream.result;
-    if (e.agentId === undefined) {
-      let changed = false;
-      for (const text of [...blocks.values(), result.answer]) {
-        const key = workingNoteKey(text);
-        if (key === "") continue;
-        if (stepTextIsWorkingNote(result, text)) {
-          if (finalReplies.has(key) || workingNotes.has(key)) continue;
-          workingNotes.add(key);
-          changed = true;
-        } else {
-          if (!finalReplies.has(key)) {
-            finalReplies.add(key);
-            changed = true;
-          }
-          if (workingNotes.delete(key)) changed = true;
-        }
-      }
-      if (changed && calm) invalidateDrawings($);
-    }
-    return result;
-  });
-
   on("ui.render", { component: "Spinner" }, async ($, e, next) => {
     if (!(await isActivated($))) return next(e);
     await ensureLoaded($);
@@ -545,10 +494,4 @@ export const register: Register = (on) => {
     return operational ? hiddenRow($, e) : next(e);
   });
 
-  on("ui.render", { component: "AssistantMessage" }, async ($, e, next) => {
-    if (!(await isActivated($))) return next(e);
-    await ensureLoaded($);
-    const key = workingNoteKey(e.props.text);
-    return calm && workingNotes.has(key) && !finalReplies.has(key) ? hiddenRow($, e) : next(e);
-  });
 };
