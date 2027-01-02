@@ -185,6 +185,7 @@ Applicability turns on one question: does the harness expose built-in delegation
 | omp | present, per bundled material | Not wired and unverified. omp ships a built-in task delegation tool: its bundled docs list `tools/task.md` and the captain-level `task.maxConcurrency` setting governs it. No Firstmate delegation seatbelt is wired for it yet, and its status stays unverified until a live tool enumeration is recorded the way the Codex row was. |
 | OpenCode | present, exact tokens unconfirmed | Not wired pending live verification. See below. |
 | Pi | none reported | Not wired pending live verification. See below. |
+| Abacus AI CLI | present (subagent starts are among its server-side tools), exact tokens unconfirmed | Not wired and unverified. The primary seat's per-run settings carry no delegation hook, and whether a server-side subagent start fires `PreToolUse` at all is unverified ([adapter reference](../.agents/skills/harness-adapters/references/harness/abacusai.md#primary-integration)). |
 
 ### Antigravity, verified and wired
 

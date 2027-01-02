@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# fm-abacusai-lib.sh - the Abacus AI CLI (`abacusai`) worker adapter's owned
-# pieces: the per-task hook settings, the launch screen gate, and the one
-# version-pinned interrupt screen read. Crewmate and scout only.
+# fm-abacusai-lib.sh - the Abacus AI CLI (`abacusai`) adapter's owned pieces:
+# the per-task worker hook settings, the launch screen gate, the one
+# version-pinned interrupt screen read, and the primary seat's per-run hook
+# settings (fm_abacusai_primary_settings_json below).
 #
-# Sourced by bin/fm-spawn.sh and bin/fm-control.sh. The launch-boundary
-# environment is bin/fm-abacusai-exec.sh's; the knowledge record is
+# Sourced by bin/fm-spawn.sh, bin/fm-control.sh, bin/fm-abacusai-primary.sh,
+# and bin/fm-session-start.sh. The launch-boundary environment is
+# bin/fm-abacusai-exec.sh's; the knowledge record is
 # .agents/skills/harness-adapters/references/harness/abacusai.md and the
-# evidence is docs/verification/abacusai.md.
+# evidence is docs/verification/abacusai.md (workers) and
+# docs/verification/abacusai-primary.md (primary seat).
 #
 # Hooks. abacusai reads Claude-format hooks from every `--settings <file>` and
 # never trust-gates that channel (verified, abacusai 2.10.23), so the launch
@@ -52,6 +55,11 @@
 # bin/fm-spawn.sh and bin/fm-control.sh, which source this file.
 # shellcheck disable=SC2034
 FM_ABACUSAI_SCREEN_VERSION=2.10.23
+# The abacusai release the primary seat was verified against; read by
+# bin/fm-abacusai-primary.sh and bin/fm-session-start.sh, which warn on any
+# other version.
+# shellcheck disable=SC2034
+FM_ABACUSAI_PRIMARY_VERSION=2.10.23
 
 # fm_abacusai_version <executable>: the CLI's own version, e.g. 2.10.23, or
 # nothing when it cannot be read. Auto-update is held off for the probe, which
@@ -105,6 +113,59 @@ fm_abacusai_write_settings() {  # <fm-bin-dir> <state-dir> <id> <busy-gen>
     return 1
   fi
   chmod 600 "$temp" && mv -f "$temp" "$final"
+}
+
+# fm_abacusai_primary_settings_path <state-dir>
+fm_abacusai_primary_settings_path() {  # <state-dir>
+  printf '%s/.abacusai-primary-settings.json' "$1"
+}
+
+# fm_abacusai_write_primary_settings <fm-bin-dir> <state-dir>: write the primary
+# seat's per-run hook settings atomically (mode 600), for abacusai --settings.
+# A project .abacusai/ config with hooks raises abacusai's workspace-trust
+# dialog, which Firstmate never answers, and the captain's own abacusai config
+# is never edited, so the hooks travel in this file instead:
+#   Stop                              bin/fm-turnend-guard.sh (default mode)
+#   PreToolUse Bash                   bin/fm-arm-pretool-check.sh --claude,
+#                                     bin/fm-cd-pretool-check.sh --claude
+#   PreToolUse Write|Edit|MultiEdit|NotebookEdit
+#                                     bin/fm-project-write-pretool-check.sh
+# Each script owns its own scope test, so the file needs no guard of its own.
+fm_abacusai_write_primary_settings() {  # <fm-bin-dir> <state-dir>
+  local bin_dir=$1 state=$2 guard arm cd_guard write final temp
+  [ -d "$state" ] || { echo 'error: state directory missing' >&2; return 1; }
+  state=$(cd "$state" && pwd -P) || return 1
+  guard="exec $(_fm_abacusai_quote "$bin_dir/fm-turnend-guard.sh")"
+  arm="exec $(_fm_abacusai_quote "$bin_dir/fm-arm-pretool-check.sh") --claude"
+  cd_guard="exec $(_fm_abacusai_quote "$bin_dir/fm-cd-pretool-check.sh") --claude"
+  write="exec $(_fm_abacusai_quote "$bin_dir/fm-project-write-pretool-check.sh")"
+  final=$(fm_abacusai_primary_settings_path "$state")
+  temp=$(umask 077 && mktemp "$state/.abacusai-primary-settings.XXXXXX") || return 1
+  if ! jq -n --arg guard "$guard" --arg arm "$arm" --arg cd "$cd_guard" --arg write "$write" '
+    def cmd($c; $t): {type: "command", command: $c, timeout: $t};
+    {hooks: {
+      Stop: [{hooks: [cmd($guard; 30)]}],
+      PreToolUse: [
+        {matcher: "Bash", hooks: [cmd($arm; 10), cmd($cd; 10)]},
+        {matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [cmd($write; 10)]}
+      ]}}
+  ' > "$temp"; then
+    rm -f "$temp"
+    return 1
+  fi
+  chmod 600 "$temp" && mv -f "$temp" "$final"
+}
+
+# fm_abacusai_primary_hooks_loaded <state-dir>: true when this process descends
+# from a primary seat launched by bin/fm-abacusai-primary.sh for this home: the
+# launcher exports FM_ABACUSAI_PRIMARY_SETTINGS, abacusai passes it to its tool
+# commands, and it must name this home's settings file, which must exist.
+fm_abacusai_primary_hooks_loaded() {  # <state-dir>
+  local want have
+  [ -n "${FM_ABACUSAI_PRIMARY_SETTINGS:-}" ] && [ -f "$FM_ABACUSAI_PRIMARY_SETTINGS" ] || return 1
+  want=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  have=$(cd "$(dirname "$FM_ABACUSAI_PRIMARY_SETTINGS")" 2>/dev/null && pwd -P) || return 1
+  [ "$have/$(basename "$FM_ABACUSAI_PRIMARY_SETTINGS")" = "$(fm_abacusai_primary_settings_path "$want")" ]
 }
 
 _fm_abacusai_quote() {  # <value>

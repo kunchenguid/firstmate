@@ -309,7 +309,7 @@
 #   mapped. --effort maps low|medium|high|max; xhigh is omitted (cortex has
 #   no such level). A bad --model is not refused at launch: Cortex starts,
 #   then answers the first prompt with the account's available model ids.
-#   The Abacus AI CLI (abacusai) is worker-only and tmux/herdr-only too (see
+#   The Abacus AI CLI (abacusai) is never a secondmate and is tmux/herdr-only too (see
 #   the backend refusals below). bin/fm-abacusai-lib.sh owns its generated
 #   wiring and verified facts. The launch runs through
 #   bin/fm-abacusai-exec.sh, which clears CLAUDECODE and every CLAUDE_CODE_*
@@ -730,7 +730,7 @@
 # plus a gitignored .fm-grok-turnend worktree pointer and a state token.
 # muse installs no hook at all - its plugin engine is off in the default build - so
 # it writes state/<id>.muse-session to bind the pane to muse's own session event
-# log; muse, gemini, devin, commandcode, cortex, kiro, abacusai, and quarscope are crewmate/scout only and are refused for --secondmate.
+# log; muse, gemini, devin, commandcode, cortex, kiro, and quarscope are crewmate/scout only and are refused for --secondmate, as is abacusai.
 # rovo installs no hook either - its eventHooks fire at tool granularity only,
 # never turn-end - so it carries no busy-source wiring at all and no turn-end
 # hook. A positional brief is dead-on-arrival (rovo loads, never works, and drops
@@ -3460,7 +3460,7 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
   fi
 fi
 
-# muse, gemini, devin, commandcode, polytoken, cortex, kiro, abacusai, and quarscope are verified as CREWMATE/SCOUT adapters only. A secondmate is
+# muse, gemini, devin, commandcode, polytoken, cortex, kiro, and quarscope are verified as CREWMATE/SCOUT adapters only. A secondmate is
 # a firstmate instance, so it needs a primary supervision protocol.
 # gemini has none: docs/supervision-protocols/ carries no gemini wake protocol
 # and this task verified only crewmate-side launch, busy state, interrupt, and
@@ -3483,8 +3483,17 @@ fi
 # carries no kiro wake protocol (kiro-cli 2.21.4).
 # quarscope has none either: only its interactive TUI worker lifecycle is
 # verified, and docs/supervision-protocols/ carries no quarscope wake protocol.
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = abacusai ] || [ "$HARNESS" = quarscope ]; }; then
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = quarscope ]; }; then
   echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no primary supervision protocol. Select a harness verified for secondmates." >&2
+  exit 1
+fi
+# abacusai does have a primary protocol, but only for a seat the captain starts
+# with bin/fm-abacusai-primary.sh (docs/verification/abacusai-primary.md). A
+# secondmate launch is a different surface - the mate home's per-run hook
+# settings, the parent's busy wiring, and charter delivery were never verified
+# on it - so it is refused with its own reason rather than stood up unverified.
+if [ "$KIND" = secondmate ] && [ "$HARNESS" = abacusai ]; then
+  echo "error: abacusai is verified as a crewmate/scout adapter and as a captain-launched primary seat (bin/fm-abacusai-primary.sh), not as a secondmate. Select a harness verified for secondmates." >&2
   exit 1
 fi
 

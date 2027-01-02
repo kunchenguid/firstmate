@@ -199,9 +199,12 @@ The crewmate/scout-only Command Code 1.74.1 adapter was verified on 2026-10-05 a
 Its node process sets its title to `command-code`, the anchored foreground identity that classified `alive` on both backends, while `command-code-helper` remained ambiguous in the portable regression.
 [`commandcode.md`](commandcode.md) owns that evidence, and `FM_COMMANDCODE_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-commandcode-signals-live-e2e.test.sh` refreshes it.
 
-The crewmate/scout-only Abacus AI CLI 2.10.23 adapter was verified on 2026-11-30 against tmux 3.8 and a Herdr 0.9.5 lab session on macOS arm64.
+The Abacus AI CLI 2.10.23 crewmate/scout adapter was verified on 2026-11-30 against tmux 3.8 and a Herdr 0.9.5 lab session on macOS arm64.
 Its native binary runs as `abacusai`, the anchored foreground identity that classified `alive` on both backends while a turn ran and `dead` after `/exit`, while `abacusai-helper` remained ambiguous in the portable regression.
 abacusai is not in Herdr's detection manifest, so its per-task hooks register the pane with Herdr; [`abacusai.md`](abacusai.md) owns that evidence, and `FM_ABACUSAI_SIGNALS_LIVE=1 FM_ABACUSAI_MODEL='<display name>' bin/fm-test-run.sh tests/fm-abacusai-signals-live-e2e.test.sh` refreshes it on tmux, with `FM_ABACUSAI_BACKEND=herdr` for Herdr.
+
+The Abacus AI CLI 2.10.23 primary seat started by `bin/fm-abacusai-primary.sh` was verified on 2026-12-10 on a pseudo-terminal on macOS arm64, outside any runtime backend.
+Every hook's parent process was the native `abacusai` and the session lock recorded that process; [`abacusai-primary.md`](abacusai-primary.md) owns that evidence, and `FM_ABACUSAI_PRIMARY_LIVE_E2E=1 tests/fm-abacusai-primary-live-e2e.test.sh` refreshes it.
 
 The crewmate/scout-only QuarScope Harness 1.1.0-beta.23 adapter was verified on 2026-12-18 against tmux 3.5a on Linux x86_64 using a deterministic loopback OpenAI-compatible backend.
 Its Node process sets `process.title` to `quarscope` and exports `QUARSCOPE_HARNESS=1`; the tmux liveness probe classified the live worker `alive`, the composer read `empty` at idle and `pending` with a typed draft, and `/exit` returned the pane to its shell.

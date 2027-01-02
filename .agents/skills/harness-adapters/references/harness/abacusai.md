@@ -1,8 +1,8 @@
 # Abacus AI CLI
 
 Verified on 2026-11-30 with the Abacus AI CLI 2.10.23 (`abacusai`, installed from its npm package) on macOS arm64, on a pseudo-terminal and through the real spawn, steering, control, and teardown scripts on tmux 3.8 and in a Herdr 0.9.5 lab session.
-The router owns the crewmate/scout-only boundary; primary and secondmate integration is unsupported.
-[Verification evidence](../../../../../docs/verification/abacusai.md) records what was and was not verified, including the standing screen-reading debt.
+The primary seat was verified on 2026-12-10 with the same 2.10.23 (see [Primary integration](#primary-integration)); a secondmate is unsupported.
+[Verification evidence](../../../../../docs/verification/abacusai.md) records what was and was not verified for workers, including the standing screen-reading debt.
 
 ## Operating facts
 
@@ -15,12 +15,12 @@ The router owns the crewmate/scout-only boundary; primary and secondmate integra
 | Exit command | `/exit`, with the shared slash-command settle before Enter; exit status 0 and `SessionEnd` reason `prompt_input_exit`, then a `abacusai --resume <id>` line. |
 | Interrupt | One Escape cancels a running turn, prints `Interrupted by user`, and fires no hook at all; one Ctrl+C did the same on Herdr. fm-control then settles the record from the version-pinned screen read. |
 | Interrupt hazard | A second Escape on an idle, empty composer opens the `Rewind to an earlier point` picker, where Enter can restore code; one Escape closes it. |
-| Resume | `--resume <id>`, `-c`, and `/resume` exist; deterministic relaunch from the brief is the supported recovery path, verified through `fm-control relaunch` on tmux and Herdr. |
+| Resume | `--resume <id>`, `-c`, and `/resume` exist; for a worker, deterministic relaunch from the brief is the supported recovery path, verified through `fm-control relaunch` on tmux and Herdr; the primary seat resumes with `-c` or `--resume <id>` through its launcher. |
 | Model flag | `--model "<display name>"`, the name the status line shows (`<display name> • <cwd>`). An unknown name prints `Model "<name>" not found. Using default: ROUTE_LLM.` and runs on the router, so the spawn confirms the status line. |
 | Effort flag | None: no flag, setting, or environment variable exists, so effort is recorded and omitted. |
 | Model discovery | `/model` in the composer; there is no listing subcommand. |
 | Marker | None; anchored `abacusai` ancestry identifies the adapter, and the launch boundary clears inherited `CLAUDECODE` and `CLAUDE_CODE_*`, which abacusai otherwise passes through. |
-| Trust dialogs | A repository whose own abacusai config widens permissions or redirects requests shows `Trust the files in this folder?` with `No, exit` selected, even under `--permission-mode unsupervised`; the spawn fails and closes the pane without answering it. |
+| Trust dialogs | A folder whose own abacusai config widens permissions or redirects requests shows `Trust the files in this folder?` with `No, exit` selected, even under `--permission-mode unsupervised`; the spawn fails and closes the pane without answering it. A folder carrying project skills shows the same dialog with `Yes, trust this folder` selected (seen on a firstmate checkout's `.agents/skills`). |
 | Imported config | A project's `.claude/settings.json` hooks did not run in a worker; a start banner offers `/import`, which is never typed. |
 | Commit attribution | Worker commits carried no trailer, with the spawn-owned commit-msg strip installed as usual. |
 | Login | Kept in an encrypted keystore under `~/.abacusai`; a scrubbed environment is not verified safe for it, so the launch never runs under `env -i`. |
@@ -49,5 +49,15 @@ A typed message is text then a carriage return, and multi-line text needs bracke
 
 ## Primary integration
 
-No primary Stop guard, watcher protocol, pre-tool protection, or session-start contract was verified for abacusai.
-Do not launch a primary or secondmate with this adapter.
+Verified on 2026-12-10 with 2.10.23 in a scratch home; [`abacusai-primary.md`](../../../../../docs/verification/abacusai-primary.md) holds the evidence.
+The seat is off by default: the captain starts it with `../../../../../bin/fm-abacusai-primary.sh`, adding `-c` or `--resume <id>` to resume, and that script's header owns the launch.
+Its hooks travel in a per-run `--settings` file, because a project `.abacusai/` config would raise the folder-trust dialog and the captain's own abacusai config is never edited.
+A firstmate checkout carries project skills, so abacusai shows its folder-trust dialog the first time a home is opened; the captain answers it once, and Firstmate never answers it, never sets `ABACUS_TRUST_WORKSPACE`, and never writes the trust store.
+Session start is nudge tier: `SessionStart` hook context never reaches an Abacus-hosted model, so the launch prompt plus `AGENTS.md` section 3 runs the digest ([`sessionstart-nudge.md`](../../../../../docs/sessionstart-nudge.md#abacus-ai-cli)).
+The digest prints `ABACUSAI_PRIMARY_HOOKS: not loaded` for a session the launcher did not start and `ABACUSAI_PRIMARY_VERSION` for an unverified version.
+Supervision is background notification: the model arms `bin/fm-watch-arm.sh` with the Bash tool's `run_in_background: true`, and abacusai resumes the agent when that task exits ([protocol](../../../../../docs/supervision-protocols/abacusai.md)).
+`Stop` runs `../../../../../bin/fm-turnend-guard.sh` in default mode as the backstop, so it blocks at most once per turn through `stop_hook_active`.
+abacusai caps both self-driven paths between typed messages: 8 consecutive Stop-hook continuations, and 20 automatic resumes or the background-wake credit budget; the next wake or typed message resumes work, as for omp.
+A message typed while a Stop hook runs waits for the hook to return, which is why the seat does not park in `Stop` the way Cursor and agy do.
+`PreToolUse` runs the arm and cd seatbelts on `Bash` and `../../../../../bin/fm-project-write-pretool-check.sh` on `Write|Edit|MultiEdit|NotebookEdit`; a shell redirect into a project is not caught, the same gap a Claude Code file-tool guard has.
+Not verified on the seat: a compaction re-emit, away and quiet mode, the supervision host, the subagent guard, and a secondmate, which `../../../../../bin/fm-spawn.sh` refuses.

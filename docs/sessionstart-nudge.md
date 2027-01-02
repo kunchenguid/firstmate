@@ -27,7 +27,7 @@ The tier is a property of the harness surface, not of the home.
 | Tier | What the adapter does | Used by |
 | --- | --- | --- |
 | Run | Executes `bin/fm-session-start.sh` through the native session-open adapter and gates its ordered digest into model context before the first turn. | Claude, `codex exec`, [Codex interactive TUI](#codex-interactive-tui), Pi / pi-signed, omp, Cursor, Antigravity (agy) |
-| Nudge | Asks the agent to run the digest through the native adapter or the tracked session-start instruction. | Grok, OpenCode, and run-tier sources routed to the nudge |
+| Nudge | Asks the agent to run the digest through the native adapter or the tracked session-start instruction. | Grok, OpenCode, the Abacus AI CLI, and run-tier sources routed to the nudge |
 
 ### Tier by harness
 
@@ -42,7 +42,9 @@ The tier is a property of the harness surface, not of the home.
 | Cursor | Run | [Cursor](#cursor) |
 | omp | Run | [omp](#omp) |
 | Antigravity (agy) | Run | [Antigravity (agy)](#antigravity-agy) |
+| Abacus AI CLI | Nudge | [Abacus AI CLI](#abacus-ai-cli) |
 | Cursor compaction | Uncovered | [Cursor compaction](#cursor-compaction) |
+| Abacus AI CLI compaction | Uncovered | [Abacus AI CLI](#abacus-ai-cli) |
 
 ### Why the run tier exists
 
@@ -382,6 +384,15 @@ In linked crewmate worktrees or foreign checkouts, `bin/fm-sessionstart-run.sh` 
 In primary or secondmate homes, the wrapper emits the captured digest as `{injectSteps:[{systemMessage:{systemMessage:$digest}}]}` on stdout with exit 0.
 Native stdout context injection gates the ordered digest into model context before the first agent turn.
 
+### Abacus AI CLI
+
+The Abacus AI CLI is a nudge-tier harness with no session-open hook of Firstmate's.
+abacusai runs `SessionStart` hooks, but their output never reaches an Abacus-hosted model, so the run tier is unavailable.
+Instead `bin/fm-abacusai-primary.sh` passes the wrapper's output as the positional launch prompt, on a new session and on `-c` or `--resume` alike, so the agent receives the U+2063-marked instruction as its first message; `AGENTS.md` section 3 is the floor when the wrapper prints nothing.
+The wrapper's lock check runs in the launcher, before abacusai exists, so a resumed process that holds no lock always gets the instruction.
+Compaction is uncovered: abacusai re-reads `AGENTS.md` but nothing re-emits the digest.
+[Abacus primary verification](verification/abacusai-primary.md) owns the live evidence, including the marker surviving into the composer.
+
 ### Cursor compaction
 
 Cursor compaction is uncovered and has no tracked transport.
@@ -473,6 +484,8 @@ That mode proves both an immediate prompt and a completed-before-prompt control 
 Cursor uses the separate primary live guard named in [Cursor tests](#cursor-tests) because its source-free `sessionStart` and stop-hook park are validated together.
 
 `tests/fm-sessionstart-instruction-refresh-live-e2e.test.sh` is the separate opt-in real-Pi guard for a post-start AGENTS.md update followed by compaction.
+
+`tests/fm-abacusai-primary.test.sh` proves the Abacus AI CLI launch prompt is the marked session-start instruction on a new and a resumed launch, and `FM_ABACUSAI_PRIMARY_LIVE_E2E=1 tests/fm-abacusai-primary-live-e2e.test.sh` proves a real abacusai session runs the digest from it.
 
 ### Guard, monitoring, and away-mode tests
 
