@@ -23,7 +23,8 @@
 #                 "SECONDMATE_SYNC: secondmate <id>: skipped: <reason>",
 #                 "NUDGE_SECONDMATES: secondmate <id>: send failed: <reason>",
 #                 "BOOTSTRAP_INFO: nudged fm-<id> with '<message>'",
-#                 "SECONDMATE_LIVENESS: secondmate <id>: skipped: <reason>|respawn failed after <cause>: <reason>",
+#                 "SECONDMATE_LIVENESS: secondmate <id>: skipped: <reason>|respawn failed after <cause>: <reason>|
+#                 uncertain liveness markers could not be cleared; endpoint left <state>",
 #                 "SECONDMATE_HANDOFF: secondmate <id>: pending delivery: <n> item(s)",
 #                 "FMX: X mode on ..." or "FMX: X mode off ...",
 #                 "TREEHOUSE_POOL_REPORT: <pool finding or scan summary>" (only when
@@ -822,6 +823,17 @@ secondmate_liveness_one() {  # <meta> <id>
     return 0
   fi
   fm_secondmate_liveness_probe "$meta" "$id" full
+  case "$FM_SM_LIVE_STATE" in
+    alive|dead|missing)
+      if ! fm_secondmate_liveness_uncertain_clear "$id"; then
+        echo "SECONDMATE_LIVENESS: secondmate $id: uncertain liveness markers could not be cleared; endpoint left $FM_SM_LIVE_STATE"
+        if [ "$FM_SM_LIVE_STATUS" = relaunchable ]; then
+          fm_secondmate_liveness_unlock "$id"
+          return 0
+        fi
+      fi
+      ;;
+  esac
   case "$FM_SM_LIVE_STATUS" in
     silent)
       ;;

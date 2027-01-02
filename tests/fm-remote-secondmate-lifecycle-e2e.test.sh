@@ -105,8 +105,31 @@ esac
 exit 0
 SH
 chmod +x "$REMOTE_ROOT/bin/tmux"
+# The remote entrypoint unsets HOME and resolves the real account home, so a
+# fixture HOME has no effect on the session; the test only reads that home's
+# owner record. One expected name comes from the identity library's own rule.
+expected_remote_session=$(
+  unset HOME
+  account_home=$(CDPATH='' cd ~ && pwd -P) || exit 1
+  HOME=$account_home FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux
+  # shellcheck source=bin/fm-remote-herdr-identity-lib.sh
+  . "$ROOT/bin/fm-remote-herdr-identity-lib.sh"
+  fm_remote_herdr_identity "$REMOTE_ROOT" || exit 1
+  printf '%s' "$FM_REMOTE_HERDR_SESSION"
+) || fail "could not compute the expected remote Herdr session"
+# Independent check of the documented contract: fm-remote, or fm-remote plus
+# the first 16 hex digits of the SHA-256 of this code root's path.
+if command -v shasum >/dev/null 2>&1; then
+  remote_root_id=$(printf '%s' "$REMOTE_ROOT" | shasum -a 256 | cut -c1-16)
+else
+  remote_root_id=$(printf '%s' "$REMOTE_ROOT" | sha256sum | cut -c1-16)
+fi
+case "$expected_remote_session" in
+  fm-remote|"fm-remote-$remote_root_id") ;;
+  *) fail "expected remote Herdr session is not pinned to this code root: '$expected_remote_session'" ;;
+esac
 install_remote_herdr_fixture "$REMOTE_ROOT" "$HERDR_STATE" "$HERDR_LOG" \
-  "$TMP_ROOT/herdr-send-fail" "$TMP_ROOT/herdr.sock"
+  "$TMP_ROOT/herdr-send-fail" "$TMP_ROOT/herdr.sock" "$expected_remote_session"
 git -C "$REMOTE_ROOT" init -q -b main
 git -C "$REMOTE_ROOT" config user.email test@example.com
 git -C "$REMOTE_ROOT" config user.name Test
@@ -924,10 +947,13 @@ out=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate)
 assert_contains "$out" 'remote=remote-mac backend=herdr' "remote spawn did not report separate host and backend dimensions"
 assert_grep 'remote_host=remote-mac' "$PARENT/state/ios.meta" "parent metadata omitted the remote host"
 assert_grep 'remote_backend=herdr' "$PARENT/state/ios.meta" "parent metadata omitted the remote-local backend"
-assert_grep 'remote_herdr_session=fm-remote' "$PARENT/state/ios.meta" "parent metadata omitted the pinned remote Herdr session"
-assert_grep 'remote_target=fm-remote:' "$PARENT/state/ios.meta" "parent metadata did not record an fm-remote endpoint"
-assert_grep 'herdr_session=fm-remote' "$REMOTE_HOME/state/parent-route/ios.meta" "remote metadata did not record the pinned Herdr session"
-assert_grep '--session fm-remote' "$HERDR_LOG" "remote launch did not target the fm-remote session"
+grep -Fxq "remote_herdr_session=$expected_remote_session" "$PARENT/state/ios.meta" \
+  || fail "parent metadata omitted the pinned remote Herdr session"
+assert_grep "remote_target=$expected_remote_session:" "$PARENT/state/ios.meta" "parent metadata did not record an endpoint in the pinned Herdr session"
+grep -Fxq "herdr_session=$expected_remote_session" "$REMOTE_HOME/state/parent-route/ios.meta" \
+  || fail "remote metadata did not record the pinned Herdr session"
+grep -Eq -- "--session $expected_remote_session( |\$)" "$HERDR_LOG" \
+  || fail "remote launch did not target the pinned Herdr session"
 assert_no_grep '--session default' "$HERDR_LOG" "remote launch targeted the interactive default session"
 assert_grep 'window=remote:ios' "$PARENT/state/ios.meta" "parent metadata pretended the endpoint was local"
 assert_present "$PARENT/state/procevent/remote-reply-ios.source" "remote spawn did not arm its reply source"
@@ -1392,8 +1418,8 @@ tabs_after=$(grep -c '^tab create' "$HERDR_LOG" || true)
   || fail "the remote relaunch did not create a fresh remote endpoint ($tabs_before -> $tabs_after)"
 assert_grep 'remote_host=remote-mac' "$WATCH_STATE/ios.meta" \
   "the watcher relaunch dropped the remote host route"
-assert_grep 'herdr_session=fm-remote' "$remote_route_meta" \
-  "the watcher relaunch did not re-record the pinned remote Herdr session"
+grep -Fxq "herdr_session=$expected_remote_session" "$remote_route_meta" \
+  || fail "the watcher relaunch did not re-record the pinned remote Herdr session"
 assert_grep '- ios ' "$PARENT/data/secondmates.md" \
   "the watcher relaunch changed the registry route"
 [ "$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh state ios)" = alive ] \
@@ -1406,32 +1432,25 @@ cp "$WATCH_STATE/.remote-inherit-ios.generation" "$PARENT/state/" 2>/dev/null ||
 pass "watch liveness: a dead remote secondmate is auto-relaunched on its own host with one wake"
 
 # Host loss mid-supervision is never evidence of death: the same tick on an
-# unreachable route probes, preserves, and stays silent.
+# unreachable route probes, preserves, and stays silent, even past the
+# uncertain-episode bound that ambiguous or unreadable probes alert on.
 WATCH_STATE_UNREACHABLE="$TMP_ROOT/watch-liveness-unreachable"
 mkdir -p "$WATCH_STATE_UNREACHABLE"
 cp "$WATCH_STATE/ios.meta" "$WATCH_STATE_UNREACHABLE/ios.meta"
 touch "$WATCH_STATE_UNREACHABLE/home-summary.json"
 ssh_before=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
 FM_FAKE_SSH_MODE=unreachable FM_STATE_OVERRIDE="$WATCH_STATE_UNREACHABLE" \
-  FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+  FM_SECONDMATE_LIVENESS_SECS=1 FM_SECONDMATE_LIVENESS_UNCERTAIN_TICKS=3 \
+  FM_POLL=1 FM_SIGNAL_GRACE=0 \
   FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
   remote_env exec "$ROOT/bin/fm-watch.sh" \
   > "$TMP_ROOT/watch-unreachable.out" 2> "$TMP_ROOT/watch-unreachable.err" &
 watch_pid=$!
+# More probes than the three-tick bound, so a silent watcher here proves host
+# loss never reaches the inspection wake.
 i=0
-processed=0
-while [ "$i" -lt 80 ]; do
-  kill -0 "$watch_pid" 2>/dev/null \
-    || fail "the watcher exited against an unreachable remote secondmate: $(cat "$TMP_ROOT/watch-unreachable.out" "$TMP_ROOT/watch-unreachable.err")"
-  if [ "$processed" -eq 0 ] \
-    && grep -Fq 'secondmate ios liveness:' "$WATCH_STATE_UNREACHABLE/.watch-triage.log" 2>/dev/null; then
-    processed=1
-    touch "$TMP_ROOT/watch-unreachable.processed"
-  fi
-  if [ "$processed" -eq 1 ] \
-    && [ "$WATCH_STATE_UNREACHABLE/.last-watcher-beat" -nt "$TMP_ROOT/watch-unreachable.processed" ]; then
-    break
-  fi
+while [ "$i" -lt 300 ] && [ "$(( $(cat "$SSH_COUNT" 2>/dev/null || printf '0') - ssh_before ))" -lt 4 ] \
+  && kill -0 "$watch_pid" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
 done
@@ -1442,7 +1461,8 @@ wait "$watch_pid" 2>/dev/null || true
 watch_pid=''
 sleep 1
 ssh_after=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
-[ "$ssh_after" -gt "$ssh_before" ] || fail "the unreachable remote endpoint was never probed"
+[ "$((ssh_after - ssh_before))" -ge 4 ] \
+  || fail "the unreachable remote endpoint was not probed past the uncertain bound ($ssh_before -> $ssh_after)"
 # A watcher that survives this stop keeps probing into the fixture root until
 # the EXIT trap races its removal, so prove nothing polls past a few cycles.
 touch "$TMP_ROOT/watch-unreachable.stopped"
@@ -1453,13 +1473,15 @@ sleep 3
   || fail "the stopped unreachable watcher kept writing its state"
 [ ! -s "$WATCH_STATE_UNREACHABLE/.wake-queue" ] \
   || fail "an unreachable remote probe queued a wake: $(cat "$WATCH_STATE_UNREACHABLE/.wake-queue")"
+assert_absent "$WATCH_STATE_UNREACHABLE/.secondmate-uncertain-episode-ios" \
+  "an unreachable remote probe opened an uncertain-liveness episode"
 assert_absent "$WATCH_STATE_UNREACHABLE/.secondmate-relaunch-ios" \
   "an unreachable remote probe ledgered a relaunch attempt"
 assert_grep 'remote_host=remote-mac' "$WATCH_STATE_UNREACHABLE/ios.meta" \
   "an unreachable remote probe changed the route metadata"
 assert_grep '- ios ' "$PARENT/data/secondmates.md" \
   "an unreachable remote probe changed the registry route"
-pass "watch liveness: an unreachable remote secondmate is probed, preserved, and never failed over"
+pass "watch liveness: an unreachable remote secondmate is probed, preserved, never failed over, and stays silent"
 
 # --- a stale herdr client shadowing the one the server accepts --------------
 # The remote host's job PATH can resolve an older self-updated herdr ahead of
@@ -1744,7 +1766,7 @@ pass "unreachable no-ledger remote state remains explicit with no local respawn 
 publish_healthy_watcher_identity "$PARENT/state" "$PARENT" "$REMOTE_ROOT/bin/fm-watch.sh"
 resolve_ios_pending
 SIBLING_CREATE=$("$REMOTE_ROOT/bin/herdr" workspace create --cwd "$REMOTE_ROOT" \
-  --label 2ndmate-macos --no-focus --session fm-remote)
+  --label 2ndmate-macos --no-focus --session "$expected_remote_session")
 SIBLING_WORKSPACE=$(printf '%s' "$SIBLING_CREATE" | jq -r '.result.workspace.workspace_id')
 SIBLING_PANE=$(printf '%s' "$SIBLING_CREATE" | jq -r '.result.root_pane.pane_id')
 [ -n "$SIBLING_WORKSPACE" ] && [ "$SIBLING_WORKSPACE" != null ] \
@@ -1801,6 +1823,10 @@ FM_HOME="$PARENT" bash -c '
 printf 'confirmed:%s\n' "$retired_wake_corr" > "$PARENT/state/.backlog-handoff-ios.wake-pending"
 printf '%s\tattempt\n' "$(date +%s)" > "$PARENT/state/.secondmate-relaunch-ios"
 printf '%s\tdead\n' "$(date +%s)" > "$PARENT/state/.secondmate-relaunch-bound-ios"
+printf 'ambiguous\t3\tepisode\n' > "$PARENT/state/.secondmate-uncertain-episode-ios"
+printf 'alerted\n' > "$PARENT/state/.secondmate-uncertain-alert-ios"
+printf '1\t1\tcheck\tsecondmate-liveness-uncertain-ios-D3d001\tretired episode\n' >> "$PARENT/state/.wake-queue"
+printf '2\t2\tcheck\tsecondmate-liveness-uncertain-ios-ui-K33p00\tlive sibling episode\n' >> "$PARENT/state/.wake-queue"
 liveness_lock="$PARENT/state/.secondmate-liveness-ios.lock"
 # The link is published before the claim finishes; signal only after acquire.
 # shellcheck disable=SC2016 # Positional parameters expand in the child shell.
@@ -1914,6 +1940,14 @@ assert_absent "$PARENT/state/.secondmate-relaunch-ios" \
   "remote retirement left the relaunch ledger a same-id replacement would inherit"
 assert_absent "$PARENT/state/.secondmate-relaunch-bound-ios" \
   "remote retirement left the relaunch park marker a same-id replacement would inherit"
+assert_absent "$PARENT/state/.secondmate-uncertain-episode-ios" \
+  "remote retirement left the uncertainty counter a same-id replacement would inherit"
+assert_absent "$PARENT/state/.secondmate-uncertain-alert-ios" \
+  "remote retirement left the uncertainty alert a same-id replacement would inherit"
+assert_no_grep $'\tcheck\tsecondmate-liveness-uncertain-ios-D3d001\t' "$PARENT/state/.wake-queue" \
+  "remote retirement left an uncertainty wake for the retired route"
+assert_grep $'\tcheck\tsecondmate-liveness-uncertain-ios-ui-K33p00\tlive sibling episode' "$PARENT/state/.wake-queue" \
+  "remote retirement removed the prefix-sharing sibling's uncertainty wake"
 assert_absent "$liveness_lock" "remote retirement left its liveness lock behind"
 assert_no_grep '- ios ' "$PARENT/data/secondmates.md" "remote retirement did not remove the registry route"
 jq -e --arg workspace "$SIBLING_WORKSPACE" --arg pane "$SIBLING_PANE" '
