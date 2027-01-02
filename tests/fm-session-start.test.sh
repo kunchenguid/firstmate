@@ -247,7 +247,7 @@ case "$*" in
   *"args="*)
     if [ -z "${FM_FAKE_HARNESS_PID:-}" ] || [ "$pid" = "$FM_FAKE_HARNESS_PID" ] \
       || [ "$pid" = "${FM_FAKE_LIVE_HOLDER_PID:-}" ]; then
-      printf '%s\n' "$harness"
+      printf '%s\n' "${FM_FAKE_HARNESS_ARGS:-$harness}"
     else
       printf 'bash\n'
     fi
@@ -2767,6 +2767,87 @@ EOF
   pass "Codex reset sources do not claim an unavailable instruction-refresh channel"
 }
 
+# Codex drops whatever lies past its project_doc_max_bytes with no notice, so
+# the digest must say so. The fake codex answers only the config/read request a
+# real one answers, with the limit the case gives it. The digest runs prove the
+# wiring; the report's own cases call its owner directly.
+test_codex_digest_reports_a_truncated_agents_md() {
+  local rec root home fakebin real_node out
+  real_node=$(command -v node) || { echo "skip: node not found"; return 0; }
+  rec=$(new_world codex-instruction-limit)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_harness "$fakebin" codex
+  ln -sf "$real_node" "$fakebin/node"
+  cat > "$fakebin/codex" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = "app-server --stdio" ] || exit 2
+while IFS= read -r line; do
+  case "$line" in
+    *'"config/read"'*)
+      [ "${FM_FAKE_CODEX_LIMIT:-}" != silent ] || exit 1
+      printf '{"method":"configWarning","params":{}}\n'
+      printf '{"id":2,"result":{"config":{"project_doc_max_bytes":%s}}}\n' "$FM_FAKE_CODEX_LIMIT"
+      ;;
+    *'"initialize"'*) printf '{"id":1,"result":{}}\n' ;;
+  esac
+done
+SH
+  chmod +x "$fakebin/codex"
+  head -c 40000 /dev/zero | tr '\0' x > "$root/AGENTS.md"
+
+  out=$(FM_FAKE_CODEX_LIMIT=32768 run_named_harness_session_start codex "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "CODEX_RULES_TRUNCATED: Codex loaded only the first 32768 of 40000 bytes of $root/AGENTS.md" \
+    "the digest did not report the part of AGENTS.md a Codex primary never received"
+  assert_contains "$out" "tail -c +32769 $root/AGENTS.md" "the report did not name where the missing instructions start"
+  assert_contains "$out" "project_doc_max_bytes = 131072" "the report did not name the setting that fixes it"
+  out=$(FM_FAKE_CODEX_LIMIT=32768 run_named_harness_session_start claude "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "CODEX_RULES_TRUNCATED" "a non-Codex primary was given Codex's limit"
+
+  out=$(codex_truncation_report "$fakebin" "$root" codex silent)
+  assert_contains "$out" "only the first 32768 of 40000 bytes" \
+    "an unreadable Codex limit hid the truncation Codex's default causes"
+  out=$(codex_truncation_report "$fakebin" "$root" codex 40000)
+  [ -z "$out" ] || fail "a configured limit that fits AGENTS.md was reported: $out"
+
+  # A launch flag outranks configuration in both directions.
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex --model gpt -c project_doc_max_bytes=131072 brief' 32768)
+  [ -z "$out" ] || fail "a session launched with a sufficient limit was reported: $out"
+  # Prompt text is not configuration: the same flag inside the opening prompt, or
+  # after a worker launch's own options, must not hide the warning.
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex --model gpt "Check whether -c project_doc_max_bytes=131072 is needed"' 32768)
+  assert_contains "$out" "only the first 32768 of 40000 bytes" \
+    "a limit quoted in the opening prompt hid the truncation"
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex --model gpt -c model_reasoning_effort="high" --dangerously-bypass-approvals-and-sandbox --disable hooks -c notify=["bash","-c","if [ -e /x ]; then touch /y; fi"] -c project_doc_max_bytes=131072 brief' 32768)
+  [ -z "$out" ] || fail "a worker launch with its notify option before a sufficient limit was reported: $out"
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex -c model_reasoning_effort="high" brief -c project_doc_max_bytes=131072' 32768)
+  assert_contains "$out" "only the first 32768 of 40000 bytes" \
+    "a limit after the opening prompt hid the truncation"
+  # The equals spelling of the same option counts, in both directions.
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex --config=project_doc_max_bytes=32768 brief' 131072)
+  assert_contains "$out" "only the first 32768 of 40000 bytes" \
+    "a launch limit given as --config=... was ignored in favor of the configured one"
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex -c=project_doc_max_bytes=32768 brief' 131072)
+  assert_contains "$out" "only the first 32768 of 40000 bytes" \
+    "a launch limit given as -c=... was ignored in favor of the configured one"
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex --config=project_doc_max_bytes=131072 brief' 32768)
+  [ -z "$out" ] || fail "a session launched with --config=<sufficient limit> was reported: $out"
+  head -c 140000 /dev/zero | tr '\0' x > "$root/AGENTS.md"
+  out=$(codex_truncation_report "$fakebin" "$root" 'codex -c project_doc_max_bytes=131072 brief' 999999)
+  assert_contains "$out" "only the first 131072 of 140000 bytes" \
+    "an AGENTS.md past Firstmate's own launch limit was not reported"
+  assert_contains "$out" "project_doc_max_bytes = 140000" "the suggested setting would still truncate AGENTS.md"
+  pass "a Codex primary is told which part of AGENTS.md its instruction limit dropped"
+}
+
+codex_truncation_report() {  # <fakebin> <root> <codex argv> <configured limit>
+  FM_FAKE_HARNESS=codex FM_FAKE_HARNESS_PID="$SESSION_START_TEST_HARNESS_PID" FM_FAKE_HARNESS_ARGS="$3" \
+    FM_FAKE_CODEX_LIMIT="$4" PATH="$1:$BASE_PATH" bash -c \
+    '. "$1/bin/fm-instruction-limits-lib.sh"; fm_codex_rules_truncation_report "$2"' _ "$ROOT" "$2"
+}
+
 test_agents_baseline_requires_sha256_and_successful_completion() {
   local rec root home fakebin compact_out
   rec=$(new_world agents-baseline-failures)
@@ -3307,6 +3388,7 @@ test_reemit_supervision_command_runs_from_a_home_path_with_a_space
 test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact
 test_read_only_pi_compact_refreshes_against_its_own_session_identity
 test_codex_unreachable_reset_sources_do_not_claim_instruction_refresh
+test_codex_digest_reports_a_truncated_agents_md
 test_agents_baseline_requires_sha256_and_successful_completion
 test_reemit_keeps_repair_ownership_with_the_lock_holder
 

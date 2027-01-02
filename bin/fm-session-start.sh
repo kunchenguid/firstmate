@@ -384,6 +384,8 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-line-cap-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-instruction-limits-lib.sh
+. "$SCRIPT_DIR/fm-instruction-limits-lib.sh"
 
 # One tasks-axi compatibility verdict per session start. The probe costs three
 # tasks-axi subprocesses and this digest needs the same answer twice - here for
@@ -791,6 +793,12 @@ else
       FM_TASKS_AXI_CHECK_REASON="$TASKS_AXI_CHECK_REASON" \
       "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1
   )
+fi
+# Reported on every path, a context re-emit included: Codex reloads AGENTS.md
+# under the same limit after a compaction, so the same part is missing again.
+if [ "$PRIMARY_HARNESS" = codex ]; then
+  CODEX_RULES_OUT=$(fm_codex_rules_truncation_report "$FM_ROOT")
+  [ -z "$CODEX_RULES_OUT" ] || BOOT_OUT="$CODEX_RULES_OUT${BOOT_OUT:+$'\n'$BOOT_OUT}"
 fi
 if [ -n "$BOOT_OUT" ]; then
   printf '%s\n' "$BOOT_OUT"

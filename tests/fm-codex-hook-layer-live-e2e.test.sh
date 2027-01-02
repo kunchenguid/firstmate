@@ -23,6 +23,9 @@
 # the tracked SessionStart and Stop hooks, writes a worker decision while no
 # watcher runs, and its loopback model calls only the shell commands the
 # Firstmate protocol asks for.
+# The instruction-limit case renders the prompt the installed Codex would send
+# from the captured launch flags and from no flags, then asks the startup
+# check's own reader for the limit Codex resolves.
 # A private tmux pane also replays the installed Codex's hook-review picker
 # and browser through the styled cursorless composer classifier.
 # These checks spend no model tokens, so the guard runs by default wherever
@@ -108,6 +111,46 @@ test_installed_codex_still_reports_the_hook_feature() {
     fail "codex $CODEX_VERSION no longer publishes a hook feature flag; firstmate's crewmate launch needs a new control"
 
   printf 'ok - codex %s still publishes the hook feature flag firstmate disables\n' "$CODEX_VERSION"
+}
+
+# Codex silently drops project instructions past project_doc_max_bytes, so what
+# must hold is that the launch Firstmate builds gets this repository's whole
+# AGENTS.md into the prompt, and that the startup check reads the limit Codex
+# really applies, including that it ignores an untrusted project's setting.
+test_installed_codex_loads_the_whole_agents_md_from_the_captured_launch() {
+  local launch flags last lab codex_data prompt limit
+  launch=$(capture_codex_launch instruction-limit --mode no-mistakes --yolo off)
+  flags=$(codex_global_flags "$launch")
+  lab="$TMP_ROOT/instruction-limit-project"
+  codex_data="$TMP_ROOT/instruction-limit-codex"
+  mkdir -p "$lab/.codex" "$codex_data"
+  cp "$ROOT/AGENTS.md" "$lab/AGENTS.md"
+  # The marker sits at the very end, padded past Codex's default so the control
+  # below stays meaningful if AGENTS.md is ever shortened.
+  while [ "$(wc -c < "$lab/AGENTS.md")" -le 40000 ]; do printf 'padding line\n' >> "$lab/AGENTS.md"; done
+  last='FM-LAST-INSTRUCTION-MARKER'
+  printf '%s\n' "$last" >> "$lab/AGENTS.md"
+  git init -q "$lab"
+
+  prompt=$(cd "$lab" && CODEX_HOME="$codex_data" codex debug prompt-input hi 2>/dev/null) \
+    || fail "codex $CODEX_VERSION could not render its prompt input"
+  assert_not_contains "$prompt" "$last" \
+    "codex $CODEX_VERSION no longer truncates at its default, so the raised limit and its startup check may be unnecessary"
+  prompt=$(cd "$lab" && eval "CODEX_HOME=\"\$codex_data\" codex $flags debug prompt-input hi" 2>/dev/null) \
+    || fail "codex $CODEX_VERSION rejected firstmate's launch flags while rendering its prompt input"
+  assert_contains "$prompt" "$last" \
+    "codex $CODEX_VERSION dropped the end of AGENTS.md under firstmate's launch flags"
+
+  # shellcheck source=bin/fm-instruction-limits-lib.sh
+  . "$ROOT/bin/fm-instruction-limits-lib.sh"
+  printf 'project_doc_max_bytes = 70000\n' > "$lab/.codex/config.toml"
+  limit=$(CODEX_HOME="$codex_data" fm_codex_configured_doc_limit "$lab")
+  [ "$limit" = 32768 ] || fail "codex $CODEX_VERSION: untrusted project limit read as '$limit', expected 32768"
+  printf '[projects."%s"]\ntrust_level = "trusted"\n' "$lab" > "$codex_data/config.toml"
+  limit=$(CODEX_HOME="$codex_data" fm_codex_configured_doc_limit "$lab")
+  [ "$limit" = 70000 ] || fail "codex $CODEX_VERSION: trusted project limit read as '$limit', expected 70000"
+
+  printf 'ok - codex %s loads all of AGENTS.md from a firstmate launch and reports its configured limit\n' "$CODEX_VERSION"
 }
 
 test_installed_codex_accepts_the_stop_wrapper_and_rejects_invalid_output() {
@@ -460,6 +503,11 @@ try:
     assert 'primary harness: codex' in first, f'the digest did not detect the installed Codex: {harness}'
     assert 'Mode: Codex foreground checkpoint.' in first, "the digest did not render Codex's protocol"
     assert 'primary harness: unknown' not in first, 'the digest rendered the unknown protocol'
+    # This session carries no raised limit, so Codex really dropped the end of
+    # AGENTS.md and the digest is what has to say so.
+    if (primary / 'AGENTS.md').stat().st_size > 32768:
+        assert 'CODEX_RULES_TRUNCATED: Codex loaded only the first 32768 of' in first, \
+            'the digest did not report the truncated AGENTS.md'
     print(f'ok - codex {version}: the SessionStart hook digest detects the installed Codex and renders its protocol')
 except Exception as error:
     raise SystemExit(f'not ok - codex {version}: SessionStart harness detection failed: {error!r}') from error
@@ -903,6 +951,7 @@ TOML
 test_installed_codex_hook_screens_are_not_composers || exit $?
 test_installed_codex_still_reports_the_hook_feature
 test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmate_launch
+test_installed_codex_loads_the_whole_agents_md_from_the_captured_launch
 test_installed_codex_accepts_the_stop_wrapper_and_rejects_invalid_output
 test_installed_codex_sessionstart_hook_digest_detects_codex
 test_installed_codex_resumed_session_reparks_model_free

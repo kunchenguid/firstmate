@@ -954,6 +954,8 @@ test_codex_crewmate_launch_disables_the_hook_layer() {
   # launch rather than any hook.
   assert_contains "$launch" "notify=" \
     "codex crewmate launch lost the turn-end notify program"
+  assert_contains "$launch" "-c project_doc_max_bytes=131072 " \
+    "codex crewmate launch left Codex's default instruction limit, which silently drops the end of a long AGENTS.md"
   pass "a codex crewmate requests no hook layer and keeps its turn-end signal"
 }
 
@@ -976,6 +978,8 @@ test_codex_secondmate_launch_keeps_the_hook_layer() {
     "codex secondmate launch did not use automatic approval review"
   assert_not_contains "$launch" "--dangerously-bypass-approvals-and-sandbox" \
     "codex secondmate launch retained the managed-settings-fragile complete-bypass posture"
+  assert_contains "$launch" "-c project_doc_max_bytes=131072 " \
+    "codex secondmate launch left Codex's default instruction limit, which silently drops the end of AGENTS.md"
   pass "a codex secondmate keeps its project hooks and uses automatic approval review"
 }
 
