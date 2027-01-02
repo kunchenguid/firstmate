@@ -10,7 +10,8 @@
 # none|gerrit|forgejo|external. The forge is asked for explicitly, so the
 # default output stays the same two words for every project, bound or not.
 # With --pr it prints one word: the project's registered PR-text posture,
-# auto|manual, "auto" when the project registers none.
+# auto|manual, "auto" when the project registers none. With --jj-managed it prints
+# yes|no for the trailing jj opt-in, independently of the delivery posture.
 #
 # MECHANICAL CONSUMERS ONLY. This answers "what posture did the captain register
 # for this project", never "how does this task ship". A task's delivery mode,
@@ -28,6 +29,7 @@
 # Registry line format (data/projects.md):
 #   - <name> - <desc> (added <date>)                                 -> no-mistakes off fm/  (legacy default)
 #   - <name> [<mode>] - <desc> (added <date>)                        -> <mode> off fm/
+#   - <name> [<mode>] jj - <desc> (added <date>)                     -> <mode> off, --jj-managed yes
 #   - <name> [<mode> +yolo] - <desc> (added <date>)                  -> <mode> on fm/
 #   - <name> [<mode> +yolo branch=<prefix>] - <desc> (added <date>)  -> <mode> <yolo> <prefix>
 #   - <name> [<mode> forge=gerrit] - <desc> (added <date>)           -> <mode> off, --forge gerrit
@@ -53,6 +55,10 @@
 #                          project as the remote-backed pipeline project it is.
 # yolo (orthogonal) = merge authority only: when on, firstmate merges green,
 #   in-scope work itself (AGENTS.md section 7).
+# jj (orthogonal) = jj-managed worktrees, with jjhouse provisioning. It must
+#   immediately follow the mode bracket; legacy rows and descriptions cannot
+#   select it. Only --jj-managed reads it; the other outputs are unchanged.
+#   bin/fm-brief.sh owns rendering and tooling checks for the branch step.
 # branch=<prefix> (orthogonal) = overrides the "fm/" ship-branch prefix so a
 #   project's branch and PR do not read as firstmate-authored, e.g. for a
 #   third-party repo that does not use this tooling. Query it with
@@ -128,7 +134,7 @@
 # to the forge binding, so it prints even when the forge token is malformed;
 # every path that reads the forge binding (default, --forge, and spawn's
 # forge-agreement check) still refuses.
-# Usage: fm-project-mode.sh [--raw|--branch-prefix|--forge|--pr] <project-name>
+# Usage: fm-project-mode.sh [--raw|--branch-prefix|--forge|--pr|--jj-managed] <project-name>
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -140,15 +146,18 @@ RAW=0
 BRANCH_PREFIX_QUERY=0
 WANT_FORGE=0
 WANT_PR=0
+WANT_JJ=0
 case "${1:-}" in
   --raw) RAW=1; shift ;;
   --branch-prefix) BRANCH_PREFIX_QUERY=1; shift ;;
   --forge) WANT_FORGE=1; shift ;;
   --pr) WANT_PR=1; shift ;;
+  --jj-managed) WANT_JJ=1; shift ;;
 esac
-NAME=${1:?usage: fm-project-mode.sh [--raw|--branch-prefix|--forge|--pr] <project-name>}
+NAME=${1:?usage: fm-project-mode.sh [--raw|--branch-prefix|--forge|--pr|--jj-managed] <project-name>}
 
 if [ ! -f "$REG" ]; then
+  if [ "$WANT_JJ" -eq 1 ]; then echo no; exit 0; fi
   echo "warn: no registry at $REG; defaulting $NAME to no-mistakes off" >&2
   if [ "$BRANCH_PREFIX_QUERY" -eq 1 ]; then
     echo "fm/"
@@ -162,9 +171,9 @@ fi
 # is the raw prefix, defaulting to "fm/"; forge is `none` or the whole
 # `forge=<value>` token and pr is `auto` or the whole `pr=<value>` token, so an
 # empty value survives the split), or nothing if the project is
-# absent. Every other token beside the mode is ignored, exactly as before either
-# annotation existed.
-parsed=$(awk -v n="$NAME" '
+# absent. Every other token beside the mode is ignored. The jj query emits
+# only yes or no for a matching row, without parsing its delivery posture.
+parsed=$(awk -v n="$NAME" -v want_jj="$WANT_JJ" '
   function dist(x, y,   i, j, lx, ly, d, c, v) {
     lx = length(x); ly = length(y);
     for (i=0; i<=lx; i++) d[i,0] = i;
@@ -193,6 +202,7 @@ parsed=$(awk -v n="$NAME" '
       s="";
       nk = split(after, rest, " ");
       for (i=1; i<=nk; i++) { s = s (s==""?"":" ") rest[i]; if (rest[i] ~ /\]$/) break }
+      if (want_jj) { print (i < nk && rest[i+1] == "jj" ? "yes" : "no"); exit }
       gsub(/^\[|\]$/, "", s);           # strip the surrounding brackets
       k = split(s, a, " ");
       # Tokens are order-independent: +yolo, branch=<prefix>, forge=<value>, and
@@ -215,12 +225,17 @@ parsed=$(awk -v n="$NAME" '
         if (a[j] != "" && mode_set == 0) { mode = a[j]; mode_set = 1 }
       }
     }
+    if (want_jj) { print "no"; exit }
     # branch is printed LAST: an empty branch= override must survive as an
     # empty final field, which only holds when nothing follows it.
     print "posture", mode, yolo, forge, pr, branch; exit
   }
 ' "$REG")
 
+if [ "$WANT_JJ" -eq 1 ]; then
+  printf '%s\n' "${parsed:-no}"
+  exit 0
+fi
 if [ -z "$parsed" ]; then
   echo "warn: project \"$NAME\" not in registry; defaulting to no-mistakes off" >&2
   if [ "$BRANCH_PREFIX_QUERY" -eq 1 ]; then

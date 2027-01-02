@@ -40,7 +40,7 @@
 #   omitted contract cannot be silent.
 # For ship tasks, --mode is REQUIRED and shapes the definition of done. Firstmate
 # resolves it per task at intake (AGENTS.md section 7); data/projects.md holds the
-# captain's standing posture as context, and this script never reads it:
+# captain's standing posture as context, but the explicit --mode is authoritative:
 #   no-mistakes  implement -> /no-mistakes pipeline -> PR -> configured merge authority
 #   direct-PR    implement -> push + open PR via gh-axi (no pipeline) -> configured merge authority
 #   local-only   implement on branch, stop and report "ready in branch" (no push/PR);
@@ -60,6 +60,11 @@
 # standing per-project preference, and firstmate resolves it per task at intake
 # and passes the explicit flag. Refused on --scout and --secondmate: a scout
 # makes no branch and a charter is not a delivery contract.
+# The registry's separate jj opt-in (fm-project-mode.sh --jj-managed) selects
+# `jj bookmark create` for that same resolved name instead of `git checkout -b`.
+# Scaffolding refuses when jj or jjhouse is unavailable on the host. The
+# generated brief also requires both in the worker's PATH before creating the
+# bookmark; a Git fallback would violate the project's version-control policy.
 # --base-branch <branch> starts the task from origin's <branch> instead of the
 # repository default, for work that belongs on a named integration, feature, or
 # release branch. It writes a "Base branch: <branch>" line under `# Setup`, which
@@ -840,6 +845,20 @@ esac
 RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exit 1
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES") || exit 1
 
+JJ_MANAGED=$(FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-project-mode.sh" --jj-managed "$REPO") || exit 1
+if [ "$JJ_MANAGED" = yes ]; then
+  if ! command -v jj >/dev/null 2>&1 || ! command -v jjhouse >/dev/null 2>&1; then
+    echo "error: $REPO is registered jj-managed in data/projects.md but jj/jjhouse is not on PATH; a jj-managed project forbids raw git writes, so there is no branch step this host can run - provision jjhouse here or remove the jj token, then re-scaffold" >&2
+    exit 1
+  fi
+  # Shell quoting alone does not protect characters that jj parses as revset syntax.
+  printf -v JJ_BOOKMARK_Q '%q' "\"${BRANCH//\"/\\\"}\""
+  # A daemon-owned worker may not inherit the scaffold process's PATH.
+  BRANCH_STEP="1. ${BRANCH_STEP_LEAD}reate your branch. This repo is jj-managed (its AGENTS.md forbids raw git write commands): run \`command -v jj && command -v jjhouse\` in your environment; if either is missing, append \`blocked [at=<epoch>]: jj tooling missing in worker environment\` to the status file and stop; if both are present, run \`jj bookmark create $JJ_BOOKMARK_Q\`."
+else
+  BRANCH_STEP="1. ${BRANCH_STEP_LEAD}reate your branch: \`git checkout -b $BRANCH_Q --\`"
+fi
+
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.${STATUS_FIRST_SHIP}
 
@@ -854,7 +873,7 @@ $SETUP_BASE
 The path check is authoritative: \`git rev-parse --git-dir\` and \`git rev-parse --git-common-dir\` can help inspect the repo, but they do not prove you are outside the primary checkout.
 If the top-level path is the primary checkout or not the worktree you were launched in, STOP - do not branch or commit here - append \`blocked [at=<epoch>]: launched in primary checkout, not an isolated worktree\` to the status file and stop.
 
-1. ${BRANCH_STEP_LEAD}reate your branch: \`git checkout -b $BRANCH_Q --\`$SETUP2
+$BRANCH_STEP$SETUP2
 
 # Rules
 $RULE1
