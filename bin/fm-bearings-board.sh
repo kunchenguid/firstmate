@@ -80,7 +80,9 @@
 # row. Anything else in that field refuses rather than sorting on garbage.
 # A Charted Next row's `title` and `reason` are the full, untruncated text -
 # the composer fills them from the snapshot's `--fields gate-text` columns -
-# and the template wraps them rather than clipping either one.
+# and the template wraps them rather than clipping either one. An Underway
+# row's `name` and a Recently Landed row's `what` are likewise full text from
+# the snapshot's `--fields row-text` columns, and wrap the same way.
 #
 # The board path is stable - $FM_HOME/.lavish/bearings-board.html - so a
 # re-invocation rebuilds the same file in place, which keeps the same Lavish

@@ -245,11 +245,12 @@ a { color: inherit; text-decoration: none; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bb-row__sub { font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.3; margin-top: 1px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Charted Next rows show the whole title and reason: they wrap instead of
-   clipping, and the picker and badge stay level with the first title line */
+/* Underway, Recently Landed, and Charted Next rows show their whole text: they
+   wrap instead of clipping, and the picker and badge stay level with the first
+   title line */
 .bb-row--full { align-items: flex-start; }
 .bb-row--full .bb-row__title,
-.bb-row--full .bb-row__sub { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.bb-row--full-sub .bb-row__sub { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 .bb-row--full .bb-pick,
 .bb-row--full .bb-pick-spacer { margin-top: 2px; }
 .bb-row--full .fm-badge { flex: none; }
@@ -646,7 +647,7 @@ __FM_BEARINGS_BOARD_DATA__
   var uw = document.getElementById("bb-underway");
   if (!data.underway.length) uw.appendChild(el("div", "bb-empty", "Nothing is underway."));
   data.underway.forEach(function (t) {
-    var row = el("div", "bb-row");
+    var row = el("div", "bb-row bb-row--full");
     row.appendChild(badge(t.state === "working" ? "online" : "info", t.state));
     var main = el("div", "bb-row__main");
     /* the snapshot's durable name-or-id label leads the row so a scan says
@@ -664,7 +665,7 @@ __FM_BEARINGS_BOARD_DATA__
   var ld = document.getElementById("bb-landed");
   if (!data.landed.length) ld.appendChild(el("div", "bb-empty", "No recent completions are in the current baseline."));
   data.landed.forEach(function (t) {
-    var row = el("div", "bb-row");
+    var row = el("div", "bb-row bb-row--full");
     var chk = el("span", "bb-row__check");
     chk.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
     row.appendChild(chk);
@@ -700,7 +701,7 @@ __FM_BEARINGS_BOARD_DATA__
     ch.appendChild(el("div", "bb-empty", "Nothing is queued."));
   }
   chartedOrder(data.charted).forEach(function (t) {
-    var row = el("div", "bb-row bb-row--full");
+    var row = el("div", "bb-row bb-row--full bb-row--full-sub");
     if (t.dispatchable && !isWarning(t)) {
       anyPickable = true;
       var pick = document.createElement("input");

@@ -5,7 +5,8 @@
 // Usage: node board-render-harness.mjs <built-board.html>
 // Prints one JSON document:
 //   { stats:[{n,label}], captains_call:[text], underway:[{title,sub,badges}],
-//     charted:[{title,sub,badges,pickable}], empty, more, error }
+//     landed:[{title,sub,badges}], charted:[{title,sub,badges,pickable}], empty,
+//     more, error }
 import { readFileSync } from "node:fs";
 
 const html = readFileSync(process.argv[2], "utf8");
@@ -117,6 +118,7 @@ const rowsOf = (container) =>
 
 const uw = byId.get("bb-underway") || new Node("div");
 const underway = rowsOf(uw);
+const landed = rowsOf(byId.get("bb-landed") || new Node("div"));
 const captains_call = (byId.get("bb-call") || new Node("div")).children
   .filter((n) => n.className.split(/\s+/).includes("bb-decision"))
   .map((n) => n.textContent);
@@ -133,4 +135,4 @@ const empty = ch.children.filter((c) => c.className.includes("bb-empty")).map((c
 const more = ch.children.filter((c) => c.className.includes("bb-morechip")).map((c) => c.textContent);
 
 process.stdout.write(
-  JSON.stringify({ stats, captains_call, underway, charted, empty, more, error: errorText }) + "\n");
+  JSON.stringify({ stats, captains_call, underway, landed, charted, empty, more, error: errorText }) + "\n");

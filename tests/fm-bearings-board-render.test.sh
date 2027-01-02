@@ -94,12 +94,13 @@ require_listener_reached_poll() {  # <home>
 
 # Build the board from <underway-json> plus <charted-json> and return what the
 # renderer produced.
-render_board() {  # <home> <underway-json> <charted-json> [charted_more] [charted_warning_more] [calls-json]
+render_board() {  # <home> <underway-json> <charted-json> [charted_more] [charted_warning_more] [calls-json] [landed-json]
   local home=$1 underway=$2 charted=$3 more=${4:-0} warning_more=${5:-0} data="$1/payload.json"
   jq -n --argjson underway "$underway" --argjson charted "$charted" \
-    --argjson more "$more" --argjson warning_more "$warning_more" --argjson calls "${6:-[]}" '{
+    --argjson more "$more" --argjson warning_more "$warning_more" --argjson calls "${6:-[]}" \
+    --argjson landed "${7:-[]}" '{
     schema:"fm-bearings-board.v1", home:"render-home", generated:"2026-08-26T00:00Z",
-    prs_live:false, captains_call:$calls, underway:$underway, landed:[],
+    prs_live:false, captains_call:$calls, underway:$underway, landed:$landed,
     charted:$charted, charted_more:$more, charted_warning_more:$warning_more}' > "$data"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
@@ -297,12 +298,37 @@ EOF
 
 test_full_snapshot_question_reaches_the_rendered_decision
 LONG_TITLE="Make the 'Already packed with serial' pack-screen warning readable on the smallest handheld scanner we support"
-LONG_REASON="Queued, nothing blocking, waiting on the scanner vendor to confirm which firmware ships next quarter"
+LONG_REASON="Queued, nothing blocking, waiting on the scanner vendor to confirm which firmware ships next quarter and whether the pack-screen warning fits the smallest handheld, then waiting on the regional rollout review and the warehouse floor trial before anyone schedules the release"
+LONG_OWNER="regional rollout review board with the warehouse floor trial group and the vendor liaison and the handheld scanner support rotation and the release schedule committee"
 long_charted() {
   jq -cn --arg title "$LONG_TITLE" --arg reason "$LONG_REASON" '[
     {id:"long-gate",repo:"packsmith-app",title:$title,reason:$reason,dispatchable:true},
     {id:"long-warning",repo:"packsmith-app",title:("Repair: " + $title),reason:$reason,dispatchable:false,kind:"warning"}
   ]'
+}
+
+long_underway() {
+  jq -cn --arg name "$LONG_TITLE" --arg doing "$LONG_REASON" '[
+    {id:"long-ship",repo:"packsmith-app",name:$name,kind:"ship",state:"working",
+     doing:$doing}
+  ]'
+}
+long_landed() {
+  jq -cn --arg what "Landed: $LONG_TITLE" --arg owner "$LONG_OWNER" '[
+    {id:"long-landed",repo:"packsmith-app",what:$what,owner:$owner,
+     pr_url:"https://github.com/example/packsmith-app/pull/12"}
+  ]'
+}
+
+test_long_underway_and_landed_rows_render_their_full_text() {
+  local home out
+  home=$(make_home rows-long)
+  out=$(render_board "$home" "$(long_underway)" '[]' 0 0 '[]' "$(long_landed)")
+  printf '%s' "$out" | jq -e --arg title "$LONG_TITLE" '
+    (.underway | length) == 1 and .underway[0].title == $title
+      and (.landed | length) == 1 and .landed[0].title == ("Landed: " + $title)
+  ' >/dev/null || fail "a long underway or landed row did not render its full text: $out"
+  pass "long underway and landed rows render their full text"
 }
 
 test_a_long_charted_row_renders_its_full_title_and_reason() {
@@ -330,18 +356,19 @@ find_chrome() {
 }
 
 # Lay the built board out in a real browser at phone and desktop widths and
-# measure every Charted Next title and reason line: none may clip its text, and
-# the long ones must wrap rather than stay on one line.
-test_a_long_charted_row_wraps_instead_of_clipping_in_a_browser() {
+# measure every Underway, Recently Landed, and Charted Next title and second
+# line: none may clip its text, and the long titles must wrap rather than stay
+# on one line.
+test_a_long_rows_wrap_instead_of_clipping_in_a_browser() {
   local home chrome probe width dom measured
   if ! chrome=$(find_chrome); then
     echo "skip: no Chrome or Chromium found for the Charted Next layout check (set FM_TEST_CHROME)"
     return 0
   fi
   home=$(make_home charted-layout)
-  render "$home" "$(long_charted)" >/dev/null
+  render_board "$home" "$(long_underway)" "$(long_charted)" 0 0 '[]' "$(long_landed)" >/dev/null
   probe="$home/probe.html"
-  awk '{ sub(/<\/body>/, "<script>window.addEventListener(\"load\", function () { var rows = []; document.querySelectorAll(\"#bb-charted .bb-row\").forEach(function (r) { var line = function (c) { var n = r.querySelector(c); return {clipped: n.scrollWidth > n.clientWidth, height: n.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(n).lineHeight)}; }; rows.push({title: line(\".bb-row__title\"), sub: line(\".bb-row__sub\"), right: r.getBoundingClientRect().right}); }); var p = document.createElement(\"pre\"); p.id = \"layout-probe\"; p.textContent = JSON.stringify({rows: rows, viewport: document.documentElement.clientWidth, pageWidth: document.documentElement.scrollWidth}); document.body.appendChild(p); });</script></body>"); print }' \
+  awk '{ sub(/<\/body>/, "<script>window.addEventListener(\"load\", function () { var rows = []; document.querySelectorAll(\"#bb-underway .bb-row, #bb-landed .bb-row, #bb-charted .bb-row\").forEach(function (r) { var line = function (c) { var n = r.querySelector(c); return {clipped: n.scrollWidth > n.clientWidth, height: n.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(n).lineHeight)}; }; rows.push({section: r.closest(\"#bb-underway, #bb-landed, #bb-charted\").id, title: line(\".bb-row__title\"), sub: line(\".bb-row__sub\"), right: r.getBoundingClientRect().right}); }); var p = document.createElement(\"pre\"); p.id = \"layout-probe\"; p.textContent = JSON.stringify({rows: rows, viewport: document.documentElement.clientWidth, pageWidth: document.documentElement.scrollWidth}); document.body.appendChild(p); });</script></body>"); print }' \
     "$home/.lavish/bearings-board.html" > "$probe"
   for width in 500 1280; do
     dom=$("$chrome" --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
@@ -355,18 +382,21 @@ test_a_long_charted_row_wraps_instead_of_clipping_in_a_browser() {
       });')
     [ -n "$measured" ] || fail "the layout probe did not report at width $width"
     printf '%s' "$measured" | jq -e '
-      (.rows | length) == 2
-        and all(.rows[]; (.title.clipped | not) and (.sub.clipped | not))
+      (.rows | length) == 4
+        and all(.rows[]; (.title.clipped | not))
+        and all(.rows[] | select(.section == "bb-charted"); (.sub.clipped | not) and .sub.height > (.sub.lineHeight * 1.5))
+        and (if $vw > 640 then all(.rows[] | select(.section != "bb-charted"); .sub.clipped and .sub.height < (.sub.lineHeight * 1.5)) else true end)
         and all(.rows[]; .title.height > (.title.lineHeight * 1.5))
         and all(.rows[]; .right <= $vw) and .pageWidth <= .viewport
     ' --argjson vw "$width" >/dev/null \
-      || fail "a long charted row clipped or failed to wrap at width $width: $measured"
+      || fail "a long underway, landed, or charted row clipped or failed to wrap at width $width: $measured"
   done
-  pass "a long charted row wraps its full text at phone and desktop widths in a browser"
+  pass "long underway, landed, and charted rows wrap their full text at phone and desktop widths in a browser"
 }
 
+test_long_underway_and_landed_rows_render_their_full_text
 test_a_long_charted_row_renders_its_full_title_and_reason
-test_a_long_charted_row_wraps_instead_of_clipping_in_a_browser
+test_a_long_rows_wrap_instead_of_clipping_in_a_browser
 test_an_underway_row_leads_with_the_task_name_and_keeps_its_run_status
 test_an_underway_identifier_label_is_not_replaced_by_run_status
 test_charted_next_reads_newest_filed_first
