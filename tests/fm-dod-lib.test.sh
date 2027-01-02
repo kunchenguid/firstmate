@@ -682,6 +682,28 @@ EOF
   pass "promotion keeps a scout's recorded base branch for a PR target and a local-only landing alike"
 }
 
+# no-mistakes v1.111.0 refuses a `--action fix` response unless every finding the
+# gate shows lands in `--findings` or `--ignore`, so the worker prompt must say
+# it. The fix and decline sets travel as two explicit id lists.
+test_dod_ask_user_response_accounts_for_every_finding() {
+  local out
+  out="$TMP_ROOT/dod-ask-user.md"
+  fm_dod_block no-mistakes ask-user-response-task > "$out"
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  assert_grep 'Every finding the gate shows must appear in `--findings` or `--ignore`, or the response is refused and the gate stays parked.' "$out" \
+    "no-mistakes DoD must require every shown finding in --findings or --ignore"
+  # shellcheck disable=SC2016
+  assert_grep 'send the ids decided "fix" in `--findings <ids>` and the ids decided "do not change" in `--ignore <ids>`' "$out" \
+    "no-mistakes DoD must route fix ids and decline ids to their own flags"
+  # shellcheck disable=SC2016
+  assert_grep 'The decision firstmate returns covers only the ask-user findings it was shown.' "$out" \
+    "no-mistakes DoD must scope the returned decision to ask-user findings"
+  # shellcheck disable=SC2016
+  assert_grep 'is decided by you and combined with firstmate' "$out" \
+    "no-mistakes DoD must require the worker to combine its own decisions for non-ask-user findings before submitting"
+  pass "no-mistakes DoD requires every shown finding in --findings or --ignore"
+}
+
 test_scout_done_is_not_gated
 test_unpushed_ship_done_is_refused
 test_no_mistakes_prevalidation_done_is_not_gated
@@ -709,6 +731,7 @@ test_standalone_local_only_needs_project_ref
 test_non_done_lines_are_not_gated
 test_fenced_and_indented_captain_lines_are_not_intent
 test_pr_based_dod_draft_check_uses_gh_axi
+test_dod_ask_user_response_accounts_for_every_finding
 test_promotion_keeps_the_recorded_base_branch
 
 # The launch role is the generated text a worker receives. It must keep the
