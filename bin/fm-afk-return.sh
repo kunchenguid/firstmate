@@ -17,7 +17,7 @@
 # status logs. Its order is fixed: supervisor health across the away window
 # first, then the captain's away instructions - their words verbatim, including
 # superseded in-session mandates - followed by the away session's account of
-# every visible action it took under them (each non-silent outcome-store row
+# every visible action it recorded under them (each non-silent outcome-store row
 # from the window whose summary opens with the "per your away instructions:"
 # marker the branch prompt in bin/fm-branch-prompt.sh requires), then what is
 # waiting on the captain,
@@ -508,7 +508,7 @@ render_words_account() {  # the away session's account of what it did under the 
   if [ -n "$rows" ]; then
     printf '  the away session acted on them:\n%s\n' "$rows"
   else
-    printf '  the away session took no action under them.\n'
+    printf '  no record of an action under them was found; that does not prove none was taken.\n'
   fi
 }
 

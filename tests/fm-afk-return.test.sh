@@ -667,7 +667,7 @@ test_return_brief_keeps_refresh_history() {
   assert_contains "$out" '    first mandate: merge task first PR when green' "the superseded words were not rendered verbatim"
   assert_contains "$out" $'  your words at entry:\n    replacement mandate' "the final words were omitted"
   assert_contains "$out" 'first: completed before the mandate refresh' "the pre-refresh outcome was omitted"
-  assert_contains "$out" $'    replacement mandate\n    \n  the away session took no action under them.\nWaiting on you:' "the return brief dropped a trailing blank line from the final words or lost the empty account"
+  assert_contains "$out" $'    replacement mandate\n    \n  no record of an action under them was found; that does not prove none was taken.\nWaiting on you:' "the return brief dropped a trailing blank line from the final words or lost the empty account"
   [ -f "$dir/home/state/afk-contracts/$first_epoch.afk-contract" ] || fail "return did not archive the final session record at the canonical path"
   pass "a refreshed posture keeps its original window, superseded mandate, and earlier outcomes"
 }
@@ -741,7 +741,11 @@ test_unreadable_outcome_store_keeps_catchup_gated() {
   dir="$TMP_ROOT/unreadable-outcome-store"
   install_runner "$dir"
   gate="$dir/home/state/.afk-return-catchup"
-  printf '{malformed json\n' > "$dir/home/state/branch-outcomes.jsonl"
+  contract_in "$dir" enter --words 'merge task landed PR when green' >/dev/null 2>&1 || fail "could not confirm the mandate"
+  outcome_in "$dir" append --task landed --verdict routine \
+    --summary 'per your away instructions: merged landed PR' --wake 'signal: landed.status' >/dev/null \
+    || fail "could not seed the action under the words"
+  printf '{malformed json\n' >> "$dir/home/state/branch-outcomes.jsonl"
   touch "$dir/home/state/.last-watcher-beat"
   : > "$dir/home/state/.fake-drain"
   set +e
@@ -751,6 +755,7 @@ test_unreadable_outcome_store_keeps_catchup_gated() {
   [ "$rc" -eq 3 ] || fail "an unreadable outcome store should keep catch-up gated (rc=$rc): $out"
   [ -f "$gate" ] || fail "an unreadable outcome store did not retain the return gate"
   assert_contains "$out" 'outcome store unreadable, catch-up stays gated' "the partial brief did not disclose its unreadable store"
+  assert_contains "$out" '  no record of an action under them was found; that does not prove none was taken.' "an unreadable outcome store was reported as proof that no action was taken"
   : > "$dir/home/state/branch-outcomes.jsonl"
   out=$(run_return "$dir" check) || fail "catch-up did not clear after the outcome store was repaired: $out"
   assert_contains "$out" 'catch-up clear' "the repaired outcome store did not clear catch-up"
