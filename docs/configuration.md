@@ -529,13 +529,14 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Grok folder-trust auto-answer (config/grok-trust-autoanswer)
 
-Create the empty, home-local `config/grok-trust-autoanswer` file to let this home's Grok spawns answer the folder-trust dialog.
+Create the empty `config/grok-trust-autoanswer` file to let this home's Grok spawns answer the folder-trust dialog.
 With the file absent, spawn leaves that dialog for the supervisor, who answers it by hand.
 With the file present, a standard launch on a backend that can read the visible pane sends Enter once while the complete dialog is on screen and succeeds once the dialog has cleared.
 [The Grok adapter reference](../.agents/skills/harness-adapters/references/harness/grok.md) owns the dialog match, the single Enter, the cleared-dialog check, and the training opt-in that stays unanswered.
 A raw launch, and a backend without a visible-viewport capture, keep the supervisor route even when the file is present.
 The spawn never writes `~/.grok/trusted_folders.toml`.
-The file is a home-local preference and is not inherited by secondmate homes.
+A secondmate home inherits the file from the primary through the [primary-authoritative configuration contract](../.agents/skills/secondmate-provisioning/SKILL.md), like the other inheritable config items.
+Removing the file from the primary removes it from the secondmate on the next convergence, and a secondmate of a primary without the file stays off.
 
 ## Warm-cache compaction (config/warm-compact)
 

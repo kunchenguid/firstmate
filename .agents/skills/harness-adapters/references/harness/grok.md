@@ -45,6 +45,7 @@ On 2027-01-01 Grok Build 1.0.122 still printed that primary path.
 Both Enter and `y` cleared the dialog on that version, left the process alive, and wrote the trust entry for the primary checkout only.
 The documented default is the supervisor route: verify the worker's real location, then answer with `../../../bin/fm-send.sh <target> --key Enter`.
 Automatic answering is off unless the home has the empty `config/grok-trust-autoanswer` file; [`configuration.md`](../../../../../docs/configuration.md) owns that setting.
+A secondmate home inherits that file from the primary and loses it on the next convergence after the primary removes it.
 When the file is present, `../../../bin/fm-spawn.sh` reads the visible pane after a standard launch, sends Enter once only while the complete dialog is on screen, and reports success once the dialog has cleared.
 Enter is the key it sends: it selects the preselected "Yes, proceed", and it is one of the named keys both verified backends deliver.
 A literal `y` is accepted by that TUI and is not used, because a late `y` would land in the composer.
