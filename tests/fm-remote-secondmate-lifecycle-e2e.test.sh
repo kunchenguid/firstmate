@@ -138,8 +138,23 @@ printf 'primary harness defaults\n' > "$PARENT/config/crew-harness"
 
 cat > "$FAKEBIN/fake-ssh" <<'SH'
 #!/usr/bin/env bash
-count=$(cat "$FM_FAKE_SSH_COUNT" 2>/dev/null || echo 0)
-printf '%s\n' "$((count + 1))" > "$FM_FAKE_SSH_COUNT"
+# The encoded remote argv is the last argument. Decoding it before the
+# transport checks below counts even a malformed call.
+command_fields=$(perl -MMIME::Base64=decode_base64 -e '
+  my $data=decode_base64($ARGV[0]);
+  my @args=split(/\0/, $data);
+  print join("\t", map { defined $_ ? $_ : "" } @args[0..2]);
+' "${!#}")
+IFS=$'\t' read -r command_name _command_action command_rel <<EOF
+$command_fields
+EOF
+# The remote reply source keeps reading through this transport in the
+# background on its own schedule. Its reads get their own counter, so a counted
+# window holds only the calls the command under test made.
+count_file=$FM_FAKE_SSH_COUNT
+[ "$command_name" != fm-remote-delta-read.sh ] || count_file=$FM_FAKE_SSH_COUNT.reply-source
+count=$(cat "$count_file" 2>/dev/null || echo 0)
+printf '%s\n' "$((count + 1))" > "$count_file"
 while [ "$#" -gt 0 ]; do
   case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
 done
@@ -149,15 +164,6 @@ shift 2
 [ "$host" = remote-mac ] || exit 91
 [ "$entry" = fm-remote-entrypoint.sh ] || exit 92
 cd "$FM_FAKE_REMOTE_CWD" || exit 93
-argv_b64=$4
-command_fields=$(perl -MMIME::Base64=decode_base64 -e '
-  my $data=decode_base64($ARGV[0]);
-  my @args=split(/\0/, $data);
-  print join("\t", map { defined $_ ? $_ : "" } @args[0..2]);
-' "$argv_b64")
-IFS=$'\t' read -r command_name _command_action command_rel <<EOF
-$command_fields
-EOF
 case "${FM_FAKE_SSH_MODE:-normal}:$command_name:$command_rel" in
   inherit-partial:fm-remote-inherit.sh:config/crew-harness) exit 255 ;;
   inherit-block:fm-remote-inherit.sh:data/captain-shared.md)
@@ -292,6 +298,24 @@ case "${FM_FAKE_SSH_MODE:-normal}" in
 esac
 SH
 chmod +x "$FAKEBIN/fake-ssh"
+
+# The counted windows below compare $SSH_COUNT before and after a command, so
+# the fake transport must count every call that command makes and none of the
+# background reply source's reads. A wrong host makes each probe exit before
+# it reaches the remote side.
+fake_ssh_probe() { # <remote command name>
+  FM_FAKE_SSH_COUNT="$TMP_ROOT/probe.count" "$FAKEBIN/fake-ssh" -- not-the-remote \
+    fm-remote-entrypoint.sh 1 root home "$(printf '%s\0' "$1" | base64 | tr -d '\n')" \
+    >/dev/null 2>&1
+}
+fake_ssh_probe fm-remote-delta-read.sh
+fake_ssh_probe fm-remote-delta-read.sh
+fake_ssh_probe fm-remote-secondmate-control.sh
+[ "$(cat "$TMP_ROOT/probe.count")" = 1 ] \
+  || fail "the fake ssh counted reply-source reads as calls by the command under test"
+[ "$(cat "$TMP_ROOT/probe.count.reply-source")" = 2 ] \
+  || fail "the fake ssh lost count of the reply source's reads"
+pass "the fake ssh counts the reply source's reads apart from every other call"
 
 publish_healthy_watcher_identity() { # <state> <home> <watch-script>
   local state=$1 home=$2 watch=$3 identity

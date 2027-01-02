@@ -8,7 +8,7 @@ Verified as a full Firstmate harness (Primary, Secondmate, and Crewmate/Scout).
 
 | Fact | Value |
 |---|---|
-| Binary | Absolute `agy` from `PATH`, refused if absent; the live process name is `agy` (agy 1.2.0 on Linux) or `antigravity` (agy 1.5.20 from Homebrew on macOS). |
+| Binary | Absolute `agy` from `PATH`, refused if absent; the live process name is `agy` (agy 1.2.0 on Linux) or `antigravity` (agy 1.5.6 started through a mise install's real file name on Linux, and agy 1.5.20 from Homebrew on macOS). |
 | Launch | `agy --prompt-interactive "<brief>" --model <id> --effort <level> --dangerously-skip-permissions`, with the resolved absolute binary; the brief auto-submits with no extra Enter. The spawn pre-registers the worktree in agy's trust store first, then waits for a busy turn (answering the folder-trust dialog if it renders anyway) before reporting success. |
 | Busy state | No hook or plugin writer, so nothing is armed and no record is seeded; on Herdr the native `working` status classifies busy, and everywhere else the `agy-regex` rendered-tail fallback in `../../../../../bin/fm-busy-lib.sh` does. |
 | Rendered tail | Busy status row carries `esc to cancel` on the left; the idle row shows `? for shortcuts` instead. The `Generating...` word beside the braille spinner is free-floating output and is not a signal. |
@@ -39,6 +39,7 @@ The unauthenticated failure mode was not observed, so treat any auth prompt or r
 ## Detection
 
 Detected by ancestry alone: `../../../../../bin/fm-harness.sh` matches the anchored process names `agy` and `antigravity`, never `*agy*` or `*antigravity*`.
+The process name `exe` (agy's Linux command-sandbox init) counts as agy only when argv[0] has the basename `agy` or sits under a path component named exactly `antigravity-cli`; `../../../../../bin/fm-agy-process-lib.sh` owns that rule for detection, the session lock, and liveness.
 No environment marker is promoted: `AGENT=1` observed on a live TUI is an inherited launcher value, not an agy identity, and agy does not clear an inherited `CLAUDECODE` - but a structural agy ancestor now outranks that retained marker, which `../../../../../bin/fm-harness.sh` decides without depending on the spawn's own launch-boundary marker clearing.
 agy is included in the session-lock name vocabulary in `../../../../../bin/fm-session-lock-lib.sh`, allowing an agy session to hold a home session lock.
 
@@ -54,5 +55,6 @@ Antigravity CLI loads `<workspace>/.agents/hooks.json` for hook lifecycle events
 agy 1.4.9 reads every top-level key as a named hook spec (firstmate ships one, `firstmate`), with flat `SessionStart` and `Stop` handler lists and `PreToolUse` grouped under `matcher` and `hooks`; any other top-level key, such as a `version` field, silently disables the whole file (verified live).
 A PreToolUse handler that prints nothing allows the call, while a printed object without a `decision` denies it, so the seatbelts print only on deny.
 SessionStart executes `bin/fm-sessionstart-agy.sh` to inject the session-start digest into model context.
+agy loads only the first 24,000 bytes of a rule file, cut on a line boundary, so the hook injects the lines of the workspace `AGENTS.md` past that cut as an earlier step beside the digest, and nothing when the file fits.
 PreToolUse invokes `bin/fm-arm-pretool-check.sh --agy`, `bin/fm-cd-pretool-check.sh --agy`, and `bin/fm-subagent-pretool-check.sh --agy`.
 Stop executes `bin/fm-turnend-guard-agy.sh`; see `../../../../../docs/supervision-protocols/agy.md` for the default synchronous park and opt-in background wake channel.

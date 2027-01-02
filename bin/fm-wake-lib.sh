@@ -44,6 +44,19 @@ _fm_wake_require_session_lock() {
   . "$FM_WAKE_LIB_DIR/fm-session-lock-lib.sh"
 }
 
+# Ring the opt-in fast-wake doorbell after a durable wake row is committed.
+# Lazy-loaded so minimal recovery or remote fixtures that stage only wake-queue
+# primitives pay nothing and need no extra file when fast-wake is off.
+_fm_wake_ring_doorbell() {
+  local cfg=${CONFIG:-${FM_CONFIG_OVERRIDE:-${FM_HOME:+$FM_HOME/config}}}
+  if ! declare -F fm_watcher_ring_doorbell >/dev/null 2>&1; then
+    [ -f "$FM_WAKE_LIB_DIR/fm-watch-doorbell.sh" ] || return 0
+    # shellcheck source=bin/fm-watch-doorbell.sh
+    . "$FM_WAKE_LIB_DIR/fm-watch-doorbell.sh" || return 0
+  fi
+  fm_watcher_ring_doorbell "$STATE" "$cfg" || true
+}
+
 # `rm -f <path>...` that skips the exec when no path exists, for per-poll
 # clean-ups of markers that are normally absent. Same status as rm -f: 0 when
 # nothing exists, otherwise rm's own. A dangling symlink still counts as present.
@@ -76,9 +89,10 @@ fm_current_pid() {  # [output-variable]
 # EPOCHREALTIME (Bash 5.0+) reads the realtime clock like date; printf's
 # %(%s)T -1 does not before Bash 5.3: it reads time(3), which lags file
 # mtimes just after a second boundary. Older Bash, stock macOS 3.2 included,
-# still forks date.
+# still forks date. EPOCHREALTIME's decimal separator follows the locale
+# (".", ",", or the multibyte Arabic U+066B), so keep only the leading digits.
 if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then
-  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%[.,]*}"; }
+  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%%[!0-9]*}"; }
 else
   fm_epoch_seconds_to() { printf -v "$1" '%s' "$(date +%s)"; }
 fi
@@ -108,8 +122,31 @@ _fm_proc_starttime_to() {  # <output-variable> <proc-root> <pid>
   printf -v "$1" '%s' "$_fm_pst_value"
 }
 
+# On macOS ps intermittently reports a signal status (139) right after printing
+# a complete answer for a just-started process (issue #9056), so its exit status
+# alone must not discard that answer. fm_pid_start_time shares the rule because
+# the lock records read it on the same watcher-start path.
+# Succeeds only when the reported status is above 128 and the output is exactly
+# one well-formed line: an lstart, followed by a command when the caller asked
+# for one. The helper cannot prove how ps ended, only what status it reported.
+# A real ps exits non-zero with no output for a missing pid, so that case still
+# fails because there is no line to keep. A garbage line and a line cut off
+# before its command also fail. A command cut off partway through cannot be told
+# from a shorter one, so it would be read as a different identity.
+_fm_ps_signal_salvage() {  # <ps-status> <output> <lstart|lstart-command>
+  local re='^[[:space:]]*[[:upper:]][[:lower:]]{2} [[:upper:]][[:lower:]]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}'
+  [ "$1" -gt 128 ] 2>/dev/null || return 1
+  case "$2" in ''|*$'\n'*) return 1 ;; esac
+  if [ "$3" = lstart-command ]; then
+    re="${re}[[:space:]]+[^[:space:]]"
+  else
+    re="${re}[[:space:]]*\$"
+  fi
+  [[ $2 =~ $re ]]
+}
+
 fm_pid_identity() {
-  local pid=$1 out proc_root starttime cmdline_hex identity_key
+  local pid=$1 out proc_root starttime cmdline_hex identity_key ps_rc=0
   case "$pid" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -149,9 +186,13 @@ fm_pid_identity() {
   # the one-extra-continuation residual docs/turnend-guard.md describes. Only the
   # supervise-daemon lock (fm_afk_daemon_owns_supervision, daemon_pid_matches)
   # keeps the residual by design.
-  out=$(COLUMNS=10000 LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= -o command= 2>/dev/null) || return 1
+  out=$(COLUMNS=10000 LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= -o command= 2>/dev/null) || ps_rc=$?
+  if [ "$ps_rc" -ne 0 ]; then
+    _fm_ps_signal_salvage "$ps_rc" "$out" lstart-command || return 1
+  fi
   [ -n "$out" ] || return 1
-  printf '%s\n' "$out" | sed 's/^[[:space:]]*//'
+  out=${out#"${out%%[![:space:]]*}"}
+  printf '%s\n' "$out"
 }
 
 # fm_pid_start_time <pid>
@@ -159,7 +200,7 @@ fm_pid_identity() {
 # exec keeps a process's pid and start time but replaces its command, so a
 # record that must keep naming its holder across an exec compares this instead.
 fm_pid_start_time() {
-  local pid=$1 proc_root starttime out
+  local pid=$1 proc_root starttime out ps_rc=0
   case "$pid" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -169,7 +210,10 @@ fm_pid_start_time() {
     printf 'proc-starttime=%s\n' "$starttime"
     return 0
   fi
-  out=$(LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= 2>/dev/null) || return 1
+  out=$(LC_ALL=C TZ=UTC0 ps -p "$pid" -o lstart= 2>/dev/null) || ps_rc=$?
+  if [ "$ps_rc" -ne 0 ]; then
+    _fm_ps_signal_salvage "$ps_rc" "$out" lstart || return 1
+  fi
   out=${out#"${out%%[![:space:]]*}"}
   out=${out%"${out##*[![:space:]]}"}
   [ -n "$out" ] || return 1
@@ -572,6 +616,7 @@ fm_lock_clean_known_files() {
     "$lockdir/pid".tmp.* \
     "$lockdir/fm-home" \
     "$lockdir/pid-identity" \
+    "$lockdir/doorbell-identity" \
     "$lockdir/pid-start" \
     "$lockdir/role" \
     "$lockdir/watcher-path" \
@@ -945,7 +990,6 @@ FM_RECOVERY_MARKER_TOKEN=
 FM_RECOVERY_MARKER_ACTION='none'
 FM_RECOVERY_MARKER_WRITTEN_TOKEN=
 FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
-FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
 
 # Token grammar (one owner): <pending|announced|acked>:<handling|downtime>:<generation>
 # docs/watcher-continuity.md owns the recovery-episode contract, including the
@@ -1004,28 +1048,32 @@ _fm_recovery_marker_write_locked() {
 # hands to main is that episode's delivery.
 _fm_recovery_marker_publish() {
   local marker=$1 kind=${2:-downtime} bound=${3:-} source=${4:-watcher}
-  local lock saved_token generation='' status=pending previous_append_token='' guard=${5:-}
-  if [ "$#" -ge 5 ]; then shift 5; else set --; fi
-  case "$kind" in handling|downtime) ;; *) return 1 ;; esac
-  case "$source" in watcher|append|handback) ;; *) return 1 ;; esac
-  if [ "$source" = append ]; then
-    FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
-    FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
-  fi
-  lock="${marker}.lock"
+  local lock="${marker}.lock" status=0
   if [ -n "$bound" ]; then
     fm_lock_acquire_wait_max "$lock" "$bound" || return 1
   else
     fm_lock_acquire_wait "$lock" || return 1
   fi
+  _fm_recovery_marker_publish_locked "$marker" "$kind" "$source" "" || status=$?
+  fm_lock_release "$lock"
+  return "$status"
+}
+
+_fm_recovery_marker_publish_locked() {
+  local marker=$1 kind=$2 source=$3
+  local saved_token generation='' status=pending previous_append_token='' guard=$4
+  shift 4
+  case "$kind" in handling|downtime) ;; *) return 1 ;; esac
+  case "$source" in watcher|append|handback) ;; *) return 1 ;; esac
+  if [ "$source" = append ]; then
+    FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
+  fi
   if [ -d "$marker" ] && [ ! -L "$marker" ]; then
-    fm_lock_release "$lock"
     return 1
   fi
   # A guarded append owns the queue lock already. Check after the last lock
   # wait and before publishing recovery evidence, including an absent marker.
   if [ -n "$guard" ] && ! "$guard" "$@"; then
-    fm_lock_release "$lock"
     return 3
   fi
   if [ "$kind" = downtime ]; then
@@ -1058,15 +1106,14 @@ _fm_recovery_marker_publish() {
     [ "$source" != handback ] || status=announced
   fi
   if ! _fm_recovery_marker_write_locked "$marker" "$kind" "$generation" "$status"; then
-    fm_lock_release "$lock"
     return 1
   fi
   if [ -n "$previous_append_token" ] \
     && [ "$previous_append_token" != "$FM_RECOVERY_MARKER_WRITTEN_TOKEN" ]; then
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=$previous_append_token
-    FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=$FM_RECOVERY_MARKER_WRITTEN_TOKEN
+    published_recovery_token=$FM_RECOVERY_MARKER_WRITTEN_TOKEN
   fi
-  fm_lock_release "$lock"
+  return 0
 }
 
 _fm_recovery_marker_restore_token_locked() {
@@ -1079,22 +1126,16 @@ _fm_recovery_marker_restore_token_locked() {
 }
 
 _fm_wake_append_recovery_restore_locked() {
-  local marker="$STATE/.watcher-down" lock previous=$FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN
+  local marker="$STATE/.watcher-down" previous=$FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN
   [ -n "$previous" ] || return 0
-  lock="${marker}.lock"
-  fm_lock_acquire_wait "$lock" || return 1
-  if ! fm_recovery_marker_read "$marker" \
-    || [ "$FM_RECOVERY_MARKER_TOKEN" != "$FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN" ]; then
-    fm_lock_release "$lock"
+  if [ "${fm_wake_try_locks:-}" != 1 ] && { ! fm_recovery_marker_read "$marker" \
+    || [ "$FM_RECOVERY_MARKER_TOKEN" != "$published_recovery_token" ]; }; then
     return 1
   fi
   if ! _fm_recovery_marker_restore_token_locked "$marker" "$previous"; then
-    fm_lock_release "$lock"
     return 1
   fi
   FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
-  FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
-  fm_lock_release "$lock"
 }
 
 _fm_recovery_marker_begin_handling() {
@@ -2805,6 +2846,22 @@ fm_wake_clean_field() {
   LC_ALL=C tr '\t\r\n' '   '
 }
 
+_fm_wake_append_lock() {
+  if [ "${fm_wake_try_locks:-}" = 1 ]; then
+    fm_lock_try_acquire "$1"
+  else
+    fm_lock_acquire_wait "$1"
+  fi
+}
+
+fm_wake_try_append() {
+  local fm_wake_try_locks=1 status=0
+  _fm_wake_append_lock "$FM_WAKE_QUEUE_LOCK" || return 1
+  fm_wake_append_locked "$@" || status=$?
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$status"
+}
+
 fm_wake_append() {
   local status=0
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
@@ -2834,7 +2891,7 @@ fm_wake_append_guarded() {
 # their own write, then release.
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
-  local recovery_marker guard=${4:-}
+  local recovery_marker recovery_lock published_recovery_token='' guard=${4:-}
   shift 3
   [ -z "$guard" ] || shift
   case "$kind" in
@@ -2849,7 +2906,12 @@ fm_wake_append_locked() {
   recovery_marker="$STATE/.watcher-down"
   status=0
 
-  _fm_recovery_marker_publish "$recovery_marker" downtime "" append "$guard" "$@" || status=$?
+  recovery_lock="${recovery_marker}.lock"
+  _fm_wake_append_lock "$recovery_lock" || return 1
+  _fm_recovery_marker_publish_locked "$recovery_marker" downtime append "$guard" "$@" || status=$?
+  if [ "${fm_wake_try_locks:-}" != 1 ]; then
+    fm_lock_release "$recovery_lock"
+  fi
   if [ "$status" -eq 0 ]; then
     seq=$(cat "$seq_file" 2>/dev/null || echo 0)
     case "$seq" in
@@ -2873,11 +2935,17 @@ fm_wake_append_locked() {
   if [ "$status" -eq 0 ]; then
     printf '%s\t%s\t%s\t%s\t%s\n' "$epoch" "$seq" "$kind" "$clean_key" "$clean_payload" >> "$FM_WAKE_QUEUE" || status=$?
   fi
-  if [ "$status" -ne 0 ]; then
+  if [ "${fm_wake_try_locks:-}" = 1 ]; then
+    [ "$status" -eq 0 ] || _fm_wake_append_recovery_restore_locked || true
+    fm_lock_release "$recovery_lock"
+  elif [ "$status" -ne 0 ] && [ -n "$FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN" ] \
+    && fm_lock_acquire_wait "$recovery_lock"; then
     _fm_wake_append_recovery_restore_locked || true
-  else
-    FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
-    FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
+    fm_lock_release "$recovery_lock"
+  fi
+  FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
+  if [ "$status" -eq 0 ]; then
+    _fm_wake_ring_doorbell
   fi
   return "$status"
 }
@@ -3164,6 +3232,57 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   printf '%s\n' "$count"
 }
 
+# The session-lock identity a main presentation is bound to: line 1 of
+# state/.lock (the owning session's anchor pid) and the trusted session id in
+# state/.lock-session (see bin/fm-lock.sh). A new session rewrites one or both,
+# including a /clear that keeps the process but drops the conversation, so a
+# stamp written by an earlier session no longer matches. An absent file reads
+# as empty on both sides of the comparison.
+fm_wake_main_session_stamp() {
+  local lock_pid='' session_id=''
+  [ ! -f "$STATE/.lock" ] || IFS= read -r lock_pid < "$STATE/.lock" || true
+  [ ! -f "$STATE/.lock-session" ] || IFS= read -r session_id < "$STATE/.lock-session" || true
+  printf 'lock=%s\nsession=%s\n' "$lock_pid" "$session_id"
+}
+
+# 0 when state/.main-presented-session holds the stamp of the current session.
+fm_wake_main_presented_session_current() {
+  local recorded
+  [ -f "$STATE/.main-presented-session" ] || return 1
+  recorded=$(cat -- "$STATE/.main-presented-session" 2>/dev/null) || return 1
+  [ "$recorded" = "$(fm_wake_main_session_stamp)" ]
+}
+
+# How many still-queued rows main has already been shown and not yet
+# acknowledged: rows in both main's claim (state/.main-eligible-rows) and the
+# record fm-wake-drain.sh writes only after printing their WAKE_ACK_REQUIRED
+# line (state/.main-presented-rows). The claim alone is written before
+# presentation, so it is not proof main saw a row. A drain would only present
+# these rows again, so callers report them as awaiting acknowledgement rather
+# than as undrained. The record counts only for the session that saw it: its
+# stamp (state/.main-presented-session, see fm_wake_main_session_stamp) must
+# still match the current session lock, so a new main session after an
+# unacknowledged presentation gets the ordinary drain warning, and that drain
+# presents the rows to it again. An absent, malformed, unreadable, or
+# mismatched file counts 0, which keeps callers on the ordinary drain warning.
+fm_wake_main_presented_count() {  # [<main-rows-file> <presented-rows-file>]
+  local rows=${1:-$STATE/.main-eligible-rows} shown=${2:-$STATE/.main-presented-rows} count=''
+  [ -f "$FM_WAKE_QUEUE" ] || { printf '0\n'; return 0; }
+  fm_wake_main_presented_session_current || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$rows" 2>/dev/null || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$shown" 2>/dev/null || { printf '0\n'; return 0; }
+  count=$(awk -F '\t' -v seqs="$rows" -v shown="$shown" '
+    BEGIN {
+      while ((getline line < seqs) > 0) claimed[line] = 1
+      while ((getline line < shown) > 0) if (line in claimed) keep[line] = 1
+    }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 in keep) { n++ }
+    END { print n + 0 }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null) || count=''
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  printf '%s\n' "$count"
+}
+
 # Print which of the given sequence numbers are still queued, one per line.
 # Read without the queue lock, like the count above, so it answers for a
 # caller that asks only after the actor that could consume those rows is done.
@@ -3422,6 +3541,8 @@ EOF
 
 FM_WAKE_EVENT_LINE=
 FM_WAKE_UNREAD_LINES=
+# Newline-separated task ids whose unread span fm_wake_print_annotations printed.
+FM_WAKE_ANNOTATED_TASKS=
 fm_wake_status_cursor_offset() {  # <validated-status-path> -> already-presented byte offset
   local path=$1 offset
   command -v status_presentation_cursor_offset >/dev/null 2>&1 || return 1
@@ -3489,6 +3610,7 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
   local rows=$1 snapshot=${2:-} manifest status_key mode path prefix line task endpoint
   local snapshot_task snapshot_endpoint _snapshot_ident offset last_event event_line
   local LC_ALL=C
+  FM_WAKE_ANNOTATED_TASKS=
 
   manifest=$(fm_wake_annotation_manifest "$rows" | awk -F '\t' '
     {
@@ -3549,6 +3671,8 @@ EOF
       # presentation commit will reject a changed snapshot identity.
       continue
     fi
+    FM_WAKE_ANNOTATED_TASKS="$FM_WAKE_ANNOTATED_TASKS${status_key%.status}
+"
     last_event=$FM_WAKE_EVENT_LINE
     while IFS= read -r event_line || [ -n "$event_line" ]; do
       [ -n "$event_line" ] || continue

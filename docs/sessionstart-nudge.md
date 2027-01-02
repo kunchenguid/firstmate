@@ -379,7 +379,9 @@ Antigravity CLI is a run-tier harness.
 `.agents/hooks.json` registers `SessionStart`, anchored to the project root with a 30s timeout, invoking `bin/fm-sessionstart-agy.sh`.
 The wrapper drains stdin for the payload's `source` and delegates to `bin/fm-sessionstart-run.sh`, which owns primary or persistent secondmate home scope, source routing, and the digest.
 In linked crewmate worktrees or foreign checkouts, `bin/fm-sessionstart-run.sh` stands down silently and the wrapper emits `{}`.
-In primary or secondmate homes, the wrapper emits the captured digest as `{injectSteps:[{systemMessage:{systemMessage:$digest}}]}` on stdout with exit 0.
+In primary or secondmate homes, the wrapper emits the captured digest as the last `{systemMessage:{systemMessage:$digest}}` entry of `injectSteps` on stdout with exit 0.
+agy cuts a rule file at 24,000 bytes, so when the workspace `AGENTS.md` is longer the wrapper puts the lines past that cut in an `injectSteps` entry before the digest.
+The Claude 10,000-character hook-output cap does not apply to agy, whose injected `systemMessage` was not cut.
 Native stdout context injection gates the ordered digest into model context before the first agent turn.
 
 ### Cursor compaction

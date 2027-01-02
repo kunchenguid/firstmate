@@ -33,7 +33,14 @@
 #     the rollup holds only checks that reported; an unreadable requirement
 #     is unclean; on a plan that hides branch rules, each check the home
 #     declares for the repository must also have succeeded from its declared
-#     app and event;
+#     app and event. On GitHub only, a check named exactly in
+#     config/park-maintainer-checks (one name per line, # comments) waits on a
+#     maintainer: when every check that is not green is named there and the
+#     base branch's required checks read and hold none of them, CI reads
+#     awaiting_maintainer,
+#     which this gate and the relaunch triggers accept as pending. Nothing
+#     else reads the list, so bin/fm-pr-merge.sh and away merges still see
+#     the check as red;
 #   - no changes requested (GitHub reviewDecision; GitLab requested_changes);
 #   - zero unresolved review threads, all of them read (a failed GitLab
 #     discussions read counts as not all read);
@@ -312,10 +319,10 @@ status_append() {  # <id> <line>
   printf '%s\n' "$2" >> "$STATE/$1.status"
 }
 
-review_bots_json() {
-  [ -f "$CONFIG/contribution-review-bots" ] || { printf '[]\n'; return 0; }
+config_names_json() {  # <config-file-name>
+  [ -f "$CONFIG/$1" ] || { printf '[]\n'; return 0; }
   jq -Rn '[inputs | gsub("^\\s+|\\s+$"; "") | select(length > 0 and (startswith("#") | not))]' \
-    "$CONFIG/contribution-review-bots"
+    "$CONFIG/$1"
 }
 
 # --- forge snapshot ---------------------------------------------------------
@@ -336,6 +343,7 @@ GITHUB_NORMALIZE='
   | ($p.commits.nodes[0].commit) as $c
   | if ($c.oid // "") != $p.headRefOid then error("head commit read is incoherent") else . end
   | ($c.statusCheckRollup) as $r
+  | (if $r != null and $r.contexts.pageInfo.hasNextPage == false then $waits else [] end) as $waits
   | {
       provider: "github",
       state: ($p.state | ascii_downcase),
@@ -351,6 +359,7 @@ GITHUB_NORMALIZE='
       ci: (if $r == null then "none"
            elif $r.state == "SUCCESS" or ($checks_green and $r.contexts.pageInfo.hasNextPage == false
              and ($r.contexts.nodes | length) > 0) then "success"
+           elif ($waits | length) > 0 then "awaiting_maintainer"
            elif ($r.state | IN("FAILURE","ERROR")) then "failure" else "pending" end),
       ci_done_at: ([$r.contexts.nodes[]? | (.completedAt // .createdAt)] | map(select(. != null)) | max),
       pushed_at: ([$c.checkSuites.nodes[]?.createdAt | select(. != null)] | min // $c.committedDate),
@@ -407,22 +416,23 @@ GITLAB_NORMALIZE='
            touched: (.updated_at // .created_at), on_head: false, approval_only: false}]
     }'
 
-# The required checks of the PR's base branch that have not passed on its head,
-# read with the same required-check reading bin/fm-pr-merge.sh does, as
-# {missing, unmet}: missing names the required checks that have not reported,
-# and unmet names the declared required checks of a plan without branch rules
-# that reported without succeeding; fails when any requirement cannot be read.
+# The required checks of the PR's base branch, as {required, missing} name
+# arrays where missing holds those not yet reported on its head, read with the
+# same required-check reading bin/fm-pr-merge.sh does; fails when any
+# requirement cannot be read. unmet names the declared required checks of a plan
+# without branch rules that reported without succeeding.
 github_required_unreported() {  # <graphql-json>
-  local raw=$1 base head rollup secs missing
+  local raw=$1 base head rollup secs out
   base=$(printf '%s' "$raw" | jq -er '.data.repository.pullRequest.baseRefName | select(type == "string" and length > 0)') || return 1
   head=$(printf '%s' "$raw" | jq -r '.data.repository.pullRequest.headRefOid')
   rollup=$(printf '%s' "$raw" | jq -c '{statusCheckRollup: (.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // [])}') || return 1
   secs=$(step_secs "$READ_SECS") || return 1
   # shellcheck disable=SC2016
-  missing=$(fm_run_timed "$secs" bash -c '
+  out=$(fm_run_timed "$secs" bash -c '
     . "$1/fm-pr-lib.sh"
     PR_HOST=$7 PR_OWNER=$2 PR_REPO=$3
     github_read_required_contexts "$4" && github_read_required_producers "$5" \
+      && printf "%s\n" "$FM_PR_GITHUB_REQUIRED" \
       && missing=$(github_required_checks_missing "$6" "$FM_PR_GITHUB_REQUIRED" "$FM_PR_GITHUB_PRODUCERS") \
       && github_declared_checks_unmet "$5" || exit 1
     while IFS= read -r name; do
@@ -430,10 +440,12 @@ github_required_unreported() {  # <graphql-json>
     done <<< "$missing"
     printf "%s\n" "$FM_PR_GITHUB_DECLARED_UNMET"' \
     _ "$SCRIPT_DIR" "$FM_PR_OWNER" "$FM_PR_REPO" "$base" "$head" "$rollup" "$FM_PR_HOST" 2>/dev/null) || return 1
-  printf '%s' "$missing" | jq -Rsc '
-    split("\n") | map(select(length > 0) | split("\t"))
-    | {missing: [.[] | select(.[0] == "missing" or .[0] == "unreported") | .[1]],
-       unmet: [.[] | select(.[0] == "pending" or .[0] == "failed") | .[1]]}'
+  printf '%s' "$out" | jq -Rsc '
+    split("\n") as $lines
+    | ($lines[1:] | map(select(length > 0) | split("\t"))) as $checks
+    | {required: ($lines[0] | fromjson | map(.context) | unique),
+       missing: [$checks[] | select(.[0] == "missing" or .[0] == "unreported") | .[1]],
+       unmet: [$checks[] | select(.[0] == "pending" or .[0] == "failed") | .[1]]}'
 }
 
 # snapshot <pr-url> [--required]: --required adds required_missing, the GitHub
@@ -441,7 +453,7 @@ github_required_unreported() {  # <graphql-json>
 # required_unmet, the declared ones that reported without succeeding, which
 # only the gate reads.
 snapshot() {  # <pr-url> [--required]
-  local url=$1 raw mr discussions enc secs snap missing complete rollup red
+  local url=$1 raw mr discussions enc secs snap required complete rollup red waits
   fm_pr_url_parse "$url" || return 1
   case "$FM_PR_PROVIDER" in
     github)
@@ -461,11 +473,21 @@ snapshot() {  # <pr-url> [--required]
             nodes:[$pages[] | .comments.nodes[]?]})})}}}' 2>/dev/null) || return 1
       rollup=$(printf '%s' "$raw" | jq -c '{statusCheckRollup: (.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // [])}') || return 1
       red=$(github_checks_not_green "$rollup") || return 1
-      snap=$(printf '%s' "$raw" | jq -c --argjson checks_green "$([ -z "$red" ] && echo true || echo false)" "$GITHUB_NORMALIZE" 2>/dev/null) || return 1
+      # The checks not green, when every one is named as waiting on a maintainer.
+      waits=$(printf '%s' "$red" | jq -Rsc --argjson named "$(config_names_json park-maintainer-checks)" '
+        split("\n") | map(select(length > 0)) | if length > 0 and all(.[]; IN($named[])) then . else [] end') || return 1
+      required='{"required":null,"missing":null}'
+      if [ "$waits" != "[]" ] || [ "${2-}" = --required ]; then
+        required=$(github_required_unreported "$raw") || required='{"required":null,"missing":null}'
+      fi
+      # A required named check, or an unreadable requirement, keeps every check red
+      # for every reader, so a parked lane still wakes on it.
+      waits=$(jq -nc --argjson w "$waits" --argjson r "$required" \
+        'if ($r.required | type) == "array" and all($w[]; IN($r.required[]) | not) then $w else [] end')
+      snap=$(printf '%s' "$raw" | jq -c --argjson checks_green "$([ -z "$red" ] && echo true || echo false)" \
+        --argjson waits "$waits" "$GITHUB_NORMALIZE" 2>/dev/null) || return 1
       [ "${2-}" = --required ] || { printf '%s\n' "$snap"; return 0; }
-      missing=$(github_required_unreported "$raw") || missing=null
-      printf '%s' "$snap" | jq -c --argjson m "$missing" '
-        . + {required_missing: $m.missing, required_unmet: ($m.unmet // [])}'
+      printf '%s' "$snap" | jq -c --argjson r "$required" '. + {required_missing: $r.missing, required_unmet: ($r.unmet // [])}'
       ;;
     gitlab)
       command -v glab >/dev/null 2>&1 || return 1
@@ -499,6 +521,7 @@ GATE_PROGRAM="$JQ_TIME"'
   def isbot: .bot or (.author | test("\\[bot\\]$")) or (.author | test("^(group|project)_[0-9]+_bot_"))
     or (.author as $a | any($bots[]; . == $a));
   . as $s
+  | ($s.ci | IN("success","awaiting_maintainer")) as $ci_ready
   | ($s.pushed_at | ts) as $pushed
   | ([($s.ci_done_at | ts), $pushed] | map(select(. != null)) | max) as $anchor
   | ([$s.activity[] | select(isbot) | .author] | unique) as $seen
@@ -513,7 +536,7 @@ GATE_PROGRAM="$JQ_TIME"'
        elif $s.conflict == "behind" then "the branch is behind its base"
        elif $s.conflict == "unknown" then "mergeability is not computed yet (\($s.merge_status))" else empty end),
       (if $s.blocked_other != null then "the forge reports merge status \($s.blocked_other)" else empty end),
-      (if $s.ci != "success" then "CI is \($s.ci) on head \($s.head[0:12])" else empty end),
+      (if $ci_ready | not then "CI is \($s.ci) on head \($s.head[0:12])" else empty end),
       (if ($s | has("required_missing") | not) then empty
        elif $s.required_missing == null then "the required checks of the base branch could not be read"
        elif ($s.required_missing | length) > 0 then "required check(s) \($s.required_missing | join(", ")) have not reported on head \($s.head[0:12])"
@@ -525,7 +548,7 @@ GATE_PROGRAM="$JQ_TIME"'
       (if $s.threads_unresolved > 0 then "\($s.threads_unresolved) review thread(s) unresolved" else empty end),
       (if ($s.threads_complete | not) then "review threads could not all be read" else empty end),
       (if ($s.comments_complete | not) then "review comments could not all be read" else empty end),
-      (if $settled or $s.ci != "success" then empty
+      (if $settled or ($ci_ready | not) then empty
        elif ($seen | length) > 0 then "automated reviewers (\($seen | join(", "))) have not submitted a review of this head; quiet window \($left)s left"
        else "no automated reviewer has submitted a review of this head; quiet window \($left)s left" end)
     ]
@@ -556,7 +579,7 @@ gate_eval() {  # <id> <expect-head>
   [ -n "$pr" ] || return 1
   snap=$(snapshot "$pr" --required) || return 1
   [ -n "$snap" ] || return 1
-  bots=$(review_bots_json) || return 1
+  bots=$(config_names_json contribution-review-bots) || return 1
   printf '%s' "$snap" | jq -c --argjson now "$(date +%s)" --argjson quiet "$QUIET_SECS" \
     --arg expect "$expect" --argjson bots "$bots" "$GATE_PROGRAM"
 }
@@ -862,7 +885,7 @@ watch_unparked() {  # <id>
   idle_secs=$(step_secs "$READ_SECS") || return 0
   fm_run_timed "$idle_secs" "$SCRIPT_DIR/fm-park.sh" idle-check "$id" >/dev/null 2>&1 || return 0
   result=$(printf '%s' "$snap" | jq -c --argjson now "$(date +%s)" --argjson quiet "$QUIET_SECS" \
-    --arg expect "" --argjson bots "$(review_bots_json)" "$GATE_PROGRAM") || return 0
+    --arg expect "" --argjson bots "$(config_names_json contribution-review-bots)" "$GATE_PROGRAM") || return 0
   [ "$(printf '%s' "$result" | jq -r .clean)" = true ] || return 0
   action_start "$id" park
 }

@@ -1243,13 +1243,13 @@ async function finalizeInvocation(invocation) {
   if (activeInvocation === invocation) activeInvocation = null;
 }
 
-async function reserveInvocation(home, record, verb, request, statePath) {
+async function reserveInvocation(home, record, verb, request, statePath, callerSourceId = null) {
   if (process.platform === "win32") fail("platform-unsupported", "extension launch cleanup requires POSIX process groups");
   const root = await invocationRoot(home, true);
   const token = makeRequestId();
   const paths = invocationPaths(root, token);
   const hostIdentity = await selfIdentity();
-  const sourceId = request?.input?.source_id || null;
+  const sourceId = request?.input?.source_id || callerSourceId || null;
   const owner = {
     schema: INVOCATION_OWNER_SCHEMA,
     token,
@@ -1401,14 +1401,14 @@ async function cleanupRecordedInvocations(home, { sourceId = null, bindingDigest
   return cleaned;
 }
 
-async function runExtensionProcess(home, record, verb, request, timeoutMs, statePath = "") {
+async function runExtensionProcess(home, record, verb, request, timeoutMs, statePath = "", callerSourceId = null) {
   const requestBytes = Buffer.from(`${canonicalJson(request)}\n`, "utf8");
   if (requestBytes.length > MAX_JSON_BYTES) fail("request-oversized", `extension request exceeds ${MAX_JSON_BYTES} bytes`);
   const entryInfo = await lstat(record.packageInfo.entrypoint).catch(() => fail("entrypoint-missing", "bound extension entrypoint is missing"));
   if (!entryInfo.isFile() || entryInfo.isSymbolicLink() || entryInfo.nlink !== 1 || entryInfo.uid !== currentUid()) {
     fail("entrypoint-invalid", "bound extension entrypoint identity is unsafe");
   }
-  const { invocation, owner } = await reserveInvocation(home, record, verb, request, statePath);
+  const { invocation, owner } = await reserveInvocation(home, record, verb, request, statePath, callerSourceId);
   const { child } = invocation;
   let stdoutBytes = 0;
   let stderrBytes = 0;
@@ -1509,7 +1509,9 @@ function validateHandshakeResponse(response, request, binding) {
   }
 }
 
-async function handshake(home, record, statePath = "") {
+// A handshake opened for one process-event source records that source as its
+// owner, so source-scoped cleanup reclaims it like the invocation it precedes.
+async function handshake(home, record, statePath = "", callerSourceId = null) {
   const binding = record.binding;
   const request = {
     schema: HANDSHAKE_REQUEST_SCHEMA,
@@ -1524,7 +1526,7 @@ async function handshake(home, record, statePath = "") {
       adapter_names: binding.capabilities[0].adapter_names,
     },
   };
-  const response = await runExtensionProcess(home, record, "handshake", request, HANDSHAKE_TIMEOUT_MS, statePath);
+  const response = await runExtensionProcess(home, record, "handshake", request, HANDSHAKE_TIMEOUT_MS, statePath, callerSourceId);
   validateHandshakeResponse(response, request, binding);
 }
 
@@ -1759,6 +1761,18 @@ function assertExpectedRecord(record, expected) {
   }
 }
 
+// The source a process-event call serves: the polled source, or the source
+// named by a captured result's inbox filename. Null when neither is present,
+// in which case the later input validation reports the problem.
+function processEventCallerSourceId(operation, options) {
+  if (operation === "source.poll") {
+    const value = options["--source-id"];
+    return typeof value === "string" && /^[A-Za-z0-9._-]{1,64}$/u.test(value) ? value : null;
+  }
+  const match = path.basename(String(options["--result-file"] || "")).match(/^([A-Za-z0-9._-]{1,64})\.[0-9]+\.result$/u);
+  return match ? match[1] : null;
+}
+
 async function invokeProcessEvent(home, adapter, operation, options) {
   boundedString(adapter, 32, "adapter", ADAPTER_RE);
   if (!["source.poll", "result.classify", "result.terminal", "result.silent"].includes(operation)) {
@@ -1768,7 +1782,7 @@ async function invokeProcessEvent(home, adapter, operation, options) {
   const record = selectAdapter(bindings, adapter);
   assertExpectedRecord(record, options);
   const statePath = await ensureExtensionState(home, record.binding);
-  await handshake(home, record, statePath);
+  await handshake(home, record, statePath, processEventCallerSourceId(operation, options));
   let input;
   if (operation === "source.poll") {
     const sourceId = boundedString(options["--source-id"], 64, "source id", /^[A-Za-z0-9._-]+$/);
