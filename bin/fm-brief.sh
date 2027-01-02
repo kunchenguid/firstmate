@@ -33,7 +33,8 @@
 #   Set FM_SECONDMATE_CHARTER='<charter>' to fill the charter text.
 #   Set FM_SECONDMATE_SCOPE='<scope>' to write a routing scope distinct from the charter text.
 #   --herdr-lab is mandatory when the task will issue Herdr lifecycle commands.
-#   It adds the hard isolation contract backed by bin/fm-herdr-lab.sh.
+#   It adds the hard isolation contract backed by bin/fm-herdr-lab.sh, which
+#   covers legacy herdr only and points Herdr Core work at bin/fm-hc-lab.sh.
 #   The flag must be explicit because {TASK} and {FIRSTMATE_SPEC} are filled
 #   after scaffolding and the caller-supplied repo string cannot reliably
 #   identify this repo. Briefs made without it carry a loud declaration so an
@@ -670,10 +671,15 @@ fi
 
 if [ "$HERDR_LAB" -eq 1 ]; then
 HERDR_LAB_HELPER=$(shell_quote "$FM_ROOT/bin/fm-herdr-lab.sh")
+HC_LAB_HELPER=$(shell_quote "$FM_ROOT/bin/fm-hc-lab.sh")
 # shellcheck disable=SC2016  # single quotes are deliberate: these lines are literal brief text whose backtick-wrapped $(...) and "$HERDR_LAB_SESSION" snippets must reach the reading agent verbatim, not expand at scaffold time; only the '"$VAR"' break-outs interpolate.
 HERDR_SECTION=$(printf '%s\n' \
 '# Herdr isolation - HARD SAFETY CONTRACT' \
 'This brief was explicitly scaffolded with `--herdr-lab` because the task will drive Herdr lifecycle behavior.' \
+'This lab isolates and reproduces only the legacy `herdr` product line that the Firstmate Herdr backend supports.' \
+'It does not isolate or reproduce the Herdr desktop app (`herdr-app`) or Herdr Core (`hc`), which keep their own core and storage, so never present a result from this lab as a desktop-app or Herdr Core reproduction.' \
+'If the task targets Herdr Core, use its separate lab helper '"$HC_LAB_HELPER"' as its header directs instead of the steps below.' \
+'If the task targets the desktop app, no guarded lab exists for it: do not run its lifecycle commands under this contract; report `blocked:` instead.' \
 'On Herdr 0.7.3 the API socket is not relocatable by `HERDR_CONFIG_PATH`, `XDG_CONFIG_HOME`, or `HOME`.' \
 'A named non-`default` session plus an explicit `--session <name>` Herdr option on every call is the only viable local isolation.' \
 '' \

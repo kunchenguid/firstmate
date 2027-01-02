@@ -733,6 +733,41 @@ test_herdr_lab_contract_is_explicit_and_complete() {
   pass "fm-brief.sh: --herdr-lab emits the complete hard safety contract"
 }
 
+# The lab isolates only the legacy `herdr` product line (docs/herdr-backend.md);
+# the desktop app and Herdr Core keep their own core and storage, so the
+# contract must say so and point Herdr Core work at its own helper instead.
+test_herdr_lab_contract_names_its_supported_application() {
+  local home id brief kind
+  home="$TMP_ROOT/herdr-lab-scope-home"
+  mkdir -p "$home/data"
+  for kind in ship scout; do
+    id="brief-herdr-lab-scope-$kind"
+    if [ "$kind" = scout ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --scout --herdr-lab >/dev/null 2>&1
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode no-mistakes --herdr-lab >/dev/null 2>&1
+    fi
+    brief="$home/data/$id/brief.md"
+    assert_present "$brief" "$kind Herdr lab brief was not scaffolded"
+    # shellcheck disable=SC2016 # literal backticks are matched verbatim
+    assert_grep 'This lab isolates and reproduces only the legacy `herdr` product line' "$brief" \
+      "$kind Herdr lab brief does not name the application its lab isolates"
+    # shellcheck disable=SC2016 # literal backticks are matched verbatim
+    assert_grep 'It does not isolate or reproduce the Herdr desktop app (`herdr-app`) or Herdr Core (`hc`)' "$brief" \
+      "$kind Herdr lab brief does not exclude the desktop app and Herdr Core"
+    assert_grep "never present a result from this lab as a desktop-app or Herdr Core reproduction" "$brief" \
+      "$kind Herdr lab brief still lets the legacy lab stand in for another application"
+    assert_grep "If the task targets Herdr Core, use its separate lab helper '$ROOT/bin/fm-hc-lab.sh'" "$brief" \
+      "$kind Herdr lab brief does not point Herdr Core work at the absolute hc lab helper"
+    assert_grep "If the task targets the desktop app, no guarded lab exists for it" "$brief" \
+      "$kind Herdr lab brief does not say what to do for a desktop-app task"
+  done
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-herdr-lab-scope-unguarded firstmate --mode no-mistakes >/dev/null 2>&1
+  assert_no_grep "fm-hc-lab.sh" "$home/data/brief-herdr-lab-scope-unguarded/brief.md" \
+    "the application-scope text leaked into a brief scaffolded without --herdr-lab"
+  pass "fm-brief.sh: --herdr-lab names legacy herdr as its only isolated application"
+}
+
 test_herdr_lab_contract_quotes_foreign_firstmate_path() {
   local home id brief foreign_root helper
   home="$TMP_ROOT/herdr-lab-foreign-home"
@@ -1922,6 +1957,7 @@ test_pr_based_dod_requires_non_draft
 test_ask_user_escalation_format
 test_ship_project_memory_wording
 test_herdr_lab_contract_is_explicit_and_complete
+test_herdr_lab_contract_names_its_supported_application
 test_herdr_lab_contract_quotes_foreign_firstmate_path
 test_herdr_lab_omission_is_loud_for_ship_and_scout
 test_documented_global_replace_leaves_the_herdr_gate_intact
