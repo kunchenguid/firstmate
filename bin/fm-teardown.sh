@@ -321,6 +321,17 @@
 #     roots are unique per task and never
 #     shared, so this can never reach another task's or the primary's
 #     processes. Idempotent: nothing left to find is a silent no-op.
+#     The one thing a task folder can hold that is not the task's is a person's
+#     shell (issue #7420: a pane that inherited the worktree as its cwd). A
+#     shell running no command string or script, on a terminal other than the
+#     task endpoint's, REFUSES the reap, also under --force: nothing is signaled and
+#     the folders and records stay until it leaves. Only sh, bash, zsh, dash,
+#     ksh, mksh, fish, csh and tcsh count; nu and pwsh do not.
+#     task_endpoint_terminal owns
+#     which backends can tell the task's terminal apart; the others reap as
+#     above. state/teardown-processes.log durably records each refusal and each
+#     signal (time, task, verdict, pid, ppid, terminal, command), because the
+#     caller's output can die with what was killed.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
 #     being reachable by Fix 2, because its working directory is wherever it
@@ -2534,6 +2545,90 @@ $dir_pids"
   TASK_PIDS=$(printf '%s\n' "$pids" | grep -E '^[0-9]+$' | sort -un || true)
 }
 
+log_teardown_process() {  # <verdict> <pid>
+  local ppid tty comm
+  read -r ppid tty comm <<< "$(LC_ALL=C ps -p "$2" -o ppid= -o tty= -o comm= 2>/dev/null)" || true
+  printf '%s\t%s\t%s\tpid=%s\tppid=%s\ttty=%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$ID" "$1" "$2" "$ppid" "$tty" "$comm" >> "$STATE/teardown-processes.log" 2>/dev/null || true
+}
+
+# Print the terminal the task endpoint still holds, as ps names it, or nothing
+# when it holds none. Fails where the backend cannot tell, since the task's own
+# pane shell would then pass for a person's.
+task_endpoint_terminal() {
+  local tty
+  [ "$TEARDOWN_WINDOWLESS" != 1 ] || return 0
+  case "$BACKEND" in
+    # A herdr pane is confirmed gone before the reap; t3code never has one.
+    herdr|t3code) ;;
+    hc) [ "$HC_KEEP_CLOSED" = 1 ] ;;
+    tmux)
+      # The lowest pane id is the task's: later splits are someone else's.
+      tty=$(tmux list-panes -t "$T" -F '#{pane_id} #{pane_tty}' 2>/dev/null \
+        | sort -k1.2n | awk 'NR == 1 { print $2 }') || tty=
+      printf '%s' "${tty#/dev/}"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+process_is_person_shell() {  # <pid> <task-terminal>
+  local tty comm args arg value=0 command_option=' (-[efilux]*c[efilux]* |--command)'
+  local -a argv
+  tty=$(LC_ALL=C ps -p "$1" -o tty= 2>/dev/null | tr -d '[:space:]') || return 1
+  case "$tty" in ''|'?'|'??'|"$2") return 1 ;; esac
+  comm=$(LC_ALL=C ps -p "$1" -o comm= 2>/dev/null) || return 1
+  args=$(LC_ALL=C ps -p "$1" -o args= 2>/dev/null) || args=
+  case "$args" in "$comm"|"$comm "*) args="argv0${args#"$comm"}" ;; esac
+  comm=${comm##*/}
+  case "${comm#-}" in
+    sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh) ;;
+    *) return 1 ;;
+  esac
+  read -r -a argv <<< "$args"
+  for arg in ${argv[@]+"${argv[@]:1}"}; do
+    if [ "$value" = 1 ]; then
+      value=0
+      continue
+    fi
+    case "${comm#-}:$arg" in
+      *:--init-command*) return 0 ;;
+      fish:-C*|fish:-[!-]*C*|*:-s*|*:-[!-]*s*) return 0 ;;
+      # A path value may hold spaces, so only a later command option is trusted.
+      *:--rcfile|*:--init-file|*:-rcfile|*:-init-file| \
+        fish:-[po]|fish:-[!-]*[po]|fish:--profile|fish:--profile-startup|fish:--debug-output)
+        [[ ! " ${argv[*]} " =~ $command_option ]]; return ;;
+      *:--command=*) return 1 ;;
+      *:[-+][oO]|*:-[!-]*[oO]|zsh:--emulate) value=1 ;;
+      fish:-[dDf]|fish:-[!-]*[dDf]) value=1 ;;
+      fish:--debug|fish:--debug-stack-frames|fish:--features) value=1 ;;
+      *:-*|*:+*) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+refuse_person_shells() {  # <pid-list>
+  local task_tty pid found tries=0
+  task_tty=$(task_endpoint_terminal) || return 0
+  while :; do
+    found=
+    for pid in $1; do
+      process_is_person_shell "$pid" "$task_tty" && found="$found $pid"
+    done
+    [ -n "$found" ] || return 0
+    [ -z "$task_tty" ] && [ "$tries" -lt 20 ] || break
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+  for pid in $found; do
+    log_teardown_process refused "$pid"
+  done
+  echo "REFUSED: a shell on another terminal stands in a task folder of $ID (pid$found). Teardown signals nothing and keeps the folders and records while it is there; cd out of it or close that terminal, then rerun teardown." >&2
+  return 1
+}
+
 reap_task_backend_process_group() {  # <label>
   local label=$1 leader leader_start pgid current_pgid own_pgid
   if [ "$BACKEND" != tmux ]; then
@@ -2568,12 +2663,14 @@ reap_task_backend_process_group() {  # <label>
   current_pgid=$(printf '%s' "$current_pgid" | tr -d '[:space:]')
   [ "$current_pgid" = "$pgid" ] || return 0
   echo "teardown: reaping leaked $label process group for $ID: $pgid" >&2
+  log_teardown_process killed-group "$leader"
   kill -TERM -- "-$pgid" 2>/dev/null || true
   sleep 1
   if task_process_identity_matches "$leader" "$leader_start" \
      && [ "$(ps -o pgid= -p "$leader" 2>/dev/null | tr -d '[:space:]')" = "$pgid" ] \
      && kill -0 -- "-$pgid" 2>/dev/null; then
     echo "teardown: force-killing leaked $label process group for $ID: $pgid" >&2
+    log_teardown_process force-killed-group "$leader"
     kill -KILL -- "-$pgid" 2>/dev/null || true
   fi
 }
@@ -2599,6 +2696,7 @@ reap_task_worktree_processes() {  # <label> <dir>...
     fi
     pids=$TASK_PIDS
     [ -n "$pids" ] || return 0
+    refuse_person_shells "$pids" || return 1
     tracked_pids=()
     tracked_identities=()
     while IFS= read -r pid; do
@@ -2634,6 +2732,7 @@ EOF
       identity=${tracked_identities[$i]}
       if task_pid_list_contains "$current_pids" "$pid" \
          && task_process_identity_matches "$pid" "$identity"; then
+        log_teardown_process killed "$pid"
         kill -TERM "$pid" 2>/dev/null || true
       fi
     done
@@ -2666,6 +2765,7 @@ EOF
         identity=${remaining_identities[$i]}
         if task_pid_list_contains "$current_pids" "$pid" \
            && task_process_identity_matches "$pid" "$identity"; then
+          log_teardown_process force-killed "$pid"
           kill -KILL "$pid" 2>/dev/null || true
         fi
       done
@@ -3049,6 +3149,7 @@ EOF
 # home, before it is returned or removed; without lsof nothing can prove the
 # home is quiet, and the home and its records are kept.
 t3code_secondmate_home_shutdown_barrier() {  # <home> <task-id>
+  local BACKEND=t3code
   t3code_secondmate_lsof_check "$2" "$1" || return 1
   reap_task_worktree_processes "secondmate home" "$1"
 }
