@@ -135,6 +135,8 @@ printf '%s' "$screen" | grep -v '^[[:space:]]*$' | tail -12 | fm_busy_lines_matc
   && fail "harness=agy matched its own idle footer as busy" || true
 printf '%s' "$screen" | fm_busy_agy_tail_busy \
   && fail "the settled agy footer still matches the busy signature" || true
+printf '%s' "$screen" | fm_busy_agy_tail_idle \
+  || fail "the settled agy footer did not match the idle signature"
 
 # The dialog can outlive the turn it gated, so a still-rendered dialog must be
 # dismissed before steering anything: typed text would land in it instead of

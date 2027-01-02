@@ -222,6 +222,22 @@
 #
 # arm registers the existing authenticated custom-check path. Startup and PR
 # registration call it; when filing a linked upstream issue, call arm as well.
+# While config/hold-pr-settle is present, captain holds over owned PRs and
+# PR settlement policies re-arm it.
+# arm --if-owned is the startup form: with no unreadable record and
+# config/pr-health-monitor absent, it arms only while some owned contribution
+# still needs a poll and otherwise unregisters the check. A supported URL
+# needs no poll once its saved observation is merged or closed and its record
+# carries no error or pending signal, unless config/hold-pr-settle is on and
+# the task still has hold-pr-policy.json or an open captain hold with an
+# unrecorded unmerged PR closure. In a secondmate home with the switch on, an
+# open parent-channel key whose first pull request URL is an owned merged or
+# closed PR also keeps the check armed, because poll still owes it a resolved
+# line. An unobserved supported URL, or any record
+# carrying an error or pending signal, keeps the check armed; an unreadable
+# record or config/pr-health-monitor arms it unconditionally, and a failed
+# ownership check or a failed unregister fails the arm rather than arming,
+# unregistering, or reporting success on a guess.
 # jq_lib receives literal jq programs, not shell expressions.
 # shellcheck disable=SC2016
 set -eu
@@ -744,39 +760,80 @@ open_parent_keys() { # channel fixed-string
   printf '%s\n' "$open"
 }
 
-# The parent folds a mate's channel as one log, so a merge seen here is the only
-# durable event that can retire a decision the mate relayed about that PR.
-close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
-  local rows=$1 channel key note url state found resolve live_key live_note
-  local stop=$((SECONDS + 5))
-  [ -s "$rows" ] || return 0
-  # Loaded here because it runs uname, which a snapshot caller's PATH may lack.
+# Prints the owned merged or closed PRs as "url<TAB>state" rows: the final PRs whose
+# settlement config/hold-pr-settle still owes to holds, policies, and parent keys.
+terminal_pr_rows() {
+  jq -r '.[].records[] | select(.kind == "pr" and .error == null and .retired == null
+    and (.observation.state | IN("merged","closed"))) | "\(.url)\t\(.observation.state)"' "$TMP/saved.json"
+}
+
+# Loads the parent-channel library and sets PARENT_CHANNEL to the path a secondmate
+# home relays to; returns 1 when this is not a secondmate home or the channel is
+# not a regular file. Loaded here because the library runs uname, which a
+# snapshot caller's PATH may lack.
+parent_channel_path() {
   # shellcheck source=bin/fm-parent-channel-lib.sh
   . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
-  channel=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || return 0
-  [ -f "$channel" ] && [ ! -L "$channel" ] || return 0
-  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
-  open_parent_keys "$channel" '[key=' > "$TMP/open-keys"
+  PARENT_CHANNEL=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || return 1
+  [ -f "$PARENT_CHANNEL" ] && [ ! -L "$PARENT_CHANNEL" ] || return 1
+}
+
+# Prints one "key<TAB>url<TAB>state" row per open parent-channel key that is not a
+# captain hold and whose first pull request URL is in the terminal rows: the keys
+# poll owes a resolved line, which arm --if-owned keeps the check registered for.
+# With <first>, returns after the first owed row instead of scanning every key.
+owed_parent_pr_rows() { # file of terminal "url<TAB>merged|closed" rows [first]
+  local rows=$1 first=${2:-} key note url state found
+  [ -s "$rows" ] || return 0
+  parent_channel_path || return 0
+  open_parent_keys "$PARENT_CHANNEL" '[key=' > "$TMP/open-keys"
   while IFS=$'\t' read -r key _ note; do
-    # The first poll after enabling may owe many closures; later polls finish them
-    # so this check stays inside the watcher's bound.
-    [ "$SECONDS" -lt "$stop" ] || break
     case "$key" in captain-hold-*) continue ;; esac
     found=$(first_pull_url "$note")
     [ -n "$found" ] || continue
     while IFS=$'\t' read -r url state; do
       [ "$url" = "$found" ] || continue
-      [ "$state" = merged ] || state='closed without merging'
-      # The poll's snapshot can predate a newer line the mate wrote for this key.
-      open_parent_keys "$channel" "[key=$key]" > "$TMP/live-keys"
-      while IFS=$'\t' read -r live_key _ live_note; do
-        [ "$live_key" = "$key" ] && [ "$(first_pull_url "$live_note")" = "$url" ] || continue
-        fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
-          || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
-      done < "$TMP/live-keys"
+      printf '%s\t%s\t%s\n' "$key" "$url" "$state"
+      [ -z "$first" ] || return 0
       break
     done < "$rows"
   done < "$TMP/open-keys"
+}
+
+# The parent folds a mate's channel as one log, so a merge seen here is the only
+# durable event that can retire a decision the mate relayed about that PR.
+close_parent_pr_keys() { # file of terminal "url<TAB>merged|closed" rows
+  local rows=$1 key url state resolve live_key live_note attempted=0
+  owed_parent_pr_rows "$rows" > "$TMP/owed-rows"
+  [ -s "$TMP/owed-rows" ] || return 0
+  # The limit starts after the enumeration, which a busy home can stretch, and
+  # the first owed row always closes. The first poll after enabling may owe many
+  # closures; later polls finish them so this check stays inside the watcher's bound.
+  local stop=$((SECONDS + 5))
+  # A printed row means the library is loaded and PARENT_CHANNEL is set.
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  while IFS=$'\t' read -r key url state; do
+    attempted=$((attempted + 1))
+    [ "$attempted" -le 1 ] || [ "$SECONDS" -lt "$stop" ] || break
+    [ "$state" = merged ] || state='closed without merging'
+    # The poll's snapshot can predate a newer line the mate wrote for this key.
+    open_parent_keys "$PARENT_CHANNEL" "[key=$key]" > "$TMP/live-keys"
+    while IFS=$'\t' read -r live_key _ live_note; do
+      [ "$live_key" = "$key" ] && [ "$(first_pull_url "$live_note")" = "$url" ] || continue
+      fm_parent_channel_report "$FM_HOME" "$STATE" "$resolve [key=$key]: PR $url $state" "$key" \
+        || printf 'contributions: PR decision closure failed for %s %s\n' "$key" "$url"
+    done < "$TMP/live-keys"
+  done < "$TMP/owed-rows"
+}
+
+# True while an open parent-channel key still names an owned merged or closed PR,
+# so poll owes it a resolved line and arm --if-owned keeps the check registered.
+# Without config/hold-pr-settle, or with no owned final PR, nothing is owed.
+owed_parent_pr_keys() {
+  [ -f "$CONFIG/hold-pr-settle" ] || return 1
+  terminal_pr_rows > "$TMP/owed-prs.tsv" || return 1
+  [ -s "$TMP/owed-prs.tsv" ] || return 1
+  [ -n "$(owed_parent_pr_rows "$TMP/owed-prs.tsv" first)" ]
 }
 
 settle_final() { # canonical-url eligible-task...
@@ -878,9 +935,7 @@ poll() {
   : > "$TMP/live.tsv"
   : > "$TMP/terminal-prs.tsv"
   if [ -f "$CONFIG/hold-pr-settle" ]; then
-    jq -r '.[].records[] | select(.kind == "pr" and .error == null and .retired == null
-      and (.observation.state | IN("merged","closed"))) | "\(.url)\t\(.observation.state)"' \
-      "$TMP/saved.json" > "$TMP/terminal-prs.tsv"
+    terminal_pr_rows > "$TMP/terminal-prs.tsv"
   fi
   # One pass picks the retained closures still owed to an open captain hold, so
   # a home's settled history costs no process per row.
@@ -1019,14 +1074,58 @@ poll() {
 }
 
 arm() {
-  local device staged
+  local device staged policy policy_dir policy_task policies_json='[]' need_rc=0
   local -a shim
   acquire
-  if [ "${1:-}" = --if-owned ]; then
+  if [ "${1:-}" = --if-owned ] && [ ! -e "$CONFIG/pr-health-monitor" ]; then
     get_input; read_saved
-    if [ "$ERRORS" -eq 0 ] && ! jq_lib -ne --slurpfile input "$TMP/input.json" \
-      --slurpfile saved "$TMP/saved.json" 'known($input[0];$saved[0]) | length > 0' >/dev/null; then
-      return 0
+    if [ "$ERRORS" -eq 0 ]; then
+      if [ -f "$CONFIG/hold-pr-settle" ]; then
+        policies_json=$(
+          for policy in "$DATA"/*/hold-pr-policy.json; do
+            [ -e "$policy" ] || [ -L "$policy" ] || continue
+            fm_dirname_to policy_dir "$policy"
+            fm_basename_to policy_task "$policy_dir"
+            printf '%s\n' "$policy_task"
+          done | jq -Rsc 'split("\n")[:-1]'
+        )
+      fi
+      jq_lib -ne \
+        --argjson hold_settle "$([ -f "$CONFIG/hold-pr-settle" ] && printf true || printf false)" \
+        --argjson policies "$policies_json" \
+        --slurpfile input "$TMP/input.json" \
+        --slurpfile saved "$TMP/saved.json" '
+          known($input[0];$saved[0])
+          | any(
+              . as $k
+              | ([$saved[0][] | select(.task == $k.task) | .records[] | select(.url == $k.url)] | first) as $rec
+              | ($rec != null and ($rec.error != null or (($rec.pending // []) | length) > 0))
+                or (
+                  ($k.url | supported_url)
+                  and (
+                    $rec == null
+                    or $rec.observation == null
+                    or ($rec.observation.state | IN("merged","closed") | not)
+                    or ($hold_settle and (
+                      ($k.task | IN($policies[]))
+                      or ($rec.kind == "pr" and $rec.observation.state == "closed"
+                          and (($rec.seen // []) | index("closed")) == null
+                          and any(($input[0].backlog.records // [])[];
+                            .structured and .hold_bucket != null and .id == $k.task))
+                    ))
+                  )
+                )
+            )' >/dev/null || need_rc=$?
+      # A final PR can still owe the parent channel a resolved key.
+      if [ "$need_rc" -eq 1 ] && owed_parent_pr_keys; then
+        need_rc=0
+      fi
+      if [ "$need_rc" -eq 1 ]; then
+        "$SCRIPT_DIR/fm-check-unregister.sh" contributions >/dev/null || fail 'failed to unregister contributions check'
+        return 0
+      elif [ "$need_rc" -ne 0 ]; then
+        fail 'contribution ownership check failed'
+      fi
     fi
   fi
   device=$(fm_pr_file_device "$STATE")
