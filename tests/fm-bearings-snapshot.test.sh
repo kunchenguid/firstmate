@@ -3515,7 +3515,244 @@ test_supplied_secondmate_questions_and_legacy_optional_fields() {
   pass "supplied secondmate questions preserve text with missing optional fields"
 }
 
+# The words come from the record the captain-hold writer made, so each call here is
+# answered through that writer rather than from a hand-written body.
+test_answered_calls_print_their_recorded_words() {
+  local home mate fakebin json toon i target
+  [ -n "$TASKS_AXI_BIN" ] || fail "tasks-axi is required for the answered-words regression"
+  fm_tasks_axi_compatible || {
+    echo "skip: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so the real answers this regression needs are refused"
+    return 0
+  }
+  home=$(make_home answered-words)
+  mate="$TMP_ROOT/answered-words-mate"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  make_valid_secondmate_home words "$mate"
+  append_secondmate_registry "$home" words "$mate"
+  fakebin=$(make_fakebin "$home")
+
+  answer_call() {  # <home> <id> <option> <words>
+    run_captain "$1" "$fakebin" hold "$2" --title "Choose $2" \
+      --reason "A: Off until checks pass. B: On now." >/dev/null \
+      || fail "could not hold $2"
+    printf '%s\t%s\t%s\n' "$2" "$3" "$4" \
+      | run_captain "$1" "$fakebin" answers --source fixture >/dev/null \
+      || fail "could not answer $2"
+  }
+
+  answer_call "$home" before-opt-in A "Off until checks pass."
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e 'has("answered") | not' >/dev/null \
+    || fail "a home without recorded words must keep its current output: $json"
+
+  touch "$home/config/hold-answer-words" "$mate/config/hold-answer-words"
+  answer_call "$home" main-call A "Off until checks pass."
+  answer_call "$mate" mate-call B "On now, with a rollback."
+  run_captain "$home" "$fakebin" hold open-call --title "Still open" \
+    --reason "A: Wait. B: Go." >/dev/null || fail "could not hold open-call"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    .answered == [
+      {id:"main-call",what:"Choose main-call",answer:"Off until checks pass.",owner:"(main)"},
+      {id:"mate-call",what:"Choose mate-call",answer:"On now, with a rollback.",owner:"words"}]
+    and [.decisions_open[].id] == ["open-call"]
+    and .landed == []
+    and (any(.omitted[]; .surface | startswith("answered")) | not)
+  ' >/dev/null || fail "answered calls must carry their recorded words outside open calls: $json"
+  toon=$(run "$home" "$fakebin")
+  assert_contains "$toon" 'answered[2]{id,what,answer,owner}:' "TOON must carry the answered rows"
+  assert_contains "$toon" 'main-call,Choose main-call,Off until checks pass.,(main)' \
+    "TOON must print the recorded words"
+
+  # An older answer below a newer record that has none is not the current answer.
+  awk '
+    /^- \[x\] main-call / { print; print "  Resolution recorded by fm-captain-hold."
+      print "  Resolution mode: reconciled"; print ""; print "  Reconciliation evidence:"
+      print "  The work already landed."; print ""; next }
+    { print }' "$home/data/backlog.md" > "$home/backlog.new"
+  mv "$home/backlog.new" "$home/data/backlog.md"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '[.answered[].id] == ["mate-call"]' >/dev/null \
+    || fail "a superseded answer must not be reported: $json"
+
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    target=$home
+    [ $((i % 2)) = 0 ] || target=$mate
+    answer_call "$target" "$(printf 'bulk-%02d' "$i")" B "Bulk words $i."
+  done
+  json=$(FM_BEARINGS_LANDED=4 run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    [.answered[].owner] == ["(main)", "words", "(main)", "words"]
+    and any(.omitted[]; (.surface | startswith("answered showing 4 of 13, ordered by task date, not release time")) and .reveal == "--all-landed")
+  ' >/dev/null || fail "answered calls must be balanced, bounded and disclosed like landed work: $json"
+  json=$(FM_BEARINGS_LANDED=4 run "$home" "$fakebin" --json --all-landed)
+  printf '%s' "$json" | jq -e '
+    (.answered | length) == 13
+    and (any(.omitted[]; .surface | startswith("answered")) | not)
+  ' >/dev/null || fail "--all-landed must reveal every answered call: $json"
+
+  # The mate published its summary under a cap that the parent read cannot lift.
+  PATH="$fakebin:$PATH" FM_SNAPSHOT_SECONDMATE_LANDED_PER_HOME=5 refresh_local_secondmate_ledgers "$home"
+  json=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_BEARINGS_NOW=2026-07-11T18:00:00Z "$BEARINGS" --json --all-landed)
+  printf '%s' "$json" | jq -e '
+    (.answered | length) == 11
+    and any(.omitted[]; (.surface | startswith("answered showing 11 of 13"))
+                        and (.reveal | startswith("raise FM_SNAPSHOT_SECONDMATE_LANDED_PER_HOME")))
+  ' >/dev/null || fail "a cap in the published summary must name the bound that lifts it: $json"
+
+  rm "$home/config/hold-answer-words" "$mate/config/hold-answer-words"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e 'has("answered") | not' >/dev/null \
+    || fail "removing the opt-in must restore the default output: $json"
+  pass "answered calls print their recorded words, bounded like landed work"
+}
+
+test_released_answers_print_until_a_newer_hold() {
+  local home mate fakebin json id target
+  [ -n "$TASKS_AXI_BIN" ] || fail "tasks-axi is required for the released-answer regression"
+  fm_tasks_axi_compatible || {
+    echo "skip: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so the real answers this regression needs are refused"
+    return 0
+  }
+  home=$(make_home released-answers)
+  mate="$TMP_ROOT/released-answers-mate"
+  make_valid_secondmate_home words "$mate"
+  append_secondmate_registry "$home" words "$mate"
+  fakebin=$(make_fakebin "$home")
+  printf '## In flight\n\n## Queued\n%s\n%s\n\n## Done\n' \
+    '- [ ] older-work - Older work (repo: sample) (kind: ship) (since 2026-07-01)' \
+    '- [ ] newer-work - Newer work (repo: sample) (kind: ship) (since 2026-07-09)' > "$home/data/backlog.md"
+  printf '## In flight\n\n## Queued\n%s\n\n## Done\n' \
+    '- [ ] mate-work - Mate work (repo: sample) (kind: ship) (since 2026-07-05)' > "$mate/data/backlog.md"
+  touch "$home/config/hold-answer-words" "$mate/config/hold-answer-words"
+
+  for id in older-work newer-work mate-work; do
+    target=$home
+    [ "$id" != mate-work ] || target=$mate
+    run_captain "$target" "$fakebin" hold "$id" --reason "A: Wait. B: Go." >/dev/null \
+      || fail "could not hold $id"
+    printf 'B / Go with %s.\n' "$id" > "$home/answer"
+    run_captain "$target" "$fakebin" answer "$id" --release --decision-file "$home/answer" >/dev/null \
+      || fail "could not release $id"
+  done
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    .answered == [
+      {id:"newer-work",what:"Newer work",answer:"B / Go with newer-work.",owner:"(main)"},
+      {id:"mate-work",what:"Mate work",answer:"B / Go with mate-work.",owner:"words"},
+      {id:"older-work",what:"Older work",answer:"B / Go with older-work.",owner:"(main)"}]
+    and ([.gates[].id] | sort) == ["mate-work", "newer-work", "older-work"]
+    and .decisions_open == [] and .landed == []
+  ' >/dev/null || fail "released answers must be listed while their work stays queued: $json"
+
+  run_captain "$home" "$fakebin" hold older-work --reason "Which date?" >/dev/null \
+    || fail "could not hold older-work again"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    [.answered[].id] == ["newer-work", "mate-work"] and [.decisions_open[].id] == ["older-work"]
+  ' >/dev/null || fail "an open hold must not inherit an earlier answer: $json"
+
+  "$TASKS_AXI_BIN" 'done' older-work --file "$home/data/backlog.md" >/dev/null || fail "could not close older-work"
+  "$TASKS_AXI_BIN" 'done' newer-work --note "local main" --file "$home/data/backlog.md" >/dev/null || fail "could not land newer-work"
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    [.answered[].id] == ["newer-work", "mate-work"] and [.landed[].id] == ["newer-work"]
+  ' >/dev/null || fail "a hold closed without an answer must not show the earlier one: $json"
+  pass "released answers print beside their unfinished work until a newer hold"
+}
+
+test_quoted_answer_lines_are_not_reported_as_answers() {
+  local home fakebin json
+  [ -n "$TASKS_AXI_BIN" ] || fail "tasks-axi is required for the quoted-answer regression"
+  fm_tasks_axi_compatible || {
+    echo "skip: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so the real answers this regression needs are refused"
+    return 0
+  }
+  home=$(make_home quoted-answers)
+  fakebin=$(make_fakebin "$home")
+  printf '## In flight\n\n## Queued\n%s\n%s\n\n## Done\n' \
+    '- [ ] quoted-body - Choose quoted-body (repo: sample) (kind: ship) (since 2026-07-01)
+  Notes from the earlier call:
+  Selected answer: A / Wait.' \
+    '- [ ] plain-work - Choose plain-work (repo: sample) (kind: ship) (since 2026-07-02)
+  Selected answer: A / Wait.' > "$home/data/backlog.md"
+  touch "$home/config/hold-answer-words"
+
+  release_call() {  # <id> <decision>
+    run_captain "$home" "$fakebin" hold "$1" --title "Choose $1" --repo sample --reason "A: Wait. B: Go." >/dev/null \
+      || fail "could not hold $1"
+    printf '%s\n' "$2" > "$home/answer"
+    run_captain "$home" "$fakebin" answer "$1" --release --decision-file "$home/answer" >/dev/null \
+      || fail "could not release $1"
+  }
+
+  release_call quoted-decision $'The old record said:\nSelected answer: A / Wait.\n\nAnswer: B / Go.'
+  release_call no-field $'The old record said:\nSelected answer: A / Wait.\n\nI want to think about it.'
+  release_call quoted-body $'No option fits.\nAsk me again next week.'
+  release_call plain-work 'B / Go now.'
+  release_call ambiguous $'Answer: A / Wait.\nSelected answer: A / Wait.\n\nThat is outdated.\nAnswer: B / Go.'
+
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    ([.answered[] | {(.id):.answer}] | add) == {"quoted-decision":"B / Go.","plain-work":"B / Go now."}
+  ' >/dev/null || fail "only the recorded field may be reported as the answer: $json"
+  pass "quoted answer lines are not reported as answers"
+}
+
+# A summary from before the answered field has none, so absence is valid. Any other
+# wrong shape must cost only the home that published it.
+test_malformed_answers_make_only_their_home_unknown() {
+  local parent fakebin bad base json expected answered
+  parent=$(make_home malformed-answers)
+  make_remote_ledger_fleet "$parent" 2
+  fakebin=$(make_remote_ledger_ssh "$parent/remote-ssh")
+  bad="$TMP_ROOT/remote-ledger-home-1/state/home-summary.json"
+  base="$TMP_ROOT/remote-ledger-home-1/state/older-summary.json"
+  cp "$bad" "$base"
+  jq '.answered = [{id:"healthy-call",title:"Choose healthy-call",selected_answer:"On now.",completion:{date:"2026-08-30"},since:null},
+      {id:"released-call",title:"Choose released-call",selected_answer:"Merge now.",completion:{verb:null,date:null},since:"2026-08-29"},
+      {id:"null-completion",title:"Choose null-completion",selected_answer:"Wait.",completion:null,since:"2026-08-28"},
+      {id:"no-completion",title:"Choose no-completion",selected_answer:"Skip.",since:"2026-08-27"}]' \
+    "$TMP_ROOT/remote-ledger-home-2/state/home-summary.json" > "$parent/healthy.json"
+  mv "$parent/healthy.json" "$TMP_ROOT/remote-ledger-home-2/state/home-summary.json"
+
+  json=$(run_remote_ledger_bearings "$parent" "$fakebin" 1100) \
+    || fail "an older summary without answered stopped Bearings"
+  printf '%s' "$json" | jq -e '
+    all(.secondmates[]; .freshness == "fresh")
+      and any(.decisions_open[]; .owner == "ledger-1")
+      and .answered == [{id:"healthy-call",what:"Choose healthy-call",answer:"On now.",owner:"ledger-2"},
+        {id:"released-call",what:"Choose released-call",answer:"Merge now.",owner:"ledger-2"},
+        {id:"null-completion",what:"Choose null-completion",answer:"Wait.",owner:"ledger-2"},
+        {id:"no-completion",what:"Choose no-completion",answer:"Skip.",owner:"ledger-2"}]
+  ' >/dev/null || fail "an older summary without answered must stay readable: $json"
+  expected=$(printf '%s' "$json" | jq -c '[.answered, (.secondmates[], .decisions_open[], .gates[] | select(.id == "ledger-2" or .owner == "ledger-2"))]')
+
+  for answered in '["bad-row"]' '[null]' '[{"selected_answer":"Go."}]' '[{"id":"a"}]' \
+    '[{"id":7,"selected_answer":"Go."}]' '[{"id":"a","selected_answer":7}]' \
+    '[{"id":"a","selected_answer":"Go."},"bad-row"]' \
+    '[{"id":"a","selected_answer":"Go.","completion":"2026-08-30"}]' '[{"id":"a","selected_answer":"Go.","completion":7}]' \
+    '[{"id":"a","selected_answer":"Go.","completion":false}]' '[{"id":"a","selected_answer":"Go.","completion":["2026-08-30"]}]' \
+    '{"id":"a","selected_answer":"Go."}' '{"a":{"id":"a","selected_answer":"Go."}}' '"bad"' 'null' 'false'; do
+    jq --argjson answered "$answered" '.answered = $answered' "$base" > "$bad"
+    # Without this the valid copy from the previous read would hide the rejection.
+    rm -rf "$parent/state/summary-cache"
+    json=$(run_remote_ledger_bearings "$parent" "$fakebin" 1100) \
+      || fail "answered $answered in one home stopped Bearings for every home"
+    printf '%s' "$json" | jq -e --argjson expected "$expected" '
+      any(.secondmates[]; .id == "ledger-1" and .state == "unknown" and (.reason | contains("invalid")))
+        and (any(.decisions_open[]; .owner == "ledger-1") | not)
+        and [.answered, (.secondmates[], .decisions_open[], .gates[] | select(.id == "ledger-2" or .owner == "ledger-2"))] == $expected
+    ' >/dev/null || fail "answered $answered must make only its own home unknown: $json"
+  done
+  pass "malformed answers make only their own home unknown"
+}
+
 fm_test_run \
+  test_malformed_answers_make_only_their_home_unknown \
+  test_quoted_answer_lines_are_not_reported_as_answers \
+  test_released_answers_print_until_a_newer_hold \
+  test_answered_calls_print_their_recorded_words \
   test_full_captain_questions_survive_local_and_secondmate_projection \
   test_supplied_secondmate_questions_and_legacy_optional_fields \
   test_task_teardown_during_metadata_capture_does_not_abort_snapshot \
