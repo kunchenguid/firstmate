@@ -1234,8 +1234,31 @@ crew_dispatch_validate() {
       ($items | any(has("floor") and floor_bad(.floor; false)));
     def malformed_quota_scopes($items):
       ($items | any(has("quota_scope") and (((.quota_scope | type) != "string") or (.quota_scope | length) == 0)));
-    def bad_efforts:
+    # Optional per-profile delivery-phase overrides, applied by
+    # bin/fm-control.sh phase. landing is the one phase; each override names a
+    # model, an effort, or both.
+    def phase_bad($v):
+      ($v | type) != "object"
+      or ($v | length) == 0
+      or ($v | to_entries | any(
+           (.key != "model" and .key != "effort")
+           or ((.value | type) != "string") or ((.value | length) == 0)));
+    def malformed_phases:
       configured_profiles
+      | any(has("phases") and (
+          ((.phases | type) != "object")
+          or ((.phases | length) == 0)
+          or (.phases | to_entries | any(.key != "landing" or phase_bad(.value)))));
+    def axis($v): if $v == null then "default" else $v end;
+    def phase_conflicts:
+      configured_profiles
+      | group_by([.harness, axis(.model), axis(.effort)])
+      | map(select((map(.phases // {}) | unique | length) > 1)
+          | .[0] | "\(.harness)/\(axis(.model))/\(axis(.effort))");
+    def bad_efforts:
+      (configured_profiles
+        + [configured_profiles[] | select(has("phases")) | . as $p
+            | .phases[] | {harness: $p.harness, model: (.model // $p.model), effort: .effort}])
       | map({h: .harness, m: .model, e: .effort})
       | map(select(.e != null))
       | map(select((.h | type) == "string" and verified(.h)))
@@ -1274,6 +1297,8 @@ crew_dispatch_validate() {
       end
     elif $typed and has("default") and malformed_quota_scopes([profiles(.default)[]?]) then "default profile quota_scope must be a non-empty string when present"
     elif $typed and has("default") and malformed_profile_floors([profiles(.default)[]?]) then "default profile floor needs scope and min_percent 0..100"
+    elif malformed_phases then "profile phases must map landing to an object naming a non-empty model, effort, or both"
+    elif (phase_conflicts | length) > 0 then "profiles sharing a launch profile declare different phases: " + (phase_conflicts | join(", "))
     else
       (configured_profiles
         | map(.harness)
