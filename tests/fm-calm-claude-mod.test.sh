@@ -238,6 +238,81 @@ JS
   pass "the Raster packing lays the shared frame out row-major in Claude Code's dark or light theme palette, using light as the both-readable fallback, with plain padding, default backgrounds, BMP glyphs, clipping, and a standard base64 encoding"
 }
 
+test_activity_label() {
+  local out
+  cat >"$TMP_ROOT/activity.mjs" <<JS
+import { pathToFileURL } from "node:url";
+const activity = await import(pathToFileURL($(js_string "$MOD") + "/lib/fm-calm-activity.ts").href);
+const raster = await import(pathToFileURL($(js_string "$MOD") + "/lib/fm-calm-ship-raster.ts").href);
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+const one = (name, input) => activity.calmActivityLabelForTool(input === undefined ? { name } : { name, input });
+const bash = (command) => one("Bash", { command });
+// Built-in tools on both harnesses: Claude Code's capitalized names and Pi's lowercase ones agree.
+for (const [name, label] of [
+  ["Read", "Reading code"], ["read", "Reading code"], ["Grep", "Searching code"], ["grep", "Searching code"],
+  ["Glob", "Searching code"], ["find", "Searching code"], ["ls", "Searching code"], ["Edit", "Editing code"],
+  ["edit", "Editing code"], ["MultiEdit", "Editing code"], ["Write", "Writing code"], ["write", "Writing code"],
+  ["WebSearch", "Searching web"], ["WebFetch", "Reading web"], ["Task", "Delegating"], ["Agent", "Delegating"],
+  ["TodoWrite", "Planning"], ["AskUserQuestion", "Asking you"], ["mcp__github__create_pr", "Using tools"],
+  ["SomethingNew", "Working"],
+]) check(one(name) === label, \`\${name} labelled \${one(name)}, not \${label}\`);
+// A shell call reads as its command's kind of work, never the command itself.
+for (const [command, label] of [
+  ["bin/fm-test-run.sh tests/a.test.sh", "Running tests"], ["pytest -q", "Running tests"], ["npm test", "Running tests"],
+  ["cargo test --all", "Running tests"], ["go test ./...", "Running tests"], ["bash tests/fm-x.test.sh", "Running tests"],
+  ["bin/fm-lint.sh", "Linting"], ["npx eslint src", "Linting"], ["make", "Building"], ["npm run build", "Building"],
+  ["npm install", "Installing"], ["pip install requests", "Installing"], ["git status", "Using git"],
+  ["cd repo && git diff", "Using git"], ["gh pr view 12", "Using GitHub"], ["curl -s https://example.com", "Reading web"],
+  ["rg -n foo", "Searching code"], ["find . -name x", "Searching code"], ["cat README.md", "Reading code"],
+  ["sed -n 1,20p a.ts", "Reading code"], ["echo hi", "Running commands"], ["", "Running commands"],
+  // The program run decides the kind, never a word in its arguments.
+  ["cat a.test.sh", "Reading code"], ["sed -n 1,80p tests/fm-calm-claude-mod.test.sh", "Reading code"],
+  ["grep make x", "Searching code"], ["rg -n pytest", "Searching code"], ["grep -rn make .", "Searching code"],
+  ["git add a.test.ts", "Using git"], ["git commit -m 'make it work'", "Using git"], ["ls node_modules/.bin/eslint", "Searching code"],
+  ["sed -i s/a/b/ x", "Running commands"], ["echo pytest", "Running commands"],
+  ["cd repo; CI=1 npm test 2>&1 | tail -5", "Running tests"], ["tsc --noEmit", "Linting"], ["npx tsc", "Building"],
+  // A launcher, wrapper, or subshell still reads as the program it runs.
+  ["python -m pytest -q", "Running tests"], ["python3 -m pytest", "Running tests"], ["uv run pytest", "Running tests"],
+  ["poetry run pytest", "Running tests"], ["(cd repo && make)", "Building"], ["{ make; }", "Building"],
+  ["timeout 60 bash tests/a.test.sh", "Running tests"], ["npx --yes jest", "Running tests"], ["nice -n 10 make", "Building"],
+  ["python script.py", "Running commands"], ["(cd repo && echo hi)", "Running commands"],
+  ["command -v pytest", "Running commands"], ["command -V make", "Running commands"], ["command make", "Building"],
+  ["env CI=1 make", "Building"], ["bash -x tests/a.test.sh", "Running tests"], ["sh -e t.test.sh", "Running tests"],
+  ["bash -n", "Running commands"], ["sudo -u user make", "Building"], ["sudo -g staff npm install", "Installing"],
+]) check(bash(command) === label, \`\${JSON.stringify(command)} labelled \${bash(command)}, not \${label}\`);
+check(one("Bash") === "Running commands" && one("bash", {}) === "Running commands" && one("Bash", null) === "Running commands", "a shell call without a command");
+// A step's label is its most common tool label, the earliest on a tie, and Thinking with no tools.
+check(activity.calmActivityLabel([]) === activity.CALM_ACTIVITY_THINKING && activity.CALM_ACTIVITY_THINKING === "Thinking", "a step with no tools");
+check(activity.calmActivityLabel([{ name: "Read" }, { name: "Grep" }, { name: "Glob" }]) === "Searching code", "majority label");
+check(activity.calmActivityLabel([{ name: "Edit" }, { name: "Read" }]) === "Editing code", "earliest label on a tie");
+// Every label the policy can produce stays within one to three words.
+const labels = new Set([activity.CALM_ACTIVITY_THINKING, activity.CALM_ACTIVITY_FALLBACK, "Running commands", "Using tools"]);
+for (const name of ["Read", "Grep", "Edit", "Write", "WebSearch", "WebFetch", "Task", "TodoWrite", "AskUserQuestion"]) labels.add(one(name));
+for (const command of ["pytest", "fm-lint.sh", "make", "npm install", "git log", "gh pr list", "curl x", "rg x", "cat x"]) labels.add(bash(command));
+for (const label of labels) {
+  const words = label.split(/\s+/).length;
+  check(words >= 1 && words <= activity.CALM_ACTIVITY_MAX_WORDS, \`label \${JSON.stringify(label)} has \${words} words\`);
+}
+// The label row packs as one row in the boat's Claude orange with an ellipsis, clipped to its width.
+{
+  const packed = raster.packCalmActivityRasterCells("Searching web", 20, raster.CALM_SHIP_RASTER_PALETTES.dark);
+  check(packed.rows === 1, "the label is not one row");
+  const words = new Uint32Array(new Uint8Array(Buffer.from(packed.cells, "base64")).buffer);
+  check(words.length === 20 * 3, "the label row is not the full width");
+  let text = "";
+  for (let column = 0; column < 20; column += 1) text += String.fromCodePoint(words[column * 3]);
+  check(text === "Searching web…" + " ".repeat(6), \`the label row reads \${JSON.stringify(text)}\`);
+  check(words[1] === raster.CALM_SHIP_RASTER_PALETTES.dark.boat, "the label is not the boat's Claude orange");
+  const narrow = raster.packCalmActivityRasterCells("Searching web", 4);
+  check(new Uint32Array(new Uint8Array(Buffer.from(narrow.cells, "base64")).buffer).length === 4 * 3 && narrow.rows === 1, "a narrow label row wrapped");
+}
+console.log("activity-ok");
+JS
+  out=$(run_node "$TMP_ROOT/activity.mjs" 2>&1) || fail "activity label: $out"
+  assert_contains "$out" "activity-ok" "the activity label check did not complete"
+  pass "the Calm activity label names each step's kind of work in one to three words on both harnesses' tool names, reads a shell call by its command's kind without echoing it, and packs as one clipped Claude-orange row"
+}
+
 test_presentation_policy() {
   local out
   cat >"$TMP_ROOT/policy.mjs" <<JS
@@ -600,6 +675,7 @@ JS
 test_plugin_shape
 test_shared_sprite_and_pi_rendering
 test_raster_packing
+test_activity_label
 test_presentation_policy
 test_branch_notes_over_the_store_owner
 test_classifier_parity_with_shell_owner

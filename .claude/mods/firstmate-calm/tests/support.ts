@@ -298,11 +298,17 @@ export function boxOf(tree: unknown): { props?: Record<string, unknown> } | unde
   return undefined;
 }
 
-/** The Raster element inside a Spinner drawing, or undefined when the drawing has none. */
-export function rasterOf(tree: unknown): { columns: number; rows: number; cells: string; key: string } | undefined {
+/** The Raster key of the working ship, which `rasterOf` finds unless asked for another. */
+export const SHIP_KEY = "firstmate-calm-working-ship";
+
+/** The Raster key of the activity label beneath the ship. */
+export const ACTIVITY_KEY = "firstmate-calm-activity";
+
+/** The Raster element with `key` inside a Spinner drawing, or undefined when the drawing has none. */
+export function rasterOf(tree: unknown, key: string = SHIP_KEY): { columns: number; rows: number; cells: string; key: string } | undefined {
   for (const node of drawingNodes(tree)) {
     const element = node as { type?: unknown; props?: Record<string, unknown> };
-    if (element.type === "Raster" && element.props !== undefined) {
+    if (element.type === "Raster" && element.props !== undefined && element.props.key === key) {
       return element.props as { columns: number; rows: number; cells: string; key: string };
     }
   }

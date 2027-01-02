@@ -102,6 +102,22 @@ export type CalmShipRasterCells = {
   cells: string;
 };
 
+/** The activity label Raster's `key` inside the Spinner drawing, beneath the ship's. */
+export const CALM_ACTIVITY_RASTER_KEY = "firstmate-calm-activity";
+
+/**
+ * Pack the one-row activity label: the label and a trailing ellipsis in the boat's
+ * Claude orange, echoing the stock working row's word, padded with plain spaces to the
+ * full width and clipped, never wrapped, when the row is narrower than the label.
+ */
+export function packCalmActivityRasterCells(
+  label: string,
+  columns: number,
+  palette: CalmShipRasterPalette = CALM_SHIP_RASTER_PALETTES.light,
+): CalmShipRasterCells {
+  return packCalmShipRasterCells([[{ text: `${label}…`, color: "boat" }]], columns, palette);
+}
+
 /**
  * Pack a frame painted for exactly `columns` cells. Every row is padded with plain
  * spaces to the full width, so the sail row's short run still fills its Raster row,
