@@ -13,7 +13,8 @@
 # recorded id leaves the ancestry verdict exactly as it was.
 # A second decision is owned here too: fm_session_lock_pid_blocks_reclaim
 # answers whether a recorded owner may be reclaimed, so recovery callers
-# delegate that question instead of re-deriving liveness from the fields.
+# (acquisition, the lock status line, and the Stop auto-arm) delegate that
+# question instead of re-deriving liveness from the fields.
 # This file is sourced by scripts and has no side effects on source.
 
 # Cursor process identity is NOT expressible as a command-name pattern and is
@@ -894,6 +895,15 @@ fm_session_pid_identity() {  # <value>
 # not a verified harness, a malformed or all-zero record, and an owner this
 # session can read but cannot signal are all reclaimable.
 #
+# The one exception to the unreadable refusal needs state dir $2. A live owner
+# whose identity cannot be read is reclaimable when the lock in $2 was recorded
+# by this same trusted Claude session (fm_session_lock_same_session): that
+# session id is the proof "this is my own lock" that no process read can give,
+# and it is the same proof fm_session_lock_owned_by_self accepts for a live
+# harness. Unreadable never means free: with no $2, no trusted id, no sidecar, or
+# a different recorded id, the refusal stands. A readable harness is never
+# reclaimed through this exception.
+#
 # The all-zero form is refused here rather than in the shared
 # fm_session_pid_valid, because that predicate answers "is this value usable at
 # all" for readers that must keep accepting any numeric record, and because zero
@@ -902,7 +912,7 @@ fm_session_pid_identity() {  # <value>
 # string-only on purpose - arithmetic or numeric normalization would let octal
 # interpretation, integer overflow, or an arbitrarily long digit string change a
 # verdict.
-fm_session_lock_pid_blocks_reclaim() {
+fm_session_lock_pid_blocks_reclaim() {  # <pid> [<state>]
   fm_session_pid_valid "$1" || return 1
   case "$1" in
     "$FM_WIN_PID_PREFIX"*) ;;
@@ -912,7 +922,10 @@ fm_session_lock_pid_blocks_reclaim() {
   fm_session_lock_pid_verdict "$1"
   case "$FM_SESSION_LOCK_PID_VERDICT" in
     dead) return 1 ;;
-    unreadable) return 0 ;;
+    unreadable)
+      [ -n "${2:-}" ] && fm_session_lock_same_session "$2" && return 1
+      return 0
+      ;;
     unknown) return 1 ;;
     readable) fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" ;;
   esac

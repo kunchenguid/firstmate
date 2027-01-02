@@ -43,6 +43,15 @@
 # the sidecar, as for a line 1 in the ancestry, and a later acquisition
 # re-anchors.
 #
+# A live line 1 whose process identity cannot be read is a live owner, never a
+# free lock: it is reclaimed only when the sidecar names this session's trusted
+# id, and refused otherwise. fm_session_lock_pid_blocks_reclaim in
+# bin/fm-session-lock-lib.sh owns that one verdict, and acquisition and the
+# status line below both apply it.
+# That reclaim moves task leases and the auto-arm rewake like a re-anchor, under
+# the same locks, and refuses without rewriting line 1 when the lease-command
+# lock stays busy past LEASE_LOCK_WAIT seconds.
+#
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
 #        fm-lock.sh status    print holder and liveness; always exits 0.
 #                             A held lock is not proof the holder is consuming
@@ -73,7 +82,22 @@ if [ "${1:-}" = "status" ]; then
     free) echo "lock: free" ;;
     unreadable) echo "lock: unreadable" ;;
     held) echo "lock: held by live harness pid $FM_LOCK_INSPECT_PID" ;;
-    *) echo "lock: stale (pid $FM_LOCK_INSPECT_PID dead or not a harness)" ;;
+    *)
+      # Anything inspect cannot call free or held is judged by acquisition's own
+      # verdict, so this line never calls stale an owner that acquisition would
+      # refuse to reclaim.
+      if fm_session_lock_pid_blocks_reclaim "$FM_LOCK_INSPECT_PID" "$STATE"; then
+        if recorded=$(fm_session_lock_recorded_session_id "$STATE"); then
+          echo "lock: held by live pid $FM_LOCK_INSPECT_PID whose identity cannot be read (reclaimable only by Claude session $recorded)"
+        else
+          echo "lock: held by live pid $FM_LOCK_INSPECT_PID whose identity cannot be read (no session is recorded beside the lock, so it stays held until that process exits)"
+        fi
+      elif fm_session_lock_pid_blocks_reclaim "$FM_LOCK_INSPECT_PID"; then
+        echo "lock: held by live pid $FM_LOCK_INSPECT_PID whose identity cannot be read (reclaimable by this session)"
+      else
+        echo "lock: stale (pid $FM_LOCK_INSPECT_PID dead or not a harness)"
+      fi
+      ;;
   esac
   exit 0
 fi
@@ -263,7 +287,7 @@ if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
     confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
   fi
-  if [ -z "$REANCHOR" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+  if [ -z "$REANCHOR" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
     refuse_live_owner "$old"
   fi
 fi
@@ -291,12 +315,25 @@ if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
   }
   # A re-anchor decided above has held the claim lock since, so line 1 is the
   # pid it recorded and needs no second verdict.
-  if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+  if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
     fm_session_lock_owned_by_self "$STATE" && confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
-    if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+    if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old" "$STATE"; then
       refuse_live_owner "$old"
     fi
+  fi
+  # The verdict above let this session reclaim a live owner whose identity
+  # cannot be read, so its task leases are still recorded against that pid and
+  # move to the anchor exactly as a re-anchor moves them. A busy lease-command
+  # lock leaves line 1 untouched and refuses, because the sidecar alone would
+  # not make this session own a lock whose pid it cannot read.
+  if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+    if ! fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
+      echo "error: the lease-command lock stayed busy, so the lock held by live pid $old was not reclaimed; operate read-only until resolved" >&2
+      exit 1
+    fi
+    LEASE_LOCK_HELD=1
+    REANCHOR=$old
   fi
 fi
 # The sidecar goes first: a fresh pid beside a previous session's id would let

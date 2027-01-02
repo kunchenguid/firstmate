@@ -83,9 +83,12 @@
 #      with the repair banner, bounded to FM_CLAUDE_TURNEND_BLOCK_BUDGET
 #      (default 3) consecutive blocks per session - safely below Claude Code's
 #      hard 8-consecutive-block override - then allow one loud attended
-#      fail-open only for an already verified failure episode. The budget
-#      charges each event epoch once, and it also charges every re-block
-#      against an epoch the auto-arm never advanced past the previous
+#      fail-open only for an already verified failure episode. A read-only
+#      session (a live lock owner it does not own) can never have one
+#      verified, because the auto-arm never claims a home for it, so it takes
+#      a diagnostic exit past the same budget instead of re-blocking forever.
+#      The budget charges each event epoch once, and it also charges every
+#      re-block against an epoch the auto-arm never advanced past the previous
 #      re-block (budget_account_current_epoch owns that rule), so an inert
 #      hook that leaves the ledger frozen cannot hold the guard in an
 #      unbounded re-block loop below that override.
@@ -533,6 +536,22 @@ terminal_fail_open() {
   return 0
 }
 
+# True when a live owner this session does not own holds the home lock and
+# acquisition has not moved it. Such a session is read-only: the auto-arm never
+# claims a home for it, so no failure episode is ever recorded, and a block
+# cannot get it supervision. The verdict deliberately omits the state dir that
+# lets bin/fm-lock.sh reclaim a same-session lock whose owner cannot be read:
+# that rescue is acquisition's to apply, and a session still short of the lock
+# after the whole budget is read-only whatever kept it from taking it. A dead,
+# malformed, or reclaimable record is not an obstacle, so it keeps blocking.
+read_only_session() {
+  local lock_pid
+  [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] || return 1
+  lock_pid=$(cat "$STATE/.lock" 2>/dev/null || true)
+  fm_session_lock_pid_blocks_reclaim "$lock_pid" || return 1
+  ! fm_session_lock_owned_by_self "$STATE"
+}
+
 failure_episode_verified() {
   local outcome
   [ ! -e "$STATE/.afk" ] || return 1
@@ -581,4 +600,11 @@ if [ "$terminal_status" -eq 0 ]; then
   exit 0
 fi
 [ "$terminal_status" -eq 2 ] && exit 0
+# The verified-failure gate above can never open for a read-only session, so
+# without this bound its block budget would only ever re-block.
+if [ "$COUNT" -gt "$BLOCK_BUDGET" ] && read_only_session; then
+  printf '{"systemMessage":"FIRSTMATE SUPERVISION IS OFF AND THIS SESSION IS READ-ONLY: a live process it does not own holds this home session lock, so it cannot arm or repair the watcher, and %s blocked Stops did not change that. Allowing this turn to end; run bin/fm-lock.sh status and resolve the session lock before relying on supervision."}\n' \
+    "$BLOCK_BUDGET"
+  exit 0
+fi
 block_stop

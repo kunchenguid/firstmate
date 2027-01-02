@@ -580,6 +580,101 @@ test_same_session_id_owns_a_recycled_background_chain() {
   pass "session-lock: a trusted same-session id keeps owning a recycled background chain, and nothing weaker does"
 }
 
+# A ps that names nothing for the lock owner (pid 700) while still describing a
+# claude session (710) that runs the hook: the owner answers kill -0 but its
+# identity cannot be read. FM_TEST_OWNER_SHAPE=harness makes the same pid a
+# readable claude process instead, the control that proves the rescue below
+# never reaches a readable harness.
+write_unreadable_owner_ps() {  # <fakebin>
+  cat > "$1/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field:${FM_TEST_OWNER_SHAPE:-unreadable}" in
+  700:*:unreadable) exit 1 ;;
+  700:comm=:harness) printf '%s\n' claude ;;
+  700:args=:harness) printf '%s\n' 'claude --resume' ;;
+  700:ppid=:harness) printf '%s\n' 1 ;;
+  710:comm=:*) printf '%s\n' claude ;;
+  710:args=:*) printf '%s\n' 'claude --resume' ;;
+  710:ppid=:*) printf '%s\n' 1 ;;
+  *:comm=:*) printf '%s\n' bash ;;
+  *:args=:*) printf '%s\n' 'bash -c fixture' ;;
+  *:ppid=:*) printf '%s\n' 710 ;;
+esac
+SH
+  chmod +x "$1/ps"
+}
+
+reclaim_blocked() {  # <fakebin> <state or empty>: true when reclaim of pid 700 is refused
+  if [ -n "$2" ]; then
+    lib_eval "$1" "fm_session_lock_pid_blocks_reclaim 700 '$2'"
+  else
+    lib_eval "$1" 'fm_session_lock_pid_blocks_reclaim 700'
+  fi
+}
+
+# A live owner whose identity cannot be read is a live owner, never a free lock.
+# The one thing that frees it is the caller's trusted Claude session id equalling
+# the id recorded beside the lock; every weaker signal leaves it refused.
+test_unreadable_owner_is_reclaimable_only_by_its_own_trusted_session() {
+  local dir fakebin state got
+  dir="$TMP_ROOT/unreadable-owner"
+  fakebin=$(fm_fakebin "$dir")
+  state="$dir/state"
+  mkdir -p "$state"
+  write_unreadable_owner_ps "$fakebin"
+  printf '700\n' > "$state/.lock"
+  printf 'S1\n' > "$state/.lock-session"
+
+  # The divergences the verdicts below depend on, so none can pass vacuously.
+  got=$(lib_eval "$fakebin" 'fm_session_lock_pid_verdict 700; printf %s "$FM_SESSION_LOCK_PID_VERDICT"')
+  [ "$got" = unreadable ] || fail "the fixture owner was classified '$got', expected unreadable"
+  got=$(FM_TEST_SESSION_ID=S1 FM_TEST_CLAUDE_PID=710 lib_eval "$fakebin" 'fm_session_lock_trusted_session_id') \
+    || fail "the fixture session id was not trusted, so the reclaim cases would prove nothing"
+  [ "$got" = S1 ] || fail "the trusted id was '$got', expected S1"
+
+  # 1. The rescue: the same trusted session, recorded beside the lock.
+  if FM_TEST_SESSION_ID=S1 FM_TEST_CLAUDE_PID=710 reclaim_blocked "$fakebin" "$state"; then
+    fail "the lock's own trusted session could not reclaim a live owner with an unreadable identity"
+  fi
+  # 2. Without a state dir there is no session to prove: the refusal stands.
+  FM_TEST_SESSION_ID=S1 FM_TEST_CLAUDE_PID=710 reclaim_blocked "$fakebin" "" \
+    || fail "a reclaim check given no state dir was rescued"
+  # 3. ADVERSARIAL: a different live session must still be refused.
+  printf 'S2\n' > "$state/.lock-session"
+  FM_TEST_SESSION_ID=S1 FM_TEST_CLAUDE_PID=710 reclaim_blocked "$fakebin" "$state" \
+    || fail "a session whose id differs from the recorded one reclaimed a live unreadable owner"
+  printf 'S1\n' > "$state/.lock-session"
+  # 4. No trusted id at all: unreadable never means free.
+  reclaim_blocked "$fakebin" "$state" \
+    || fail "a caller with no session id reclaimed a live unreadable owner"
+  # 5. The right id carried by a CLAUDE_PID outside the current Claude run.
+  FM_TEST_SESSION_ID=S1 FM_TEST_CLAUDE_PID=700 reclaim_blocked "$fakebin" "$state" \
+    || fail "an id whose CLAUDE_PID is outside the current Claude run rescued a live unreadable owner"
+  # 6. No recorded id, and a symlinked one, are no recorded id.
+  rm -f "$state/.lock-session"
+  FM_TEST_SESSION_ID=S1 FM_TEST_CLAUDE_PID=710 reclaim_blocked "$fakebin" "$state" \
+    || fail "a lock with no recorded session id was reclaimed through the environment id"
+  printf 'S1\n' > "$dir/elsewhere"
+  ln -s "$dir/elsewhere" "$state/.lock-session"
+  FM_TEST_SESSION_ID=S1 FM_TEST_CLAUDE_PID=710 reclaim_blocked "$fakebin" "$state" \
+    || fail "a symlinked sidecar rescued a live unreadable owner"
+  rm -f "$state/.lock-session"
+  printf 'S1\n' > "$state/.lock-session"
+  # 7. The rescue never reaches a readable harness, whatever the id says.
+  FM_TEST_OWNER_SHAPE=harness FM_TEST_SESSION_ID=S1 FM_TEST_CLAUDE_PID=710 reclaim_blocked "$fakebin" "$state" \
+    || fail "a readable live harness was reclaimed through the unreadable-owner rescue"
+  pass "session-lock: a live owner with an unreadable identity is reclaimable only by the trusted session recorded beside it"
+}
+
 test_anchor_pid_is_the_model_loop_process_only_for_a_trusted_id() {
   local dir fakebin got
   dir="$TMP_ROOT/background-anchor"
@@ -1928,6 +2023,215 @@ SH
   pass "session-lock e2e: fm-lock.sh refuses under an omp daemon worker and the session reclaims a worker-pinned lock"
 }
 
+# Run the real fm-lock.sh from a claude-named process, optionally as Claude
+# session <id>, with a ps that names nothing for <victim> and passes every other
+# question through to the real ps. The trailing exit keeps bash from replacing
+# the fake claude with the script under test.
+run_lock_beside_unreadable_owner() {  # <home> <fakebin> <real-ps> <victim> <session id or empty> [status]
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    FM_HOME="$1" FM_LOCK="$ROOT/bin/fm-lock.sh" FM_TEST_REAL_PS="$3" FM_TEST_UNREADABLE_PID="$4" \
+    FM_TEST_SID="$5" FM_TEST_ARG="${6:-}" PATH="$2:$PATH" \
+    "$NAMED_CLAUDE" -c '
+      [ -z "$FM_TEST_SID" ] || export CLAUDE_CODE_SESSION_ID="$FM_TEST_SID" CLAUDE_PID=$$
+      "$FM_LOCK" $FM_TEST_ARG
+      printf "rc=%s anchor=%s\n" "$?" "$$"
+      exit 0
+    ' 2>&1
+}
+
+# The status line and acquisition share one verdict. A lock whose recorded pid is
+# alive but unreadable was "stale" to status and "another live session" to
+# acquire, so a resumed primary stayed read-only behind a lock that status told
+# it was free. Only the session recorded beside the lock may reclaim it.
+test_e2e_unreadable_owner_status_and_acquire_agree() {
+  local dir fakebin home victim real_ps out anchor
+  dir="$TMP_ROOT/e2e-unreadable-owner"
+  home="$dir/home"
+  mkdir -p "$home/state"
+  fakebin=$(fm_fakebin "$dir")
+  real_ps=$(command -v ps)
+  fm_fake_unreadable_pid_ps "$fakebin"
+  sleep 120 &
+  victim=$!
+  BG_FIXTURE_PIDS+=("$victim")
+  printf '%s\n' "$victim" > "$home/state/.lock"
+  printf 'S1\n' > "$home/state/.lock-session"
+
+  # Non-vacuity: the victim really is a live process the fake ps cannot name.
+  kill -0 "$victim" 2>/dev/null || { wait "$victim" 2>/dev/null; fail "the fixture owner is not alive"; }
+  if FM_TEST_UNREADABLE_PID="$victim" PATH="$fakebin:$PATH" FM_TEST_REAL_PS="$real_ps" ps -o comm= -p "$victim" >/dev/null 2>&1; then
+    kill "$victim"; wait "$victim" 2>/dev/null
+    fail "the fixture ps named the owner, so the case proves nothing"
+  fi
+
+  # A different session: status does not call the lock stale, and acquire refuses.
+  out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S2 status)
+  assert_not_contains "$out" stale "status called a live unreadable owner stale to a different session"
+  assert_contains "$out" "lock: held by live pid $victim whose identity cannot be read (reclaimable only by Claude session S1)" "status did not name the recorded session"
+  out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S2)
+  assert_contains "$out" "rc=1" "a different session acquired over a live unreadable owner"
+  assert_contains "$out" "another live firstmate session holds the lock (pid $victim, session S1)" "the refusal did not name the live owner"
+  [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$victim" ] || fail "a refused acquisition rewrote the lock"
+  [ "$(tr -d '[:space:]' < "$home/state/.lock-session")" = S1 ] || fail "a refused acquisition rewrote the sidecar"
+  # No session id at all: unreadable never means free.
+  out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" "")
+  assert_contains "$out" "rc=1" "a caller with no session id acquired over a live unreadable owner"
+  [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$victim" ] || fail "an id-less acquisition rewrote the lock"
+  # No session recorded beside the lock: nothing can reclaim it, and status says so.
+  rm -f "$home/state/.lock-session"
+  out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S1 status)
+  assert_contains "$out" "lock: held by live pid $victim whose identity cannot be read (no session is recorded beside the lock, so it stays held until that process exits)" "status did not say no session is recorded"
+  assert_not_contains "$out" "reclaimable" "status offered a reclaim where no session is recorded"
+  out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S1)
+  assert_contains "$out" "rc=1" "a session acquired over a live unreadable owner with no recorded session"
+  [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$victim" ] || fail "a refused unrecorded acquisition rewrote the lock"
+  printf 'S1\n' > "$home/state/.lock-session"
+
+  # The recorded session: status and acquire agree the lock is reclaimable.
+  out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S1 status)
+  assert_contains "$out" "lock: held by live pid $victim whose identity cannot be read (reclaimable by this session)" "status did not call the lock reclaimable to its own session"
+  assert_not_contains "$out" "dead or not a harness" "status called a live pid dead to its own session"
+  out=$(run_lock_beside_unreadable_owner "$home" "$fakebin" "$real_ps" "$victim" S1)
+  assert_contains "$out" "rc=0" "the recorded session could not acquire its own lock: $out"
+  anchor=$(printf '%s\n' "$out" | sed -n 's/.*anchor=\([0-9][0-9]*\).*/\1/p')
+  [ -n "$anchor" ] && [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$anchor" ] \
+    || fail "the reclaimed lock names $(cat "$home/state/.lock"), expected the session anchor '$anchor'"
+  [ "$(tr -d '[:space:]' < "$home/state/.lock-session")" = S1 ] || fail "the reclaim changed the recorded session id"
+  kill "$victim" 2>/dev/null
+  wait "$victim" 2>/dev/null
+  pass "session-lock e2e: status and acquire agree on a live unreadable owner, and only its own session reclaims it"
+}
+
+# Reclaiming a live unreadable owner moves the task leases recorded against it
+# to the new anchor, as a re-anchor does, so the other actor still cannot claim
+# a held task. Oracle: the lease contract in bin/fm-lease-lib.sh (a lease is live
+# only while its pid is the lock holder) and the exit code 6 refusal a live
+# lease gives the other actor. A reclaim that leaves the lease on the old pid
+# reads it as stale, and the claim below would succeed with exit 0.
+test_e2e_unreadable_owner_reclaim_keeps_task_leases_live() {
+  local dir fakebin home victim real_ps anchor sid
+  dir="$TMP_ROOT/e2e-unreadable-owner-leases"
+  home="$dir/home"
+  mkdir -p "$home/state"
+  fakebin=$(fm_fakebin "$dir")
+  real_ps=$(command -v ps)
+  fm_fake_unreadable_pid_ps "$fakebin"
+  sleep 120 &
+  victim=$!
+  BG_FIXTURE_PIDS+=("$victim")
+  printf '%s\n' "$victim" > "$home/state/.lock"
+  printf 'S1\n' > "$home/state/.lock-session"
+  printf 'branch\t%s\t100\n' "$victim" > "$home/state/.lease-t1"
+  printf 'main\t%s\t200\n' "$victim" > "$home/state/.lease-t2"
+  printf 'branch\t%s\t300\n' "$$" > "$home/state/.lease-t3"
+  cp "$home/state/.lease-t1" "$dir/lease-t1-before"
+  cp "$home/state/.lease-t2" "$dir/lease-t2-before"
+  cp "$home/state/.lease-t3" "$dir/lease-t3-before"
+
+  # Control: a different session is refused and every lease stays untouched.
+  sid=S2
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    FM_HOME="$home" FM_LOCK="$ROOT/bin/fm-lock.sh" FM_TEST_REAL_PS="$real_ps" FM_TEST_UNREADABLE_PID="$victim" \
+    FM_TEST_SID="$sid" PATH="$fakebin:$PATH" \
+    "$NAMED_CLAUDE" -c '
+      export CLAUDE_CODE_SESSION_ID="$FM_TEST_SID" CLAUDE_PID=$$
+      "$FM_LOCK" > "$FM_HOME/state/lock.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/state/lock.rc"
+      exit 0
+    '
+  expect_code 1 "$(tr -d '[:space:]' < "$home/state/lock.rc")" "a different session reclaimed a live unreadable owner: $(cat "$home/state/lock.out")"
+  [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$victim" ] || fail "the refused acquisition rewrote the lock"
+  cmp -s "$dir/lease-t1-before" "$home/state/.lease-t1" || fail "a refused acquisition changed the branch lease: $(cat "$home/state/.lease-t1")"
+  cmp -s "$dir/lease-t2-before" "$home/state/.lease-t2" || fail "a refused acquisition changed the main lease: $(cat "$home/state/.lease-t2")"
+
+  # The recorded session reclaims; its leases follow the lock to the new anchor.
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u FM_SUPERVISION_ACTOR -u FM_LEASE_HOLDER_PID \
+    FM_HOME="$home" FM_LOCK="$ROOT/bin/fm-lock.sh" FM_LEASE="$ROOT/bin/fm-lease.sh" \
+    FM_TEST_REAL_PS="$real_ps" FM_TEST_UNREADABLE_PID="$victim" PATH="$fakebin:$PATH" \
+    "$NAMED_CLAUDE" -c '
+      export CLAUDE_CODE_SESSION_ID=S1 CLAUDE_PID=$$
+      "$FM_LOCK" > "$FM_HOME/state/lock.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/state/lock.rc"
+      printf "%s\n" "$$" > "$FM_HOME/state/anchor"
+      "$FM_LEASE" claim t1 > "$FM_HOME/state/claim-t1.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/state/claim-t1.rc"
+      FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$$ "$FM_LEASE" claim t2 > "$FM_HOME/state/claim-t2.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/state/claim-t2.rc"
+      exit 0
+    '
+  expect_code 0 "$(tr -d '[:space:]' < "$home/state/lock.rc")" "the recorded session could not reclaim its own lock: $(cat "$home/state/lock.out")"
+  anchor=$(tr -d '[:space:]' < "$home/state/anchor")
+  [ "$(tr -d '[:space:]' < "$home/state/.lock")" = "$anchor" ] || fail "the reclaim left lock line 1 at $(cat "$home/state/.lock"), expected $anchor"
+  [ "$(cat "$home/state/.lease-t1")" = "$(printf 'branch\t%s\t100' "$anchor")" ] \
+    || fail "the branch lease was not moved to the new anchor: $(cat "$home/state/.lease-t1")"
+  [ "$(cat "$home/state/.lease-t2")" = "$(printf 'main\t%s\t200' "$anchor")" ] \
+    || fail "the main lease was not moved to the new anchor: $(cat "$home/state/.lease-t2")"
+  cmp -s "$dir/lease-t3-before" "$home/state/.lease-t3" || fail "a lease recorded against another pid changed: $(cat "$home/state/.lease-t3")"
+  # Still live: the other actor is refused while the lease is held (exit 6).
+  expect_code 6 "$(tr -d '[:space:]' < "$home/state/claim-t1.rc")" "main claimed the branch's task after the reclaim: $(cat "$home/state/claim-t1.out")"
+  expect_code 6 "$(tr -d '[:space:]' < "$home/state/claim-t2.rc")" "the branch claimed main's task after the reclaim: $(cat "$home/state/claim-t2.out")"
+  kill "$victim" 2>/dev/null
+  wait "$victim" 2>/dev/null
+  pass "session-lock e2e: reclaiming a live unreadable owner keeps task leases live, and a different session leaves them untouched"
+}
+
+# The Stop auto-arm applies the same verdict: with the recorded session it
+# delegates recovery to fm-lock.sh and arms, with any other it stays inert.
+test_e2e_autoarm_recovers_an_unreadable_owner_only_for_its_own_session() {
+  local dir fakebin real_ps victim sid label session_pid i
+  fakebin=$(fm_fakebin "$TMP_ROOT/e2e-autoarm-unreadable")
+  real_ps=$(command -v ps)
+  fm_fake_unreadable_pid_ps "$fakebin"
+  for sid in S1 S2; do
+    dir="$TMP_ROOT/e2e-autoarm-unreadable-$sid"
+    make_primary_home "$dir"
+    cat > "$dir/session.sh" <<'SH'
+#!/usr/bin/env bash
+i=0
+while [ "$i" -lt 200 ] && [ "$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')" != 1 ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
+printf '%s\n' "$$" > "$FM_HOME/state/session-pid"
+export CLAUDE_CODE_SESSION_ID="$FM_FIXTURE_SESSION_ID" CLAUDE_PID=$$
+"$FM_HOME/bin/fm-claude-stop-autoarm.sh" </dev/null > "$FM_HOME/state/hook.out" 2>&1
+printf '%s\n' "$?" > "$FM_HOME/state/hook.rc"
+SH
+    chmod +x "$dir/session.sh"
+    sleep 120 &
+    victim=$!
+    BG_FIXTURE_PIDS+=("$victim")
+    printf '%s\n' "$victim" > "$dir/state/.lock"
+    printf 'S1\n' > "$dir/state/.lock-session"
+    env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+      FM_HOME="$dir" FM_FIXTURE_ORPHAN_HERE=1 FM_FIXTURE_SESSION_ID="$sid" \
+      FM_TEST_REAL_PS="$real_ps" FM_TEST_UNREADABLE_PID="$victim" PATH="$fakebin:$PATH" \
+      bash -c '"$0" "$1" &' "$NAMED_CLAUDE" "$dir/session.sh"
+    i=0
+    while [ "$i" -lt 400 ] && [ ! -s "$dir/state/hook.rc" ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    kill "$victim" 2>/dev/null
+    wait "$victim" 2>/dev/null
+    [ -s "$dir/state/hook.rc" ] || fail "the $sid fixture hook never finished"
+    session_pid=$(tr -d '[:space:]' < "$dir/state/session-pid")
+    if [ "$sid" = S1 ]; then
+      label="the recorded session"
+      expect_code 2 "$(hook_rc "$dir")" "$label must recover its own lock and rewake: $(cat "$dir/state/hook.out")"
+      [ -e "$dir/state/arm-ran" ] || fail "$label recovered its lock but never armed supervision"
+      [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = "$session_pid" ] \
+        || fail "$label did not take the lock: it names $(cat "$dir/state/.lock"), expected $session_pid"
+    else
+      label="a different session"
+      expect_code 0 "$(hook_rc "$dir")" "$label must stay inert"
+      [ ! -e "$dir/state/arm-ran" ] || fail "$label armed supervision over a live unreadable owner"
+      [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = "$victim" ] || fail "$label took the lock from a live unreadable owner"
+    fi
+  done
+  pass "session-lock e2e: the Stop auto-arm recovers a live unreadable owner only for the session recorded beside it"
+}
+
 test_version_named_session_is_identified_on_both_platforms
 test_harness_at_namespace_pid1_is_examined
 test_capitalized_claude_launch_is_identified
@@ -1938,6 +2242,7 @@ test_harness_beyond_a_gap_never_owns_the_lock
 test_competing_version_named_session_is_seen_as_live
 test_thread_id_of_a_live_process_is_not_a_lock_owner
 test_same_session_id_owns_a_recycled_background_chain
+test_unreadable_owner_is_reclaimable_only_by_its_own_trusted_session
 test_anchor_pid_is_the_model_loop_process_only_for_a_trusted_id
 test_windows_session_is_identified_from_its_published_pid
 test_windows_published_pid_is_confirmed_before_it_is_trusted
@@ -1963,3 +2268,6 @@ test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
 test_omp_daemon_worker_is_never_the_session
 test_e2e_fm_lock_under_omp_daemon_worker
+test_e2e_unreadable_owner_status_and_acquire_agree
+test_e2e_unreadable_owner_reclaim_keeps_task_leases_live
+test_e2e_autoarm_recovers_an_unreadable_owner_only_for_its_own_session
