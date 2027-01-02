@@ -279,6 +279,22 @@ test_worker_status_line_with_the_flag_absent() {
   pass "flag off: the worker's status command is a plain append and leaves no ledger file, offset, or lock"
 }
 
+test_flag_turned_on_after_the_scaffold_is_recorded_by_the_backstop() {
+  local out cmd
+  make_case off-then-on off
+  mkdir -p "$HOME_DIR/data"
+  cmd=$(worker_status_command working 'started')
+  : > "$HOME_DIR/config/fleet-ledger"
+  out=$(run_worker_command "$cmd" 2>&1) || fail "the worker status command failed: $out"
+  assert_equals "working [at=1790000000]: started" "$(cat "$HOME_DIR/state/$TASK.status")" "status log"
+  [ ! -e "$HOME_DIR/state/fleet-ledger.jsonl" ] \
+    || fail "a brief scaffolded with the flag absent still recorded its line at once"
+  out=$(in_home "$ROOT/bin/fm-fleet-ledger.sh" capture 2>&1) || fail "backstop capture failed: $out"
+  assert_equals '["task.status","working"]' "$(ledger_rows '[.event, .state]')" \
+    "ledger rows after the backstop capture"
+  pass "flag turned on after the scaffold: the plain append lands and the backstop records it"
+}
+
 test_flag_off_writes_nothing() {
   local leftovers
   make_case off-lifecycle off
@@ -297,4 +313,5 @@ test_worker_status_line_is_recorded_under_a_relative_config_override
 test_worker_status_command_fails_when_the_append_fails
 test_worker_status_line_lands_when_the_ledger_fails
 test_worker_status_line_with_the_flag_absent
+test_flag_turned_on_after_the_scaffold_is_recorded_by_the_backstop
 test_flag_off_writes_nothing

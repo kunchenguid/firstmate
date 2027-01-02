@@ -494,13 +494,20 @@ shell_quote() {
 }
 
 STATUS_FILE=$(shell_quote "$STATE/$ID.status")
-DOORBELL_APPEND=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE" "$CONFIG")
 # The worker's status command: the plain append always carries the line, then
 # the opt-in fleet ledger (docs/fleet-ledger.md) records it at once and the
-# opt-in fast-wake doorbell (docs/configuration.md) rings the watcher, each
-# paying zero forks when disabled. A host without either option runs only the
-# append; the watcher poll and backstop capture remain authoritative.
-STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; } && $DOORBELL_APPEND"
+# opt-in fast-wake doorbell (docs/configuration.md) rings the watcher. Each hook
+# is emitted only while its option is on at scaffold time: its quoted brace
+# group naming home paths stops a Claude worker on a permission prompt under
+# permissions.blockReadsOutsideWorkingDirectories. The watcher poll and
+# backstop capture remain authoritative for lines appended without a hook.
+STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE"
+if [ -e "$CONFIG/fleet-ledger" ]; then
+  STATUS_APPEND+=" && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
+fi
+if fm_watcher_fast_wake_enabled "$CONFIG"; then
+  STATUS_APPEND+=" && $(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE" "$CONFIG")"
+fi
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
 
 # config/brief-status-first (docs/configuration.md) opts this home into the
