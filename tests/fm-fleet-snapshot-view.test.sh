@@ -5,6 +5,8 @@ set -u
 # shellcheck source=tests/lib.sh
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/hc-fake-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/hc-fake-fixture.sh"
 
 SNAPSHOT="$ROOT/bin/fm-fleet-snapshot.sh"
 VIEW="$ROOT/bin/fm-fleet-view.sh"
@@ -810,6 +812,26 @@ test_view_renders_snapshot() {
   pass "fleet view renders the snapshot without secondmate peek guidance"
 }
 
+test_snapshot_leaves_foreign_hc_terminal_unknown() {
+  local home fb hcrun out
+  command -v node >/dev/null 2>&1 || { pass "snapshot: hc foreign terminal skipped (node not found)"; return; }
+  home=$(make_home hc-foreign)
+  fb=$(make_fakebin "$home/fake")
+  hcrun=$(TMPDIR=/tmp fm_test_tmproot fm-snap-hc)
+  fm_test_live_unix_sock "$hcrun/herdr-core/fmtest.sock" || fail "could not park the fake core socket"
+  mkdir -p "$home/hc"
+  write_hc_fake_cli "$fb/hc" "D='$home/hc'"
+  jq -n '{address:"t1", state:"live", labels:{"firstmate.task":"fm-other", "firstmate.home":"other"},
+    cwd:"/", foreground:{name:"claude", argv:["claude"], cwd:"/", pid:1}}' > "$home/hc/t1.json"
+  fm_write_meta "$home/state/hc-mate.meta" \
+    "window=fmtest:t1" "backend=hc" "project=$home/mate" "harness=claude" \
+    "kind=secondmate" "mode=secondmate" "home=$home/mate"
+  out=$(PATH="$fb:$PATH" XDG_RUNTIME_DIR="$hcrun" FM_HC_BIN="$fb/hc" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '.tasks[] | select(.id == "hc-mate") | .endpoint.agent_alive == "unknown"' >/dev/null \
+    || fail "another task's agent was reported as this mate's: $(printf '%s' "$out" | jq -c '.tasks[].endpoint')"
+  pass "snapshot: an hc terminal carrying another task's labels is not this mate's agent"
+}
+
 test_view_renders_dead_secondmate_agent_status() {
   local home fakebin view
   home=$(make_home dead-secondmate)
@@ -1243,4 +1265,5 @@ fm_test_run \
   test_scout_reports_include_teardown_reports \
   test_backlog_tasks_axi_forms_and_overrides \
   test_view_renders_snapshot \
-  test_view_renders_dead_secondmate_agent_status
+  test_view_renders_dead_secondmate_agent_status \
+  test_snapshot_leaves_foreign_hc_terminal_unknown

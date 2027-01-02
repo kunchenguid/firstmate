@@ -407,7 +407,7 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # (fm_task_inbox_ring_busy).
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
-  case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
+  case "$(fm_backend_agent_state "$backend" "$target" "$label" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
   if ! line=$(fm_task_inbox_doorbell_line "$rec"); then
@@ -450,7 +450,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
 # launch-auth checks apply here too. Without metadata the native verdict stands.
 fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
   local dir=${3%/*} state task harness tail40
-  [ "$(fm_backend_busy_state "$1" "$2" 2>/dev/null)" = busy ] || return 1
+  [ "$(fm_backend_busy_state "$1" "$2" "${4:-}" 2>/dev/null)" = busy ] || return 1
   dir=${dir%/handled}
   task=${dir##*/}
   task=${task%.inbox}
