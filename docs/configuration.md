@@ -478,6 +478,13 @@ The count is read before the section marks any outcome read, reads `unknown` whe
 The drain reads the file at every run, so enabling it needs no session restart.
 [Supervision host](supervision-host.md#captain-outcomes) owns the section.
 
+### Prompt refresh (config/supervision-host-prompt-refresh)
+
+Create the empty, home-local `config/supervision-host-prompt-refresh` file to make the supervision host open a new engine conversation when the branch prompt changes.
+The flag is off when absent, is not inherited, and has no effect on a home that does not run the supervision host.
+The host reads its presence at each wake, so enabling it needs no session restart.
+[Supervision host](supervision-host.md#engine-conversations) owns the behavior.
+
 ## Codex native Stop park (config/codex-stop-park)
 
 Create the empty, home-local `config/codex-stop-park` file to let a Codex primary wait for watcher wakes outside the model between turns.
@@ -555,6 +562,7 @@ A session is compacted when all of these hold:
   It records an engine compaction in the engine record, so a later host does not repeat it.
 - For the engine conversation, the next turn would resume it: the same engine, model, and prompt key, and below the rotation limit.
   An abandoned compaction is not recorded, so a later check retries it.
+  This check does not compare the branch prompt, so with [prompt refresh](#prompt-refresh-configsupervision-host-prompt-refresh) on, it can compact a conversation that the next turn replaces.
 - For the primary, the agent reads idle and the composer reads provably empty.
   A busy agent, a non-empty composer, or an unproven state defers the compaction; nothing is typed.
 

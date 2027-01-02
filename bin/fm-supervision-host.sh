@@ -120,6 +120,10 @@
 # delivers nothing of its own, and the next park takes it over as above.
 # Without the flag the pass-through is unchanged.
 #
+# PROMPT REFRESH (config/supervision-host-prompt-refresh). With that opt-in, a
+# changed branch prompt opens a new engine conversation; see choose_conversation.
+# Without the flag a resumed conversation keeps the prompt it was opened on.
+#
 # THE LATCH. An opted-in host persists engine health across short-lived
 # parks; docs/supervision-host.md "The broken-session latch" owns the policy.
 #
@@ -168,7 +172,8 @@
 #
 # STATE (all under state/, owned here): .supervision-host (this host's pid and
 # the processes it runs), .supervision-host-engine (the engine conversation:
-# engine, model, session id, main-session key, turn count, running cost),
+# engine, model, session id, main-session key, turn count, running cost, and
+# the prompt digest under prompt refresh),
 # .supervision-host-turn and .supervision-host-receipts (the current turn's
 # report scope and the reports it recorded), .supervision-host-prompt and
 # .supervision-host-wake (the prompt and wake text of the current turn),
@@ -273,6 +278,7 @@ ENGINE_RECORD="$STATE/.supervision-host-engine"
 TURN_FILE="$STATE/.supervision-host-turn"
 RECEIPTS="$STATE/.supervision-host-receipts"
 PROMPT_FILE="$STATE/.supervision-host-prompt"
+PROMPT_DIGEST=
 WAKE_FILE="$STATE/.supervision-host-wake"
 HOST_LOG="$STATE/.supervision-host.log"
 ENGINE_PID_FILE="$STATE/.supervision-host.engine-pid"
@@ -1022,8 +1028,44 @@ engine_record_resumable() {
     && [ "$RECORD_TURNS" -lt "$ROTATE_TURNS" ] && [ -s "$PROMPT_FILE" ]
 }
 
+# Generate the current branch prompt into PROMPT_FILE. With the prompt-refresh
+# setting, also set PROMPT_DIGEST to its digest.
+generate_branch_prompt() {
+  local tmp
+  tmp=$(mktemp "$PROMPT_FILE.tmp.XXXXXX") || return 1
+  if ! "$SCRIPT_DIR/fm-branch-prompt.sh" > "$tmp" 2>/dev/null \
+    || [ "$(wc -c < "$tmp" | tr -d ' ')" -lt 1024 ]; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if [ -e "$CONFIG/supervision-host-prompt-refresh" ]; then
+    if command -v shasum >/dev/null 2>&1; then
+      PROMPT_DIGEST=$(shasum -a 256 "$tmp" | awk '{print $1}')
+    elif command -v sha256sum >/dev/null 2>&1; then
+      PROMPT_DIGEST=$(sha256sum "$tmp" | awk '{print $1}')
+    else
+      PROMPT_DIGEST=$(cksum < "$tmp" | awk '{print $1 "-" $2}')
+    fi
+  fi
+  mv -f "$tmp" "$PROMPT_FILE" || return 1
+}
+
+# With config/supervision-host-prompt-refresh the prompt is generated before
+# every turn, and the recorded conversation is resumed only if it was opened on
+# that same prompt. A failed generation is never read as proof it is current.
 choose_conversation() {
-  if engine_record_resumable; then
+  local refresh=0
+  PROMPT_DIGEST=
+  if [ -e "$CONFIG/supervision-host-prompt-refresh" ]; then
+    refresh=1
+    if ! generate_branch_prompt; then
+      log_line "prompt-generation-failed	fm-branch-prompt.sh produced no usable prompt; the saved conversation is not resumed"
+      return 1
+    fi
+  fi
+  if engine_record_resumable \
+    && { [ "$refresh" -eq 0 ] \
+      || [ "$(sed -n 's/^prompt_digest=//p' "$ENGINE_RECORD" 2>/dev/null | head -n 1)" = "$PROMPT_DIGEST" ]; }; then
     ENGINE_SESSION=$RECORD_SESSION
     ENGINE_MODE=resume
     ENGINE_TURNS=$RECORD_TURNS
@@ -1040,23 +1082,17 @@ choose_conversation() {
   ENGINE_TURNS=0
   ENGINE_COST=0
   ENGINE_KEY=$RECORD_KEY
-  local tmp
-  tmp=$(mktemp "$PROMPT_FILE.tmp.XXXXXX") || return 1
-  if ! "$SCRIPT_DIR/fm-branch-prompt.sh" > "$tmp" 2>/dev/null \
-    || [ "$(wc -c < "$tmp" | tr -d ' ')" -lt 1024 ]; then
-    rm -f "$tmp"
-    return 1
-  fi
-  mv -f "$tmp" "$PROMPT_FILE" || return 1
-  return 0
+  [ "$refresh" -eq 1 ] || generate_branch_prompt || return 1
 }
 
 write_engine_record() {  # <turns> <conversation-cost>
   local tmp
   tmp=$(mktemp "$ENGINE_RECORD.tmp.XXXXXX") || return 1
-  printf 'engine=%s\nmodel=%s\nsession=%s\nkey=%s\nturns=%s\nconversation_cost=%s\nended=%s\n' \
-    "$FM_SUPERVISION_ENGINE" "$FM_SUPERVISION_ENGINE_MODEL" "$ENGINE_SESSION" "$ENGINE_KEY" "$1" "$2" "$(date +%s)" > "$tmp" \
-    && mv -f "$tmp" "$ENGINE_RECORD"
+  {
+    printf 'engine=%s\nmodel=%s\nsession=%s\nkey=%s\nturns=%s\nconversation_cost=%s\nended=%s\n' \
+      "$FM_SUPERVISION_ENGINE" "$FM_SUPERVISION_ENGINE_MODEL" "$ENGINE_SESSION" "$ENGINE_KEY" "$1" "$2" "$(date +%s)" \
+      && { [ -z "$PROMPT_DIGEST" ] || printf 'prompt_digest=%s\n' "$PROMPT_DIGEST"; }
+  } > "$tmp" && mv -f "$tmp" "$ENGINE_RECORD"
 }
 
 # Persist health between host parks; the main-session key prevents a recycled

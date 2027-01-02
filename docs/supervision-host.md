@@ -380,6 +380,10 @@ A new one opens in two cases:
 - At every main session start.
 - Every `FM_SUPERVISION_HOST_ROTATE_TURNS` turns, because each wake adds history and the per-wake cost grows with it.
 
+A resumed conversation keeps the prompt it was opened on.
+With the home-local [prompt refresh flag](configuration.md#prompt-refresh-configsupervision-host-prompt-refresh), the host instead generates the prompt before every turn, and a changed prompt also opens a new conversation, so an instruction update reaches the next turn.
+When generation then fails, the host logs `prompt-generation-failed`, hands that wake to main, and does not resume the saved conversation.
+
 Nothing captain-facing rides on that conversation, because the outcome store carries every result.
 The captain context it acts on is the [dialog mirror](#the-dialog-mirror) at the head of every attended wake and the away record's read-back at the tail of every away wake.
 
