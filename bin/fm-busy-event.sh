@@ -27,6 +27,11 @@
 #       notification, under the same lock, so a writer whose gen was refused,
 #       or whose incarnation is replaced right after, never signals the
 #       replacement.
+#       The record's since is when its current state began: an event that
+#       repeats the current state keeps it, and a turn-opening event
+#       (user-prompt-submit, before-agent, pre-user-prompt) always starts a new
+#       one, even over a busy record left by an interrupted turn, so a busy
+#       record's since is its turn start. ts stays the time of the latest event.
 #       Adapter wiring passes the exact --gen embedded at arm time, so a
 #       hook that outlives its incarnation fails closed here. The legacy
 #       Claude fm-send --key Escape path (fm-interrupt) and firstmate recovery
@@ -194,11 +199,12 @@ lock_acquire() {
 }
 lock_release() { rmdir "$LOCK" 2>/dev/null || true; }
 
-write_record() {  # <gen> <seq>
-  local tmp
+write_record() {  # <gen> <seq> [since]
+  local tmp now
   tmp="$REC.tmp.$$"
-  printf 'v1 gen=%s seq=%s state=%s source=%s event=%s ts=%s\n' \
-    "$1" "$2" "$NEW_STATE" "$SOURCE" "$EVENT" "$(date +%s)" > "$tmp" || return 1
+  now=$(date +%s)
+  printf 'v1 gen=%s seq=%s state=%s source=%s event=%s since=%s ts=%s\n' \
+    "$1" "$2" "$NEW_STATE" "$SOURCE" "$EVENT" "${3:-$now}" "$now" > "$tmp" || return 1
   mv -f "$tmp" "$REC"
 }
 
@@ -335,6 +341,7 @@ if [ "$CMD" = stream ]; then
   exit 0
 fi
 OLD_SEQ=0
+STATE_SINCE=
 if [ -f "$REC" ]; then
   old_line=$(head -n 1 "$REC" 2>/dev/null || true)
   case "$old_line" in
@@ -345,6 +352,22 @@ if [ -f "$REC" ]; then
         ''|*[!0-9]*) OLD_SEQ=0 ;;
         *) OLD_SEQ=$old_seq_field ;;
       esac
+      # A record written before since existed began no earlier than its ts.
+      case "$old_line" in
+        *" since="*) old_since_field=${old_line##* since=} ;;
+        *) old_since_field=${old_line##* ts=} ;;
+      esac
+      old_since_field=${old_since_field%% *}
+      case "$EVENT:$old_line" in
+        user-prompt-submit:*|before-agent:*|pre-user-prompt:*) ;;
+        *" state=$NEW_STATE "*)
+          case "$old_since_field" in
+            0|[1-9]*)
+              case "$old_since_field" in *[!0-9]*) ;; *) STATE_SINCE=$old_since_field ;; esac
+              ;;
+          esac
+          ;;
+      esac
       ;;
   esac
 fi
@@ -353,7 +376,7 @@ if [ -n "$IF_SEQ" ] && [ "$OLD_SEQ" != "$IF_SEQ" ]; then
   umask "$old_umask"
   exit 3
 fi
-write_record "$GEN" $((OLD_SEQ + 1)) || {
+write_record "$GEN" $((OLD_SEQ + 1)) "$STATE_SINCE" || {
   lock_release
   umask "$old_umask"
   echo "error: record write failed for $ID" >&2
