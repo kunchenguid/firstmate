@@ -1,7 +1,7 @@
 # Grok Build
 
 The xAI `grok` TUI is Claude-Code-compatible.
-Verified initially on 2026-06-29 with 0.2.73, slash submission on 2026-07-03 with 0.2.82, effort on 2026-07-13 with 0.2.99, exit on 2026-07-19 with 0.2.103, folder trust, the training opt-in, and unsent composer delivery on 2026-09-24 with 1.0.41, and automatic answering of the folder-trust gate on 2027-01-01 with 1.0.122.
+Verified initially on 2026-06-29 with 0.2.73, slash submission on 2026-07-03 with 0.2.82, effort on 2026-07-13 with 0.2.99, exit on 2026-07-19 with 0.2.103, folder trust, the training opt-in, and unsent composer delivery on 2026-09-24 with 1.0.41, and opt-in automatic answering of the folder-trust gate on 2027-01-01 with 1.0.122.
 Launch shape: `grok --always-approve "$(cat <brief>)"`.
 
 ## Operating facts
@@ -43,15 +43,17 @@ On 2026-09-24, on those same first dispatches, Grok 1.0.41 rendered a folder-tru
 The dialog printed the primary checkout path, because a linked worktree's git root resolves to the main one, so the text reads exactly like a worktree-isolation violation when isolation is intact.
 On 2027-01-01 Grok Build 1.0.122 still printed that primary path.
 Both Enter and `y` cleared the dialog on that version, left the process alive, and wrote the trust entry for the primary checkout only.
-Enter is the key the spawn sends: it selects the preselected "Yes, proceed", and it is one of the named keys both verified backends deliver.
+The documented default is the supervisor route: verify the worker's real location, then answer with `../../../bin/fm-send.sh <target> --key Enter`.
+Automatic answering is off unless the home has the empty `config/grok-trust-autoanswer` file; [`configuration.md`](../../../../../docs/configuration.md) owns that setting.
+When the file is present, `../../../bin/fm-spawn.sh` reads the visible pane after a standard launch, sends Enter once only while the complete dialog is on screen, and reports success once the dialog has cleared.
+Enter is the key it sends: it selects the preselected "Yes, proceed", and it is one of the named keys both verified backends deliver.
 A literal `y` is accepted by that TUI and is not used, because a late `y` would land in the composer.
-`../../../bin/fm-spawn.sh` reads the visible pane after launch, sends Enter once only while the complete dialog is on screen, and reports success once the dialog has cleared.
 It fails the spawn only when Enter could not be delivered, the answered dialog never cleared, or the dialog and the training opt-in were on screen together.
 A failed viewport read only costs its poll; it never fails the spawn by itself.
 A launch that shows no dialog within the poll budget succeeds as it did before the gate, so the spawn does not prove the worker started.
 A pane showing Grok's `Ctrl+c:cancel` busy footer is a running turn, never the dialog, even when the brief quotes every dialog line, and it ends the poll early.
-That gate covers only standard launches on backends with a visible-viewport capture.
-A raw launch command, or a backend without that capture (Orca, cmux, Paseo, T3 Code), keeps the supervisor route: verify the worker's real location, then answer with `../../../bin/fm-send.sh <target> --key Enter`.
+That automatic answer covers only standard launches on backends with a visible-viewport capture, and only in a home that opted in.
+A raw launch command, or a backend without that capture (Orca, cmux, Paseo, T3 Code), keeps the supervisor route even when the file is present.
 The spawn still does not write `~/.grok/trusted_folders.toml`.
 Grok records the answer itself, keyed by the primary checkout path the dialog prints, not the linked worktree, and that entry persists for every later Grok run on that checkout.
 Check the worker's real location from the endpoint, never from the path the dialog prints, before treating a stuck gate as an isolation failure.

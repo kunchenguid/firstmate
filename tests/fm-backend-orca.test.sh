@@ -582,6 +582,7 @@ test_spawn_launches_grok_on_orca_without_the_trust_gate() {
   grok_home="$TMP_ROOT/grok-home"
   fm_git_worktree "$proj" "$wt" "fm/$id"
   mkdir -p "$data/$id" "$state" "$config" "$grok_home"
+  : > "$config/grok-trust-autoanswer"
   write_spawn_brief "$data" "$id"
   touch "$state/.last-watcher-beat"
   orca_case grok-spawn

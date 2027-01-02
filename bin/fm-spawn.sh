@@ -736,9 +736,9 @@
 # preselected "Yes, proceed". A launch that shows no dialog, including one
 # whose viewport reads fail, succeeds as before; the gate does not prove the
 # worker started. The training opt-in can
-# follow the dialog and is never answered. The gate covers standard launches
-# on backends with a visible-viewport capture; elsewhere the supervisor
-# answers the dialog.
+# follow the dialog and is never answered. The gate runs only when this home
+# has config/grok-trust-autoanswer, and only for standard launches on backends
+# with a visible-viewport capture; otherwise the supervisor answers the dialog.
 # muse installs no hook at all - its plugin engine is off in the default build - so
 # it writes state/<id>.muse-session to bind the pane to muse's own session event
 # log; muse, gemini, devin, commandcode, cortex, kiro, abacusai, and quarscope are crewmate/scout only and are refused for --secondmate.
@@ -3229,10 +3229,12 @@ launch_template() {
   # launch command - it is a Stop-event hook installed below (global hook +
   # per-task pointer), so the template is identical for ship/scout/secondmate.
   # A fresh primary checkout parks the TUI on a folder-trust dialog, and no
-  # launch flag suppresses it (Grok Build 1.0.122). The post-launch gate
+  # launch flag suppresses it (Grok Build 1.0.122). When the home has
+  # config/grok-trust-autoanswer, the post-launch gate
   # (grok_answer_trust_dialog) answers the preselected "Yes, proceed" with one
   # Enter when the complete dialog is visible, then confirms it cleared before
-  # the spawn reports success. The spawn does not write the trust store.
+  # the spawn reports success. Without that file the dialog stays for the
+  # supervisor. The spawn does not write the trust store.
   grok) printf '%s' 'grok --always-approve __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Cursor Agent CLI. --trust suppresses the workspace-trust prompt, which
   # --yolo does NOT cover and which would otherwise block every spawn, since
@@ -8947,10 +8949,11 @@ if [ "$HARNESS" = agy ]; then
     exit 1
   fi
 fi
-# grok's gate is scoped to the canonical template on backends that can read
-# the visible viewport. A raw launch or a backend without that read keeps the
-# supervisor-answered dialog.
-if [ "$HARNESS" = grok ] && [ "$RAW_LAUNCH" -eq 0 ] && fm_backend_visible_capture_supported "$BACKEND"; then
+# grok's gate is opt-in (config/grok-trust-autoanswer; absent means off) and
+# scoped to the canonical template on backends that can read the visible
+# viewport. A home that has not opted in, a raw launch, or a backend without
+# that read keeps the supervisor-answered dialog.
+if [ "$HARNESS" = grok ] && [ "$RAW_LAUNCH" -eq 0 ] && [ -e "$CONFIG/grok-trust-autoanswer" ] && fm_backend_visible_capture_supported "$BACKEND"; then
   if ! grok_answer_trust_dialog; then
     grok_spawn_fail "$GROK_GATE_DETAIL"
     exit 1

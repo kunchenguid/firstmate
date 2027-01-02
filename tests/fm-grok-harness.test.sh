@@ -117,9 +117,15 @@ count_bare_enters() {  # <enter-log>
   grep -c '^enter$' "$1" 2>/dev/null || true
 }
 
+enable_grok_trust_autoanswer() {  # <home>
+  mkdir -p "$1/config"
+  : > "$1/config/grok-trust-autoanswer"
+}
+
 run_grok_gate() {
   local home=$1 proj=$2 wt=$3 fakebin=$4 grok_home=$5 id=$6 enters=$7
   shift 7
+  enable_grok_trust_autoanswer "$home"
   : > "$enters"
   GROK_HOME="$grok_home" \
     FM_FAKE_ENTER_LOG="$enters" \
@@ -351,6 +357,7 @@ EOF
   git -C "$sm_home" init -q -b main
   enters="$case_dir/enters"
   : > "$enters"
+  enable_grok_trust_autoanswer "$home"
   status=0
   out=$(GROK_HOME="$grok_home" \
     FM_FAKE_GROK_TRUST=dialog \
@@ -404,6 +411,33 @@ EOF
   pass "a transient grok viewport read failure before any dialog only costs its poll"
 }
 
+test_grok_gate_off_by_default_leaves_a_stuck_dialog() {
+  local rec case_dir home proj wt fakebin grok_home id out status enters
+  rec=$(make_spawn_case gate-off)
+  IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
+$rec
+EOF
+  enters="$case_dir/enters"
+  : > "$enters"
+  [ ! -e "$home/config/grok-trust-autoanswer" ] \
+    || fail "the default home must not already opt in to folder-trust auto-answer"
+  status=0
+  out=$(GROK_HOME="$grok_home" \
+    FM_FAKE_GROK_TRUST=stuck \
+    FM_FAKE_ENTER_LOG="$enters" \
+    FM_GROK_READY_POLLS=6 \
+    FM_GROK_POLL_INTERVAL=0 \
+    fm_test_run_spawn "$home" "$wt" "$fakebin" \
+    "$id" "$proj" grok --mode no-mistakes --yolo off) || status=$?
+  expect_code 0 "$status" "with auto-answer off, a stuck folder-trust dialog must stay for the supervisor ($out)"
+  assert_contains "$out" "spawned $id harness=grok" "a default-off grok spawn did not report success"
+  [ "$(count_bare_enters "$enters")" -eq 1 ] \
+    || fail "with auto-answer off the dialog must get no answer key, got $(count_bare_enters "$enters") Enter sends"
+  [ -s "$fakebin/.spawn-window" ] || fail "with auto-answer off the spawn closed the endpoint the supervisor needs"
+  assert_no_trust_store "$grok_home" "$home/user-home"
+  pass "grok spawn leaves the folder-trust dialog for the supervisor unless the home opts in"
+}
+
 test_grok_hook_requires_registered_token
 test_grok_teardown_removes_pointer_and_token
 test_fm_lock_recognizes_grok_holder
@@ -421,3 +455,4 @@ test_grok_gate_scout_answers_the_dialog
 test_grok_gate_secondmate_answers_the_dialog
 test_grok_gate_never_busy_launch_without_a_dialog_succeeds
 test_grok_gate_failed_read_before_any_dialog_succeeds
+test_grok_gate_off_by_default_leaves_a_stuck_dialog
