@@ -168,6 +168,8 @@ test_nonterminal_stale_paused_absorbed_then_resurfaced() {
   fi
   [ ! -s "$out" ] || fail "fresh paused stale printed a wake reason during absorb"
   [ ! -s "$state/.wake-queue" ] || fail "fresh paused stale enqueued a wake during absorb"
+  back=0
+  while [ "$back" -lt 100 ] && [ ! -e "$state/.paused-$key" ]; do sleep 0.1; back=$((back + 1)); done
   [ "$(cat "$state/.stale-$key" 2>/dev/null || true)" = "$pane_hash" ] || fail "stale suppressor not advanced on paused absorb"
   [ -e "$state/.paused-$key" ] || fail "paused flag not recorded on absorb"
   [ ! -e "$state/.stale-since-$key" ] || fail "a paused absorb must not start the wedge timer"
@@ -2566,6 +2568,138 @@ test_superseded_wait_check_skips_away_mode() {
   pass "with the away-mode flag present an armed busy paused worker at a human gate behaves exactly as with the flag absent: no superseded wake and no crew-state read"
 }
 
+paused_turnend_case() {
+  local mode=$1 dir state fakebin out pid sig until back crew=
+  dir=$(make_case "paused-turnend-$mode"); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  until=
+  if [ "$mode" = expiry ] || [ "$mode" = seen ]; then
+    back=$(( $(date +%s) + 15 ))
+    until=$(date -u -r "$back" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) \
+      || until=$(date -u -d "@$back" +%Y-%m-%dT%H:%M:%SZ)
+  fi
+  printf 'paused: waiting for upstream%s\n' "${until:+ until $until}" > "$state/held.status"
+  case "$mode" in
+    working|grace) crew='state: working · source: run-step · validating (running)' ;;
+  esac
+  [ "$mode" != grace ] || printf 'working: building\n' > "$state/held.status"
+  if [ "$mode" = bounded ] || [ "$mode" = working ]; then
+    set_mtime "$(( $(date +%s) - 500 ))" "$state/held.status"
+  fi
+  if [ "$mode" != pair ]; then
+    sig=$(seen_sig "$state/held.status"); printf '%s' "$sig" > "$state/.seen-held_status"
+  fi
+  printf 'first turn\n' > "$state/held.turn-ended"
+  if [ "$mode" = seen ]; then
+    if [ "$(uname)" = Darwin ]; then
+      sig=$(/usr/bin/stat -f '%z:%Fm' "$state/held.turn-ended")
+    else
+      sig=$(stat -c '%s:%Y' "$state/held.turn-ended")
+    fi
+    printf '%s' "$sig" > "$state/.seen-held_turn-ended"
+  fi
+  mkdir -p "$dir/config"
+  [ "$mode" = off ] || : > "$dir/config/paused-turnend-bound"
+  if [ "$mode" = grace ]; then
+    cat > "$fakebin/sleep" <<SH
+#!/usr/bin/env bash
+[ "\$1" != 7 ] || { printf 'paused: waiting for upstream\\n' >> "$state/held.status"; exit 0; }
+exec "$(command -v sleep)" "\$@"
+SH
+    chmod +x "$fakebin/sleep"
+  fi
+  watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_PAUSE_RESURFACE_SECS=240 \
+    FM_FAKE_CREW_STATE="$crew" FM_SIGNAL_GRACE="$([ "$mode" = grace ] && echo 7 || echo 1)"
+  pid=$!
+  if [ "$mode" = grace ]; then
+    back=0
+    while [ "$back" -lt 300 ] && [ ! -e "$state/.seen-held_turn-ended" ] && kill -0 "$pid" 2>/dev/null; do
+      sleep 0.1; back=$((back + 1))
+    done
+    wait_poll_cycle "$state" "$pid" \
+      || { reap "$pid"; fail "a pause inside its bound forced a wake from a working crew: $(cat "$out")"; }
+    [ ! -s "$out" ] || { reap "$pid"; fail "absorbed grace-window turn-end printed a wake: $(cat "$out")"; }
+    [ -e "$state/.seen-held_turn-ended" ] || { reap "$pid"; fail "grace-window turn-end was never absorbed"; }
+    reap "$pid"
+    pass "a fresh pause landing in the grace window leaves a working crew's turn-end absorbed"
+    return
+  fi
+  if [ "$mode" = off ]; then
+    wait_for_exit "$pid" 200 || { reap "$pid"; fail "without the switch a paused turn-end did not wake"; }
+    grep -F 'held.turn-ended' "$out" >/dev/null || fail "without the switch the wake lost the turn-end"
+    [ ! -e "$state/.paused-resurfaced-turnend-held" ] \
+      || fail "without the switch the watcher recorded a turn-end throttle"
+    pass "without config/paused-turnend-bound a paused worker's turn-end wakes at once"
+    return
+  fi
+  if [ "$mode" = pair ]; then
+    wait_for_exit "$pid" 200 || { reap "$pid"; fail "a new pause and its turn-end did not wake"; }
+    grep -F 'held.status' "$out" | grep -F 'held.turn-ended' >/dev/null \
+      || fail "the pause status and its turn-end did not coalesce: $(cat "$out")"
+    ack_stopped_cycle "$state" || fail "cannot acknowledge the paired wake"
+    watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_PAUSE_RESURFACE_SECS=3
+    pid=$!
+    sleep 5
+    if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
+      reap "$pid"; fail "the reported turn-end woke again: $(cat "$out")"
+    fi
+    [ ! -s "$out" ] || { reap "$pid"; fail "the reported turn-end printed a second wake: $(cat "$out")"; }
+    reap "$pid"
+    pass "a pause arriving with its turn-end wakes once and is never rechecked as a turn-end"
+    return
+  fi
+  if [ "$mode" = bounded ] || [ "$mode" = working ]; then
+    wait_for_exit "$pid" 200 || { reap "$pid"; fail "old pause did not re-surface its turn-end"; }
+    grep -F 'held.turn-ended' "$out" >/dev/null || fail "bounded recheck lost the turn-end"
+    ack_stopped_cycle "$state" || fail "cannot acknowledge bounded turn-end recheck"
+    printf 'second turn\n' >> "$state/held.turn-ended"
+    watch_bg "$state" "$fakebin" "$out" env FM_CONFIG_OVERRIDE="$dir/config" FM_PAUSE_RESURFACE_SECS=240 \
+      FM_FAKE_CREW_STATE="$crew"
+    pid=$!
+  fi
+  if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
+    reap "$pid"; fail "$mode: paused turn-end woke before its recheck: $(cat "$out")"
+  fi
+  [ ! -s "$out" ] || { reap "$pid"; fail "$mode: absorbed turn-end printed a wake"; }
+  case "$mode" in
+    absorb)
+      reap "$pid"
+      ;;
+    bounded|working)
+      set_mtime "$(( $(date +%s) - 500 ))" "$state/.paused-resurfaced-turnend-held"
+      wait_for_exit "$pid" 200 || { reap "$pid"; fail "turn-end did not re-surface after the cadence"; }
+      grep -F 'held.turn-ended' "$out" >/dev/null || fail "cadence wake lost the turn-end"
+      ;;
+    expiry)
+      wait_for_exit "$pid" 300 || { reap "$pid"; fail "pause expiry did not wake without a new turn-end"; }
+      grep -F 'held.turn-ended' "$out" >/dev/null || fail "expiry wake lost the turn-end"
+      ;;
+    seen)
+      sleep 17
+      [ ! -s "$out" ] || { reap "$pid"; fail "expiry re-emitted an already reported turn-end: $(cat "$out")"; }
+      reap "$pid"
+      ;;
+    status)
+      printf 'needs-decision: choose the release\n' >> "$state/held.status"
+      wait_for_exit "$pid" 200 || { reap "$pid"; fail "genuine status event was absorbed with the turn-end"; }
+      grep -F 'held.status' "$out" >/dev/null || fail "status wake lost the status file"
+      ;;
+  esac
+  pass "$mode: declared waits bound turn-end wakes and preserve real events"
+}
+
+# Intent: fewer wake-ups from paused workers (issue #8097) only for a home that
+# opts in; every other home wakes as before.
+test_paused_turnend_off_wakes() { paused_turnend_case off; }
+test_paused_turnend_absorbed() { paused_turnend_case absorb; }
+test_paused_turnend_bounded_resurface() { paused_turnend_case bounded; }
+test_paused_turnend_expiry_wakes() { paused_turnend_case expiry; }
+test_paused_turnend_seen_not_reemitted() { paused_turnend_case seen; }
+test_paused_turnend_status_wakes() { paused_turnend_case status; }
+test_paused_turnend_due_wakes_working_crew() { paused_turnend_case working; }
+test_paused_turnend_grace_pause_not_due() { paused_turnend_case grace; }
+test_paused_turnend_paired_wakes_once() { paused_turnend_case pair; }
+
 # Leave the park record fm-control exit writes, and set the opt-in switch the
 # watcher's park bound needs (on) or leave it absent (off).
 park_fixture() {  # <dir> <on|off>
@@ -2765,6 +2899,15 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
 fi
 
 fm_test_run \
+  test_paused_turnend_off_wakes \
+  test_paused_turnend_absorbed \
+  test_paused_turnend_bounded_resurface \
+  test_paused_turnend_expiry_wakes \
+  test_paused_turnend_seen_not_reemitted \
+  test_paused_turnend_status_wakes \
+  test_paused_turnend_due_wakes_working_crew \
+  test_paused_turnend_grace_pause_not_due \
+  test_paused_turnend_paired_wakes_once \
   test_pause_cadence_default_keeps_liveness_gate \
   test_required_captain_hold_tests_fail_without_tasks_axi \
   test_nonterminal_stale_not_working_surfaced \
