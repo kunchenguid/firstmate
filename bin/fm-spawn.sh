@@ -87,16 +87,15 @@
 #   is what makes a harness switch one ordinary relaunch. It refuses unless the
 #   recorded endpoint is positively agent-free on a backend with both a
 #   recovery-grade agent-state classifier and replacement-agent support
-#   (tmux or herdr), and clears the previous harness's per-task wiring
+#   (tmux, herdr, or rex), and clears the previous harness's per-task wiring
 #   before arming the new incarnation. T3 Code has the classifier but refuses
 #   relaunch because a thread keeps its conversation across turns and provider
 #   changes. Two verdicts are agent-free: a `dead`
 #   endpoint is ADOPTED as-is, while an endpoint PROVEN gone is RE-CREATED in the recorded
 #   worktree and the republished record rebinds the task to it. That proof is
 #   its own step, because a backend's `missing` also covers an endpoint that is
-#   merely unreachable from here - and it is only available on HERDR, which must
-#   still read the recorded pane as gone once that session's server is running
-#   again. A tmux `missing` always refuses: a task record carries no socket
+#   merely unreachable from here. bin/fm-control-lib.sh owns the absence proof
+#   for Herdr and Rex. A tmux `missing` always refuses: a task record carries no socket
 #   identity for its endpoint, so no read here can tell a destroyed window from
 #   one on a tmux server this process cannot address. An endpoint that turns out
 #   to have survived refuses too. The worktree is reused untouched either way; a
@@ -119,12 +118,14 @@
 #   overlay; an existing managed scope is refused. The profile's own gateway
 #   may run only while idle; a mid-turn, ambiguous or unreadable gateway is
 #   refused without changing it. No profile config or SOUL is edited.
-#   --model <name> and --effort <low|medium|high|xhigh|max|ultra> are concrete profile
+#   --model <name> and --effort <off|low|medium|high|xhigh|max|ultra> are concrete profile
 #   axes chosen by firstmate at intake. They are only threaded into harnesses whose
 #   installed CLIs were verified to support that axis; unsupported axes are omitted
 #   from that harness's launch rather than guessed. Ultra is the explicit
 #   exception: bin/fm-harness.sh validate-native-effort owns its model scope;
 #   supported Pi launches receive --codex-effort ultra, never --thinking ultra.
+#   Off is Vibe-only; bin/fm-vibe-config.py owns model-scoped pin validation,
+#   which refuses unsupported Vibe levels rather than omitting them.
 #   OpenCode 2 has no interactive model or effort flag, so its selected model
 #   and effort are written as the build agent's model and variant inside the
 #   OPENCODE_CONFIG_CONTENT JSON its launch already carries (config schema
@@ -231,7 +232,7 @@
 #   could later be released out from under its successor. A spawn that aborts
 #   while it still holds the allocation lock drops its own claim; an abort after
 #   metadata publication has released that lock leaves the claim in place, and
-#   the next spawn's claim replaces it. A fresh polytoken spawn that fails and
+#   the next spawn's claim replaces it. A fresh Polytoken or Vibe spawn that fails and
 #   leaves no task record restores the pool as it found it: it retakes that lock
 #   once to drop its claim after metadata publication too, and before its launch
 #   is delivered it closes the endpoint whose `treehouse get` shell leases the
@@ -268,8 +269,9 @@
 #   profile consultation. A --secondmate spawn is exempt and resolves the SECONDMATE
 #   harness (config/secondmate-harness -> config/crew-harness -> own), so the
 #   secondmate-vs-crewmate split is DURABLE across every respawn (recovery,
-#   /updatefirstmate, restart). A bare adapter name (claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|cortex|kiro|abacusai|quarscope)
-#   overrides it for this spawn (either kind). A non-flag string containing
+#   /updatefirstmate, restart). A bare verified adapter name overrides it for
+#   this spawn, subject to the adapter's task-kind and backend limits;
+#   bin/fm-control-lib.sh owns the worker adapter allowlist. A non-flag string containing
 #   whitespace is treated as a RAW launch command - the escape hatch for verifying
 #   new adapters. For pi and pi-signed, fm-spawn resolves the selected executable
 #   name from PATH once, probes that concrete path with --help, and launches the
@@ -465,7 +467,8 @@
 #   Spawn refuses an unsafe pre-existing task temp root or launch namespace, and
 #   task teardown removes only the current home's launch namespace.
 # Launch environment (config/launch-env-allowlist):
-#   Absent means unchanged ambient inheritance. A present readable regular file
+#   Absent leaves ambient inheritance unfiltered apart from Vibe's configuration
+#   binding below. A present readable regular file
 #   opts every supported command-line launch (ship, scout, secondmate, raw
 #   command, and relaunch) into /usr/bin/env -i followed by /bin/sh -c of the
 #   existing launch command. T3 Code refuses the file because T3 owns the
@@ -474,9 +477,10 @@
 #   blank lines and lines beginning with # are ignored. Invalid input refuses
 #   before launch, as do path inspection errors such as inaccessible config
 #   directories. An empty file retains only the operational floor below.
-#   Names are read once per spawn; unless the Orca source below applies, values
-#   are expanded in the destination pane, not copied from the invoking process
-#   or written into the launch text.
+#   Names are validated before launch.
+#   Vibe binds its filtered VIBE_* configuration and HOME from the invoking
+#   process in the private launch file. Other values expand in the destination
+#   pane and are not copied into the launch text.
 #   Unset names stay unset and empty values stay empty.
 #   The fixed operational floor is HOME PATH USER LOGNAME SHELL TERM COLORTERM
 #   LANG LC_ALL LC_CTYPE TMPDIR TMP TEMP GOTMPDIR, plus backend identity/routing:
@@ -768,7 +772,7 @@
 # resolver because `cursor` is not the CLI name. A cursor SECONDMATE instead runs
 # the tracked project-scope .cursor/hooks.json in its own home, whose stop-hook
 # park owns that home's supervision (docs/supervision-protocols/cursor.md).
-# claude is the one harness whose pre-launch setup can REFUSE the spawn: before
+# Claude's pre-launch trust setup can REFUSE the spawn: before
 # any per-task state exists, and before its busy hooks are written, every
 # claude launch pre-registers its launch directory -
 # the task worktree, or the secondmate home for a --secondmate spawn -
@@ -1375,9 +1379,9 @@ if [ "$TRACEPARENT_SET" -eq 1 ]; then
   }
 fi
 case "$EFFORT" in
-'' | low | medium | high | xhigh | max | ultra) ;;
+'' | off | low | medium | high | xhigh | max | ultra) ;;
 *)
-  echo "error: --effort must be one of low, medium, high, xhigh, max, ultra" >&2
+  echo "error: --effort must be one of off, low, medium, high, xhigh, max, ultra" >&2
   exit 1
   ;;
 esac
@@ -2075,14 +2079,14 @@ spawn_abort_cleanup() {
     SPAWN_META_LOCK_HELD=0
     fm_lock_release "$SPAWN_META_LOCK" || true
   fi
-  # A fresh polytoken spawn that fails and leaves no record must leave the pool
+  # A fresh Polytoken or Vibe spawn that fails and leaves no record must leave the pool
   # as it found it. Before its launch is delivered, the endpoint it opened holds nothing but
   # the shell whose `treehouse get` leases the slot, so closing it returns the
   # slot to the pool and leaves no window or tab for a retry to trip over; the
   # Firstmate wiring, task temp root, and staged launch file it wrote go with it.
   # Once a launch was delivered into an endpoint still open, a worker may be
   # running there, so those stay for the operator, as the refusal says.
-  if [ "$status" -ne 0 ] && [ "${HARNESS:-}" = polytoken ] &&
+  if [ "$status" -ne 0 ] && { [ "${HARNESS:-}" = polytoken ] || [ "${HARNESS:-}" = vibe ]; } &&
     { [ "$SPAWN_FRESH_ENDPOINT_OPENED" = 1 ] || [ "$SPAWN_FRESH_WIRING_PENDING" = 1 ] ||
       [ "$SPAWN_TASK_TMP_CREATED" = 1 ] || [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; } &&
     [ "$RELAUNCH" -eq 0 ] &&
@@ -2166,7 +2170,7 @@ spawn_abort_cleanup() {
   # read-then-remove, so it runs only while the project lock that wrote the
   # claim is still held (aborts before metadata publication); a later abort has
   # already released that lock and leaves the claim for the next spawn's
-  # atomic replacement rather than racing it. A polytoken spawn instead retakes
+  # atomic replacement rather than racing it. A Polytoken or Vibe spawn instead retakes
   # that lock once for a later failure whose record was rolled back. The
   # release itself never removes another task's claim.
   if [ "$SPAWN_SLOT_CLAIMED" = 1 ] && [ -n "${WT:-}" ] &&
@@ -2175,7 +2179,7 @@ spawn_abort_cleanup() {
     SPAWN_SLOT_CLAIMED=0
     if [ "$SPAWN_TREEHOUSE_PROJECT_LOCK_HELD" = 1 ]; then
       fm_treehouse_slot_owner_release "$WT" "$ID" || true
-    elif [ "${HARNESS:-}" = polytoken ] && [ -n "$SPAWN_TREEHOUSE_PROJECT_LOCK" ] &&
+    elif { [ "${HARNESS:-}" = polytoken ] || [ "${HARNESS:-}" = vibe ]; } && [ -n "$SPAWN_TREEHOUSE_PROJECT_LOCK" ] &&
       fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
       fm_treehouse_slot_owner_release "$WT" "$ID" || true
       fm_lock_release "$SPAWN_TREEHOUSE_PROJECT_LOCK" || true
@@ -2828,7 +2832,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
 elif [ "$KIND" = secondmate ]; then
   case "${POS[1]:-}" in
-  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai | quarscope)
+  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | abacusai | quarscope | vibe)
     ARG3=${POS[1]:-}
     ;;
   *' '*)
@@ -3325,6 +3329,10 @@ launch_template() {
   quarscope) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI QUARSCOPE_HARNESS=1 QUARSCOPE_LIFECYCLE_HOOK=__QUARSCOPEHOOK__ FM_QUARSCOPE_STATE=__QUARSCOPESTATE__ FM_QUARSCOPE_ID=__QUARSCOPEID__ FM_QUARSCOPE_GEN=__QUARSCOPEGEN__ QUARSCOPE_DATA_DIR=__QUARSCOPEDATA__ __QUARSCOPEBIN__ --tui __MODELFLAG____EFFORTFLAG__--allow-shell --no-auto-skills __QUARSCOPEADDDIRS__ __QUARSCOPEPROMPT__' ;;
   # Hermes's native interactive query starts a visible TUI, never one-shot.
   hermes) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI FM_HERMES_HARNESS=hermes HERMES_HOME=__HERMESHOME__ HERMES_MANAGED_DIR=__HERMESHOOKS__ __HERMESBIN__ __HERMESPROFILE__chat --tui --yolo --accept-hooks -q "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  # Vibe 3.2.4 uses its Rust TUI with invocation-only trust and tool approval.
+  # Model and thinking-level pins are validated upfront via fm-vibe-config.py
+  # and passed natively as session-only --model/--thinking flags.
+  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI python3 __VIBECONFIG__ --launch __VIBEENV__ __VIBESESSIONS__ __VIBEBIN__ --trust --auto-approve __MODELFLAG____EFFORTFLAG__-- "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
   # only an absolute brief pointer after the TUI readiness gate below.
   # Its turn-end signal is a globally configured Stop hook plus a guarded
@@ -3483,7 +3491,9 @@ fi
 # carries no kiro wake protocol (kiro-cli 2.21.4).
 # quarscope has none either: only its interactive TUI worker lifecycle is
 # verified, and docs/supervision-protocols/ carries no quarscope wake protocol.
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = abacusai ] || [ "$HARNESS" = quarscope ]; }; then
+# vibe has none either: only its interactive TUI worker lifecycle is verified,
+# and docs/supervision-protocols/ carries no vibe wake protocol.
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = abacusai ] || [ "$HARNESS" = quarscope ] || [ "$HARNESS" = vibe ]; }; then
   echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no primary supervision protocol. Select a harness verified for secondmates." >&2
   exit 1
 fi
@@ -3584,7 +3594,35 @@ if [ "$KIND" != secondmate ]; then
   HIDDEN_TOOLS=$FM_TOOLS_HIDDEN
 fi
 
+if [ "$HARNESS" = vibe ]; then
+  case "$BACKEND" in
+  tmux | herdr | rex) ;;
+  *)
+    echo "error: vibe is verified on the tmux, herdr, and rex backends only; select backend tmux, herdr, or rex" >&2
+    exit 1
+    ;;
+  esac
+fi
+
 case "$HARNESS" in
+vibe)
+  [ "$RAW_LAUNCH" = 0 ] || {
+    echo "error: vibe requires its verified launch template; raw launch commands are unsupported" >&2
+    exit 1
+  }
+  VIBE_BIN=$(command -v vibe) || {
+    echo "error: vibe executable not found on PATH" >&2
+    exit 1
+  }
+  case "$("$VIBE_BIN" --version 2>/dev/null)" in
+  'vibe 3.2.4') ;;
+  *) echo "error: vibe requires live adapter verification for this version; verified version is 3.2.4" >&2; exit 1 ;;
+  esac
+  VIBE_HOME=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" --home) || exit 1
+  export VIBE_HOME
+  python3 "$SCRIPT_DIR/fm-vibe-config.py" --check-update-modal 3.2.4 || exit 1
+  VIBE_MODEL_ALIAS=
+  ;;
 devin)
   DEVIN_BIN=$(command -v devin) || {
     echo "error: devin executable not found on PATH" >&2
@@ -3722,6 +3760,10 @@ if [ "$EFFORT" = ultra ]; then
     echo "error: --effort ultra requires the canonical --harness pi or pi-signed launch so its native flag cannot be omitted" >&2
     exit 1
   }
+fi
+if [ "$EFFORT" = off ] && [ "$HARNESS" != vibe ]; then
+  echo "error: --effort off is supported only for vibe" >&2
+  exit 1
 fi
 # Per-secondmate omp profile pin (header above): resolved before any endpoint,
 # worktree, or record exists, and before the catalog check that must read the
@@ -4136,6 +4178,9 @@ model_flag_for_harness() {
   polytoken)
     printf -- '--model %s ' "$(shell_quote "${POLYTOKEN_MODEL_REF:-$model}")"
     ;;
+  vibe)
+    printf -- '--model %s ' "$(shell_quote "${VIBE_MODEL_ALIAS:-$model}")"
+    ;;
   esac
 }
 
@@ -4221,6 +4266,13 @@ effort_flag_for_harness() {
     # a superset of the shared vocabulary, so every level maps straight across.
     case "$effort" in
     low | medium | high | xhigh | max) printf -- '--thinking %s ' "$(shell_quote "$effort")" ;;
+    esac
+    ;;
+  vibe)
+    # Vibe 3.2.4 --thinking accepts model-scoped levels validated upfront by
+    # bin/fm-vibe-config.py against the resolved model's thinking_levels.
+    case "$effort" in
+    off | low | medium | high | xhigh | max) printf -- '--thinking %s ' "$(shell_quote "$effort")" ;;
     esac
     ;;
   opencode)
@@ -5066,7 +5118,7 @@ spawn_worktree_isolated() { # <path>
 }
 
 # spawn_endpoint_hint: the operator pointer for a pre-launch refusal. Only a
-# fresh polytoken spawn closes its endpoint on abort, so only it points away
+# fresh Polytoken or Vibe spawn closes its endpoint on abort, so only it points away
 # from the window; every other harness keeps the plain inspect pointer.
 spawn_endpoint_closes_on_abort() {
   [ "$SPAWN_FRESH_ENDPOINT_OPENED" = 1 ] && [ "$SPAWN_LAUNCH_SENT" = 0 ]
@@ -5883,9 +5935,9 @@ EOF
     ;;
   esac
   # Orca and the Herdr projection own their own abort cleanup above; every other
-  # endpoint a fresh polytoken spawn opened is closed by spawn_abort_cleanup when
+  # endpoint a fresh Polytoken or Vibe spawn opened is closed by spawn_abort_cleanup when
   # the spawn ends with no record before its launch is delivered.
-  if [ "$HARNESS" = polytoken ] && [ "$BACKEND" != orca ] && [ "${HERDR_PROJECTED:-0}" -ne 1 ]; then
+  if { [ "$HARNESS" = polytoken ] || [ "$HARNESS" = vibe ]; } && [ "$BACKEND" != orca ] && [ "${HERDR_PROJECTED:-0}" -ne 1 ]; then
     SPAWN_FRESH_ENDPOINT_OPENED=1
   fi
 fi
@@ -6727,6 +6779,15 @@ fi
 spawn_enter_recorded_worktree
 spawn_assert_agent_worktree
 
+if [ "$HARNESS" = vibe ]; then
+  vibe_allowlist=
+  [ "$LAUNCH_ENV_ENABLED" != 1 ] || vibe_allowlist="$CONFIG/launch-env-allowlist"
+  FM_VIBE_LAUNCH_CONFIG=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" --environment "$VIBE_BIN" "$vibe_allowlist" "$WT") || exit 1
+  if { [ -n "$MODEL" ] && [ "$MODEL" != default ]; } || { [ -n "$EFFORT" ] && [ "$EFFORT" != default ]; }; then
+    VIBE_MODEL_ALIAS=$(python3 "$SCRIPT_DIR/fm-vibe-config.py" "$VIBE_BIN" "$WT" "${MODEL:-default}" "${EFFORT:-default}" "$vibe_allowlist" "$FM_VIBE_LAUNCH_CONFIG") || exit 1
+  fi
+fi
+
 # Pre-register Claude's workspace trust for the directory this launch starts in,
 # at the first point that directory is known and before any per-task state is
 # created below. The dialog gates the pane before the brief is ever read, and it
@@ -6789,7 +6850,7 @@ esac
 # directory namespaced by home identity, not in this shared per-id root.
 TASK_TMP="/tmp/fm-$ID"
 if (umask 077 && mkdir "$TASK_TMP") 2>/dev/null; then
-  [ "$HARNESS" != polytoken ] || SPAWN_TASK_TMP_CREATED=1
+  { [ "$HARNESS" != polytoken ] && [ "$HARNESS" != vibe ]; } || SPAWN_TASK_TMP_CREATED=1
 else
   if [ -L "$TASK_TMP" ] || [ ! -d "$TASK_TMP" ] || [ ! -O "$TASK_TMP" ] ||
     [ -n "$(find "$TASK_TMP" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ] ||
@@ -6929,7 +6990,7 @@ if [ "$HARNESS" = polytoken ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   fm_polytoken_require_hooks_free "$WT" || exit 1
   fm_polytoken_require_handler_path "$(fm_polytoken_busy_script "$STATE_REAL" "$ID")" || exit 1
 fi
-[ "$RELAUNCH" -eq 1 ] || [ "$HARNESS" != polytoken ] || SPAWN_FRESH_WIRING_PENDING=1
+[ "$RELAUNCH" -eq 1 ] || { [ "$HARNESS" != polytoken ] && [ "$HARNESS" != vibe ]; } || SPAWN_FRESH_WIRING_PENDING=1
 if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_REPLACEMENT_PENDING=1
   RELAUNCH_REPLACEMENT_HARNESS=$HARNESS
@@ -8235,6 +8296,11 @@ cortex)
   LAUNCH=${LAUNCH//__CORTEXBIN__/"$(shell_quote "$CORTEX_BIN")"}
   LAUNCH=${LAUNCH//__CORTEXPLUGIN__/"$(shell_quote "$STATE_REAL/$ID.cortex-plugin")"}
   ;;
+vibe)
+  LAUNCH=${LAUNCH//__VIBEBIN__/"$(shell_quote "$VIBE_BIN")"}
+  LAUNCH=${LAUNCH//__VIBECONFIG__/"$(shell_quote "$SCRIPT_DIR/fm-vibe-config.py")"}
+  LAUNCH=${LAUNCH//__VIBESESSIONS__/"$(shell_quote "$STATE_REAL/$ID.vibe-sessions/${SPAWN_GEN}")"}
+  ;;
 abacusai)
   LAUNCH=${LAUNCH//__ABACUSEXEC__/"$(shell_quote "$SCRIPT_DIR/fm-abacusai-exec.sh")"}
   LAUNCH=${LAUNCH//__ABACUSBIN__/"$(shell_quote "$ABACUSAI_BIN")"}
@@ -8609,6 +8675,9 @@ if [ -n "$SPAWN_TRACEPARENT" ]; then
     LAUNCH="unset TRACEPARENT; $LAUNCH"
   fi
 fi
+fi
+if [ "$HARNESS" = vibe ]; then
+  LAUNCH=${LAUNCH//__VIBEENV__/"$(shell_quote "$FM_VIBE_LAUNCH_CONFIG")"}
 fi
 if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
   LAUNCH_ENV_PREFIX='/usr/bin/env -i'

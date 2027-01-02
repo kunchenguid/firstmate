@@ -11,6 +11,8 @@
 # where the script takes the optional-binary skip path (86 ms locally).
 # fm-wake-drain-result-replay is a provisional scaled local measurement,
 # pending a refresh from green CI.
+# Vibe adapter rows are provisional hints from the 2026-10-26 measurements,
+# pending a refresh from green Ubuntu CI.
 path	duration_ms
 tests/fm-abacusai-harness.test.sh	15000
 tests/fm-abacusai-signals-live-e2e.test.sh	345
@@ -342,6 +344,8 @@ tests/fm-turnend-guard.test.sh	78694
 tests/fm-update.test.sh	16912
 tests/fm-usage-warner.test.sh	23928
 tests/fm-vendor-auth-probe.test.sh	43089
+tests/fm-vibe-harness.test.sh	8800
+tests/fm-vibe-signals-live-e2e.test.sh	72
 tests/fm-voice-relay.test.sh	28334
 tests/fm-wake-daemon-lifecycle-e2e.test.sh	8041
 tests/fm-wake-drain-open-decisions-cursor.test.sh	58959
