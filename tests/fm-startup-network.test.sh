@@ -12,7 +12,8 @@
 #     the wake, while an unacknowledged result always produces one
 #   - mutating sweeps are refused when the fleet lock no longer names the session
 #     that requested them, and the refusal is reported rather than silent
-#   - the aggregate bound turns a wedged sweep into an actionable line
+#   - the aggregate bound turns a wedged sweep into an actionable line, and a
+#     locked run budgets one relaunch bound per registered secondmate
 #   - an abandoned `running` record is reported as needing a rerun rather than
 #     staying "in progress" forever
 #   - phase-aware single-flight: a covering worker is reused, while a later
@@ -470,6 +471,66 @@ EOF
   pass "fm-startup-network: an aggregate bound turns a wedged sweep into an actionable line"
 }
 
+# Dead-secondmate relaunches run one at a time, so a fixed bound cut a sweep
+# that had to recover several mates off mid-spawn. A locked run budgets one
+# relaunch bound per registered secondmate on top of the base bound, records
+# the budget it started with, and a probe-only run keeps the base bound.
+test_the_stage_budgets_one_relaunch_per_registered_secondmate() {
+  local rec home root log report id
+  rec=$(new_world relaunch-budget)
+  IFS='|' read -r home root log <<EOF
+$rec
+EOF
+  printf '%s\n' $$ > "$home/state/.lock"
+  for id in sm1 sm2 sm3; do
+    printf 'window=firstmate:fm-%s\nkind=secondmate\n' "$id" > "$home/state/$id.meta"
+  done
+  printf 'window=firstmate:ship1\nkind=ship\n' > "$home/state/ship1.meta"
+
+  # 2s base + 3 mates x 2s: a 5s sweep fits in the 8s budget.
+  FM_FAKE_BOOTSTRAP_LOG="$log" FM_FAKE_BOOTSTRAP_SLEEP=5 FM_STARTUP_NETWORK_TIMEOUT=2 \
+    FM_SECONDMATE_LIVENESS_TIMEOUT=2 run_stage "$home" "$root" run --locked 1 >/dev/null \
+    || fail "a locked run sized for its registered secondmates did not finish"
+  assert_grep 'budget=8' "$home/state/.startup-network.status" \
+    "a locked run did not record one relaunch bound per registered secondmate"
+  assert_grep 'state=done' "$home/state/.startup-network.status" \
+    "a sweep inside its per-secondmate budget was cut off"
+  report=$(run_stage "$home" "$root" report)
+  assert_not_contains "$report" "hit the" \
+    "a sweep inside its per-secondmate budget reported the bound: $report"
+
+  # The probe-only run relaunches nothing, so it keeps the base bound.
+  FM_FAKE_BOOTSTRAP_LOG="$log" FM_FAKE_BOOTSTRAP_SLEEP=5 FM_STARTUP_NETWORK_TIMEOUT=2 \
+    FM_SECONDMATE_LIVENESS_TIMEOUT=2 run_stage "$home" "$root" run --locked 0 >/dev/null
+  assert_grep 'budget=2' "$home/state/.startup-network.status" \
+    "a probe-only run was budgeted for relaunches it never performs"
+  report=$(run_stage "$home" "$root" report)
+  assert_contains "$report" "NETWORK_CHECKS: hit the 2s bound before finishing" \
+    "a probe-only run was not held to the base bound: $report"
+  pass "fm-startup-network: a locked run budgets one relaunch bound per registered secondmate"
+}
+
+# A zero-padded relaunch bound such as 08 is not valid octal; it must fall back
+# to the documented 120s default instead of breaking the budget arithmetic.
+test_a_zero_padded_relaunch_bound_uses_the_default() {
+  local rec home root log
+  rec=$(new_world padded-relaunch-bound)
+  IFS='|' read -r home root log <<EOF
+$rec
+EOF
+  printf '%s\n' $$ > "$home/state/.lock"
+  printf 'window=firstmate:fm-sm1\nkind=secondmate\n' > "$home/state/sm1.meta"
+
+  FM_FAKE_BOOTSTRAP_LOG="$log" FM_FAKE_BOOTSTRAP_SLEEP=3 FM_STARTUP_NETWORK_TIMEOUT=2 \
+    FM_SECONDMATE_LIVENESS_TIMEOUT=08 run_stage "$home" "$root" run --locked 1 >/dev/null \
+    || fail "a locked run with a zero-padded relaunch bound did not finish"
+  assert_grep 'budget=122' "$home/state/.startup-network.status" \
+    "a zero-padded relaunch bound did not fall back to the 120s default"
+  assert_grep 'state=done' "$home/state/.startup-network.status" \
+    "a zero-padded relaunch bound cut the stage short"
+  pass "fm-startup-network: a zero-padded relaunch bound uses the 120s default"
+}
+
 # A worker killed before publication leaves a `running` record behind.
 # That record must read as work to redo, not as work still in flight.
 test_an_abandoned_run_reads_as_needing_a_rerun() {
@@ -869,6 +930,8 @@ test_an_actionable_successful_result_still_queues_a_wake
 test_deferred_invalid_secondmate_markers_queue_durable_findings
 test_mutating_sweeps_are_refused_when_the_lock_changed_hands
 test_the_stage_bound_is_reported_not_swallowed
+test_the_stage_budgets_one_relaunch_per_registered_secondmate
+test_a_zero_padded_relaunch_bound_uses_the_default
 test_an_abandoned_run_reads_as_needing_a_rerun
 test_locked_start_is_not_satisfied_by_an_inflight_probe
 test_start_is_single_flight

@@ -48,8 +48,11 @@
 # task across the bootstrap sweep and the watcher tick, so a concurrent
 # relaunch can never be observed mid-flight as a dead endpoint and killed.
 # A separate per-home lock serializes relaunches of different mates, since each
-# fresh spawn owns the same task-set lock. The watcher uses its spawn timeout
-# as the lock-wait bound; an untimed sweep defaults to 600 seconds.
+# fresh spawn owns the same task-set lock. Both drivers relaunch one mate at a
+# time under fm_secondmate_liveness_relaunch_bound: the watcher passes it as the
+# timeout, which bounds the lock wait and the spawn separately, and the
+# session-start sweep holds each whole attempt to it. An untimed caller's lock
+# wait defaults to 600 seconds.
 # The attempt ledger (.secondmate-relaunch-<id>, one line per attempt plus one
 # per outcome) is both the durable relaunch record and the input to the
 # watcher's relaunch bound; teardown removes it.
@@ -75,6 +78,17 @@ fm_sm_live_require_locks() {
   command -v fm_lock_try_acquire >/dev/null 2>&1 && return 0
   # shellcheck source=bin/fm-wake-lib.sh
   . "$FM_SM_LIVE_LIB_DIR/fm-wake-lib.sh"
+}
+
+# fm_secondmate_liveness_relaunch_bound: seconds bounding one automatic
+# relaunch (FM_SECONDMATE_LIVENESS_TIMEOUT, default 120; zero, zero-padded, or
+# invalid values use the default, so arithmetic never reads a value as octal). bin/fm-startup-network.sh also budgets one bound per
+# registered mate, so a sweep that relaunches every mate in turn finishes
+# inside its stage instead of being cut off mid-spawn.
+fm_secondmate_liveness_relaunch_bound() {
+  local bound=${FM_SECONDMATE_LIVENESS_TIMEOUT:-}
+  case "$bound" in ''|*[!0-9]*|0*) bound=120 ;; esac
+  printf '%s' "$bound"
 }
 
 fm_secondmate_liveness_lock() {  # <id>
