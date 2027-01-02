@@ -335,10 +335,71 @@ SH
   pass "status identity and size come from one stat read and match the single helpers"
 }
 
+test_lock_record_read_matches_cat() {
+  local script="$TMP_ROOT/lock-read.sh" dir="$TMP_ROOT/lock-records"
+  mkdir -p "$dir/directory"
+  printf '123\n' > "$dir/pid"
+  printf '123' > "$dir/unterminated"
+  printf '\n\n' > "$dir/blank"
+  : > "$dir/empty"
+  printf 'one\ntwo\n\n' > "$dir/lines"
+  printf ' padded\t\n' > "$dir/padded"
+  printf '\377 bytes\n' > "$dir/bytes"
+  cat > "$script" <<'SH'
+. "$1/bin/fm-wake-lib.sh"
+for f in "$2"/* "$2/missing"; do
+  _fm_lock_read_to got "$f"
+  want=$(cat "$f" 2>/dev/null || true)
+  [ "$got" = "$want" ] || printf '%s: helper %q, cat %q\n' "$f" "$got" "$want"
+done
+SH
+  run_everywhere "lock record read" "$script" "$dir"
+  pass "_fm_lock_read_to matches cat on lock records"
+}
+
+test_batched_status_stat_matches_single_reads() {
+  local script="$TMP_ROOT/stat-all.sh" dir="$TMP_ROOT/stat-all"
+  mkdir -p "$dir"
+  printf 'one\n' > "$dir/a.status"
+  : > "$dir/b c.status"
+  printf 'longer line\n' > "$dir/-d.status"
+  cat > "$script" <<'SH'
+. "$1/bin/fm-classify-lib.sh"
+check() {
+  local i=0 f
+  for f in "$@"; do
+    if _fm_status_read_ident_size "$f"; then
+      want="$_FM_STAT_IDENTITY ${_FM_STAT_SIZE//[[:space:]]/} $(_fm_status_file_mtime "$f")"
+    else
+      want='  '
+    fi
+    got="${wanted_idents[i]} ${wanted_sizes[i]} ${wanted_mtimes[i]}"
+    [ "$got" = "$want" ] || printf '%s: batched %q, single %q\n' "$f" "$got" "$want"
+    i=$((i + 1))
+  done
+}
+read_all() {
+  _fm_status_stat_all "$@"; rc=$?
+  wanted_idents=("${_FM_STAT_IDENTITIES[@]}") wanted_sizes=("${_FM_STAT_SIZES[@]}") wanted_mtimes=("${_FM_STAT_MTIMES[@]}")
+  check "$@"
+}
+read_all "$2/a.status" "$2/b c.status" "$2/-d.status"
+[ "$rc" -eq 0 ] || printf 'readable batch returned %s\n' "$rc"
+read_all "$2/a.status" "$2/missing.status" "$2/b c.status"
+[ "$rc" -eq 1 ] || printf 'batch with a missing file returned %s\n' "$rc"
+_fm_status_stat_all || printf 'empty batch failed\n'
+[ "${#_FM_STAT_SIZES[@]}" -eq 0 ] || printf 'empty batch kept old values\n'
+SH
+  run_everywhere "batched status stat" "$script" "$dir"
+  pass "_fm_status_stat_all matches the single-file reads, a missing file included"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
 else
   fm_test_run \
+    test_lock_record_read_matches_cat \
+    test_batched_status_stat_matches_single_reads \
     test_path_helpers_match_dirname_and_basename \
     test_epoch_helper_matches_date_and_never_forks_more \
     test_epoch_helper_never_reads_behind_the_realtime_clock \

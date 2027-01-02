@@ -494,7 +494,7 @@ Three states are deliberately not divergence:
 
 ### Cost and scope
 
-Cost stays flat: one `tasks-axi list`, one key scan per status log, and the precise per-key fold only for a key that already names a still-open task.
+Cost stays flat: one `tasks-axi list`, one key scan over the status logs, and the precise per-key fold only for a key that already names a still-open task.
 The comparison is refused unless the status directory is the active home's own.
 Because tasks-axi reads that home's backlog, a mismatch would report one home's logs against another's tasks.
 If tasks-axi is unavailable or its listing cannot be parsed, the guard cannot read the structured record and prints nothing.

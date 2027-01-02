@@ -135,6 +135,9 @@ reclaim_stale_branch_grant_locked() {
 retire_unconsumable_rows_locked() {
   local retired unusable queued kept
   [ -f "$FM_WAKE_QUEUE" ] || return 0
+  if awk -F '\t' 'NF < 5 || $2 !~ /^[0-9]+$/ { exit 1 }' "$FM_WAKE_QUEUE" 2>/dev/null; then
+    return 0
+  fi
   if DRAIN_TMP=$(mktemp "$STATE/.wake-queue.retire.XXXXXX") \
     && chmod 0600 "$DRAIN_TMP" \
     && unusable=$(awk -F '\t' -v keep="$DRAIN_TMP" '
@@ -299,7 +302,7 @@ assert_watcher_liveness() {
 # receipt path rather than a second interpretation of general check wakes.
 inactive_outcome_fingerprints() { # <sequence> <key-prefix> [<rows-file>]
   local cutoff=$1 prefix=$2 rows=${3:-} epoch seq kind key payload
-  while IFS=$(printf '\t') read -r epoch seq kind key payload; do
+  while IFS=$'\t' read -r epoch seq kind key payload; do
     [ "$kind" = check ] || continue
     case "$seq" in ''|*[!0-9]*) continue ;; esac
     [ "$seq" -le "$cutoff" ] || continue
@@ -333,7 +336,7 @@ outcome_index_ready_ok() { # <ready-path>
 }
 
 load_branch_outcome_index() { # <task>
-  local task=$1 path data version seq endpoint ident extra size
+  local LC_ALL=C task=$1 path data='' version seq endpoint ident extra
   BRANCH_OUTCOME_INDEX_STATE=ok
   BRANCH_OUTCOME_INDEX_ENDPOINT=
   BRANCH_OUTCOME_INDEX_IDENT=
@@ -344,17 +347,14 @@ load_branch_outcome_index() { # <task>
     BRANCH_OUTCOME_INDEX_STATE=invalid
     return 0
   fi
-  size=$(_fm_status_file_size "$path") || { BRANCH_OUTCOME_INDEX_STATE=invalid; return 0; }
-  size=${size//[[:space:]]/}
-  case "$size" in ''|*[!0-9]*) BRANCH_OUTCOME_INDEX_STATE=invalid; return 0 ;; esac
-  if [ "$size" -gt "$BRANCH_OUTCOME_INDEX_MAX_BYTES" ]; then
+  # Success means the bound was reached or a NUL was met; neither is a valid index.
+  if IFS= read -r -d '' -n "$((BRANCH_OUTCOME_INDEX_MAX_BYTES + 1))" data 2>/dev/null < "$path"; then
     BRANCH_OUTCOME_INDEX_STATE=invalid
     return 0
   fi
-  data=$(LC_ALL=C command cat "$path" 2>/dev/null) \
-    || { BRANCH_OUTCOME_INDEX_STATE=invalid; return 0; }
+  data=${data%$'\n'}
   case "$data" in *$'\n'*) BRANCH_OUTCOME_INDEX_STATE=invalid; return 0 ;; esac
-  IFS=$(printf '\t') read -r version seq endpoint ident extra <<EOF
+  IFS=$'\t' read -r version seq endpoint ident extra <<EOF
 $data
 EOF
   if [ "$version" != "$BRANCH_OUTCOME_INDEX_VERSION" ] || [ -n "$extra" ]; then
@@ -371,7 +371,7 @@ EOF
 }
 
 print_status_outcome_backstop_section() {  # <task-and-endpoint-snapshot>
-  local snapshot=$1 task endpoint ident event event_endpoint line verb key receipt store lock ready
+  local snapshot=$1 events task ident event event_endpoint line verb key store lock ready
   local output='' used=0 shown=0 omitted=0 bytes item_bytes=220 global_bytes=4000 rc=0
   [ "$ACTOR" = main ] || return 0
 
@@ -398,19 +398,17 @@ print_status_outcome_backstop_section() {  # <task-and-endpoint-snapshot>
   fi
 
   STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED=
-  while IFS=$(printf '\t') read -r task endpoint ident; do
-    [ -n "$task" ] || continue
-    receipt=$(status_outcome_backstop_cursor_offset "$STATE/$task.status") || { rc=1; break; }
-    [ "$receipt" -lt "$endpoint" ] || continue
-    status_snapshot_latest_event "$STATE/$task.status" "$endpoint" "$ident" || continue
-    event=$FM_STATUS_SNAPSHOT_EVENT_LINE
-    event_endpoint=$FM_STATUS_SNAPSHOT_EVENT_ENDPOINT
-    [ "$receipt" -lt "$event_endpoint" ] || continue
+  events=$(status_snapshot_latest_events "$STATE" "$snapshot") || rc=1
+  while IFS= read -r event; do
+    [ -n "$event" ] || continue
+    task=${event%%$'\t'*}; event=${event#*$'\t'}
+    ident=${event%%$'\t'*}; event=${event#*$'\t'}
+    event_endpoint=${event%%$'\t'*}; event=${event#*$'\t'}
     status_is_captain_relevant "$event" || continue
-    verb=$(status_line_verb "$event")
+    status_line_verb "$event" verb
     case "$verb" in
       needs-decision|blocked)
-        key=$(_fm_decision_key "$event") || key=
+        _fm_decision_key "$event" default key || key=
         # Parseable decisions belong exclusively to the durable fold. That
         # includes reserved-key transitions the fold rejects; resurfacing one
         # here would let a foreign writer bypass the namespace guard. A line
@@ -440,12 +438,12 @@ print_status_outcome_backstop_section() {  # <task-and-endpoint-snapshot>
     fi
     output="$output$line
 "
-    STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task$(printf '\t')$event_endpoint$(printf '\t')$event
+    STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task"$'\t'"$event_endpoint"$'\t'"$event
 "
     used=$((used + bytes))
     shown=$((shown + 1))
   done <<EOF
-$snapshot
+$events
 EOF
 
   if [ -e "$store" ] || [ -L "$store" ]; then fm_lock_release "$lock"; fi
@@ -611,17 +609,11 @@ print_result_ack_required() {
 # including the empty-queue fast path - so a buried answer cannot be swallowed
 # when the fold later advances the cursor. Prints nothing when nothing is
 # unread, which is the common case.
-print_unread_status_section() {
-  local snapshot=${1:-} unread task line shown=0
-
-  if [ -n "$snapshot" ]; then
-    unread=$(scan_unread_surface_snapshot "$STATE" "$snapshot") || return 1
-  else
-    unread=$(scan_unread_surface_lines "$STATE") || return 1
-  fi
+print_unread_status_section() {  # <scan_unread_surface_snapshot output>
+  local unread=$1 task line shown=0
   [ -n "$unread" ] || return 0
 
-  while IFS=$(printf '\t') read -r task line; do
+  while IFS=$'\t' read -r task line; do
     [ -n "$task" ] || continue
     [ -n "$line" ] || continue
     line="$task $line"
@@ -640,30 +632,26 @@ EOF
 # Print the consolidated OPEN DECISIONS section: every still-open
 # needs-decision/blocked, fleet-wide, folded from the durable status logs by
 # fm-classify-lib.sh's status_open_decisions fold (via its cursor-backed
-# scan_open_decisions_incremental wrapper) rather than from the annotations
+# scan_open_decisions_snapshot reader) rather than from the annotations
 # above, so a decision buried under later unrelated appends cannot be silently
 # missed. Informational `note:` lines and pending-reply resolutions are not
 # decisions; print_unread_status_section owns their one-shot surface. Runs on
 # every drain - including the empty-queue fast path - because the decision can
 # still be open even when nothing new is queued for
-# its task this turn. The incremental wrapper bounds this scan's cost to bytes
+# its task this turn. The cursor bounds this scan's cost to bytes
 # appended to each task's status log since the LAST drain, not that log's whole
 # lifetime, while still never dropping an old buried decision (see
 # fm-classify-lib.sh's "incremental (cursor-backed) open-decisions fold").
 # Bounded and silent: prints nothing when no decision is open, which is the
 # common case.
-print_open_decisions_section() {
-  local snapshot=${1:-} open task key verb note line item_bytes=220 global_bytes=4000
+print_open_decisions_section() {  # <task-and-endpoint-snapshot>
+  local snapshot=$1 open task key verb note line item_bytes=220 global_bytes=4000
   local output='' used=0 shown=0 omitted=0 bytes
 
-  if [ -n "$snapshot" ]; then
-    open=$(scan_open_decisions_snapshot "$STATE" "$snapshot") || return 1
-  else
-    open=$(scan_open_decisions_incremental "$STATE") || return 1
-  fi
+  open=$(scan_open_decisions_snapshot "$STATE" "$snapshot") || return 1
   [ -n "$open" ] || return 0
 
-  while IFS=$(printf '\t') read -r task key verb note; do
+  while IFS=$'\t' read -r task key verb note; do
     [ -n "$task" ] || continue
     # State the folded key on EVERY entry, "default" included. This section's
     # own hint asks the operator to pass that key to fm-send, and the note is
@@ -733,7 +721,7 @@ print_record_divergence_section() {
   diverged=$(fm_run_timed "$bound" "$SCRIPT_DIR/fm-captain-hold.sh" diverged 2>/dev/null) || return 0
   [ -n "$diverged" ] || return 0
 
-  while IFS=$(printf '\t') read -r task origin key title; do
+  while IFS=$'\t' read -r task origin key title; do
     [ -n "$task" ] || continue
     line="$task [key=$key] reads resolved in $origin's status log but is still held for the captain"
     [ -z "$title" ] || line="$line: $title"
@@ -843,7 +831,7 @@ print_branch_outcomes_section() {
   fi
 
   target=0
-  while IFS=$(printf '\t') read -r seq task task_line; do
+  while IFS=$'\t' read -r seq task task_line; do
     case "$seq" in ''|*[!0-9]*) continue ;; esac
     if [ "$held" -gt 0 ]; then
       held=$((held + 1))
@@ -969,11 +957,12 @@ cap_outcome_line() {  # <line> <max-bytes>
 }
 
 print_status_sections() {
-  local snapshot=$1 fully_presented=${2:-} acknowledged prepared
-  acknowledged=$(status_acknowledge_presented_snapshot "$STATE" "$snapshot" "$fully_presented") || return 1
+  local snapshot=$1 fully_presented=${2:-} unread acknowledged prepared
+  unread=$(scan_unread_surface_snapshot "$STATE" "$snapshot") || return 1
+  acknowledged=$(status_acknowledge_presented_snapshot "$STATE" "$snapshot" "$fully_presented" "$unread") || return 1
   prepared=$(mktemp "$STATE/.status-presentation.prepared.XXXXXX") || return 1
   if ! {
-    print_unread_status_section "$snapshot" \
+    print_unread_status_section "$unread" \
       && print_status_outcome_backstop_section "$snapshot" \
       && print_unhandled_results_section "$snapshot" \
       && print_open_decisions_section "$snapshot" \
@@ -1105,15 +1094,19 @@ if [ -n "$ACK_THROUGH" ]; then
     ACK_FINGERPRINTS=$(inactive_outcome_fingerprints "$ACK_THROUGH" 'inactive-outcome:' "$MAIN_ROWS_FILE") || exit 1
     ACK_NOTICE_FINGERPRINTS=$(inactive_outcome_fingerprints "$ACK_THROUGH" 'inactive-reconcile:' "$MAIN_ROWS_FILE") || exit 1
   fi
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-  DRAIN_LOCK_HELD=false
-  if ! acknowledge_inactive_outcomes acknowledge "$ACK_FINGERPRINTS" \
-    || ! acknowledge_inactive_outcomes acknowledge-notice "$ACK_NOTICE_FINGERPRINTS"; then
-    echo "wake drain: inactive outcome receipt could not be recorded safely" >&2
-    exit 1
+  # The receipt writer runs outside the queue lock; with no receipt to record
+  # there is nothing to give the lock up for.
+  if [ -n "$ACK_FINGERPRINTS$ACK_NOTICE_FINGERPRINTS" ]; then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    DRAIN_LOCK_HELD=false
+    if ! acknowledge_inactive_outcomes acknowledge "$ACK_FINGERPRINTS" \
+      || ! acknowledge_inactive_outcomes acknowledge-notice "$ACK_NOTICE_FINGERPRINTS"; then
+      echo "wake drain: inactive outcome receipt could not be recorded safely" >&2
+      exit 1
+    fi
+    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+    DRAIN_LOCK_HELD=true
   fi
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
-  DRAIN_LOCK_HELD=true
   DRAIN_TMP=$(mktemp "$STATE/.wake-queue.ack.XXXXXX") || exit 1
   chmod 0600 "$DRAIN_TMP" || exit 1
   if [ "$ACTOR" = branch ]; then

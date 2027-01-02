@@ -609,6 +609,17 @@ fm_watcher_supervision_verdict() {
   return 0
 }
 
+# Fork-free `$(cat <file> 2>/dev/null || true)` for the one-line lock records.
+# A file holding a NUL falls back to cat, which drops it.
+_fm_lock_read_to() {  # <output-variable> <file>
+  local _fm_lr_value=''
+  if [ -f "$2" ] && IFS= read -r -d '' _fm_lr_value 2>/dev/null < "$2"; then
+    _fm_lr_value=$(cat "$2" 2>/dev/null || true)
+  fi
+  while [ "${_fm_lr_value%$'\n'}" != "$_fm_lr_value" ]; do _fm_lr_value=${_fm_lr_value%$'\n'}; done
+  printf -v "$1" '%s' "$_fm_lr_value"
+}
+
 fm_lock_clean_known_files() {
   local lockdir=$1
   rm -f \
@@ -669,7 +680,7 @@ fm_lock_prepare_owner() {
   local ownerdir=$1 mypid back
   fm_current_pid mypid || return 1
   printf '%s\n' "$mypid" > "$ownerdir/pid" 2>/dev/null || return 1
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
+  _fm_lock_read_to back "$ownerdir/pid"
   [ "$back" = "$mypid" ] || return 1
   if [ "$_FM_LOCK_SELF_START_PID" != "$mypid" ]; then
     _FM_LOCK_SELF_START=$(fm_pid_start_time "$mypid" 2>/dev/null || true)
@@ -784,7 +795,7 @@ fm_lock_claim() {
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
+  _fm_lock_read_to back "$ownerdir/pid"
   if [ "$back" != "$mypid" ]; then
     fm_lock_discard_owner "$ownerdir"
     return 1
@@ -1886,7 +1897,7 @@ fm_lock_release() {
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
     [ -n "$ownerdir" ] || return 0
-    pid=$(cat "$ownerdir/pid" 2>/dev/null || true)
+    _fm_lock_read_to pid "$ownerdir/pid"
     [ "$pid" = "$current" ] || return 0
     fm_lock_points_to_owner "$lockdir" "$ownerdir" || return 0
     rm -f "$lockdir" 2>/dev/null || return 0
@@ -3526,7 +3537,7 @@ fm_wake_status_key_map() {  # <queue-key>
 
 fm_wake_annotation_manifest() {  # <deduped-raw-rows>
   local rows=$1 epoch seq kind key payload
-  while IFS=$(printf '\t') read -r epoch seq kind key payload; do
+  while IFS=$'\t' read -r epoch seq kind key payload; do
     [ "$kind" = signal ] || continue
     fm_wake_status_key_map "$key" || continue
     if [ "$FM_WAKE_STATUS_HISTORICAL" = true ]; then
@@ -3596,8 +3607,9 @@ fm_wake_unread_events() {  # <validated-status-path> <unused-tail-byte-cap> <min
     }
   ') || return 1
   [ -n "$FM_WAKE_UNREAD_LINES" ] || return 1
-  FM_WAKE_EVENT_LINE=$(printf '%s\n' "$FM_WAKE_UNREAD_LINES" | tail -1)
-  FM_WAKE_EVENT_LINE=$(printf '%s' "$FM_WAKE_EVENT_LINE" | LC_ALL=C tr '\t\r' '  ')
+  FM_WAKE_EVENT_LINE=${FM_WAKE_UNREAD_LINES##*$'\n'}
+  FM_WAKE_EVENT_LINE=${FM_WAKE_EVENT_LINE//$'\t'/ }
+  FM_WAKE_EVENT_LINE=${FM_WAKE_EVENT_LINE//$'\r'/ }
 }
 
 fm_wake_latest_event() {  # <validated-status-path> <tail-byte-cap>
@@ -3636,7 +3648,7 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
     *) sleep "$FM_WAKE_ENRICH_TEST_DELAY" ;;
   esac
 
-  while IFS=$(printf '\t') read -r status_key mode; do
+  while IFS=$'\t' read -r status_key mode; do
     [ -n "$status_key" ] || continue
     path="$STATE/$status_key"
     # A turn-ended-only (historical) row's annotation would show unread status
@@ -3656,7 +3668,7 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
     endpoint=
     if [ -n "$snapshot" ]; then
       task=${status_key%.status}
-      while IFS=$(printf '\t') read -r snapshot_task snapshot_endpoint _snapshot_ident; do
+      while IFS=$'\t' read -r snapshot_task snapshot_endpoint _snapshot_ident; do
         if [ "$snapshot_task" = "$task" ]; then endpoint=$snapshot_endpoint; break; fi
       done <<EOF
 $snapshot
@@ -3676,7 +3688,8 @@ EOF
     last_event=$FM_WAKE_EVENT_LINE
     while IFS= read -r event_line || [ -n "$event_line" ]; do
       [ -n "$event_line" ] || continue
-      event_line=$(printf '%s' "$event_line" | LC_ALL=C tr '\t\r' '  ')
+      event_line=${event_line//$'\t'/ }
+      event_line=${event_line//$'\r'/ }
       prefix="wake annotation: latest wake-EVENT observed at drain, not current state"
       if [ "$event_line" != "$last_event" ]; then
         prefix="wake annotation: unread wake-EVENT since last drain, not current state"
