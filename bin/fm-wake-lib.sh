@@ -828,9 +828,10 @@ fm_lock_try_create() {
   local lockdir=$1 allowed_steal_owner=${2:-} ownerdir=
   local FM_LOCK_PENDING_PREVIOUS_PID FM_LOCK_PENDING_PID=
   FM_LOCK_OWNER_DIR=
+  # Bash 3.2 and 4.x apply nounset even to ${!:-} before any background job;
+  # isolate the probe so a strict caller does not abort here.
+  FM_LOCK_PENDING_PREVIOUS_PID=$(set +u; printf '%s' "$!")
   if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
-    # This bash also applies nounset to ${!:-}; isolate the safe probe.
-    FM_LOCK_PENDING_PREVIOUS_PID=$(set +u; printf '%s' "$!")
     # Bash 3.2 defers fatal signals until command substitutions finish, and
     # does not expose a process substitution's pid through $!.
     if ! ownerdir=$(fm_lock_owner_dir "$lockdir"); then
@@ -838,7 +839,6 @@ fm_lock_try_create() {
       return 1
     fi
   else
-    FM_LOCK_PENDING_PREVIOUS_PID=${!:-}
     # Newer bash can enter EXIT before the child finishes. A process
     # substitution exposes its pid even before read returns the owner path.
     if ! IFS= read -r ownerdir < <(fm_lock_owner_dir "$lockdir"); then
