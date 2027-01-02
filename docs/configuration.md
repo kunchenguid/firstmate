@@ -1129,7 +1129,9 @@ This never touches a secondmate home's own pool, a slot leased by another task, 
 
 The optional local, gitignored `config/park-on-review` presence flag opts this home into stopping the idle agent of a ship lane whose PR or merge request only awaits human review.
 `config/auto-land` opts into merge-time cleanup of unparked ship lanes.
-Either flag also lets `bin/fm-teardown.sh` accept a merged GitLab merge request, including a squash or merge-train merge, as landed work when the merge request's head contains the lane's work; with neither flag, teardown does not read GitLab merge requests.
+Either flag also lets `bin/fm-teardown.sh` accept a merged GitLab merge request as landed work when its head contains the lane's work.
+This includes squash and merge-train merges.
+Without either review flag, that landed-work check does not read GitLab merge requests.
 Both flags are home-local and not inherited by secondmate homes.
 Parking never stops a worker whose newest declared wait is `paused [wait=job]` (the tag counts before the first colon or at the start of the note), the tag the generated instructions tell a worker to put on a wait for its own background job; a `paused:` line without the tag, and a `done: PR <url>` line, stay parkable.
 A worker started with instructions from before the tag writes no tag, so its own-job wait can still park.
@@ -1141,6 +1143,15 @@ A parked lane does not relaunch while only named checks are red.
 Only the park gate and its relaunch check read the list, so a named check still blocks `bin/fm-pr-merge.sh` and away-mode merges as a red check.
 With no file, or an empty one, the gate behaves as before; GitLab merge requests ignore the file.
 The full behavior contract and command details are owned by [`bin/fm-park.sh`](../bin/fm-park.sh); the watcher calls its `tick` command on each check sweep.
+
+## Retain open PR tasks (config/retain-open-pr)
+
+The optional local, gitignored `config/retain-open-pr` presence flag opts this home into refusing ship-task cleanup while its recorded GitHub, Forgejo, or GitLab PR is open or unreadable.
+Create the empty file to enable the refusal on the next teardown invocation.
+To stop a ready worker before merge with the flag present, use `bin/fm-control.sh <id> exit`, retaining its record and isolated copy.
+With the file absent, teardown keeps its existing checks unchanged, including in homes with `config/park-on-review` or `config/auto-land`.
+This flag controls only the open-PR refusal, not the existing GitLab landed-work check or worker parking.
+[`bin/fm-teardown.sh`](../bin/fm-teardown.sh) owns the safety checks and the `--force` escape after explicit discard approval.
 
 ## PR registration scan (config/pr-register-scan)
 
