@@ -96,8 +96,9 @@
 # change.
 # It defaults to squash on gerrit and is refused without it.
 # --upstream-consent <host>/<owner>/<repo> records the captain's one-off
-# approval for this one task to publish to that repository when it is
-# firstmate's own upstream. It renders as an `upstream-consent=` token on the
+# approval for this one task to publish to that repository when the
+# project is firstmate's own repository or its lineage cannot be determined
+# (bin/fm-role-lib.sh). It renders as an `upstream-consent=` token on the
 # Delivery contract line, bin/fm-spawn.sh checks it against this home's role
 # authority and records it in the task record, and bin/fm-promote.sh honors it
 # the same way. Ship-only: a scout publishes nothing and a charter is not a
@@ -112,9 +113,10 @@
 # flag the brief is unchanged. Ship-only; bin/fm-dod-lib.sh's fm_closes_valid
 # owns where it is accepted: no-mistakes with no forge only.
 # --project <dir> is the task's project directory, used to detect when a ship
-# brief would publish to firstmate's own repository: for such a task this
-# scaffold refuses a publishing mode that the home's role or recorded consent
-# does not authorize, before the contract exists. Pass it on every ship
+# brief would publish to firstmate's own repository or one whose lineage
+# cannot be determined: for such a task this scaffold refuses a publishing
+# mode that the home's role or recorded consent does not authorize, before the
+# contract exists. Pass it on every ship
 # scaffold so detection does not depend on the caller recognizing the repo;
 # bin/fm-spawn.sh repeats the check at launch regardless.
 # The generated ship brief records the chosen mode as a fixed machine-readable
@@ -420,7 +422,9 @@ if [ "$KIND" = ship ] && [ "$MODE" != local-only ] && [ "$PROJECT_DIR_SET" -eq 1
     0 | 2) ;;
     *)
       echo "error: $FM_ROLE_PUB_DENIAL" >&2
-      echo "error: to let this home publish to ${FM_ROLE_PUB_TARGET:-that repository}, write 'maintainer ${FM_ROLE_PUB_TARGET:-<host>/<owner>/<repo>}' into $CONFIG/firstmate-role (docs/configuration.md \"Firstmate role\"), or pass --upstream-consent ${FM_ROLE_PUB_TARGET:-<host>/<owner>/<repo>} for this one task with the captain's explicit approval" >&2
+      # A grant can only name a valid <host>/<owner>/<repo> target, so offer one only then.
+      ! fm_role_scope_valid "$FM_ROLE_PUB_TARGET" ||
+        echo "error: to let this home publish to $FM_ROLE_PUB_TARGET, write 'maintainer $FM_ROLE_PUB_TARGET' into $CONFIG/firstmate-role (docs/configuration.md \"Firstmate role\"), or pass --upstream-consent $FM_ROLE_PUB_TARGET for this one task with the captain's explicit approval" >&2
       exit 1
       ;;
   esac

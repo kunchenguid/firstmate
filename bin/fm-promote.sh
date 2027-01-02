@@ -51,7 +51,8 @@
 # carries it.
 # Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>] [--closes <issue>] [--opt-in-tools <list>]
 # --upstream-consent records the captain's one-off approval for this task to
-# publish to firstmate's own upstream repository; promotion applies the same
+# publish to that repository when the project is firstmate's own or its lineage
+# cannot be determined; promotion applies the same
 # self-repository publication gate as bin/fm-spawn.sh (bin/fm-role-lib.sh), so
 # a promoted scout cannot gain authority a fresh ship spawn would be refused.
 # --closes names the one issue the promoted ship fixes, explicitly and never
@@ -288,7 +289,9 @@ if [ "$MODE" != local-only ] && [ -n "$PROMOTE_PROJECT" ]; then
   0 | 2) ;;
   *)
     echo "error: promotion refused for $ID: $FM_ROLE_PUB_DENIAL" >&2
-    echo "error: to let this home publish to ${FM_ROLE_PUB_TARGET:-that repository}, write 'maintainer ${FM_ROLE_PUB_TARGET:-<host>/<owner>/<repo>}' into $CONFIG/firstmate-role (docs/configuration.md \"Firstmate role\"), or pass --upstream-consent ${FM_ROLE_PUB_TARGET:-<host>/<owner>/<repo>} for this one task with the captain's explicit approval" >&2
+    # A grant can only name a valid <host>/<owner>/<repo> target, so offer one only then.
+    ! fm_role_scope_valid "$FM_ROLE_PUB_TARGET" ||
+      echo "error: to let this home publish to $FM_ROLE_PUB_TARGET, write 'maintainer $FM_ROLE_PUB_TARGET' into $CONFIG/firstmate-role (docs/configuration.md \"Firstmate role\"), or pass --upstream-consent $FM_ROLE_PUB_TARGET for this one task with the captain's explicit approval" >&2
     exit 1
     ;;
   esac

@@ -34,8 +34,8 @@
 # and appends " pr=manual" to the Delivery contract line, which bin/fm-spawn.sh
 # checks against the registry like the forge. fm_pr_text_valid refuses it on any
 # other mode or forge.
-# The optional sixth argument is the task's recorded upstream consent for a
-# firstmate-repository contribution (bin/fm-role-lib.sh owns the boundary): a
+# The optional sixth argument is the task's recorded upstream consent for the
+# self-repository publication gate (bin/fm-role-lib.sh owns the boundary): a
 # captain-approved <host>/<owner>/<repo> publication scope for this one task,
 # rendered as an `upstream-consent=<scope>` suffix token on the Delivery
 # contract line so brief, spawn record, and worker instructions agree.

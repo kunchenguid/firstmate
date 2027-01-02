@@ -4839,7 +4839,7 @@ if [ "$KIND" = ship ]; then
     echo "error: delivery mismatch for $ID: the brief says mode=$BRIEF_MODE but this spawn passed --mode $MODE; correct the flag or re-scaffold the brief so the worker's instructions and the task record agree" >&2
     exit 1
   fi
-  # A firstmate-repository contribution records its one-task publication consent
+  # A task that needs one-task publication consent (bin/fm-role-lib.sh) records it
   # as an upstream-consent= token on that same line; like mode and forge, the
   # brief and the spawn flag must agree so the worker's contract and the task
   # record carry the same authority.
@@ -4926,9 +4926,10 @@ if [ "$KIND" = ship ]; then
     fi
   fi
   # Self-repository publication gate (bin/fm-role-lib.sh): a ship task whose
-  # project is firstmate's own repository may launch a publishing contract only
-  # under an explicit grant - this home's maintainer scope in
-  # config/firstmate-role, or this one task's recorded upstream consent. Every
+  # project is firstmate's own repository, or whose lineage cannot be
+  # determined, may launch a publishing contract only under an explicit grant -
+  # this home's maintainer scope in config/firstmate-role, or this one task's
+  # recorded upstream consent. Every
   # other project passes through unchanged; local-only publishes nothing and
   # never reaches this gate.
   if [ "$MODE" != local-only ]; then
@@ -4938,7 +4939,9 @@ if [ "$KIND" = ship ]; then
     0 | 2) ;;
     *)
       echo "error: spawn refused for $ID: $FM_ROLE_PUB_DENIAL" >&2
-      echo "error: to let this home publish to ${FM_ROLE_PUB_TARGET:-that repository}, write 'maintainer ${FM_ROLE_PUB_TARGET:-<host>/<owner>/<repo>}' into $CONFIG/firstmate-role (docs/configuration.md \"Firstmate role\"), or pass --upstream-consent ${FM_ROLE_PUB_TARGET:-<host>/<owner>/<repo>} for this one task with the captain's explicit approval" >&2
+      # A grant can only name a valid <host>/<owner>/<repo> target, so offer one only then.
+      ! fm_role_scope_valid "$FM_ROLE_PUB_TARGET" ||
+        echo "error: to let this home publish to $FM_ROLE_PUB_TARGET, write 'maintainer $FM_ROLE_PUB_TARGET' into $CONFIG/firstmate-role (docs/configuration.md \"Firstmate role\"), or pass --upstream-consent $FM_ROLE_PUB_TARGET for this one task with the captain's explicit approval" >&2
       exit 1
       ;;
     esac
