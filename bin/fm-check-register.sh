@@ -2,6 +2,8 @@
 # Bind an intentional custom watcher check to its current bytes.
 # Usage: fm-check-register.sh <id>
 # Retire with fm-check-unregister.sh <id>; do not hand-compose an rm.
+# The watcher stops a registered check after FM_CHECK_TIMEOUT seconds (default
+# 30); keep it fast, and see docs/configuration.md for the variable.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
