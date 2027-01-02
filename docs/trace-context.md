@@ -36,7 +36,7 @@ The parent therefore resolves the carrier against that task's own metadata under
 The parent records that returned value, so an already-alive remote endpoint that was not relaunched reports the identity its agent really received rather than one the parent merely intended.
 The remote host validates the delivered carrier as a strict W3C value before it can reach any pane, and a disabled parent passes nothing, leaving the remote launch identical to the untraced one.
 If the endpoint is already alive, no new launch or injection occurs; the parent still records any carrier that endpoint reports, even when the parent's current decision is `off`, so its metadata does not deny the running agent's actual identity.
-The enablement decision travels with it exactly as on the local path: the remote home inherits `config/trace-context` as declared inherited material and the new Secondmate process receives the parent's frozen `FM_TRACE_CONTEXT=on|off` snapshot.
+The enablement decision travels with it exactly as on the local path: the remote home inherits `config/trace-context` as declared inherited material and the new Secondmate process receives the parent's frozen `FM_TRACE_CONTEXT=on|off` snapshot, unless that Secondmate excludes `config/trace-context`.
 
 ## Root and recovery semantics
 
@@ -62,6 +62,7 @@ Later config or environment edits are ignored until that home starts a new sessi
 Missing, stale, unreadable, invalid, or unsuccessfully published effective state defaults safely to `off`.
 
 When the primary launches a Secondmate, local or remote, it propagates `config/trace-context` into the Secondmate home and passes the primary session's frozen decision as a non-empty `FM_TRACE_CONTEXT=on|off` launch override.
+A Secondmate that [excludes `config/trace-context`](configuration.md#per-secondmate-inheritance-exclusions) receives neither, so its own home's file decides and the rest of this section's inherited-decision rules do not apply to it.
 The Secondmate resolves that inherited override when its own home session starts.
 That flag is session-scoped enablement rather than durable configuration, so it is transferred at the launch convergence point - where the frozen decision is handed over with it - and left untouched by live convergence into an already-running home, on local and remote routes alike.
 What propagates is the enablement decision, never trace identity: a Secondmate launched while enabled receives its own task carrier from the primary - the Secondmate agent's identity, reused verbatim when the Secondmate itself is relaunched - and each worker it spawns roots its own per-task trace.
