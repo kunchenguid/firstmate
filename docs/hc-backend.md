@@ -99,6 +99,11 @@ On a native-Windows bash host, where `uname -s` matches `MINGW*`, `MSYS*`, or `C
 Under Git for Windows that shell is Git Bash.
 See the Windows row in [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) and the MSYS2 and Cygwin limit below.
 If `cygpath` cannot resolve that path, task creation refuses before calling hc.
+The terminal is named `fm-<id>` (`hc run --name`), so `hc ls` shows which task it belongs to and `hc attach` accepts that name.
+hc limits names to 32 characters from `a-z`, `0-9`, `-`, and `_`, so uppercase letters in the id are lowercased, other characters become `-`, and a longer name is cut.
+When the named run fails, task creation repeats the duplicate check.
+If a terminal for the task now exists, because hc created it before the run failed, its address is returned.
+Otherwise task creation retries once without a name, which covers a name that another live terminal already holds, such as another home's terminal for the same task id.
 The terminal carries these labels:
 
 | Label | Value | Purpose |
@@ -148,7 +153,7 @@ Firstmate never names a space, and the app calls an unnamed space after its firs
 | Operation | hc command |
 | --- | --- |
 | Container ensure | `hc server status` plus the `hello` generation handshake over `hc connect` |
-| Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <directory> --label ...`, with `--keep` for [opted-in tasks](#keep-task-terminals-across-a-restart) and `<host-bash> -l` on Windows |
+| Create task | `hc run --bg --no-parent --outlive-parent --no-notify --cwd <directory> --name <name> --label ...`, with `--keep` for [opted-in tasks](#keep-task-terminals-across-a-restart) and `<host-bash> -l` on Windows |
 | Capture | `hc read --lines <n>` |
 | Visible capture | `hc read --lines 0` |
 | Send a line and submit | `hc send` |
