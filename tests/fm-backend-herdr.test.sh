@@ -6918,3 +6918,23 @@ test_wait_transition_clean_timeout_returns_1
 test_canonical_socket_path_folds_a_windows_drive_letter_spelling
 test_canonical_socket_path_refuses_a_failed_cygpath
 test_canonical_socket_path_refuses_empty_cygpath_output
+
+# Idempotent readiness retries preserve the server ensure owner's guards.
+(
+  . "$ROOT/bin/backends/herdr.sh"
+  calls=0
+  fm_backend_herdr_server_ensure() { calls=$((calls + 1)); [ "$calls" -ge 2 ]; }
+  fm_backend_herdr_presentation_server_ensure retry-session
+  assert_equals "$calls" 2 "presentation retries transient readiness failure"
+  pass "presentation retries transient readiness failure"
+)
+(
+  . "$ROOT/bin/backends/herdr.sh"
+  calls=0
+  fm_backend_herdr_server_ensure() { calls=$((calls + 1)); return 1; }
+  if fm_backend_herdr_presentation_server_ensure unavailable-session; then
+    fail "presentation must reject persistent readiness failure"
+  fi
+  assert_equals "$calls" 3 "presentation bounds persistent readiness retries"
+  pass "presentation bounds persistent readiness retries"
+)
